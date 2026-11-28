@@ -4,7 +4,6 @@ use agentbench::App;
 use agentbench_core::{Entry, NewIssue};
 use agentbench_server::agent::JsonCommand;
 use agentbench_server::store::Store;
-use eframe::Storage as _;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use std::path::{Path, PathBuf};
@@ -543,7 +542,7 @@ pub fn long_chat(rig: &Rig, turns: usize) -> agentbench_core::Session {
         .collect::<Vec<_>>()
         .join("\n");
     for n in 0..turns {
-        add(Entry::user(&format!(
+        add(Entry::user(format!(
             "Turn {n}: look at **how credits are applied** and `tell me` what to change, see https://example.com/{n}.\n\n- first\n- second"
         )));
         add(Entry::Thinking {

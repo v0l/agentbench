@@ -275,12 +275,12 @@ fn fixture() -> Rich {
             },
         )
         .unwrap();
-    for i in 0..3 {
+    for (i, issue) in issues.iter().copied().enumerate().take(3) {
         let proposal = agentbench_core::Proposal {
             id: 0,
             kind: agentbench_core::ProposalKind::Stale,
             summary: format!("Close stale issue number {i} that nobody has touched since the spring"),
-            issues: vec![issues[i]],
+            issues: vec![issue],
             sessions: vec![],
             projects: vec![project.id],
             changes: vec![],

@@ -42,6 +42,7 @@ fn respond(s: &mut TcpStream, code: u16, body: Value) {
 
 fn duplex(tcp: TcpStream, key: &str) {
     let want = format!("Bearer {key}");
+    #[allow(clippy::result_large_err)]
     let callback = |req: &tungstenite::handshake::server::Request, resp| {
         let ok = req.headers().get("authorization").and_then(|v| v.to_str().ok()) == Some(want.as_str());
         if ok { Ok(resp) } else { Err(tungstenite::http::Response::builder().status(401).body(None).unwrap()) }

@@ -1,13 +1,11 @@
 use agentbench::App;
 use agentbench_core::{Entry, NewIssue};
 use agentbench_server::agent::JsonCommand;
-use agentbench_server::store::Store;
 use eframe::Storage as _;
 use egui_kittest::Harness;
 use egui_kittest::kittest::NodeT as _;
 use egui_kittest::kittest::Queryable;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 
@@ -2474,7 +2472,7 @@ fn time_frames(size: [f32; 2], turns: usize) {
         h.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             source: egui::MouseWheelSource::Unknown,
-            delta: egui::vec2(0.0, if (y as u32 / 900) % 2 == 0 { 90.0 } else { -90.0 }),
+            delta: egui::vec2(0.0, if (y as u32 / 900).is_multiple_of(2) { 90.0 } else { -90.0 }),
             modifiers: egui::Modifiers::NONE,
             phase: egui::TouchPhase::Move,
         });
@@ -2974,7 +2972,8 @@ fn the_settings_projects_page_switches_judging_goalless_issues_at_desktop_and_ph
         h.state_mut().open_settings_page("projects");
         h.run_steps(3);
         shot(&mut h, &format!("judge-goalless-{tag}"));
-        for label in ["judge goalless issues".to_string()] {
+        {
+            let label = "judge goalless issues".to_string();
             until_label(&mut h, &label);
             let r = h.get_by_label(&label).rect();
             assert!(r.min.x >= 0.0 && r.max.x <= size[0], "{label} at {size:?}: {r:?}");
@@ -3599,7 +3598,6 @@ fn text_from_the_keyboard_and_a_paste_event_both_land_in_the_composer() {
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
     h.run_steps(2);
     click(&mut h, 800.0, 735.0);
-    h.event(egui::Event::Ime(egui::ImeEvent::Enabled));
     h.event(egui::Event::Ime(egui::ImeEvent::Commit("committed ".into())));
     h.run_steps(2);
     h.event(egui::Event::Text("typed ".into()));
