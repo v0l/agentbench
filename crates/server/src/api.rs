@@ -3291,6 +3291,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn the_github_status_names_a_missing_or_unauthenticated_gh() {
         let f = fixture();
         let pid = project(&f).await;
@@ -3300,30 +3301,18 @@ mod tests {
         let dir = f._dir.path();
         let ok = stub(dir, "gh-ok", "case \"$*\" in *rate_limit*) echo 4999;; *repos/*) echo true;; esac");
         let denied = stub(dir, "gh-denied", "exit 1");
-        let guard = || crate::github::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        {
-            let _g = guard();
-            unsafe { std::env::set_var("AGENTBENCH_GH", dir.join("absent")) }
-        }
+        let _guard = crate::github::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { std::env::set_var("AGENTBENCH_GH", dir.join("absent")) };
         let (s, st) = call(&f.app, "GET", &uri, None, T).await;
         assert_eq!(s, StatusCode::OK, "{st}");
         assert_eq!((st["installed"].as_bool(), st["problem"].as_str()), (Some(false), Some("gh missing")));
-        {
-            let _g = guard();
-            unsafe { std::env::set_var("AGENTBENCH_GH", &denied) }
-        }
+        unsafe { std::env::set_var("AGENTBENCH_GH", &denied) };
         let (_, st) = call(&f.app, "GET", &uri, None, T).await;
         assert_eq!((st["installed"].as_bool(), st["authenticated"].as_bool()), (Some(true), Some(false)));
         assert_eq!(st["problem"], "not authenticated");
-        {
-            let _g = guard();
-            unsafe { std::env::set_var("AGENTBENCH_GH", &ok) }
-        }
+        unsafe { std::env::set_var("AGENTBENCH_GH", &ok) };
         let (_, st) = call(&f.app, "GET", &uri, None, T).await;
-        {
-            let _g = guard();
-            unsafe { std::env::remove_var("AGENTBENCH_GH") }
-        }
+        unsafe { std::env::remove_var("AGENTBENCH_GH") };
         assert_eq!(st["authenticated"], true, "{st}");
         assert_eq!(st["repo"], "o/r");
         assert_eq!(st["write_access"], true);

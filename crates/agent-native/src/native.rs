@@ -3131,8 +3131,8 @@ fn error_text(status: reqwest::StatusCode, body: &str) -> String {
     let signature = body
         .split('<')
         .filter_map(|chunk| chunk.split_once('>').map(|(_, text)| text.trim()))
-        .filter(|text| !text.is_empty() && *text != shown)
-        .rfind(|text| text.len() <= 60);
+        .rfind(|text| !text.is_empty() && *text != shown)
+        .filter(|text| text.len() <= 60);
     match signature {
         Some(server) => format!("{shown} ({server})"),
         None => shown,
