@@ -49,8 +49,7 @@ const MAX_REWORKS: u32 = 3;
 const MAX_STUCK_RESTARTS: u32 = 2;
 const TICK_EVERY: Duration = Duration::from_secs(30);
 const DEPLOY_LIMIT: Duration = Duration::from_secs(20 * 60);
-pub(crate) const NEEDS_USER: &str = "needs-user";
-const BLOCKED: &str = "blocked";
+pub(crate) const WAITING_ON_USER: &str = "waiting for the user's answer in the supervisor chat";
 const AUTHOR: &str = "autopilot";
 
 pub(crate) fn flag(store: &Store, key: &str) -> bool {
@@ -376,6 +375,7 @@ pub struct Room<'a> {
     pub git_repo: &'a dyn Fn(Id) -> bool,
     pub vision: &'a dyn Fn(Id) -> Option<agentbench_core::Vision>,
     pub live: &'a HashSet<Id>,
+    pub asked: &'a HashSet<Id>,
     pub running_by_project: &'a HashMap<Id, u32>,
     pub running: u32,
     pub cap: u32,
@@ -398,21 +398,16 @@ pub fn pick(issues: &[Issue], room: &Room) -> Picked {
     let mut running = room.running;
     let mut out = Picked { issues: Vec::new(), skipped: Vec::new(), no_vision: Vec::new(), waiting: Vec::new() };
     for i in todo {
-        let has = |l: &str| i.labels.iter().any(|x| x.eq_ignore_ascii_case(l));
         let vision = (room.vision)(i.project_id);
         let mirrored = i.source == agentbench_core::IssueSource::Github;
         let goal_active = |v: &agentbench_core::Vision| {
             i.goal.as_deref().and_then(|g| v.goal(g)).is_some_and(|g| g.status == agentbench_core::GoalStatus::Active)
         };
         if mirrored {
-            if has(NEEDS_USER) {
-                out.skipped.push((i.id, "labelled needs-user"));
-            } else if has("parked") {
-                out.skipped.push((i.id, "labelled parked"));
-            } else if !i.waiting_on.is_empty() {
+            if !i.waiting_on.is_empty() {
                 out.waiting.push((i.id, i.waiting_on.clone()));
-            } else if has(BLOCKED) {
-                out.skipped.push((i.id, "labelled blocked"));
+            } else if room.asked.contains(&i.id) {
+                out.skipped.push((i.id, WAITING_ON_USER));
             } else if room.live.contains(&i.id) {
                 out.skipped.push((i.id, "it already has a live session"));
             } else if !(room.git_repo)(i.project_id) {
@@ -436,14 +431,10 @@ pub fn pick(issues: &[Issue], room: &Room) -> Picked {
             out.skipped.push((i.id, "waiting for the supervisor to judge it against the vision"));
         } else if !vision.as_ref().is_some_and(goal_active) {
             out.skipped.push((i.id, "its goal is not active"));
-        } else if has(NEEDS_USER) {
-            out.skipped.push((i.id, "labelled needs-user"));
-        } else if has("parked") {
-            out.skipped.push((i.id, "labelled parked"));
         } else if !i.waiting_on.is_empty() {
             out.waiting.push((i.id, i.waiting_on.clone()));
-        } else if has(BLOCKED) {
-            out.skipped.push((i.id, "labelled blocked"));
+        } else if room.asked.contains(&i.id) {
+            out.skipped.push((i.id, WAITING_ON_USER));
         } else if room.live.contains(&i.id) {
             out.skipped.push((i.id, "it already has a live session"));
         } else if !(room.git_repo)(i.project_id) {
@@ -595,15 +586,16 @@ pub fn judge_request(store: &Store, session: &Session) -> String {
     )
 }
 
-pub(crate) fn worker_prompt(issue: &Issue, comments: &[agentbench_core::Comment]) -> String {
+pub(crate) fn worker_prompt(store: &Store, issue: &Issue, comments: &[agentbench_core::Comment]) -> String {
     format!(
-        "{}\nThis is an unattended autopilot run. Stay in your worktree and on this issue, commit your work on your branch, and run the tests. \
+        "{}{}\nThis is an unattended autopilot run. Stay in your worktree and on this issue, commit your work on your branch, and run the tests. \
          Finish the work: do every test, verification and follow-up you can do yourself before you reply. Your last reply must be a conclusion: \
          either rigid (verified, tests pass, nothing left) or needs more work, listing only what you genuinely could not do \
          (a user decision, credentials, hardware or a real-world action, or out of scope). Never end with a todo list of things you could have done. \
          Never deploy, send messages, spend money or touch secrets: say what is needed instead. {} \
          End with one line: `DONE #{} tests:<pass|fail> <one-line result>`, or `BLOCKED #{} <reason>` if you cannot go on.",
         issue_prompt(issue, comments),
+        crate::ledger::asks_text(store, issue.id),
         agentbench_core::API_RULE,
         issue.id,
         issue.id,
@@ -850,13 +842,12 @@ impl Autopilot {
     }
 
     fn block(&self, w: &Worker, reason: &str, user: bool) {
-        let labels: &[&str] = if user { &[BLOCKED, NEEDS_USER] } else { &[BLOCKED] };
-        let fresh = self.add_labels(w.issue, labels);
+        let asked = crate::ledger::ask_user(self.store(), w.issue, &clip(reason, 1500), Some(w.session));
         self.comment(
             w.issue,
             &format!(
-                "autopilot: blocked{} (session {}): {}",
-                if user { ", needs you" } else { "" },
+                "autopilot: {} (session {}): {}",
+                if user { "waiting on you, the question is in the supervisor chat" } else { "stopped and back in todo; the user is asked in the supervisor chat how to go on" },
                 w.session,
                 clip(reason, 1500)
             ),
@@ -864,11 +855,18 @@ impl Autopilot {
         self.log(
             Some(w.project),
             Some(w.issue),
-            &format!("blocked #{}{}: {}", w.issue, if user { " (needs you)" } else { "" }, clip(reason, 200)),
+            &format!("{} #{}: {}", if user { "asked the user about" } else { "stopped" }, w.issue, clip(reason, 200)),
         );
-        if user && fresh {
-            self.notify(&format!("#{} needs you: {}", w.issue, clip(reason, 200)));
+        if asked {
+            crate::tools::desktop_notice("autopilot", &format!("#{} needs you: {}", w.issue, clip(reason, 200)));
         }
+    }
+
+    fn release(&self, w: &Worker) {
+        if self.store().issue(w.issue).is_ok_and(|i| i.state != IssueState::Done) {
+            self.set_state(w.issue, IssueState::Todo);
+        }
+        let _ = self.store().remove_worker(w.session);
     }
 
     pub fn tick(&self) {
@@ -1311,7 +1309,7 @@ impl Autopilot {
             "judging" | "held" | "parked" | "ready" if running => {
                 let _ = store.set_worker(w.session, "working", false);
                 if w.state == "parked" {
-                    self.drop_labels(w.issue, &[BLOCKED, NEEDS_USER]);
+                    crate::ledger::settle_asks(store, w.issue, &crate::store::Closing::new("settled").outcome("the worker carried on"));
                 }
                 self.log(Some(w.project), Some(w.issue), &format!("#{} is working again", w.issue));
             }
@@ -1370,6 +1368,13 @@ impl Autopilot {
                     }
                 }
             }
+            "parked" if crate::ledger::open_asks(store, w.issue).is_empty() => {
+                let _ = store.remove_worker(w.session);
+                if issue.state != IssueState::Done {
+                    self.set_state(w.issue, IssueState::Todo);
+                }
+                self.log(Some(w.project), Some(w.issue), &format!("#{} was answered, back in todo for the next worker", w.issue));
+            }
             "merge_failed" => {
                 if issue.state == IssueState::Done {
                     let _ = store.remove_worker(w.session);
@@ -1398,7 +1403,7 @@ impl Autopilot {
         }
         if w.state == "asking" {
             let _ = store.set_worker(w.session, "working", false);
-            self.drop_labels(w.issue, &[BLOCKED, NEEDS_USER]);
+            crate::ledger::settle_asks(store, w.issue, &crate::store::Closing::new("settled").outcome("the worker got its answer"));
             self.log(Some(w.project), Some(w.issue), &format!("#{} answered, working again", w.issue));
         }
         let stuck_ms = number(store, STUCK_MINUTES, DEFAULT_STUCK_MINUTES) as i64 * 60_000;
@@ -1432,10 +1437,15 @@ impl Autopilot {
             &format!("autopilot: session {} stopped after {} nudges with no output for {minutes} minutes.", w.session, w.nudges),
         );
         if restarts >= MAX_STUCK_RESTARTS {
+            let _ = store.set_setting(&key, "0");
             self.set_state(w.issue, IssueState::Todo);
-            self.add_labels(w.issue, &[BLOCKED]);
-            self.comment(w.issue, "autopilot: stuck twice, labelled blocked so it is not started again.");
-            self.notify(&format!("#{} got stuck twice and is blocked", w.issue));
+            crate::ledger::ask_user(
+                store,
+                w.issue,
+                &format!("#{} got stuck twice with no output. It stays open in todo; should it be split, rescoped or given more detail?", w.issue),
+                Some(w.session),
+            );
+            self.comment(w.issue, "autopilot: stuck twice; left open in todo and asked the user in the supervisor chat.");
         } else {
             self.set_state(w.issue, IssueState::Todo);
         }
@@ -1451,11 +1461,11 @@ impl Autopilot {
         match session.status {
             SessionStatus::Failed => {
                 self.block(w, &last_error(store, w.session), false);
-                let _ = store.remove_worker(w.session);
+                self.release(w);
             }
             SessionStatus::Stopped => {
                 self.block(w, "the session was stopped before it finished", false);
-                let _ = store.remove_worker(w.session);
+                self.release(w);
             }
             _ => self.ask(w, session, now),
         }
@@ -1519,7 +1529,7 @@ impl Autopilot {
             }
             Verdict::Blocked => {
                 self.block(w, &format!("{}; {line}", v.reason), false);
-                let _ = store.remove_worker(w.session);
+                self.release(w);
             }
         }
     }
@@ -1528,8 +1538,7 @@ impl Autopilot {
         let store = self.store();
         if w.reworks >= MAX_REWORKS {
             self.block(w, &format!("still not finished after {MAX_REWORKS} follow-ups; {line}"), false);
-            self.notify(&format!("#{} is blocked: not finished after {MAX_REWORKS} follow-ups", w.issue));
-            let _ = store.remove_worker(w.session);
+            self.release(w);
             return;
         }
         let _ = store.bump_worker(w.session, "reworks");
@@ -1547,7 +1556,7 @@ impl Autopilot {
             ),
             Err(e) => {
                 self.block(w, &format!("could not send it back: {}", e.0), false);
-                let _ = store.remove_worker(w.session);
+                self.release(w);
             }
         }
     }
@@ -1696,11 +1705,13 @@ impl Autopilot {
         let enabled = |p: Id| enabled_for(store, p);
         let git_repo = |p: Id| repos.get(&p).copied().unwrap_or(false);
         let vision = |p: Id| store.vision(p).ok().flatten();
+        let asked = crate::ledger::waiting_on_user(store);
         let room = Room {
             enabled: &enabled,
             git_repo: &git_repo,
             vision: &vision,
             live: &live,
+            asked: &asked,
             running_by_project: &by_project,
             running,
             cap,
@@ -1764,7 +1775,7 @@ impl Autopilot {
                 agent: agent.clone(),
                 place: Place::New { branch: String::new() },
                 issue_id: Some(issue.id),
-                prompt: Some(worker_prompt(issue, &comments)),
+                prompt: Some(worker_prompt(store, issue, &comments)),
                 ..Default::default()
             };
             match self.runner.start_worker(new, false) {
@@ -1797,9 +1808,8 @@ impl Autopilot {
                     );
                 }
                 Err(e) => {
-                    self.add_labels(issue.id, &[BLOCKED]);
-                    self.comment(issue.id, &format!("autopilot could not start a worker: {}", e.0));
-                    self.log(
+                    self.comment_once(issue.id, &format!("autopilot could not start a worker: {}", e.0));
+                    self.log_once(
                         Some(issue.project_id),
                         Some(issue.id),
                         &format!("could not start #{}: {}", issue.id, clip(&e.0, 160)),
@@ -2212,7 +2222,7 @@ mod tests {
     #[test]
     fn the_worker_brief_carries_the_api_rule() {
         let i = Issue { id: 7, ..issue(7, 1, 0, 0, IssueState::Todo) };
-        assert!(super::worker_prompt(&i, &[]).contains(agentbench_core::API_RULE));
+        assert!(super::worker_prompt(&Store::memory().unwrap(), &i, &[]).contains(agentbench_core::API_RULE));
     }
 
     use super::*;
@@ -2251,12 +2261,13 @@ mod tests {
 
     struct Fixture {
         live: HashSet<Id>,
+        asked: HashSet<Id>,
         by_project: HashMap<Id, u32>,
     }
 
     impl Fixture {
         fn new() -> Fixture {
-            Fixture { live: HashSet::new(), by_project: HashMap::new() }
+            Fixture { live: HashSet::new(), asked: HashSet::new(), by_project: HashMap::new() }
         }
 
         fn vision(&self) -> agentbench_core::Vision {
@@ -2284,6 +2295,7 @@ mod tests {
                     git_repo: &repo,
                     vision: &vision,
                     live: &self.live,
+                    asked: &self.asked,
                     running_by_project: &self.by_project,
                     running,
                     cap,
@@ -2365,46 +2377,39 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_skips_needs_user_blocked_live_and_non_repo_issues() {
+    fn the_picker_takes_parking_labelled_issues_and_skips_ones_waiting_on_the_user() {
         let mut needs = issue(1, 1, 9, 1, IssueState::Todo);
         needs.labels = vec!["needs-user".into()];
         let mut blocked = issue(2, 1, 8, 2, IssueState::Todo);
-        blocked.labels = vec!["Blocked".into()];
+        blocked.labels = vec!["Blocked".into(), "parked".into()];
         let live = issue(3, 1, 7, 3, IssueState::Todo);
         let elsewhere = issue(4, 2, 6, 4, IssueState::Todo);
-        let fine = issue(5, 1, 0, 5, IssueState::Todo);
+        let asked = issue(5, 1, 5, 5, IssueState::Todo);
+        let fine = issue(6, 1, 0, 6, IssueState::Todo);
         let mut f = Fixture::new();
         f.live.insert(3);
+        f.asked.insert(5);
         let enabled = |_: Id| true;
         let repo = |p: Id| p == 1;
         let vision = |_: Id| Some(f.vision());
         let p = pick(
-            &[needs, blocked, live, elsewhere, fine],
+            &[needs, blocked, live, elsewhere, asked, fine],
             &Room {
                 enabled: &enabled,
                 git_repo: &repo,
                 vision: &vision,
                 live: &f.live,
+                asked: &f.asked,
                 running_by_project: &f.by_project,
                 running: 0,
                 cap: 10,
                 project_cap: 10,
             },
         );
-        assert_eq!(ids(&p), [5]);
+        assert_eq!(ids(&p), [1, 2, 6]);
         let reasons: Vec<_> = p.skipped.iter().map(|s| s.0).collect();
-        assert_eq!(reasons, [1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn the_picker_skips_a_parked_issue_even_when_it_has_a_goal() {
-        let mut parked = issue(1, 1, 5, 1, IssueState::Todo);
-        parked.labels = vec!["Parked".into()];
-        let fine = issue(2, 1, 0, 2, IssueState::Todo);
-        let f = Fixture::new();
-        let p = f.pick(&[parked, fine], 0, 10, 10);
-        assert_eq!(ids(&p), [2]);
-        assert_eq!(p.skipped, [(1, "labelled parked")]);
+        assert_eq!(reasons, [3, 4, 5]);
+        assert!(p.skipped.contains(&(5, WAITING_ON_USER)));
     }
 
     fn set_level(s: &Store, id: Id, level: Option<Automation>) {
@@ -3401,7 +3406,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn followups_past_the_cap_block_the_issue_without_closing_or_merging() {
+    async fn followups_past_the_cap_leave_the_issue_open_and_ask_the_user() {
         let (r, a, sid) = finished_worker(r#"read p; echo '{"text":"Next I can add Y."}'"#).await;
         for _ in 0..=MAX_REWORKS {
             r.ap.tick();
@@ -3410,38 +3415,63 @@ mod tests {
             settle(&r).await;
         }
         let i = r.store.issue(a).unwrap();
-        assert!(i.labels.contains(&"blocked".to_string()), "{:?}", i.labels);
-        assert_ne!(i.state, IssueState::Review);
+        assert!(!i.labels.iter().any(|l| crate::parking::is_parking(l)), "{:?}", i.labels);
+        assert_eq!(i.state, IssueState::Todo);
         assert!(r.store.session(sid).is_ok());
         assert!(r.store.workers().unwrap().is_empty());
         assert!(r.store.comments(a).unwrap().iter().any(|c| c.body.contains("follow-ups")));
+        assert_eq!(crate::ledger::open_asks(&r.store, a).len(), 1);
     }
 
     #[tokio::test]
-    async fn waiting_on_user_labels_and_notifies_once() {
+    async fn waiting_on_user_keeps_the_issue_open_unlabelled_and_asks_in_chat_once() {
         let (r, a, sid) = finished_worker(r#"read p; echo '{"text":"Which vendor key should I use?"}'"#).await;
         r.ap.tick();
         judge(&r, sid, "waiting_on_user", None).unwrap();
         r.ap.tick();
         r.ap.tick();
         let i = r.store.issue(a).unwrap();
-        assert!(i.labels.contains(&"needs-user".to_string()) && i.labels.contains(&"blocked".to_string()));
+        assert!(i.labels.is_empty(), "{:?}", i.labels);
+        assert_eq!(i.state, IssueState::Doing, "open, its worker waits for the answer");
+        let asks = crate::ledger::open_asks(&r.store, a);
+        assert_eq!(asks.len(), 1);
+        assert!(asks[0].question.contains("because waiting_on_user"), "{}", asks[0].question);
         let notices = r.store.messages(r.boss.unwrap(), 0).unwrap().into_iter().filter(|m| matches!(&m.entry, Entry::Notice { text } if text.contains("needs you"))).count();
         assert_eq!(notices, 1);
         assert!(r.store.session(sid).is_ok());
         assert_eq!(r.store.sessions().unwrap().iter().filter(|s| s.issue_id == Some(a)).count(), 1, "not restarted");
+        let tools = r.ap.runner.tools();
+        tools.call("comment_on_issue", &serde_json::json!({"id": a, "body": "Use the staging key."}), r.boss.unwrap()).unwrap();
+        assert!(crate::ledger::open_asks(&r.store, a).is_empty(), "the answer closes the question");
+        r.ap.tick();
+        assert!(r.store.workers().unwrap().iter().all(|w| w.session != sid), "the parked worker lets go");
+        assert!(feed(&r).iter().any(|l| l == &format!("#{a} was answered, back in todo for the next worker")), "{:?}", feed(&r));
+        let fresh = r.store.sessions().unwrap().into_iter().find(|s| s.issue_id == Some(a) && s.id != sid).expect("taken again");
+        settle(&r).await;
+        let brief = agentbench_core::shown(&r.store.messages(fresh.id, 0).unwrap())
+            .into_iter()
+            .find_map(|m| match m.entry {
+                Entry::User { text, .. } => Some(text),
+                _ => None,
+            })
+            .unwrap_or_default();
+        assert!(brief.contains("Asked: ") && brief.contains("because waiting_on_user") && brief.contains("Answer: Use the staging key."), "{brief}");
     }
 
     #[tokio::test]
-    async fn blocked_labels_the_issue() {
+    async fn blocked_returns_the_issue_to_todo_unlabelled_and_asks_in_chat() {
         let (r, a, sid) = finished_worker(DONE).await;
         r.ap.tick();
         judge(&r, sid, "blocked", None).unwrap();
         r.ap.tick();
         let i = r.store.issue(a).unwrap();
-        assert!(i.labels.contains(&"blocked".to_string()) && !i.labels.contains(&"needs-user".to_string()));
+        assert!(i.labels.is_empty(), "{:?}", i.labels);
+        assert_eq!(i.state, IssueState::Todo);
         assert!(r.store.workers().unwrap().is_empty());
         assert!(r.store.comments(a).unwrap().iter().any(|c| c.body.contains("because blocked")));
+        assert_eq!(crate::ledger::open_asks(&r.store, a).len(), 1);
+        r.ap.tick();
+        assert!(feed(&r).iter().any(|l| l == &format!("skipped #{a}: {WAITING_ON_USER}")), "{:?}", feed(&r));
     }
 
     #[tokio::test]
@@ -3578,21 +3608,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_needs_user_or_blocked_issue_is_never_started() {
+    async fn the_parking_migration_strips_labels_closes_nothing_and_tells_the_supervisor_once() {
         let r = rig(DONE);
-        let n = todo(&r, "needs me", 9, &["needs-user"]);
-        let b = todo(&r, "blocked", 8, &["blocked"]);
+        let raw = |title: &str, state: IssueState, labels: &[&str]| {
+            r.store
+                .add_issue(&agentbench_core::NewIssue {
+                    project_id: r.project,
+                    title: title.into(),
+                    state: Some(state),
+                    labels: labels.iter().map(|l| l.to_string()).collect(),
+                    ..Default::default()
+                })
+                .unwrap()
+                .id
+        };
+        let mut parked = Vec::new();
+        for (n, label) in crate::parking::LABELS.iter().enumerate() {
+            let state = [IssueState::Backlog, IssueState::Todo, IssueState::Review][n % 3];
+            parked.push((raw(&format!("parked {label}"), state, &["bug", &label.to_uppercase()]), state));
+        }
+        let done = raw("finished", IssueState::Done, &["blocked"]);
+        let plain = raw("plain", IssueState::Todo, &["bug"]);
+        assert_eq!(crate::parking::migrate(&r.ap.runner).unwrap(), crate::parking::LABELS.len());
+        for (id, state) in &parked {
+            let i = r.store.issue(*id).unwrap();
+            assert_eq!(i.labels, ["bug"], "#{id}");
+            assert_eq!(i.state, *state, "#{id} keeps its state");
+        }
+        assert_eq!(r.store.issue(done).unwrap().labels, ["blocked"], "done issues are left alone");
+        assert_eq!(r.store.issue(plain).unwrap().labels, ["bug"]);
+        assert!(r.store.issues().unwrap().iter().filter(|i| i.state == IssueState::Done).count() == 1, "nothing closed");
+        idle(&r, r.boss.unwrap()).await;
+        let told: Vec<String> = said_to_boss(&r).into_iter().filter(|t| t.contains("One-time change")).collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        for (id, _) in &parked {
+            assert!(told[0].contains(&format!("- #{id} in demo: parked ")), "{}", told[0]);
+        }
+        assert!(!told[0].contains(&format!("#{done} ")) && !told[0].contains(&format!("#{plain} ")), "{}", told[0]);
+        assert!(told[0].contains("closed none"), "{}", told[0]);
+        let again = raw("later", IssueState::Todo, &["parked"]);
+        assert_eq!(crate::parking::migrate(&r.ap.runner).unwrap(), 0, "once");
+        assert_eq!(r.store.issue(again).unwrap().labels, ["parked"]);
+        idle(&r, r.boss.unwrap()).await;
+        assert_eq!(said_to_boss(&r).iter().filter(|t| t.contains("One-time change")).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn only_an_issue_waiting_on_the_users_answer_is_held_back() {
+        let r = rig(DONE);
+        let n = todo(&r, "labelled", 9, &["needs-user"]);
+        let b = todo(&r, "asked", 8, &[]);
         let ok = todo(&r, "fine", 0, &[]);
+        crate::ledger::ask_user(&r.store, b, "which vendor key", None);
         on(&r);
         r.ap.tick();
         r.ap.tick();
-        let sessions = r.store.sessions().unwrap();
-        assert_eq!(sessions.iter().filter_map(|s| s.issue_id).collect::<Vec<_>>(), [ok]);
-        assert_eq!(r.store.issue(n).unwrap().state, IssueState::Todo);
+        let mut started: Vec<_> = r.store.sessions().unwrap().iter().filter_map(|s| s.issue_id).collect();
+        started.sort();
+        assert_eq!(started, [n, ok], "a leftover label no longer parks an issue");
         assert_eq!(r.store.issue(b).unwrap().state, IssueState::Todo);
         let feed = r.store.autopilot_log(50).unwrap();
-        assert!(feed.iter().any(|a| a.text.contains(&format!("skipped #{n}"))));
-        assert_eq!(feed.iter().filter(|a| a.text.contains(&format!("skipped #{n}"))).count(), 1);
+        assert_eq!(feed.iter().filter(|a| a.text == format!("skipped #{b}: {WAITING_ON_USER}")).count(), 1);
     }
 
     #[tokio::test]
@@ -3638,7 +3714,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_worker_that_failed_blocks_its_issue_with_a_comment() {
+    async fn a_worker_that_failed_leaves_its_issue_open_in_todo_and_asks_the_user() {
         let r = rig(r#"read p; echo '{"error":"quota exceeded"}'"#);
         let a = todo(&r, "a", 0, &[]);
         on(&r);
@@ -3646,16 +3722,17 @@ mod tests {
         settle(&r).await;
         r.ap.tick();
         let i = r.store.issue(a).unwrap();
-        assert!(i.labels.contains(&"blocked".to_string()));
-        assert!(!i.labels.contains(&"needs-user".to_string()));
-        assert!(r.store.comments(a).unwrap().iter().any(|c| c.body.contains("blocked") && c.body.contains("quota exceeded")));
+        assert!(i.labels.is_empty(), "{:?}", i.labels);
+        assert_eq!(i.state, IssueState::Todo);
+        assert!(r.store.comments(a).unwrap().iter().any(|c| c.body.contains("back in todo") && c.body.contains("quota exceeded")));
+        assert!(crate::ledger::open_asks(&r.store, a)[0].question.contains("quota exceeded"));
         assert!(r.store.workers().unwrap().is_empty());
         let sid = r.store.sessions().unwrap().iter().find(|s| s.issue_id == Some(a)).unwrap().id;
         idle(&r, r.boss.unwrap()).await;
         let notices: Vec<_> = said_to_boss(&r).into_iter().filter(|t| t.contains(&sid.to_string()) && t.contains("changed state to failed")).collect();
         assert_eq!(notices.len(), 1, "{notices:?}");
         r.ap.tick();
-        assert_eq!(r.store.sessions().unwrap().iter().filter(|s| s.issue_id == Some(a)).count(), 1, "not started again");
+        assert_eq!(r.store.sessions().unwrap().iter().filter(|s| s.issue_id == Some(a)).count(), 1, "not started again until the user answers");
     }
 
     #[tokio::test]
@@ -5165,7 +5242,10 @@ mod tests {
         let b = goalless(&r, "dup", IssueState::Backlog, &[]);
         let c = goalless(&r, "meh", IssueState::Todo, &[]);
         judge_issue(&r, serde_json::json!({"id": a, "verdict": "needs_user", "reason": "which backend"})).unwrap();
-        assert!(r.store.issue(a).unwrap().labels.iter().any(|l| l == "needs-user"));
+        let after = r.store.issue(a).unwrap();
+        assert!(after.labels.iter().all(|l| !crate::parking::is_parking(l)), "{:?}", after.labels);
+        assert_eq!(after.state, IssueState::Backlog, "never closed");
+        assert_eq!(crate::ledger::open_asks(&r.store, a)[0].question, "which backend");
         assert!(judge_issue(&r, serde_json::json!({"id": b, "verdict": "duplicate", "reason": "same"})).is_err());
         judge_issue(&r, serde_json::json!({"id": b, "verdict": "duplicate", "duplicate_of": a, "reason": "same"})).unwrap();
         assert_eq!(r.store.issue(b).unwrap().state, IssueState::Done);

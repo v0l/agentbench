@@ -333,6 +333,9 @@ async fn serve_inner(
     let api = api::Api { runner, token, model, engines };
     api.runner.resume(&stale);
     api.runner.deliver_backlog();
+    if let Err(e) = parking::migrate(&api.runner) {
+        tracing::warn!("could not strip the parking labels: {}", e.0);
+    }
     autopilot::spawn(api.runner.clone());
     if let Some(m) = api.model.clone() {
         quota::spawn_poll(api.runner.clone(), m);

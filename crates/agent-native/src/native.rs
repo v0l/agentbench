@@ -583,7 +583,7 @@ fn agentbench_specs() -> Vec<Spec> {
         Spec::new(
             "judge_session",
             "Supervisor chat only. Record your verdict on a finished worker you started. The autopilot acts only on this: nothing is moved to review, merged or closed without it, and a new commit on the branch voids it. \
-             concluded_pass: finished, verified, nothing left. concluded_fail: finished but red or incomplete, not mergeable. needs_followup: it can do more itself; `followup` is sent to it and it carries on. waiting_on_user: a real user decision or secret. blocked: stuck. \
+             concluded_pass: finished, verified, nothing left. concluded_fail: finished but red or incomplete, not mergeable. needs_followup: it can do more itself; `followup` is sent to it and it carries on. waiting_on_user: a real user decision or secret. blocked: stuck. Both keep the issue open with no label and put your reason to the user as a question in this chat. \
              Decide from what it actually did, not its tone: idle after \"let me know if you want X\" is needs_followup unless X is a real user decision, and a claim of passing tests with no test output in its transcript is not a pass.",
             object(
                 json!({
@@ -597,7 +597,7 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "judge_issue",
-            "Supervisor chat only. Record your verdict on a backlog or todo issue that has no goal, judged against its project's vision. Answer every issue of a judge_issues message with one call. serves_goal sets `goal` (an active goal id) and keeps the state: promoting to todo stays a separate decision. off_vision flags it and keeps it in backlog. needs_user labels it needs-user. duplicate closes it as done pointing at `duplicate_of`. not_worth_doing closes it as done. The reason is written to the issue as a comment. An untrusted issue cannot be given serves_goal.",
+            "Supervisor chat only. Record your verdict on a backlog or todo issue that has no goal, judged against its project's vision. Answer every issue of a judge_issues message with one call. serves_goal sets `goal` (an active goal id) and keeps the state: promoting to todo stays a separate decision. off_vision flags it and keeps it in backlog. needs_user keeps it open with no label and puts the reason to the user as a question in the supervisor chat. duplicate closes it as done pointing at `duplicate_of`. not_worth_doing closes it as done. The reason is written to the issue as a comment. An untrusted issue cannot be given serves_goal.",
             object(
                 json!({
                     "id": id("The issue number"),
@@ -1040,7 +1040,7 @@ fn job_specs() -> Vec<Spec> {
 }
 
 fn labels_schema() -> Value {
-    json!({ "type": "array", "items": { "type": "string" }, "description": "Labels like bug or ui" })
+    json!({ "type": "array", "items": { "type": "string" }, "description": "Labels like bug or ui; needs-user, needs-hardware, needs-gpu, needs-spark, needs-both-gpus, blocked and parked are refused" })
 }
 
 fn labels_schema_replacing() -> Value {

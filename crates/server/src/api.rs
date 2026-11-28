@@ -1511,6 +1511,9 @@ async fn add_comment(
     Json(new): Json<NewComment>,
 ) -> Reply<agentbench_core::Comment> {
     let c = api.runner.store().add_comment(id, &new)?;
+    if new.author.as_deref().is_none_or(|a| a.trim().is_empty()) {
+        crate::ledger::answered(api.runner.store(), id, &new.body);
+    }
     changed(&api);
     Ok(Json(c))
 }
