@@ -1930,6 +1930,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn mirror_comment(
         &self,
         issue_id: Id,
@@ -2125,11 +2126,11 @@ impl Store {
         let comment = self.add_comment_local(issue_id, new)?;
         let issue = self.issue(issue_id)?;
         let by_user = new.author.as_deref().is_none_or(|a| a.trim().is_empty());
-        if issue.source == IssueSource::Github && by_user {
-            if let Some(number) = issue.external_number {
-                let trusted = crate::github::flow::trusted_target(self, &issue);
-                crate::github::flow::queue(self, issue.project_id, "comment", number, &comment.body, serde_json::json!({"issue_id": issue_id}), trusted);
-            }
+        if issue.source == IssueSource::Github && by_user
+            && let Some(number) = issue.external_number
+        {
+            let trusted = crate::github::flow::trusted_target(self, &issue);
+            crate::github::flow::queue(self, issue.project_id, "comment", number, &comment.body, serde_json::json!({"issue_id": issue_id}), trusted);
         }
         Ok(comment)
     }

@@ -2068,20 +2068,17 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     if !crate::git::is_merged(work, &tip) {
         return Err(fail(format!("{branch} is not in {main_name} after the merge")));
     }
-    let pushed = match crate::git::push_remote(main) {
-        Some(remote) => Some(
-            crate::git::push(work, &remote, &main_name)
-                .and_then(|()| {
-                    let local = crate::git::head(work);
-                    match crate::git::remote_branch_tip(main, &remote, &main_name) {
-                        Some(r) if Some(&r) == local.as_ref() => Ok(()),
-                        _ => Err(format!("{remote}/{main_name} is not at the local head after the push")),
-                    }
-                })
-                .map(|()| format!("{remote}/{main_name}")),
-        ),
-        None => None,
-    };
+    let pushed = crate::git::push_remote(main).map(|remote| {
+        crate::git::push(work, &remote, &main_name)
+            .and_then(|()| {
+                let local = crate::git::head(work);
+                match crate::git::remote_branch_tip(main, &remote, &main_name) {
+                    Some(r) if Some(&r) == local.as_ref() => Ok(()),
+                    _ => Err(format!("{remote}/{main_name} is not at the local head after the push")),
+                }
+            })
+            .map(|()| format!("{remote}/{main_name}"))
+    });
     if let Some(Err(e)) = &pushed
         && !crate::git::is_protected_rejection(e)
         && let Some(at) = crate::git::in_origin(main, &tip, &main_name)

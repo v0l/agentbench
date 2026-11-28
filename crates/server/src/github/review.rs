@@ -63,14 +63,14 @@ static MISSING_INTERPRETER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^sh:
 
 fn is_install_segment(segment: &str) -> bool {
     let words: Vec<&str> = segment.split_whitespace().collect();
-    match words.as_slice() {
-        ["pip" | "pip3" | "apt" | "apt-get" | "conda", ..] => true,
-        ["python" | "python3", "-m", "pip", ..] => true,
-        ["cargo", "install", ..] => true,
-        ["npm", "install" | "i" | "ci", ..] => true,
-        ["uv", "pip" | "sync" | "add", ..] => true,
-        _ => false,
-    }
+    matches!(
+        words.as_slice(),
+        ["pip" | "pip3" | "apt" | "apt-get" | "conda", ..]
+            | ["python" | "python3", "-m", "pip", ..]
+            | ["cargo", "install", ..]
+            | ["npm", "install" | "i" | "ci", ..]
+            | ["uv", "pip" | "sync" | "add", ..]
+    )
 }
 
 fn is_install_command(command: &str) -> bool {

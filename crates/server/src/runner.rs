@@ -144,6 +144,7 @@ pub struct LevelChoice {
     pub quota: String,
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum Claim {
     Started(Session),
     Taken(SessionId),
@@ -407,7 +408,7 @@ impl Runner {
             .or_else(|| {
                 project
                     .supervisor
-                    .then(|| crate::providers::supervisor_model(&store, agent.name()))
+                    .then(|| crate::providers::supervisor_model(store, agent.name()))
                     .flatten()
             });
         let session =
@@ -4548,7 +4549,7 @@ mod tests {
             })
             .filter(|t| t.contains("red or blue?"))
             .collect();
-        assert_eq!(told.len() + r.store.deferred_count(lead.id).unwrap() as usize, 1, "{told:?}");
+        assert_eq!(told.len() + r.store.deferred_count(lead.id).unwrap(), 1, "{told:?}");
     }
 
     #[tokio::test]

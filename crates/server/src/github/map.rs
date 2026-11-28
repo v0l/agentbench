@@ -219,7 +219,8 @@ mod tests {
     #[test]
     fn issues_map_to_states_by_label_assignee_pr_and_closure() {
         use IssueState::*;
-        let cases: Vec<(GhIssue, bool, Option<&str>, Option<(IssueState, i64)>)> = vec![
+        type Case<'a> = (GhIssue, bool, Option<&'a str>, Option<(IssueState, i64)>);
+        let cases: Vec<Case<'_>> = vec![
             (issue(true, None, &[], &[]), false, None, Some((Backlog, 0))),
             (issue(true, None, &["bug", "help wanted"], &[]), false, None, Some((Backlog, 0))),
             (issue(true, None, &["ready"], &[]), false, None, Some((Todo, 0))),

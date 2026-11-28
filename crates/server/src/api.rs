@@ -3300,18 +3300,30 @@ mod tests {
         let dir = f._dir.path();
         let ok = stub(dir, "gh-ok", "case \"$*\" in *rate_limit*) echo 4999;; *repos/*) echo true;; esac");
         let denied = stub(dir, "gh-denied", "exit 1");
-        let _guard = crate::github::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        unsafe { std::env::set_var("AGENTBENCH_GH", dir.join("absent")) };
+        let guard = || crate::github::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let _g = guard();
+            unsafe { std::env::set_var("AGENTBENCH_GH", dir.join("absent")) }
+        }
         let (s, st) = call(&f.app, "GET", &uri, None, T).await;
         assert_eq!(s, StatusCode::OK, "{st}");
         assert_eq!((st["installed"].as_bool(), st["problem"].as_str()), (Some(false), Some("gh missing")));
-        unsafe { std::env::set_var("AGENTBENCH_GH", &denied) };
+        {
+            let _g = guard();
+            unsafe { std::env::set_var("AGENTBENCH_GH", &denied) }
+        }
         let (_, st) = call(&f.app, "GET", &uri, None, T).await;
         assert_eq!((st["installed"].as_bool(), st["authenticated"].as_bool()), (Some(true), Some(false)));
         assert_eq!(st["problem"], "not authenticated");
-        unsafe { std::env::set_var("AGENTBENCH_GH", &ok) };
+        {
+            let _g = guard();
+            unsafe { std::env::set_var("AGENTBENCH_GH", &ok) }
+        }
         let (_, st) = call(&f.app, "GET", &uri, None, T).await;
-        unsafe { std::env::remove_var("AGENTBENCH_GH") };
+        {
+            let _g = guard();
+            unsafe { std::env::remove_var("AGENTBENCH_GH") }
+        }
         assert_eq!(st["authenticated"], true, "{st}");
         assert_eq!(st["repo"], "o/r");
         assert_eq!(st["write_access"], true);

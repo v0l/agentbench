@@ -51,10 +51,6 @@ impl View {
         self.dragging = false;
     }
 
-    pub fn has_selection(&self) -> bool {
-        self.anchor.is_some()
-    }
-
     fn position(&self, row: u16, col: u16) -> Option<(usize, usize)> {
         let r = row.checked_sub(self.top)? as usize;
         if r >= self.height {

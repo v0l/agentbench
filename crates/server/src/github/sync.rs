@@ -59,7 +59,7 @@ pub enum Outcome {
 }
 
 enum Fail {
-    Limited(i64),
+    Limited,
     Error(String),
 }
 
@@ -143,7 +143,7 @@ fn list(gh: &str, url: &str) -> Result<Vec<Value>, Fail> {
     if !r.ok {
         let text = format!("{} {}", r.stderr.trim(), r.stdout.trim());
         if limited(&text) {
-            return Err(Fail::Limited(0));
+            return Err(Fail::Limited);
         }
         return Err(Fail::Error(text.trim().to_string()));
     }
@@ -224,7 +224,7 @@ fn fetch(gh: &str, repo: &str, store: &Store, project: Id, since: Option<i64>) -
         let text = format!("{} {}", r.stderr, r.stdout);
         if !r.ok {
             if limited(&text) {
-                return Err(Fail::Limited(0));
+                return Err(Fail::Limited);
             }
             if text.contains("404") || text.contains("Not Found") || text.contains("410") {
                 gone.push(n);
@@ -472,7 +472,7 @@ fn run_sync(store: &Store, gh: &str, project_id: Id, now: i64, state: &mut SyncS
     let since = state.last_sync.map(|t| t - COMMENT_OVERLAP_MS);
     let fetched = match fetch(gh, &repo, store, project_id, since) {
         Ok(f) => f,
-        Err(Fail::Limited(_)) => return Outcome::RateLimited(now + MAX_BACKOFF_MS),
+        Err(Fail::Limited) => return Outcome::RateLimited(now + MAX_BACKOFF_MS),
         Err(Fail::Error(e)) => return Outcome::Failed(e),
     };
     if let Err(e) = apply(store, project_id, &fetched, gh, &repo, now) {
