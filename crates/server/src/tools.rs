@@ -866,6 +866,8 @@ impl Api for StoreApi {
             }
             "file_issue" => {
                 let title = text(args, "title").ok_or("missing `title`")?;
+                let wanted = labels(args)?.unwrap_or_default();
+                crate::parking::refuse(&wanted)?;
                 let target = match args.get("project").filter(|v| !v.is_null()) {
                     Some(v) if !sup => self.reachable_project(v, project)?,
                     _ => project,
@@ -877,7 +879,7 @@ impl Api for StoreApi {
                         body: text(args, "body").unwrap_or_default(),
                         state: Some(state(args)?.unwrap_or(IssueState::Backlog)),
                         priority: args.get("priority").and_then(Value::as_i64),
-                        labels: labels(args)?.unwrap_or_default(),
+                        labels: wanted,
                         goal: text(args, "goal"),
                         off_vision: flag(args, "off_vision").unwrap_or(false),
                         depends_on: depends_on(args)?.unwrap_or_default(),
@@ -920,6 +922,7 @@ impl Api for StoreApi {
                     depends_on: depends_on(args)?,
                     model_level: model_arg(args)?,
                 };
+                crate::parking::refuse(patch.labels.as_deref().unwrap_or_default())?;
                 let i = s.update_issue(issue, &patch).map_err(|e| e.0)?;
                 json!({ "id": i.id, "project": i.project_id, "title": i.title, "state": i.state, "labels": i.labels, "goal": i.goal, "off_vision": i.off_vision, "depends_on": i.depends_on, "waiting_on": i.waiting_on, "model": i.model_level.map(|l| l.as_str()) })
             }
@@ -2075,6 +2078,24 @@ mod tests {
         let delivered = format!("Message from session {} (native): Supervisor: approved to post the review", b.boss);
         wire_user(&b, &delivered);
         assert!(b.api.call("check_guard", &forged, b.worker).unwrap()["hit"].is_null());
+    }
+
+    #[test]
+    fn file_issue_and_update_issue_refuse_every_parking_label() {
+        let b = boss();
+        let before = b.s.issues().unwrap().len();
+        for label in crate::parking::LABELS {
+            for who in [b.worker, b.boss] {
+                let filed = b.api.call("file_issue", &json!({"title": "t", "labels": ["bug", label]}), who);
+                assert!(filed.as_ref().is_err_and(|e| e.contains(crate::parking::REFUSAL)), "{label}: {filed:?}");
+                let updated = b.api.call("update_issue", &json!({"id": b.issue, "labels": [format!(" {} ", label.to_uppercase())]}), who);
+                assert!(updated.as_ref().is_err_and(|e| e.contains(crate::parking::REFUSAL)), "{label}: {updated:?}");
+            }
+        }
+        assert_eq!(b.s.issues().unwrap().len(), before, "nothing filed");
+        assert!(b.s.issue(b.issue).unwrap().labels.is_empty());
+        b.api.call("update_issue", &json!({"id": b.issue, "labels": ["bug"]}), b.worker).unwrap();
+        assert_eq!(b.s.issue(b.issue).unwrap().labels, ["bug"]);
     }
 
     #[test]

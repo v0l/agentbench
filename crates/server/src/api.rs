@@ -1224,6 +1224,7 @@ async fn add_issue(
     State(api): State<Api>,
     Json(new): Json<NewIssue>,
 ) -> Reply<agentbench_core::Issue> {
+    crate::parking::refuse(&new.labels).map_err(bad)?;
     let issue = api.runner.store().add_issue(&new)?;
     changed(&api);
     Ok(Json(issue))
@@ -1234,6 +1235,7 @@ async fn update_issue(
     Path(id): Path<Id>,
     Json(patch): Json<IssuePatch>,
 ) -> Reply<agentbench_core::Issue> {
+    crate::parking::refuse(patch.labels.as_deref().unwrap_or_default()).map_err(bad)?;
     let before = api.runner.store().issue(id)?;
     let mut issue = api.runner.store().update_issue(id, &patch)?;
     if issue.state != before.state {
@@ -2619,6 +2621,27 @@ mod tests {
         let (_, issue) =
             call(&f.app, "POST", "/api/issues", Some(json!({"project_id": pid, "title": "Plain"})), T).await;
         assert_eq!(issue["state"], "todo");
+    }
+
+    #[tokio::test]
+    async fn rest_refuses_every_parking_label_on_file_and_on_update() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let (_, plain) = call(&f.app, "POST", "/api/issues", Some(json!({"project_id": pid, "title": "plain"})), T).await;
+        let plain = plain["id"].as_i64().unwrap();
+        for label in crate::parking::LABELS {
+            let shouted = label.to_uppercase();
+            let (s, out) = call(&f.app, "POST", "/api/issues", Some(json!({"project_id": pid, "title": "t", "labels": ["bug", shouted]})), T).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{label}: {out}");
+            assert!(out["error"].as_str().unwrap().contains(crate::parking::REFUSAL), "{out}");
+            let (s, out) = call(&f.app, "PATCH", &format!("/api/issues/{plain}"), Some(json!({"labels": [label]})), T).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{label}: {out}");
+            assert!(out["error"].as_str().unwrap().contains(crate::parking::REFUSAL), "{out}");
+        }
+        assert!(f.api.runner.store().issue(plain).unwrap().labels.is_empty());
+        assert_eq!(f.api.runner.store().issues().unwrap().len(), 1, "nothing filed");
+        let (s, _) = call(&f.app, "PATCH", &format!("/api/issues/{plain}"), Some(json!({"labels": ["bug"]})), T).await;
+        assert_eq!(s, StatusCode::OK);
     }
 
     #[tokio::test]
