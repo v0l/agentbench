@@ -537,6 +537,7 @@ impl Solo {
             automerge: Default::default(),
             merge_method: Default::default(),
             judge_unset_goals: None,
+            sign_commits: false,
         };
         let mut app = App::new(project, vec![info], "native".into());
         app.standalone = true;

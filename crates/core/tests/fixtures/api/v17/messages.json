@@ -1,0 +1,20 @@
+[
+  {
+    "created_at": 1795892749752,
+    "entry": {
+      "kind": "user",
+      "text": "hello"
+    },
+    "id": 1,
+    "session_id": "72c3669a-7ba4-488e-b012-dcf1300288e2"
+  },
+  {
+    "created_at": 1795892749753,
+    "entry": {
+      "kind": "assistant",
+      "text": "echo: hello in demo"
+    },
+    "id": 2,
+    "session_id": "72c3669a-7ba4-488e-b012-dcf1300288e2"
+  }
+]

@@ -271,7 +271,7 @@ fn commit(project: &Project, args: &Value) -> Result<(Option<String>, Value), St
         return Err("the main checkout has nothing to commit".into());
     }
     let paths = strings(args, "paths").iter().map(|p| relative(main, p)).collect::<Result<Vec<_>, _>>()?;
-    let head = git::commit_paths(main, message, &paths)?;
+    let head = git::commit_paths(main, message, &paths, project.sign_commits)?;
     Ok((Some(format!("committed {} as {head}", if paths.is_empty() { "everything".to_string() } else { paths.join(", ") })), json!({ "committed": head, "branch": branch })))
 }
 

@@ -2057,7 +2057,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     }
     let before = crate::git::head(work);
     if !crate::git::is_merged(work, &tip)
-        && let Err(e) = crate::git::merge_branch(work, &branch)
+        && let Err(e) = crate::git::merge_branch_signing(work, &branch, project.sign_commits)
     {
         if let Some(at) = crate::git::in_origin(main, &tip, &main_name) {
             drop(temp);

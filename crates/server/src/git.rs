@@ -10,10 +10,46 @@ pub struct Tree {
     pub locked: bool,
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .arg("-C")
+fn command(dir: &Path, sign: bool) -> Command {
+    let mut c = Command::new("git");
+    c.arg("-C")
         .arg(dir)
+        .arg("-c")
+        .arg(format!("commit.gpgsign={sign}"))
+        .args(["-c", "tag.gpgsign=false"])
+        .env("GPG_TTY", "")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    c
+}
+
+pub fn gpg_key_cached() -> bool {
+    let program = std::env::var("AGENTBENCH_GPG_CONNECT_AGENT").unwrap_or_else(|_| "gpg-connect-agent".into());
+    let Ok(out) = Command::new(program).args(["--no-autostart", "keyinfo --list", "/bye"]).output() else {
+        return false;
+    };
+    cached_in_keyinfo(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn cached_in_keyinfo(text: &str) -> bool {
+    text.lines().any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        f.len() > 6 && f[0] == "S" && f[1] == "KEYINFO" && f[6] == "1"
+    })
+}
+
+pub fn signing_for(sign_commits: bool) -> bool {
+    if !sign_commits {
+        return false;
+    }
+    if gpg_key_cached() {
+        return true;
+    }
+    tracing::warn!("sign_commits is on but no gpg key is cached in the agent; committing unsigned");
+    false
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = command(dir, false)
         .args(args)
         .output()
         .map_err(|e| format!("could not run git: {e}"))?;
@@ -305,9 +341,11 @@ pub fn current_branch(dir: &Path) -> Option<String> {
 }
 
 pub fn merge_branch(main: &Path, branch: &str) -> Result<(), String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(main)
+    merge_branch_signing(main, branch, false)
+}
+
+pub fn merge_branch_signing(main: &Path, branch: &str, sign_commits: bool) -> Result<(), String> {
+    let out = command(main, signing_for(sign_commits))
         .args(["merge", "--no-edit", branch])
         .output()
         .map_err(|e| format!("could not run git: {e}"))?;
@@ -621,14 +659,21 @@ pub fn big_untracked(main: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn commit_paths(main: &Path, message: &str, paths: &[String]) -> Result<String, String> {
+pub fn commit_paths(main: &Path, message: &str, paths: &[String], sign_commits: bool) -> Result<String, String> {
     let mut add = vec!["add", "-A"];
     if !paths.is_empty() {
         add.push("--");
         add.extend(paths.iter().map(String::as_str));
     }
     git(main, &add)?;
-    git(main, &["commit", "-q", "-m", message])?;
+    let out = command(main, signing_for(sign_commits))
+        .args(["commit", "-q", "-m", message])
+        .output()
+        .map_err(|e| format!("could not run git: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() { "git commit failed".into() } else { err });
+    }
     head(main).ok_or_else(|| "no head after the commit".to_string())
 }
 
@@ -835,5 +880,98 @@ mod tests {
         assert!(branch_exists(&main, "fix-login"), "the branch outlives its worktree");
         let again = add_worktree(&main, "fix-login", None).unwrap();
         assert!(again.is_dir(), "an existing branch can be checked out again");
+    }
+
+    fn signing_repo(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        testing::repo(dir);
+        let fake = dir.join("fake-gpg");
+        std::fs::write(&fake, "#!/bin/sh\nsleep 20\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for args in [
+            vec!["config", "commit.gpgsign", "true"],
+            vec!["config", "gpg.program", fake.to_str().unwrap()],
+            vec!["config", "user.name", "t"],
+            vec!["config", "user.email", "t@t"],
+            vec!["checkout", "-q", "-b", "feat"],
+        ] {
+            assert!(Command::new("git").arg("-C").arg(dir).args(&args).status().unwrap().success());
+        }
+        let diverge = |name: &str| {
+            std::fs::write(dir.join(name), "x").unwrap();
+            git_unsigned(dir, &["add", "."]);
+            git_unsigned(dir, &["commit", "-qm", name]);
+        };
+        diverge("a");
+        git_unsigned(dir, &["checkout", "-q", "main"]);
+        diverge("b");
+        dir.to_path_buf()
+    }
+
+    fn git_unsigned(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "{args:?}");
+    }
+
+    #[test]
+    fn a_plain_git_merge_hangs_on_a_signing_program_that_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = signing_repo(dir.path());
+        let mut child = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["merge", "--no-edit", "feat"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(child.try_wait().unwrap().is_none(), "the old path was still waiting on gpg");
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = git(&repo, &["merge", "--abort"]);
+    }
+
+    #[test]
+    fn merge_branch_finishes_unsigned_when_the_signing_program_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = signing_repo(dir.path());
+        let started = std::time::Instant::now();
+        merge_branch(&repo, "feat").unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(is_merged(&repo, "feat"));
+    }
+
+    #[test]
+    fn sign_commits_without_a_cached_key_commits_unsigned() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = signing_repo(dir.path());
+        let absent = dir.path().join("no-such-gpg-connect-agent");
+        unsafe { std::env::set_var("AGENTBENCH_GPG_CONNECT_AGENT", &absent) };
+        let started = std::time::Instant::now();
+        let merged = merge_branch_signing(&repo, "feat", true);
+        unsafe { std::env::remove_var("AGENTBENCH_GPG_CONNECT_AGENT") };
+        merged.unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn commit_paths_finishes_unsigned_when_the_signing_program_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = signing_repo(dir.path());
+        std::fs::write(repo.join("c"), "x").unwrap();
+        commit_paths(&repo, "add c", &[], false).unwrap();
+    }
+
+    #[test]
+    fn only_a_cached_keyinfo_line_counts() {
+        assert!(cached_in_keyinfo("S KEYINFO ABC D - - 1 P - - -\nOK\n"));
+        assert!(!cached_in_keyinfo("S KEYINFO ABC D - - - P - - -\nOK\n"));
+        assert!(!cached_in_keyinfo(""));
     }
 }

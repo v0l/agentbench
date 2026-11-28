@@ -437,6 +437,16 @@ fn home_brief(c: &Context) -> String {
     )
 }
 
+pub fn unsigned_git_env() -> Vec<(String, String)> {
+    let keys = ["commit.gpgsign", "tag.gpgsign"];
+    let mut env = vec![("GIT_CONFIG_COUNT".to_string(), keys.len().to_string())];
+    for (n, key) in keys.iter().enumerate() {
+        env.push((format!("GIT_CONFIG_KEY_{n}"), key.to_string()));
+        env.push((format!("GIT_CONFIG_VALUE_{n}"), "false".to_string()));
+    }
+    env
+}
+
 impl Context {
     pub fn env(&self) -> Vec<(String, String)> {
         let mut pairs = vec![
@@ -448,11 +458,13 @@ impl Context {
         if let Some(i) = self.issue {
             pairs.push(("ISSUE", i.to_string()));
         }
-        pairs
+        let mut env: Vec<(String, String)> = pairs
             .into_iter()
             .filter(|(_, v)| !v.is_empty())
             .map(|(k, v)| (format!("AGENTBENCH_{k}"), v))
-            .collect()
+            .collect();
+        env.extend(unsigned_git_env());
+        env
     }
 }
 
@@ -603,6 +615,15 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), agents.len());
+    }
+
+    #[test]
+    fn the_worker_env_turns_git_signing_off() {
+        let env: std::collections::HashMap<_, _> = context().env().into_iter().collect();
+        assert_eq!(env["GIT_CONFIG_COUNT"], "2");
+        let pairs: Vec<_> = (0..2).map(|n| (env[&format!("GIT_CONFIG_KEY_{n}")].clone(), env[&format!("GIT_CONFIG_VALUE_{n}")].clone())).collect();
+        assert!(pairs.contains(&("commit.gpgsign".into(), "false".into())));
+        assert!(pairs.contains(&("tag.gpgsign".into(), "false".into())));
     }
 
     #[test]

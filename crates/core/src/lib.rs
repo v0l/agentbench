@@ -314,6 +314,8 @@ pub struct Project {
     pub merge_method: MergeMethod,
     #[serde(default)]
     pub judge_unset_goals: Option<bool>,
+    #[serde(default)]
+    pub sign_commits: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -2078,6 +2080,8 @@ pub struct ProjectPatch {
     pub merge_method: Option<MergeMethod>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub judge_unset_goals: Option<Option<bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_commits: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2839,7 +2843,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 16;
+pub const API_VERSION: u32 = 17;
+pub const API_SIGN_COMMITS: u32 = 17;
 pub const API_SUPERVISOR_LOG: u32 = 16;
 pub const API_VOICE_MODE: u32 = 15;
 pub const API_JUDGE_GOALS: u32 = 14;
