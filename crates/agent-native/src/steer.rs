@@ -146,8 +146,17 @@ fn inline_code(head: &str, full: &str) -> Option<Shape> {
     })
 }
 
+fn works_in_kept_out_dir(head: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let cd = re(&R, r#"(?:^|[\s;&|(])(?:cd|pushd|git\s+-C)\s+("[^"]+"|'[^']+'|[^\s&|;<>()"']+)"#);
+    cd.captures_iter(head).last().is_some_and(|c| kept_out(&c[1]))
+}
+
 pub fn edit_shaped(command: &str) -> Option<Shape> {
     let (head, heredoc) = split_heredocs(command);
+    if works_in_kept_out_dir(&head) {
+        return None;
+    }
     if feeds_a_program(&head) {
         return None;
     }
@@ -308,6 +317,18 @@ mod tests {
         ] {
             assert_eq!(sleep_wait(command), None, "{command}");
         }
+    }
+
+    #[test]
+    fn edits_inside_scratch_directories_are_left_alone() {
+        for command in [
+            "cd /tmp/wt && sed -i 's/a/b/' src/main.rs",
+            "cd /tmp/wt/x; echo 'x' > src/new.rs",
+            "git -C /tmp/wt sed -i 's/a/b/' lib.rs",
+        ] {
+            assert_eq!(edit_shaped(command), None, "{command}");
+        }
+        assert_eq!(edit_shaped("cd crates/x && sed -i 's/a/b/' lib.rs"), Some(Shape::Targeted));
     }
 
     #[test]
