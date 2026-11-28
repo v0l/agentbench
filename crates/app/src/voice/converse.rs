@@ -135,7 +135,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn sentences_are_spoken_as_they_complete() {
         let mut c = Converse::default();
         c.feed(5, "I started two workers.", false);

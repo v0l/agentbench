@@ -784,7 +784,7 @@ impl App {
                             e.goals.remove(n);
                         }
                         let add = ui.add(Key::new("add goal").outline(VALUE));
-                        add.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "add goal"));
+                        add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "add goal"));
                         if add.clicked() {
                             e.goals.push(agentbench_core::Goal::default());
                         }
@@ -809,7 +809,7 @@ impl App {
                 });
                 footer(ui, |ui| {
                     let key = ui.add(Key::new("save vision").solid(READOUT).min_width(100.0));
-                    key.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "save vision"));
+                    key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "save vision"));
                     if key.clicked() {
                         save = true;
                     }

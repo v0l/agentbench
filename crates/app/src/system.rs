@@ -147,7 +147,7 @@ pub fn keyboard_height(_ctx: &egui::Context) -> f32 {
 
 static STAND_IN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 fn pending_paste() -> egui::Id {
-    egui::Id::new("pending-paste")
+    egui::Id::unique("pending-paste")
 }
 
 #[doc(hidden)]
@@ -496,7 +496,7 @@ fn remember_ime_ctx(ctx: &egui::Context) {
 }
 
 fn ime_id() -> egui::Id {
-    egui::Id::new("system-ime")
+    egui::Id::unique("system-ime")
 }
 
 fn with_ime<R>(ctx: &egui::Context, f: impl FnOnce(&mut Ime) -> R) -> R {

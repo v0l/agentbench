@@ -272,7 +272,7 @@ impl App {
         let mut act: Option<Act> = None;
         let busy_tests: Vec<ProviderKind> =
             ob.checks.iter().filter(|(_, c)| c.is_none()).map(|(k, _)| *k).collect();
-        let m = egui::Modal::new(egui::Id::new("onboarding"))
+        let m = egui::Modal::new(egui::Id::unique("onboarding"))
             .backdrop_color(egui::Color32::from_black_alpha(150))
             .show(ctx, |ui| {
                 ui.set_width(width);
@@ -484,7 +484,7 @@ impl App {
 fn act_key(ui: &mut Ui, key: Key, label: &str) -> egui::Response {
     let enabled = true;
     let r = ui.add(key);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     r
 }
 

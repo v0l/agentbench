@@ -108,7 +108,7 @@ impl App {
                         Some(_) => format!("workspace {name}"),
                         None => "all workspaces".to_string(),
                     };
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
                     let fill = match slot {
                         Some(_) => colour_of(name),
                         None => CHASSIS.gamma_multiply(1.6),
@@ -143,18 +143,18 @@ impl App {
                         ui.painter().circle_filled(rect.right_top() + Vec2::new(-3.0, 3.0), 4.5, FAULT);
                         resp.widget_info(|| {
                             egui::WidgetInfo::labeled(
-                                egui::WidgetType::Button,
+                                egui::Role::Button,
                                 true,
                                 format!("{label}, needs you"),
                             )
                         });
                     } else if down {
                         resp.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{label}, offline"))
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label}, offline"))
                         });
                     } else if running > 0 {
                         resp.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{label}, working"))
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label}, working"))
                         });
                         ui.painter().circle_filled(rect.right_bottom() + Vec2::new(-3.0, -3.0), 6.0, CHASSIS);
                         ui.painter().circle_filled(rect.right_bottom() + Vec2::new(-3.0, -3.0), 4.5, TRACE);
@@ -173,7 +173,7 @@ impl App {
                     }
                 }
                 let (rect, resp) = ui.allocate_exact_size(Vec2::splat(icon), Sense::click());
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "add workspace"));
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "add workspace"));
                 ui.painter().rect_stroke(rect, 20.0, Stroke::new(1.0, LEGEND), egui::StrokeKind::Inside);
                 ui.painter().text(
                     rect.center(),

@@ -115,7 +115,7 @@ impl App {
     pub(super) fn key_new_chat_short(&mut self, ui: &mut Ui) {
         let ready = self.overview.is_some();
         let key = ui.add(Key::new("new").solid(READOUT).enabled(ready).min_width(64.0));
-        key.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ready, "new chat"));
+        key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, "new chat"));
         if key.clicked() {
             self.open_start(None);
         }
@@ -123,7 +123,7 @@ impl App {
 
     pub(super) fn phone_more(&mut self, ui: &mut Ui) {
         let key = ui.add(Key::new("...").outline(VALUE).min_width(36.0));
-        key.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "more"));
+        key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "more"));
         let can_file = self.overview.is_some() && self.project.is_some_and(|p| !self.is_home(p));
         egui::Popup::from_toggle_button_response(&key).show(|ui| {
             ui.set_min_width(190.0);
@@ -185,7 +185,7 @@ impl App {
 
     pub(super) fn key_settings(&mut self, ui: &mut Ui) {
         let key = ui.add(Key::new("settings").outline(VALUE));
-        key.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "settings"));
+        key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "settings"));
         if key.clicked() {
             self.open_settings();
         }

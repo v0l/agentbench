@@ -8,7 +8,7 @@ fn needs_you_row(ui: &mut Ui, label: &str) -> egui::Response {
     let tall = if agent_ui::key::phone(ui.ctx()) { agent_ui::key::TAP } else { 0.0 };
     let galley = ui.painter().layout(label.to_string(), egui::FontId::proportional(11.0), VALUE, ui.available_width());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), galley.size().y.max(tall)), Sense::hover());
-    let resp = ui.interact(rect, ui.id().with(("needs-you", label)), Sense::click());
+    let resp = ui.interact(rect, ui.scope_id().with(("needs-you", label)), Sense::click());
     let y = rect.center().y - galley.size().y / 2.0;
     ui.painter().galley(egui::pos2(rect.left(), y), galley, VALUE);
     resp
@@ -42,7 +42,7 @@ impl App {
                 let key =
                     ui.add(Key::new("supervisor").outline(VALUE).min_width(ui.available_width()));
                 key.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "supervisor")
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "supervisor")
                 });
                 if key.clicked() {
                     self.open_supervisor();
@@ -71,7 +71,7 @@ impl App {
         ui.add_space(6.0);
         let add = ui.add(Key::new("add project").outline(VALUE).min_width(ui.available_width()));
         add.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "add project")
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "add project")
         });
         if add.clicked() {
             self.add_project =
@@ -131,7 +131,7 @@ impl App {
             for ((slot, name, id, title, sup), question) in rows.iter().zip(&questions) {
                 let label = format!("[{name}] {}", if *sup { format!("supervisor: {title}") } else { title.clone() });
                 let r = needs_you_row(ui, &label);
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("needs you {label}")));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("needs you {label}")));
                 if r.clicked() {
                     open = Some((*slot, *id, *sup));
                 }
@@ -142,7 +142,7 @@ impl App {
             for (slot, name, summary) in &cards {
                 let label = format!("[{name}] proposal: {summary}");
                 let r = needs_you_row(ui, &label);
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("needs you {label}")));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("needs you {label}")));
                 if r.clicked() {
                     review = Some(*slot);
                 }
@@ -216,7 +216,7 @@ impl App {
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::click());
         let released = if s.released { ", user controlled" } else { "" };
         resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("chat {}{released}{}", s.title, self.server_note(s.project_id)))
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("chat {}{released}{}", s.title, self.server_note(s.project_id)))
         });
         let tiled =
             self.grid_now().slots() > 1 && self.tab == Tab::Chat && self.shown().contains(&s.id);
@@ -239,10 +239,10 @@ impl App {
             let rail = egui::Rect::from_min_max(row.left_top(), egui::pos2(row.left() + 3.0, row.bottom()));
             ui.painter().rect_filled(rail, 1.0, READOUT);
             let pill = needs_you_pill(ui, row);
-            let id = ui.id().with(("needs-you", s.id));
+            let id = ui.scope_id().with(("needs-you", s.id));
             ui.interact(pill, id, Sense::hover()).widget_info(|| {
                 egui::WidgetInfo::labeled(
-                    egui::WidgetType::Label,
+                    egui::Role::Label,
                     true,
                     format!("needs you: {}", s.title),
                 )
@@ -294,7 +294,7 @@ impl App {
         let r = line.elided(&mut inner);
         if down {
             r.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "server offline")
+                egui::WidgetInfo::labeled(egui::Role::Label, true, "server offline")
             });
         }
         if resp.clicked() {
@@ -436,7 +436,7 @@ fn tile_board(
         let at = rect.min
             + Vec2::new((i % cols) as f32 * (cell + gap), (i / cols) as f32 * (cell + gap));
         let cell_rect = egui::Rect::from_min_size(at, Vec2::splat(cell));
-        let resp = ui.interact(cell_rect, ui.id().with(("tile-pick", i)), Sense::click());
+        let resp = ui.interact(cell_rect, ui.scope_id().with(("tile-pick", i)), Sense::click());
         let here = tiles.get(i).and_then(|t| t.as_ref()).is_some_and(|(id, _)| *id == chat);
         let taken = tiles.get(i).is_some_and(|t| t.is_some());
         let tint = if here {

@@ -30,7 +30,7 @@ impl App {
         let height = matches.len() as f32 * 24.0 + 10.0;
         let at = egui::pos2(field.left(), field.top() - height - 4.0);
         let mut picked = None;
-        egui::Area::new(ui.id().with("slash-menu"))
+        egui::Area::new(ui.scope_id().with("slash-menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(at)
             .show(ui.ctx(), |ui| {
@@ -270,7 +270,7 @@ impl App {
                 if crate::attach::can_pick() && !compact && ui.available_width() >= 80.0 {
                     let key = ui.add(Key::new("attach").outline(VALUE).min_width(76.0));
                     key.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "attach")
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "attach")
                     });
                     if key.clicked() {
                         crate::attach::pick(self.tray.sender(), ui.ctx().clone());
@@ -378,7 +378,7 @@ impl App {
         let (listening, reading) = (self.voice.listening(), self.voice.reading());
         if self.voice.open() {
             let key = ui.add(Key::new("stop listening").solid(OK));
-            key.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "speak"));
+            key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "speak"));
             if key.on_hover_text("hands free: the microphone is open while this chat is").clicked() {
                 self.barge_in();
                 self.pause_hands_free();
@@ -408,7 +408,7 @@ impl App {
             Key::new(&label).outline(if reading { LEGEND } else { VALUE }).enabled(!reading)
         };
         let key = ui.add(key);
-        key.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "speak"));
+        key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "speak"));
         if listening {
             // A meter beside the key, so a muted microphone shows before the words do not.
             let level = self.voice.level().sqrt().clamp(0.0, 1.0);

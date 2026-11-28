@@ -3929,7 +3929,7 @@ impl App {
         names: &HashMap<Id, String>,
         everything: bool,
     ) {
-        let key = egui::Id::new("board_column");
+        let key = egui::Id::unique("board_column");
         let wanted = ui.ctx().data(|d| d.get_temp::<String>(key)).unwrap_or_default();
         let at = columns.iter().position(|c| c.0 == wanted).unwrap_or(0);
         let mut pick = at;
@@ -3952,12 +3952,12 @@ impl App {
     }
 
     fn board_levels(&mut self, ui: &mut Ui, projects: &[Project]) {
-        let open = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("board_levels"))).unwrap_or(false);
+        let open = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("board_levels"))).unwrap_or(false);
         let mut flip = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let key = ui.add(Key::new(if open { "hide levels" } else { "levels" }).outline(VALUE));
-            key.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "project levels"));
+            key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "project levels"));
             flip = key.clicked();
             if !open {
                 let default = self.default_level();
@@ -3983,7 +3983,7 @@ impl App {
             });
         }
         if flip {
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("board_levels"), !open));
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("board_levels"), !open));
         }
     }
 
@@ -4030,7 +4030,7 @@ impl App {
             .count();
         let title = format!("{label} {}", group.len());
         let head = heading(ui, &title);
-        head.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &title));
+        head.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &title));
         if working > 0 {
             hint(ui, &format!("{working} agent{} working", if working == 1 { "" } else { "s" }));
         }
@@ -4102,7 +4102,7 @@ impl App {
                 .tint(egui::Color32::from_rgb(220, 160, 60))
                 .size(10.5)
                 .elided(ui);
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
         }
     }
 
@@ -4149,7 +4149,7 @@ impl App {
                 if issue.wanted_level().is_some() && level_known {
                     let text = format!("model {}", issue.wanted_level().map_or("", |l| l.as_str()));
                     let c = chip(ui, &text, TRACE, false);
-                    c.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
+                    c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
                 }
                 if !issue.waiting_on.is_empty() && deps_known {
                     let text = format!(
@@ -4157,7 +4157,7 @@ impl App {
                         issue.waiting_on.iter().map(|d| format!("#{}", crate::hub::untag(*d))).collect::<Vec<_>>().join(", ")
                     );
                     let c = chip(ui, &text, FAULT, false);
-                    c.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
+                    c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
                 }
             },
             |ui| {
@@ -4189,10 +4189,10 @@ impl App {
                     if let Some(goal) = &issue.goal {
                         let label = format!("goal {goal}");
                         let c = chip(ui, goal, READOUT, true);
-                        c.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
+                        c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
                     } else if issue.off_vision {
                         let c = chip(ui, "off vision", FAULT, false);
-                        c.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "off vision"));
+                        c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "off vision"));
                     }
                     for s in &mine {
                         let (tint, word) = status_look(s.status);
@@ -4206,7 +4206,7 @@ impl App {
                         if waiting {
                             chip.widget_info(|| {
                                 egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
+                                    egui::Role::Button,
                                     true,
                                     format!("needs you: {}", s.title),
                                 )
@@ -4410,7 +4410,7 @@ impl App {
                     }
                 });
             combo.response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "add dependency")
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "add dependency")
             });
             if let Some(id) = picked {
                 deps.push(id);

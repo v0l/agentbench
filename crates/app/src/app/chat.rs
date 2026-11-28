@@ -381,7 +381,7 @@ impl App {
                             "hands free: the microphone is open while this chat is. Speak to talk over the reply; press the talk key to stop.",
                         );
                         c.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "hands free listening")
+                            egui::WidgetInfo::labeled(egui::Role::Label, true, "hands free listening")
                         });
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                     }
@@ -400,7 +400,7 @@ impl App {
                             .on_hover_text("open the session that started this one");
                         c.widget_info(|| {
                             egui::WidgetInfo::labeled(
-                                egui::WidgetType::Button,
+                                egui::Role::Button,
                                 true,
                                 format!("parent {ptitle}"),
                             )
@@ -413,7 +413,7 @@ impl App {
                         let c = chip(ui, &format!("{} children", family.1), VALUE, false);
                         c.widget_info(|| {
                             egui::WidgetInfo::labeled(
-                                egui::WidgetType::Label,
+                                egui::Role::Label,
                                 true,
                                 format!("{} children", family.1),
                             )
@@ -436,7 +436,7 @@ impl App {
                             level.about()
                         ));
                         c.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("automation level {}", level.label()))
+                            egui::WidgetInfo::labeled(egui::Role::Label, true, format!("automation level {}", level.label()))
                         });
                     }
                 });
@@ -465,9 +465,9 @@ impl App {
             .filter(|p| !p.builtin())
             .cloned()
             .collect();
-        let levels_open = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("levels_open"))).unwrap_or(false);
+        let levels_open = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("levels_open"))).unwrap_or(false);
         let mut toggle_levels = false;
-        let open_id = egui::Id::new("autopilot_open");
+        let open_id = egui::Id::unique("autopilot_open");
         let open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
         let mut toggle_open = false;
         let log_count = self
@@ -494,12 +494,12 @@ impl App {
                 let label = if a.enabled { "pause" } else { "resume" };
                 let key = ui.add(Key::new(label).outline(if a.enabled { FAULT } else { VALUE }));
                 key.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "autopilot toggle")
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "autopilot toggle")
                 });
                 flip = key.clicked();
                 let more = ui.add(Key::new(if levels_open { "hide levels" } else { "levels" }).outline(VALUE));
                 more.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "automation levels")
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "automation levels")
                 });
                 toggle_levels = more.clicked();
                 if let Some(open_count) = log_count {
@@ -516,7 +516,7 @@ impl App {
             };
             ui.horizontal(|ui| {
                 let arrow = ui.add(Key::new(if open { "v" } else { ">" }).outline(VALUE));
-                arrow.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "expand supervisor panels"));
+                arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "expand supervisor panels"));
                 toggle_open = arrow.clicked();
                 if narrow {
                     status_line(ui);
@@ -576,7 +576,7 @@ impl App {
             ui.ctx().data_mut(|d| d.insert_temp(open_id, !open));
         }
         if toggle_levels {
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("levels_open"), !levels_open));
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("levels_open"), !levels_open));
         }
         if toggle_log {
             self.toggle_questions();
@@ -595,7 +595,7 @@ impl App {
     fn triage_panel(&mut self, ui: &mut Ui) {
         let Some(mut t) = self.overview.as_ref().and_then(|o| o.triage.clone()) else { return };
         t.proposals.retain(|p| !matches!(p.kind, agentbench_core::ProposalKind::AddProject | agentbench_core::ProposalKind::GlobalNote));
-        let autopilot_open = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("autopilot_open"))).unwrap_or(false);
+        let autopilot_open = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("autopilot_open"))).unwrap_or(false);
         if t.proposals.is_empty() && !t.running && !autopilot_open {
             return;
         }
@@ -628,10 +628,10 @@ impl App {
                 };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let more = ui.add(Key::new(if open { "hide" } else { "details" }).outline(VALUE));
-                    more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("triage details, {count}")));
+                    more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("triage details, {count}")));
                     toggle = more.clicked();
                     let key = ui.add_enabled(!t.running, Key::new("run now").outline(VALUE));
-                    key.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "triage run"));
+                    key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "triage run"));
                     run = key.clicked();
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         Line::new().legend("triage review").size(10.0).tint(LEGEND).gap(8.0).value(&count).size(11.0).tint(READOUT).gap(8.0).note(&status).size(10.0).elided(ui);
@@ -645,7 +645,7 @@ impl App {
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
             for p in &projects {
-                let id = egui::Id::new(("triage_note", p.id));
+                let id = egui::Id::unique(("triage_note", p.id));
                 let mut text = ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| {
                     t.notes.iter().find(|(pid, _)| *pid == p.id).map(|(_, n)| n.clone()).unwrap_or_default()
                 });
@@ -678,12 +678,12 @@ impl App {
                     Line::new().note(&evidence).size(10.0).elided(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let reject = ui.add(Key::new("reject").outline(FAULT));
-                        reject.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("reject proposal {}", pr.id)));
+                        reject.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("reject proposal {}", pr.id)));
                         if reject.clicked() {
                             decide = Some((pr.id, false));
                         }
                         let accept = ui.add(Key::new("accept").outline(READOUT));
-                        accept.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("accept proposal {}", pr.id)));
+                        accept.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("accept proposal {}", pr.id)));
                         if accept.clicked() {
                             decide = Some((pr.id, true));
                         }
@@ -743,12 +743,12 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new(note).size(10.5).color(LEGEND)).wrap());
                 ui.horizontal(|ui| {
                     let accept = ui.add(Key::new("accept").outline(READOUT));
-                    accept.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("accept global note {id}")));
+                    accept.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("accept global note {id}")));
                     if accept.clicked() {
                         decide = Some((*id, true));
                     }
                     let decline = ui.add(Key::new("decline").outline(FAULT));
-                    decline.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("decline global note {id}")));
+                    decline.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("decline global note {id}")));
                     if decline.clicked() {
                         decide = Some((*id, false));
                     }
@@ -796,12 +796,12 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     let accept = ui.add(Key::new("accept").outline(READOUT));
-                    accept.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("accept add project {id}")));
+                    accept.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("accept add project {id}")));
                     if accept.clicked() {
                         decide = Some((*id, true));
                     }
                     let reject = ui.add(Key::new("reject").outline(FAULT));
-                    reject.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("reject add project {id}")));
+                    reject.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("reject add project {id}")));
                     if reject.clicked() {
                         decide = Some((*id, false));
                     }
@@ -933,7 +933,7 @@ impl App {
                 }
                 let mut one = ui.new_child(
                     egui::UiBuilder::new()
-                        .id(ui.id().with(("entry", m.id)))
+                        .id(ui.scope_id().with(("entry", m.id)))
                         .max_rect(column)
                         .layout(Layout::top_down(Align::Min)),
                 );
@@ -1004,7 +1004,7 @@ impl App {
             t.view_h = scroll.inner_rect.height();
         }
         let at_bottom =
-            scroll.state.offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 4.0;
+            scroll.state.clamped_offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 4.0;
         self.follow = at_bottom;
         if !at_bottom {
             self.latest_key(ui, scroll.inner_rect);
@@ -1073,7 +1073,7 @@ impl App {
         let size = Vec2::new(key.width(ui), KEY_H);
         let at = transcript.right_bottom() - size - Vec2::new(18.0, 10.0);
         let r = key.paint(ui, egui::Rect::from_min_size(at, size));
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "latest"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "latest"));
         if r.clicked() {
             self.jump = self.drawing;
             ui.ctx().request_repaint();
@@ -1093,7 +1093,7 @@ pub(super) fn haru_line(ui: &mut Ui, words: &str) {
             Line::new().legend("Haru, voice model").size(10.0).tint(LEGEND).gap(8.0).value(words).size(12.0).tint(VALUE).wrapped(ui);
         })
         .response;
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("voice model said: {words}")));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("voice model said: {words}")));
 }
 
 fn waiting_label(n: usize) -> String {

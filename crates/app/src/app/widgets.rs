@@ -5,7 +5,7 @@ use super::*;
 /// The three bars that open the project list on a narrow window.
 pub(super) fn hamburger(ui: &mut Ui, open: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(44.0, 44.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "projects"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "projects"));
     let tint = if open {
         READOUT
     } else if resp.hovered() {
@@ -35,7 +35,7 @@ pub(super) fn hamburger(ui: &mut Ui, open: bool) -> egui::Response {
 pub(super) fn grid_picker(ui: &mut Ui, grid: Grid) -> Option<Grid> {
     let (cols, rows) = grid.dims();
     let key = ui.add(Key::new(format!("{cols} x {rows}")).outline(VALUE).min_width(64.0));
-    key.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "layout"));
+    key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "layout"));
     let mut picked = None;
     egui::Popup::from_toggle_button_response(&key).show(|ui| {
         let cell = 20.0;
@@ -257,7 +257,7 @@ pub(super) fn level_picker(
             let on = current.filter(|l| *l != ModelLevel::Unknown) == level;
             let label = format!("model {text}");
             let r = ui.scope(|ui| tab_chip(ui, text, READOUT, on)).inner;
-            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, label.clone()));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label.clone()));
             if r.clicked() && !on {
                 picked = Some(level);
             }
@@ -274,9 +274,9 @@ pub(super) fn tab_chip(ui: &mut Ui, text: &str, tint: egui::Color32, on: bool) -
         (galley.size() + Vec2::new(16.0, 8.0)).max(Vec2::new(0.0, tall)),
         Sense::hover(),
     );
-    let resp = ui.interact(rect, ui.id().with(("tab", text)), Sense::click());
+    let resp = ui.interact(rect, ui.scope_id().with(("tab", text)), Sense::click());
     resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, text.to_string())
+        egui::WidgetInfo::selected(egui::Role::Button, true, on, text.to_string())
     });
     let fill = if on {
         tint.gamma_multiply(0.18)
@@ -358,7 +358,7 @@ pub(super) fn server_chip(ui: &mut Ui, name: &str, down: bool) {
     let tint = if down { LEGEND } else { egui::Color32::from(fill) };
     let text = if down { format!("{name}  server offline") } else { name.to_string() };
     let r = tab_chip(ui, &text, tint, false);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("server {text}")));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("server {text}")));
 }
 
 pub(super) fn tap_toggle(ui: &mut Ui, text: &str, on: bool) -> egui::Response {

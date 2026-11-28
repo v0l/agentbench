@@ -69,7 +69,7 @@ impl<'a> ModelPicker<'a> {
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
+                egui::Role::Button,
                 true,
                 format!("choose {}", self.noun),
             )

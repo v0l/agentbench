@@ -169,7 +169,7 @@ impl App {
                         section(ui, "providers", "how agentbench reaches a model", |ui| {
                             note(ui, "Sign in with a Claude or ChatGPT subscription, add an API key or point at your own server, and pick the models chats start on.", LEGEND);
                             let key = ui.add(Key::new("set up providers").solid(READOUT));
-                            key.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "set up providers"));
+                            key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "set up providers"));
                             if key.clicked() {
                                 providers = true;
                             }
@@ -644,7 +644,7 @@ pub(super) fn restart_section(ui: &mut Ui, r: &mut agentbench_core::RestartSetti
             if *asked {
                 note(ui, "Restart once running turns finish?", LEGEND);
                 let yes = ui.add(Key::new("yes, restart").solid(READOUT));
-                yes.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "yes, restart"));
+                yes.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "yes, restart"));
                 if yes.clicked() {
                     go = true;
                     *asked = false;
@@ -654,7 +654,7 @@ pub(super) fn restart_section(ui: &mut Ui, r: &mut agentbench_core::RestartSetti
                 }
             } else {
                 let k = ui.add(Key::new("restart server").outline(VALUE));
-                k.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "restart server"));
+                k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "restart server"));
                 if k.clicked() {
                     *asked = true;
                     k.scroll_to_me(Some(egui::Align::Center));
@@ -687,7 +687,7 @@ pub(super) fn server_section(ui: &mut Ui, st: &mut Settings, has_local: bool) {
                         Key::new("scan a code").solid(READOUT).min_width(ui.available_width()),
                     );
                     key.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "scan a code")
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "scan a code")
                     });
                     if key.clicked() {
                         st.scan = true;
@@ -901,7 +901,7 @@ fn local_voice_rows(ui: &mut Ui, sp: &mut crate::voice::Settings, local: &LocalV
         |ui| {
             let mut minutes = sp.engine_idle_secs / 60;
             let drag = ui.add(egui::DragValue::new(&mut minutes).range(0..=240).suffix(" min"));
-            drag.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::SpinButton, true, "unload after"));
+            drag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "unload after"));
             sp.engine_idle_secs = minutes * 60;
         },
     );
@@ -1192,7 +1192,7 @@ pub(super) fn speech_section(
                     );
                     drag.widget_info(|| {
                         egui::WidgetInfo::labeled(
-                            egui::WidgetType::SpinButton,
+                            egui::Role::SpinButton,
                             true,
                             "auto send delay",
                         )
@@ -1557,7 +1557,7 @@ fn automation_rows(
         Line::new().set(word).size(11.0).tint(if inherited { READOUT_DIM } else { READOUT }).show(ui);
         if !inherited {
             let k = ui.add(Key::new("use default").outline(VALUE).id_salt(("default", p.id)));
-            k.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} use default", p.name)));
+            k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} use default", p.name)));
             if k.clicked() {
                 *action = Some(ProjectAction::Level(p.id, None));
             }
@@ -1730,7 +1730,7 @@ fn projects_section(
                             .allocate_ui(Vec2::new(w, KEY_H), |ui| field(ui, text, "project name"));
                         let key = ui.add(Key::new("save name").solid(READOUT));
                         key.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "save name")
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, "save name")
                         });
                         save_clicked = key.clicked();
                         if ui.add(Key::new("cancel").outline(VALUE)).clicked() {
@@ -1752,7 +1752,7 @@ fn projects_section(
             ui.horizontal_wrapped(|ui| {
                 let rename = ui.add(Key::new("rename").outline(VALUE));
                 rename.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "rename project")
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "rename project")
                 });
                 if rename.clicked() {
                     *renaming = Some((p.id, p.name.clone()));
@@ -1762,7 +1762,7 @@ fn projects_section(
                 }
                 let vision = ui.add(Key::new("vision").outline(VALUE));
                 vision.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "project vision")
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "project vision")
                 });
                 if vision.clicked() {
                     action = Some(ProjectAction::Vision(p.id));
