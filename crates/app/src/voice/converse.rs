@@ -60,6 +60,7 @@ impl Converse {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<String> {
         self.queue.pop_front()
     }

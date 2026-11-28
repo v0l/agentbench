@@ -46,7 +46,7 @@ const SLOTS: usize = Grid::MAX_SIDE * Grid::MAX_SIDE;
 /// The space between tiles of the grid.
 const TILE_GAP: f32 = 8.0;
 
-enum Icon {
+pub(crate) enum Icon {
     Loading,
     Missing,
     Ready(egui::TextureHandle),
@@ -267,8 +267,8 @@ fn sort_issues(issues: &mut [&Issue], by: Sort) {
         Sort::Priority => {
             issues.sort_by(|a, b| b.priority.cmp(&a.priority).then(b.updated_at.cmp(&a.updated_at)))
         }
-        Sort::Updated => issues.sort_by(|a, b| b.updated_at.cmp(&a.updated_at)),
-        Sort::Newest => issues.sort_by(|a, b| b.id.cmp(&a.id)),
+        Sort::Updated => issues.sort_by_key(|i| std::cmp::Reverse(i.updated_at)),
+        Sort::Newest => issues.sort_by_key(|i| std::cmp::Reverse(i.id)),
     }
 }
 
@@ -757,7 +757,6 @@ pub struct App {
     group: Group,
     rename_chat: Option<(SessionId, String)>,
     viewer: Option<viewer::Viewer>,
-    only_busy: bool,
     project: Option<Id>,
     session: Option<SessionId>,
     grid: Grid,
@@ -990,7 +989,6 @@ impl App {
             group: Group::State,
             rename_chat: None,
             viewer: None,
-            only_busy: false,
             project: None,
             session: None,
             grid: storage
@@ -1256,8 +1254,8 @@ impl App {
 
     /// Whether a project is the built-in home folder, which has no git repo behind it.
     pub(super) fn project_icon(&mut self, project: Id) -> Option<&Icon> {
-        if !self.icons.contains_key(&project) {
-            self.icons.insert(project, Icon::Loading);
+        if let std::collections::hash_map::Entry::Vacant(e) = self.icons.entry(project) {
+            e.insert(Icon::Loading);
             if let Some(c) = &self.client {
                 let tx = self.icon_tx.clone();
                 c.project_icon(project, move |bytes| {
@@ -3773,9 +3771,9 @@ impl App {
                 None => self.detail = None,
             }
         }
-        let Some(o) = &self.overview else {
+        if self.overview.is_none() {
             return;
-        };
+        }
         let Some(pid) = self.project else {
             note(ui, "Add a project to file issues against it.", LEGEND);
             return;
@@ -4075,10 +4073,10 @@ impl App {
             .gap(8.0)
             .measured(format!("${:.2}", s.usage.cost_usd))
             .size(10.5);
-        if s.usage.window > 0 {
+        if let Some(pct) = (s.usage.context * 100).checked_div(s.usage.window) {
             line = line
                 .gap(8.0)
-                .measured(format!("ctx {}%", s.usage.context * 100 / s.usage.window))
+                .measured(format!("ctx {pct}%"))
                 .size(10.5);
         }
         if s.usage.bash_edits + s.usage.file_edits > 0 {

@@ -400,6 +400,7 @@ impl ImeText {
         Some(Self { text: text.to_string(), start: start.parse().ok()?, end: end.parse().ok()? })
     }
 
+    #[cfg(any(target_os = "android", test))]
     fn line(&self) -> String {
         format!("{} {}\n{}", self.start, self.end, self.text)
     }
@@ -516,6 +517,7 @@ pub fn ime_keyboard(ctx: &egui::Context) -> Option<ImeText> {
     with_ime(ctx, |ime| ime.keyboard.clone())
 }
 
+#[cfg(any(target_os = "android", test))]
 fn ime_wake() {
     IME_PENDING.store(true, std::sync::atomic::Ordering::Release);
     let ctx = IME_CTX.lock().unwrap_or_else(|e| e.into_inner()).clone();

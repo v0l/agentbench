@@ -125,6 +125,7 @@ pub fn watch_list(first: Watched, others: impl IntoIterator<Item = Watched>) -> 
     out
 }
 
+#[cfg(any(target_os = "android", test))]
 pub fn watch_json(list: &[Watched]) -> String {
     let items: Vec<_> = list
         .iter()

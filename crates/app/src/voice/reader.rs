@@ -46,16 +46,12 @@ pub struct Reader {
     lines: Vec<String>,
 }
 
+#[derive(Default)]
 pub(crate) enum Output {
     #[allow(dead_code)]
     Device(cpal::Stream),
+    #[default]
     Silent,
-}
-
-impl Default for Output {
-    fn default() -> Self {
-        Output::Silent
-    }
 }
 
 impl Reader {
@@ -191,9 +187,9 @@ impl Pcm {
             out.push(i16::from_le_bytes([low, high]) as f32 / 32768.0);
             bytes = rest;
         }
-        let pairs = bytes.chunks_exact(2);
-        self.odd = pairs.remainder().first().copied();
-        out.extend(pairs.map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.0));
+        let (pairs, rest) = bytes.as_chunks::<2>();
+        self.odd = rest.first().copied();
+        out.extend(pairs.iter().map(|p| i16::from_le_bytes(*p) as f32 / 32768.0));
     }
 }
 

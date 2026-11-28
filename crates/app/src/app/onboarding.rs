@@ -45,7 +45,6 @@ pub(super) struct Onboard {
     checks: HashMap<ProviderKind, Option<ProviderCheck>>,
     models: HashMap<ProviderKind, Option<Result<Vec<String>, String>>>,
     health: HashMap<ProviderKind, ProviderCheck>,
-    health_asked: bool,
     login: Login,
     project: String,
 }
@@ -91,7 +90,6 @@ impl Onboard {
             checks: HashMap::new(),
             models: HashMap::new(),
             health: HashMap::new(),
-            health_asked: false,
             login: Login::default(),
             project: String::new(),
         }
@@ -599,7 +597,7 @@ fn subscription(
             },
         );
         if !cli.installed && !cli.logged_in {
-            note(ui, &format!("{name} is not installed on this machine. Install it, then check again."), LEGEND);
+            note(ui, format!("{name} is not installed on this machine. Install it, then check again."), LEGEND);
             code_block(ui, &cli.install, VALUE, ("install", command));
             if act_key(ui, Key::new("copy command").outline(VALUE), "copy install command").clicked() {
                 ui.ctx().copy_text(cli.install.clone());

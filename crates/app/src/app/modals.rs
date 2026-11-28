@@ -663,7 +663,7 @@ impl App {
                 ui.add_space(8.0);
                 note(
                     ui,
-                    &format!("agentbench {} (api {})", env!("CARGO_PKG_VERSION"), agentbench_core::API_VERSION),
+                    format!("agentbench {} (api {})", env!("CARGO_PKG_VERSION"), agentbench_core::API_VERSION),
                     LEGEND,
                 );
                 footer(ui, |ui| {
@@ -700,7 +700,7 @@ impl App {
                                     None => v.author.clone(),
                                 };
                                 let tag = if live { " (current)" } else { "" };
-                                note(ui, &format!("{who}{tag}: {}", v.body), LEGEND);
+                                note(ui, format!("{who}{tag}: {}", v.body), LEGEND);
                                 if !live
                                     && ui
                                         .add(Key::new(format!("restore {}", v.id)).outline(VALUE))
@@ -724,10 +724,10 @@ impl App {
         if compact && let Some(c) = &mut self.client {
             c.compact_notes(pid);
         }
-        if let Some(v) = restore {
-            if let Some(c) = &mut self.client {
-                c.restore_note(pid, v);
-            }
+        if let Some(v) = restore
+            && let Some(c) = &mut self.client
+        {
+            c.restore_note(pid, v);
         }
         if close || m.should_close() {
             self.notes_view = None;

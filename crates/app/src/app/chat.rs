@@ -783,16 +783,16 @@ impl App {
             ui.add_space(4.0);
             section_panel(ui, |ui| {
                 ui.label(egui::RichText::new(format!("add project: {} {}", r.mode.as_str(), r.name)).size(11.5).color(READOUT));
-                ui.label(egui::RichText::new(&format!("path {}", r.path)).size(10.0).color(LEGEND));
+                ui.label(egui::RichText::new(format!("path {}", r.path)).size(10.0).color(LEGEND));
                 if let Some(remote) = &r.remote {
-                    ui.label(egui::RichText::new(&format!("remote {remote}")).size(10.0).color(LEGEND));
+                    ui.label(egui::RichText::new(format!("remote {remote}")).size(10.0).color(LEGEND));
                 }
                 if let Some(branch) = &r.branch {
                     let head = r.head.as_deref().map(|h| &h[..h.len().min(8)]).unwrap_or("");
-                    ui.label(egui::RichText::new(&format!("on {branch} at {head}")).size(10.0).color(LEGEND));
+                    ui.label(egui::RichText::new(format!("on {branch} at {head}")).size(10.0).color(LEGEND));
                 }
                 if let Some(free) = r.free_bytes {
-                    ui.label(egui::RichText::new(&format!("{:.1} GB free on that disk", free as f64 / 1e9)).size(10.0).color(LEGEND));
+                    ui.label(egui::RichText::new(format!("{:.1} GB free on that disk", free as f64 / 1e9)).size(10.0).color(LEGEND));
                 }
                 ui.horizontal(|ui| {
                     let accept = ui.add(Key::new("accept").outline(READOUT));
@@ -836,9 +836,9 @@ impl App {
 
         // The composer, and the row of attachments above it when there are any.
         let files = self.focused && !self.tray.files.is_empty();
-        let input_h = self.composer_h.get(&self.drawing).copied().unwrap_or_else(|| {
+        let input_h = self.composer_h.get(&self.drawing).copied().unwrap_or(
             (if self.compact { 84.0 } else { 100.0 }) + if files { 40.0 } else { 0.0 }
-        }) + 6.0;
+        ) + 6.0;
         let avail = (ui.available_height() - input_h).max(120.0);
         // Taken out while the transcript is drawn, so drawing it can borrow the app and nothing
         // is cloned; put back below.
@@ -933,7 +933,7 @@ impl App {
                 }
                 let mut one = ui.new_child(
                     egui::UiBuilder::new()
-                        .id(ui.scope_id().with(("entry", m.id)))
+                        .scope_id(ui.scope_id().with(("entry", m.id)))
                         .max_rect(column)
                         .layout(Layout::top_down(Align::Min)),
                 );
@@ -968,7 +968,7 @@ impl App {
             }
             if s.deferred > 0 {
                 ui.add_space(4.0);
-                Line::new().note(&waiting_label(s.deferred)).size(10.0).show(ui);
+                Line::new().note(waiting_label(s.deferred)).size(10.0).show(ui);
             }
             if jump {
                 ui.scroll_to_cursor(Some(Align::BOTTOM));

@@ -26,6 +26,7 @@ impl Server {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum Reply {
     Overview(Overview),
     Started(agentbench_core::Session),

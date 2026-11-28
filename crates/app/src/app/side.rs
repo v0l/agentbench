@@ -50,9 +50,9 @@ impl App {
             }
         }
         ui.add_space(4.0);
-        let Some(o) = &self.overview else {
+        if self.overview.is_none() {
             return;
-        };
+        }
         field(ui, &mut self.side_filter, "filter chats");
         ui.add_space(4.0);
         let needle = self.side_filter.trim().to_lowercase();
@@ -343,11 +343,11 @@ impl App {
                 self.detail = Some(issue);
                 ui.close();
             }
-            if tiles > 1 {
-                if let Some(at) = tile_board(ui, dims, &board, s.id) {
-                    self.open_in_tile(s.id, at);
-                    ui.close();
-                }
+            if tiles > 1
+                && let Some(at) = tile_board(ui, dims, &board, s.id)
+            {
+                self.open_in_tile(s.id, at);
+                ui.close();
             }
             if s.released {
                 let back = ui.add(Key::new("hand back to supervisor").outline(VALUE).min_width(width));

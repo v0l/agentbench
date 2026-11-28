@@ -53,8 +53,6 @@ struct Take {
     tapped: usize,
 }
 
-type Loaded = ();
-
 enum Reason {
     Partial(u64, Arc<AtomicBool>),
     Open(f32),
@@ -65,8 +63,6 @@ pub struct Voice {
     state: State,
     tx: Sender<Event>,
     rx: Receiver<Event>,
-    /// The model once loaded, kept for the next take: loading it takes longer than reading with it.
-    loaded: Loaded,
     /// The last thing the worker said while a take was being read.
     pub status: String,
     /// Which take is current, so a late partial from an earlier one is dropped.
@@ -86,7 +82,6 @@ impl Default for Voice {
             state: State::Idle,
             tx,
             rx,
-            loaded: Default::default(),
             status: String::new(),
             take_id: 0,
             shown: None,
@@ -513,7 +508,6 @@ impl Voice {
     ) {
         let tx = self.tx.clone();
         let settings = settings.clone();
-        let loaded = self.loaded.clone();
         std::thread::Builder::new()
             .name("agentbench-speech".into())
             .spawn(move || {
@@ -521,7 +515,7 @@ impl Voice {
                 let said = match settings.mode {
                     Mode::Server => read_on_server(&settings, &pcm),
                     Mode::Local => {
-                        let _ = (&tx, &wake, &loaded, quiet);
+                        let _ = (&tx, &wake, quiet);
                         Err("the agentbench server on this machine has not started yet".to_string())
                     }
                     Mode::Agentbench => Err("not connected to an agentbench server".to_string()),
