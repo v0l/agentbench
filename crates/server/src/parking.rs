@@ -64,11 +64,10 @@ pub fn migrate(runner: &Runner) -> Result<usize> {
     if store.setting(MIGRATED)?.is_some() {
         return Ok(0);
     }
+    let Some(sup) = runner.supervisor_session() else { return Ok(0) };
     let stripped = strip(store)?;
     store.set_setting(MIGRATED, "1")?;
-    if !stripped.is_empty()
-        && let Some(sup) = runner.supervisor_session()
-    {
+    if !stripped.is_empty() {
         runner.tell(&sup, &message(&stripped), Origin::new("autopilot", None))?;
     }
     Ok(stripped.len())

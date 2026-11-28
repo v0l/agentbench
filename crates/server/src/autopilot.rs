@@ -994,6 +994,7 @@ impl Autopilot {
 
     pub fn tick_at(&self, now: i64) {
         let store = self.store();
+        let _ = crate::parking::migrate(&self.runner);
         let watched: Vec<Id> = self.dirty.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
         for p in watched {
             let clean = store.project(p).is_ok_and(|p| !crate::git::is_dirty(Path::new(&p.path)).unwrap_or(true));
@@ -3651,6 +3652,21 @@ mod tests {
         assert_eq!(r.store.issue(again).unwrap().labels, ["parked"]);
         idle(&r, r.boss.unwrap()).await;
         assert_eq!(said_to_boss(&r).iter().filter(|t| t.contains("One-time change")).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_parking_migration_waits_for_a_supervisor_chat_then_runs_from_the_tick() {
+        let r = rig_alone(DONE);
+        let id = todo(&r, "held", 0, &["parked"]);
+        assert_eq!(crate::parking::migrate(&r.ap.runner).unwrap(), 0);
+        assert_eq!(r.store.issue(id).unwrap().labels, ["parked"], "no one to tell yet");
+        let sup = crate::projects::ensure_supervisor(&r.store, &r._dir.path().join("sup")).unwrap();
+        let boss = r.store.add_session(r.store.main_worktree(sup.id).unwrap().id, "boss", "boss", None, None).unwrap();
+        r.ap.tick();
+        assert!(r.store.issue(id).unwrap().labels.is_empty());
+        let r = Rig { boss: Some(boss.id), ..r };
+        idle(&r, boss.id).await;
+        assert_eq!(said_to_boss(&r).iter().filter(|t| t.contains("One-time change") && t.contains(&format!("#{id} in demo: held"))).count(), 1);
     }
 
     #[tokio::test]
