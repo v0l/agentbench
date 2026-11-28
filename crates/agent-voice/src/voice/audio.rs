@@ -12,7 +12,8 @@ pub fn to_pcm16(pcm: &[f32]) -> Vec<u8> {
 }
 
 pub fn from_pcm16(bytes: &[u8]) -> Vec<f32> {
-    bytes.chunks_exact(2).map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.0).collect()
+    let (words, _) = bytes.as_chunks::<2>();
+    words.iter().map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.0).collect()
 }
 
 pub struct Resampler {

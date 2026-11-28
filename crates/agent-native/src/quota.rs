@@ -296,10 +296,10 @@ pub fn apply_headers(usage: &mut Usage, h: &HeaderMap, host: &str, now: i64) {
 }
 
 pub fn retry_after_ms(h: &HeaderMap, body: &str) -> Option<i64> {
-    if let Some(v) = header(h, "retry-after") {
-        if let Ok(secs) = v.trim().parse::<f64>() {
-            return Some((secs * 1000.0) as i64);
-        }
+    if let Some(v) = header(h, "retry-after")
+        && let Ok(secs) = v.trim().parse::<f64>()
+    {
+        return Some((secs * 1000.0) as i64);
     }
     let lower = body.to_ascii_lowercase();
     let at = lower.find("retry after:")? + "retry after:".len();

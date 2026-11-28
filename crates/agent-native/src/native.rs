@@ -2633,7 +2633,7 @@ fn served_entry<'a>(entries: &'a [Value], model: &str) -> Option<&'a Value> {
         .find(|m| id(m) == Some(model))
         .or_else(|| entries.iter().find(|m| id(m).is_some_and(|i| i.eq_ignore_ascii_case(model))))
         .or_else(|| entries.iter().find(|m| id(m).is_some_and(|i| last(i) == last(model))))
-        .or_else(|| match entries {
+        .or(match entries {
             [only] => Some(only),
             _ => None,
         })
@@ -3132,8 +3132,7 @@ fn error_text(status: reqwest::StatusCode, body: &str) -> String {
         .split('<')
         .filter_map(|chunk| chunk.split_once('>').map(|(_, text)| text.trim()))
         .filter(|text| !text.is_empty() && *text != shown)
-        .last()
-        .filter(|text| text.len() <= 60);
+        .rfind(|text| text.len() <= 60);
     match signature {
         Some(server) => format!("{shown} ({server})"),
         None => shown,

@@ -137,6 +137,7 @@ impl Viewer {
         !matches!(self.content, Content::Loading)
     }
 
+    #[allow(clippy::misnamed_getters)]
     pub fn scale(&self) -> f32 {
         self.shown
     }
@@ -267,7 +268,7 @@ impl Viewer {
                 };
                 section(ui, "file", why, |ui| {
                     reading(ui, "name", &file.name);
-                    reading(ui, "size", &size(file.size));
+                    reading(ui, "size", size(file.size));
                     reading(ui, "type", &file.mime);
                 });
             }

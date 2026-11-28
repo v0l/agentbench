@@ -396,6 +396,7 @@ pub struct Engine {
     dir: Option<PathBuf>,
     fake_gpus: Option<Vec<Gpu>>,
     gpu_cache: Option<(Instant, Result<Vec<Gpu>, String>)>,
+    #[allow(clippy::type_complexity)]
     program_cache: Option<(String, Instant, Result<(PathBuf, String), String>)>,
     pub starts: usize,
     pub load_time: Option<Duration>,

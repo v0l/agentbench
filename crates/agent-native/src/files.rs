@@ -198,8 +198,8 @@ fn places(text: &str, needle: &str) -> String {
         }
         let line = line_of(text, at);
         let mut block = format!("  at line {}:", line + 1);
-        for i in line.saturating_sub(1)..=(line + 1).min(lines.len() - 1) {
-            block.push_str(&format!("\n    {}| {}", i + 1, lines[i]));
+        for (i, text) in lines[line.saturating_sub(1)..=(line + 1).min(lines.len() - 1)].iter().enumerate() {
+            block.push_str(&format!("\n    {}| {}", line.saturating_sub(1) + i + 1, text));
         }
         out.push(block);
     }

@@ -1634,7 +1634,7 @@ pub fn shown(rows: &[Message]) -> Vec<Message> {
                         (_, Said::Diagnostics { broken }) => {
                             entries.push(Entry::Diagnostics { text, broken: broken.clone() })
                         }
-                        (_, Said::Plain | Said::Kept) => {}
+                        (_, Said::Plain) => {}
                     }
                 }
             }

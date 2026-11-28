@@ -332,8 +332,7 @@ const PREVIEW_CHARS: usize = 6000;
 pub fn excerpt(text: &str) -> (String, usize) {
     let mut out = String::new();
     let mut lines = text.lines();
-    let mut shown = 0;
-    for line in lines.by_ref().take(PREVIEW_LINES) {
+    for (shown, line) in lines.by_ref().take(PREVIEW_LINES).enumerate() {
         if out.len() + line.len() > PREVIEW_CHARS {
             let room = PREVIEW_CHARS.saturating_sub(out.len());
             out.push_str(&line[..line.floor_char_boundary(room)]);
@@ -341,7 +340,6 @@ pub fn excerpt(text: &str) -> (String, usize) {
         }
         out.push_str(line);
         out.push('\n');
-        shown += 1;
     }
     (out.trim_end().to_string(), lines.count())
 }

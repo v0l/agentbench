@@ -1,3 +1,4 @@
+#![allow(clippy::large_enum_variant, clippy::result_large_err)]
 pub mod audio;
 pub mod browser;
 pub mod code;

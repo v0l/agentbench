@@ -19,8 +19,7 @@ pub fn to_whisper_rate(pcm: &[f32], from: u32) -> Vec<f32> {
     out
 }
 
-/// Mono samples at `from` Hz to `to` Hz, by linear interpolation. For playing speech on a sound
-
+/// Mono samples at `from` Hz to `to` Hz, by linear interpolation. For playing speech on a sound card
 pub fn read_wav(bytes: &[u8]) -> Result<(Vec<f32>, u32), String> {
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err("not a WAV file".into());

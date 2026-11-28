@@ -18,7 +18,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn open(root: &Path) -> Result<Self, String> {
         fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
-        let root = dunce::canonicalize(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+        let root = dunce::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
         Ok(Self { root, grants: Grants::default() })
     }
 
@@ -150,10 +150,10 @@ impl Workspace {
         if file == self.root || file.is_dir() {
             return Err(format!("{} is a folder", self.shown(&file)));
         }
-        if let Ok(rel) = file.strip_prefix(&self.root) {
-            if rel.components().any(|c| c.as_os_str() == ".git") {
-                return Err(format!("{} is inside .git", self.shown(&file)));
-            }
+        if let Ok(rel) = file.strip_prefix(&self.root)
+            && rel.components().any(|c| c.as_os_str() == ".git")
+        {
+            return Err(format!("{} is inside .git", self.shown(&file)));
         }
         if file.exists() && !overwrite && self.tracked(&file) {
             return Err(format!(

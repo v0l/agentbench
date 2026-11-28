@@ -69,6 +69,7 @@ fn named(ui: &mut Ui, edit: egui::TextEdit<'_>, name: &str) -> Response {
     own_clipboard_menu(response)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn field_of(
     ui: &mut Ui,
     text: &mut String,
