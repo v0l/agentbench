@@ -376,6 +376,7 @@ pub fn build(store: &Store, raw: &Value) -> Option<(String, Proposal)> {
             });
             let priority = action.get("priority").and_then(Value::as_i64);
             let labels = labels.map(|l| {
+                let l: Vec<String> = l.into_iter().filter(|x| !crate::parking::is_parking(x)).collect();
                 if issue.trust.is_untrusted() {
                     l.into_iter().filter(|x| !x.eq_ignore_ascii_case("ready") && !x.eq_ignore_ascii_case("agent:todo")).collect()
                 } else {

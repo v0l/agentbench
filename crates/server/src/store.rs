@@ -2801,6 +2801,13 @@ impl Store {
         Store::changed(&db, "supervisor_log", 0)
     }
 
+    pub fn log_for_issue(&self, kind: &str, issue: Id) -> Result<Vec<agentbench_core::LogItem>> {
+        let db = self.db();
+        let mut stmt = db.prepare(&format!("{LOG_SELECT} WHERE l.kind = ?1 AND l.issue_id = ?2 ORDER BY l.id"))?;
+        let rows = stmt.query_map(params![kind, issue], log_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn log_item(&self, id: Id) -> Result<Option<agentbench_core::LogItem>> {
         let db = self.db();
         Ok(db.query_row(&format!("{LOG_SELECT} WHERE l.id = ?1"), [id], log_row).optional()?)

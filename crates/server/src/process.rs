@@ -785,6 +785,7 @@ mod tests {
             git_repo: &enabled,
             vision: &vision,
             live: &live,
+            asked: &live,
             running_by_project: &by,
             running: 0,
             cap: 10,

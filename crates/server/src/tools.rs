@@ -866,6 +866,8 @@ impl Api for StoreApi {
             }
             "file_issue" => {
                 let title = text(args, "title").ok_or("missing `title`")?;
+                let wanted = labels(args)?.unwrap_or_default();
+                crate::parking::refuse(&wanted)?;
                 let target = match args.get("project").filter(|v| !v.is_null()) {
                     Some(v) if !sup => self.reachable_project(v, project)?,
                     _ => project,
@@ -877,7 +879,7 @@ impl Api for StoreApi {
                         body: text(args, "body").unwrap_or_default(),
                         state: Some(state(args)?.unwrap_or(IssueState::Backlog)),
                         priority: args.get("priority").and_then(Value::as_i64),
-                        labels: labels(args)?.unwrap_or_default(),
+                        labels: wanted,
                         goal: text(args, "goal"),
                         off_vision: flag(args, "off_vision").unwrap_or(false),
                         depends_on: depends_on(args)?.unwrap_or_default(),
@@ -920,6 +922,7 @@ impl Api for StoreApi {
                     depends_on: depends_on(args)?,
                     model_level: model_arg(args)?,
                 };
+                crate::parking::refuse(patch.labels.as_deref().unwrap_or_default())?;
                 let i = s.update_issue(issue, &patch).map_err(|e| e.0)?;
                 json!({ "id": i.id, "project": i.project_id, "title": i.title, "state": i.state, "labels": i.labels, "goal": i.goal, "off_vision": i.off_vision, "depends_on": i.depends_on, "waiting_on": i.waiting_on, "model": i.model_level.map(|l| l.as_str()) })
             }
@@ -1406,21 +1409,17 @@ impl Api for StoreApi {
                     r.send(&worker, f.trim()).map_err(|e| e.0)?;
                     let _ = s.settle_verdicts(worker.id);
                 }
-                if !tracked && let Some(i) = worker.issue_id {
-                    let add: &[&str] = match verdict {
-                        crate::autopilot::Verdict::WaitingOnUser => &["blocked", "needs-user"],
-                        crate::autopilot::Verdict::Blocked => &["blocked"],
-                        _ => &[],
-                    };
+                if !tracked
+                    && let Some(i) = worker.issue_id
+                    && matches!(verdict, crate::autopilot::Verdict::WaitingOnUser | crate::autopilot::Verdict::Blocked)
+                {
                     let issue = s.issue(i).map_err(|e| e.0)?;
-                    let mut labels = issue.labels.clone();
-                    labels.extend(add.iter().filter(|a| !issue.labels.iter().any(|l| l == *a)).map(|a| a.to_string()));
-                    if labels != issue.labels {
-                        let patch = IssuePatch { labels: Some(labels), ..Default::default() };
-                        s.update_issue(i, &patch).map_err(|e| e.0)?;
-                        if verdict == crate::autopilot::Verdict::WaitingOnUser {
-                            desktop_notice("needs you", &format!("#{i}: {}", reason.trim()));
-                        }
+                    let kept: Vec<String> = issue.labels.iter().filter(|l| !crate::parking::is_parking(l)).cloned().collect();
+                    if kept != issue.labels {
+                        s.update_issue(i, &IssuePatch { labels: Some(kept), ..Default::default() }).map_err(|e| e.0)?;
+                    }
+                    if crate::ledger::ask_user(s, i, reason.trim(), Some(worker.id)) {
+                        desktop_notice("needs you", &format!("#{i}: {}", reason.trim()));
                     }
                 }
                 json!({ "judged": worker.id, "verdict": judged.verdict, "head": judged.head })
@@ -2078,6 +2077,24 @@ mod tests {
     }
 
     #[test]
+    fn file_issue_and_update_issue_refuse_every_parking_label() {
+        let b = boss();
+        let before = b.s.issues().unwrap().len();
+        for label in crate::parking::LABELS {
+            for who in [b.worker, b.boss] {
+                let filed = b.api.call("file_issue", &json!({"title": "t", "labels": ["bug", label]}), who);
+                assert!(filed.as_ref().is_err_and(|e| e.contains(crate::parking::REFUSAL)), "{label}: {filed:?}");
+                let updated = b.api.call("update_issue", &json!({"id": b.issue, "labels": [format!(" {} ", label.to_uppercase())]}), who);
+                assert!(updated.as_ref().is_err_and(|e| e.contains(crate::parking::REFUSAL)), "{label}: {updated:?}");
+            }
+        }
+        assert_eq!(b.s.issues().unwrap().len(), before, "nothing filed");
+        assert!(b.s.issue(b.issue).unwrap().labels.is_empty());
+        b.api.call("update_issue", &json!({"id": b.issue, "labels": ["bug"]}), b.worker).unwrap();
+        assert_eq!(b.s.issue(b.issue).unwrap().labels, ["bug"]);
+    }
+
+    #[test]
     fn list_issues_names_the_source_and_github_outbox_shows_the_rows() {
         let b = boss();
         b.s.update_project(b.project, &ProjectPatch { tracker: Some(agentbench_core::Tracker::Github { repo: "o/r".into() }), ..Default::default() }).unwrap();
@@ -2338,6 +2355,26 @@ mod tests {
         assert_eq!((v.verdict.as_str(), v.reason.as_str(), v.judge), ("concluded_fail", "read the diff", b.boss));
         assert!(b.s.latest_verdict(other.id).unwrap().is_none());
         assert!(b.s.autopilot_log(10).unwrap().iter().any(|l| l.text.contains("judged concluded_fail")));
+    }
+
+    #[test]
+    fn an_untracked_waiting_on_user_or_blocked_verdict_keeps_the_issue_open_and_asks_in_chat() {
+        let b = boss();
+        let w = b.s.session(b.worker).unwrap();
+        for verdict in ["waiting_on_user", "blocked"] {
+            let issue = b.s.add_issue(&NewIssue { project_id: b.project, title: verdict.into(), state: Some(IssueState::Doing), labels: vec!["bug".into(), "blocked".into()], ..Default::default() }).unwrap();
+            let s = b.s.add_session(w.worktree_id, "native", verdict, None, Some(issue.id)).unwrap();
+            b.s.set_parent(s.id, Some(b.boss)).unwrap();
+            let why = format!("{verdict}: which vendor key");
+            b.api.call("judge_session", &json!({"id": s.id.to_string(), "verdict": verdict, "reason": why}), b.boss).unwrap();
+            let after = b.s.issue(issue.id).unwrap();
+            assert_eq!(after.labels, ["bug"], "{verdict}");
+            assert_eq!(after.state, IssueState::Doing, "{verdict}: never closed");
+            let asks = crate::ledger::open_asks(&b.s, issue.id);
+            assert_eq!(asks.len(), 1, "{verdict}");
+            assert_eq!(asks[0].question, why);
+            assert!(b.s.open_items(b.boss).unwrap().iter().any(|i| i.kind == "user_ask" && i.text.contains(&why)), "{verdict}");
+        }
     }
 
     #[test]

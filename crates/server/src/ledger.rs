@@ -187,6 +187,112 @@ pub fn closing_for(tool: &str, args: &Value, out: &Value) -> Closing {
     c
 }
 
+const ASK: &str = "user_ask";
+
+fn supervisor_of(store: &Store) -> Option<SessionId> {
+    let p = store.supervisor_project().ok().flatten()?;
+    store.sessions().ok()?.into_iter().filter(|s| s.project_id == p.id).min_by_key(|s| s.created_at).map(|s| s.id)
+}
+
+pub fn open_asks(store: &Store, issue: agentbench_core::Id) -> Vec<agentbench_core::LogItem> {
+    store.log_for_issue(ASK, issue).unwrap_or_default().into_iter().filter(|i| i.open()).collect()
+}
+
+pub fn waiting_on_user(store: &Store) -> std::collections::HashSet<agentbench_core::Id> {
+    let q = agentbench_core::LogQuery {
+        kind: Some(ASK.into()),
+        state: Some("open".into()),
+        limit: Some(agentbench_core::supervisor_log::LOG_PAGE_MAX),
+        ..Default::default()
+    };
+    store.log_items(&q).map(|l| l.items.into_iter().filter_map(|i| i.issue_id).collect()).unwrap_or_default()
+}
+
+pub fn ask_user(store: &Store, issue: agentbench_core::Id, question: &str, asker: Option<SessionId>) -> bool {
+    let question = question.trim();
+    let Ok(i) = store.issue(issue) else { return false };
+    if question.is_empty() || open_asks(store, issue).iter().any(|a| a.question == question) {
+        return false;
+    }
+    let supervisor = supervisor_of(store);
+    let asking = asker.and_then(|s| store.session(s).ok());
+    let asker_id = asking.as_ref().map(|s| s.id.to_string()).unwrap_or_else(|| "autopilot".into());
+    let item = NewLogItem {
+        supervisor,
+        kind: ASK,
+        asker: &asker_id,
+        asker_title: asking.as_ref().map(|s| s.title.as_str()).unwrap_or_default(),
+        session: asker,
+        project_id: Some(i.project_id),
+        issue_id: Some(issue),
+        question,
+        needs_answer: true,
+    };
+    let Ok(log_id) = store.add_log(&item) else { return false };
+    if let Some(sup) = supervisor {
+        let line = format!("#{issue}: {question}");
+        let _ = store.add_open_item(sup, ASK, Some(&issue.to_string()), None, &clip(&line), Some(log_id));
+        let _ = store.add_message(
+            sup,
+            &Entry::Notice { text: format!("#{issue} {} needs you: {}", clip(&i.title), clip(question)) },
+        );
+    }
+    true
+}
+
+pub fn settle_asks(store: &Store, issue: agentbench_core::Id, closing: &Closing) -> usize {
+    let open = open_asks(store, issue);
+    for a in &open {
+        let _ = store.close_log(a.id, closing);
+    }
+    let items = store.open_items_targeting(ASK, &issue.to_string()).unwrap_or_default();
+    let ids: Vec<_> = items.iter().map(|i| i.id).collect();
+    let _ = store.close_open_items(&ids);
+    open.len()
+}
+
+pub fn answered(store: &Store, issue: agentbench_core::Id, answer: &str) -> usize {
+    let mut closing = Closing::new("answered").outcome(short(answer));
+    closing.reply = answer.trim().to_string();
+    let n = settle_asks(store, issue, &closing);
+    if n > 0 && store.issue(issue).is_ok_and(|i| crate::judging::unset(&i)) {
+        let _ = store.set_judge_mark(issue, "", 0);
+    }
+    n
+}
+
+pub fn asks_text(store: &Store, issue: agentbench_core::Id) -> String {
+    let asks = store.log_for_issue(ASK, issue).unwrap_or_default();
+    if asks.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\nQuestions put to the user about this issue, and their answers:\n");
+    for a in &asks {
+        out.push_str(&format!("- Asked: {}\n", a.question.trim()));
+        let said = if a.reply.trim().is_empty() { a.outcome.trim() } else { a.reply.trim() };
+        match (a.open(), said.is_empty()) {
+            (true, _) => out.push_str("  Answer: none yet.\n"),
+            (false, true) => out.push_str(&format!("  Closed: {}\n", a.answer())),
+            (false, false) => out.push_str(&format!("  Answer: {said}\n")),
+        }
+    }
+    out
+}
+
+fn sweep_asks(store: &Store, supervisor: SessionId) {
+    let done: Vec<agentbench_core::Id> = store
+        .open_items(supervisor)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| i.kind == ASK)
+        .filter_map(|i| i.target?.parse().ok())
+        .filter(|id| store.issue(*id).map_or(true, |i| i.state == IssueState::Done))
+        .collect();
+    for id in done {
+        settle_asks(store, id, &Closing::new("settled").outcome("the issue is done"));
+    }
+}
+
 pub fn worker_resumed(store: &Store, worker: SessionId) {
     let stale = store.open_items_targeting("judge", &worker.to_string()).unwrap_or_default();
     close_items(store, &stale, &Closing::new("resumed").outcome(RESUMED_OUTCOME));
@@ -228,6 +334,13 @@ pub fn closed_by(store: &Store, tool: &str, args: &Value, supervisor: SessionId,
             close_where(store, supervisor, &closing, |i| i.kind == "judge_issues")
         }
         "main_checkout" => close_where(store, supervisor, &closing, |i| i.kind == "main_dirty"),
+        "comment_on_issue" => {
+            if let (Some(issue), body) = (args.get("id").and_then(Value::as_i64), arg(args, "body"))
+                && !body.is_empty()
+            {
+                answered(store, issue, body);
+            }
+        }
         _ => {}
     }
 }
@@ -259,11 +372,12 @@ fn settled_why(store: &Store, target: SessionId) -> &'static str {
 }
 
 pub fn sweep(store: &Store, supervisor: SessionId) {
+    sweep_asks(store, supervisor);
     let settled: Vec<(OpenItem, SessionId)> = store
         .open_items(supervisor)
         .unwrap_or_default()
         .into_iter()
-        .filter(|i| i.kind != "user")
+        .filter(|i| i.kind != "user" && i.kind != ASK)
         .filter_map(|i| {
             let t: SessionId = i.target.as_deref()?.parse().ok()?;
             target_settled(store, t, &i.kind).then_some((i, t))
@@ -337,7 +451,7 @@ pub fn pending_block(store: &Store, supervisor: SessionId, now: i64) -> String {
         .open_items(supervisor)
         .unwrap_or_default()
         .into_iter()
-        .filter(|i| now - i.delivered_at >= PENDING_AFTER_MS)
+        .filter(|i| i.kind != ASK && now - i.delivered_at >= PENDING_AFTER_MS)
         .collect();
     if old.is_empty() {
         return String::new();

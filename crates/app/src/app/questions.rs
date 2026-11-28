@@ -5,7 +5,7 @@ const LOG_MAX_H: f32 = 220.0;
 const LOG_MAX_H_NARROW: f32 = 170.0;
 const REFRESH: Duration = Duration::from_secs(15);
 const KINDS: [(&str, &str); 6] =
-    [("", "any kind"), ("user", "you"), ("question", "workers"), ("judge", "judge"), ("check_in", "check in"), ("watch,groom,judge_issues,process,main_dirty", "other")];
+    [("", "any kind"), ("user", "you"), ("question", "workers"), ("judge", "judge"), ("check_in", "check in"), ("watch,groom,judge_issues,process,main_dirty,user_ask", "other")];
 const STATES: [&str; 3] = ["all", "open", "closed"];
 
 #[derive(Default)]

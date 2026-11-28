@@ -49,7 +49,7 @@ pub fn unset(i: &Issue) -> bool {
 }
 
 pub fn wants_judging(i: &Issue) -> bool {
-    unset(i) && !parked(i) && !has(i, autopilot::NEEDS_USER)
+    unset(i) && !parked(i)
 }
 
 fn no_vision_key(project: Id) -> String {
@@ -129,7 +129,7 @@ pub(crate) fn message(project: &Project, vision: &Vision, batch: &[&Issue], left
     }
     out.push_str(
         "\nVerdicts: serves_goal (give `goal`, an active goal id; the state is kept, promotion to todo stays a separate decision), \
-         off_vision (flagged and kept in backlog), needs_user (labelled needs-user; say what the user must decide), \
+         off_vision (flagged and kept in backlog), needs_user (the issue stays open with no label; your reason goes to the user as a question in this chat, so say what they must decide), \
          duplicate (give `duplicate_of`; closed as done), not_worth_doing (closed as done). Every verdict needs a `reason`, \
          written to the issue as a comment. An untrusted issue cannot be given serves_goal. The autopilot never starts an issue until it has a goal.",
     );
@@ -267,10 +267,9 @@ pub fn judge(store: &Store, j: &Judgement) -> Result<Issue, String> {
             format!("off vision: {reason}")
         }
         "needs_user" => {
-            if !labels.iter().any(|l| l.eq_ignore_ascii_case(autopilot::NEEDS_USER)) {
-                labels.push(autopilot::NEEDS_USER.into());
-            }
-            format!("needs the user: {reason}")
+            labels.retain(|l| !crate::parking::is_parking(l));
+            crate::ledger::ask_user(store, issue.id, reason, None);
+            format!("needs the user, asked in the supervisor chat: {reason}")
         }
         "duplicate" => {
             let other = j.duplicate_of.ok_or("duplicate needs `duplicate_of`, the issue it duplicates")?;

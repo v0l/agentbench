@@ -130,6 +130,7 @@ pub fn kind_label(kind: &str) -> &str {
         "autopilot" => "autopilot",
         "watchdog" => "watchdog",
         "add_project" => "add project",
+        "user_ask" => "question for you",
         other => other,
     }
 }
@@ -152,6 +153,7 @@ pub fn action_label(action: &str, detail: &str) -> String {
         "judge_issue" => "judged the issues",
         "main_checkout" => "fixed the checkout",
         "read_session" | "unwatch_session" => "read",
+        "answered" => "answered on the issue",
         other => other,
     };
     if detail.trim().is_empty() { base.to_string() } else { format!("{base} {}", detail.trim()) }

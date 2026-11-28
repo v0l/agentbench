@@ -408,6 +408,40 @@ fn a_groom_request_is_logged_under_its_project() {
 }
 
 #[test]
+fn a_question_for_the_user_is_logged_once_answered_by_a_comment_and_carried_to_the_next_brief() {
+    let w = world();
+    let issue = w.store.add_issue(&agentbench_core::NewIssue { project_id: w.project, title: "pick a key".into(), ..Default::default() }).unwrap().id;
+    assert!(ask_user(&w.store, issue, "which vendor key", Some(w.worker.id)));
+    assert!(!ask_user(&w.store, issue, "which vendor key", Some(w.worker.id)), "asked once");
+    let log = only_log(&w);
+    assert_eq!((log.kind.as_str(), log.issue_id, log.project_id, log.open()), ("user_ask", Some(issue), Some(w.project), true));
+    assert!(waiting_on_user(&w.store).contains(&issue));
+    let open = w.store.open_items(w.boss.id).unwrap();
+    assert_eq!(open.len(), 1);
+    assert!(open[0].text.contains("which vendor key"));
+    assert!(pending_block(&w.store, w.boss.id, crate::store::now() + LATER).is_empty(), "it waits on the user, not the supervisor");
+    assert!(asks_text(&w.store, issue).contains("Answer: none yet."));
+    closed_by(&w.store, "comment_on_issue", &serde_json::json!({"id": issue, "body": "Use the staging key."}), w.boss.id, &serde_json::Value::Null);
+    let log = only_log(&w);
+    assert_eq!((log.open(), log.action.as_str(), log.reply.as_str()), (false, "answered", "Use the staging key."));
+    assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
+    assert!(!waiting_on_user(&w.store).contains(&issue));
+    let brief = asks_text(&w.store, issue);
+    assert!(brief.contains("Asked: which vendor key") && brief.contains("Answer: Use the staging key."), "{brief}");
+}
+
+#[test]
+fn a_question_settles_when_its_issue_is_done() {
+    let w = world();
+    let issue = w.store.add_issue(&agentbench_core::NewIssue { project_id: w.project, title: "t".into(), ..Default::default() }).unwrap().id;
+    ask_user(&w.store, issue, "which one", None);
+    w.store.update_issue(issue, &agentbench_core::IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+    sweep(&w.store, w.boss.id);
+    assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
+    assert_eq!(only_log(&w).action, "settled");
+}
+
+#[test]
 fn the_log_keeps_only_the_configured_days() {
     let w = world();
     delivered(&w.store, w.boss.id, "user", None, "old one");
