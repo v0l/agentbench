@@ -1,0 +1,50 @@
+{
+  "changes": [
+    {
+      "id": 1,
+      "kind": "project",
+      "ref": "1"
+    },
+    {
+      "id": 2,
+      "kind": "project",
+      "ref": "1"
+    },
+    {
+      "id": 3,
+      "kind": "issue",
+      "ref": "1"
+    },
+    {
+      "id": 4,
+      "kind": "issue",
+      "ref": "1"
+    },
+    {
+      "id": 5,
+      "kind": "session",
+      "ref": "6a5d01f2-125e-4ebd-9344-b94315f317a5"
+    },
+    {
+      "id": 6,
+      "kind": "message",
+      "ref": "6a5d01f2-125e-4ebd-9344-b94315f317a5"
+    },
+    {
+      "id": 7,
+      "kind": "session",
+      "ref": "6a5d01f2-125e-4ebd-9344-b94315f317a5"
+    },
+    {
+      "id": 8,
+      "kind": "message",
+      "ref": "6a5d01f2-125e-4ebd-9344-b94315f317a5"
+    },
+    {
+      "id": 9,
+      "kind": "session",
+      "ref": "6a5d01f2-125e-4ebd-9344-b94315f317a5"
+    }
+  ],
+  "cursor": 9
+}
