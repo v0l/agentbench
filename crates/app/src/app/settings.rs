@@ -1143,7 +1143,7 @@ pub(super) fn speech_section(
         }
         row_help(
             ui,
-            "language",
+            "lang",
             "The language you speak, as a code such as en. Sent with every take so Whisper cannot guess another language from noise. Empty lets Whisper guess.",
             |ui| {
                 field(ui, &mut sp.language, "en");
