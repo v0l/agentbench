@@ -1060,6 +1060,7 @@ pub enum SessionStatus {
     Waiting,
     Failed,
     Stopped,
+    Unavailable,
     #[serde(other)]
     Unknown,
 }
@@ -1072,6 +1073,7 @@ impl SessionStatus {
             SessionStatus::Waiting => "waiting",
             SessionStatus::Failed => "failed",
             SessionStatus::Stopped => "stopped",
+            SessionStatus::Unavailable => "unavailable",
             SessionStatus::Unknown => "unknown",
         }
     }
@@ -1083,6 +1085,7 @@ impl SessionStatus {
             SessionStatus::Waiting,
             SessionStatus::Failed,
             SessionStatus::Stopped,
+            SessionStatus::Unavailable,
         ]
         .into_iter()
         .find(|status| status.as_str() == s)
@@ -2874,7 +2877,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 18;
+pub const API_VERSION: u32 = 19;
+pub const API_PROVIDER_UNAVAILABLE: u32 = 19;
 pub const API_PROJECT_PAUSE: u32 = 18;
 pub const API_SIGN_COMMITS: u32 = 17;
 pub const API_SUPERVISOR_LOG: u32 = 16;

@@ -1722,6 +1722,7 @@ impl Runner {
         let result = agent.run(&turn, &sink).await;
         sink.flush();
         let errored = sink.state.lock().unwrap_or_else(|e| e.into_inner()).errored;
+        let unavailable = sink.lock().unavailable;
         if stop.is_cancelled() {
             sink.entry(Entry::Notice { text: "stopped".into() });
             return SessionStatus::Stopped;
@@ -1750,7 +1751,7 @@ impl Runner {
                 if !e.is_empty() {
                     sink.entry(Entry::Error { text: e });
                 }
-                SessionStatus::Failed
+                if unavailable { SessionStatus::Unavailable } else { SessionStatus::Failed }
             }
         }
     }
@@ -1851,6 +1852,8 @@ struct SinkState {
     tools: HashMap<String, (Id, serde_json::Value)>,
     errored: bool,
     parked: bool,
+    outage: Option<Id>,
+    unavailable: bool,
     progress: crate::agent::progress::Watchdog,
 }
 
@@ -1922,6 +1925,25 @@ impl Sink {
         let id = self.store.add_message(self.session, &entry).ok().map(|m| m.id);
         self.changed.notify_waiters();
         id
+    }
+
+    fn outage(&self, text: String) {
+        if text.is_empty() {
+            self.lock().outage = None;
+            return;
+        }
+        let entry = Entry::Warning { text };
+        let known = self.lock().outage;
+        match known {
+            Some(id) => {
+                let _ = self.store.update_message(id, &entry);
+            }
+            None => {
+                let id = self.entry(entry);
+                self.lock().outage = id;
+            }
+        }
+        self.changed.notify_waiters();
     }
 
     fn flush(&self) {
@@ -2270,6 +2292,8 @@ impl Io for Sink {
             Event::Warning(text) => {
                 self.entry(Entry::Warning { text });
             }
+            Event::Outage(text) => self.outage(text),
+            Event::Unavailable => self.lock().unavailable = true,
             Event::PicturesRemoved => self.pictures_removed(),
             Event::Trimmed(trims) => self.trimmed(&trims),
             Event::Diagnostics { text, broken } => {
@@ -4072,6 +4096,59 @@ mod tests {
     }
 
     struct Refused;
+
+    struct Down;
+
+    #[async_trait::async_trait]
+    impl Agent for Down {
+        fn name(&self) -> &str {
+            "down"
+        }
+        fn label(&self) -> &str {
+            "Down"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            String::new()
+        }
+        fn resumable(&self) -> bool {
+            false
+        }
+        async fn run(&self, _turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
+            io.emit(Event::Outage("provider unreachable, retrying (1), next at 10:00 UTC".into()));
+            io.emit(Event::Outage("provider unreachable, retrying (2), next at 10:01 UTC".into()));
+            io.emit(Event::Unavailable);
+            Err("provider unavailable: host".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_outage_is_one_updating_line_and_ends_the_turn_provider_unavailable() {
+        let (runner, s) = setup(Box::new(Down));
+        runner.send(&s, "go").unwrap();
+        let done = wait_idle(&runner, s.id).await;
+        assert_eq!(done.status, SessionStatus::Unavailable);
+        let rows = runner.store().messages(s.id, 0).unwrap();
+        let lines: Vec<String> = rows
+            .iter()
+            .filter_map(|m| match &m.entry {
+                Entry::Warning { text } if text.contains("provider unreachable") => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, vec!["provider unreachable, retrying (2), next at 10:01 UTC".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_outage_is_stopped_not_unavailable() {
+        let (runner, s) = setup(Box::new(Down));
+        runner.send(&s, "go").unwrap();
+        runner.interrupt(s.id);
+        let done = wait_idle(&runner, s.id).await;
+        assert_ne!(done.status, SessionStatus::Failed);
+    }
 
     #[async_trait::async_trait]
     impl Agent for Refused {

@@ -86,6 +86,7 @@ pub(super) fn status_look(status: SessionStatus) -> (egui::Color32, &'static str
         SessionStatus::Running => (TRACE, "working"),
         SessionStatus::Waiting => (READOUT, "needs you"),
         SessionStatus::Failed => (FAULT, "failed"),
+        SessionStatus::Unavailable => (FAULT, "provider unavailable"),
         SessionStatus::Stopped => (LEGEND, "stopped"),
         SessionStatus::Idle => (OK, "idle"),
         SessionStatus::Unknown => (LEGEND, "unknown"),
@@ -98,6 +99,7 @@ pub fn status_counts(sessions: &[Session]) -> Vec<(SessionStatus, usize)> {
     [
         SessionStatus::Waiting,
         SessionStatus::Failed,
+        SessionStatus::Unavailable,
         SessionStatus::Running,
         SessionStatus::Idle,
         SessionStatus::Stopped,

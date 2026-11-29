@@ -1481,7 +1481,33 @@ impl Autopilot {
                 self.block(w, "the session was stopped before it finished", false);
                 self.release(w);
             }
+            SessionStatus::Unavailable => self.resume_when_provider_answers(w, session),
             _ => self.ask(w, session, now),
+        }
+    }
+
+    fn provider_answers(&self, session: &Session) -> bool {
+        let Some(agent) = self.runner.agent(&session.agent) else { return false };
+        let model = session.model.clone();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false };
+                    rt.block_on(agent.provider_answers(model.as_deref())).unwrap_or(false)
+                })
+                .join()
+                .unwrap_or(false)
+        })
+    }
+
+    fn resume_when_provider_answers(&self, w: &Worker, session: &Session) {
+        if !self.provider_answers(session) {
+            return;
+        }
+        let text = "Autopilot: the model provider answers again. Carry on from where you stopped.";
+        match self.runner.tell(session, text, Origin::new("autopilot", Some(w.session))) {
+            Ok(()) => self.log(Some(w.project), Some(w.issue), &format!("#{}: the provider answers again, resumed the session", w.issue)),
+            Err(e) => self.log_once(Some(w.project), Some(w.issue), &format!("#{}: could not resume after the outage: {}", w.issue, clip(&e.0, 160))),
         }
     }
 

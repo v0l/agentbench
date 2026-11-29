@@ -439,6 +439,9 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
         Some(SessionStatus::Failed) => {
             left.push(("failed".into(), Style::default().fg(Color::Red)))
         }
+        Some(SessionStatus::Unavailable) => {
+            left.push(("provider unavailable".into(), Style::default().fg(Color::Red)))
+        }
         _ => {}
     }
     if !app.online {
