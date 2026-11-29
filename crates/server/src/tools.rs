@@ -1606,6 +1606,7 @@ impl Api for StoreApi {
                     check_in_all: flag("check_in_all"),
                     groom: flag("groom"),
                     groom_hours: args.get("groom_hours").and_then(Value::as_u64),
+                    idle_minutes: args.get("idle_minutes").and_then(Value::as_u64),
                     auto_escalate: flag("auto_escalate"),
                     stuck_failed_runs: num("stuck_failed_runs"),
                     stuck_compactions: num("stuck_compactions"),
@@ -1704,6 +1705,22 @@ impl Api for StoreApi {
                 crate::groom::done(s, &p, &summary, crate::store::now()).map_err(|e| e.0)?;
                 json!({ "groomed": p.name })
             }
+            "pause_project" | "resume_project" if !sup => {
+                return Err(format!("only the supervisor chat can use {tool}"));
+            }
+            "pause_project" => {
+                let named = args.get("project").filter(|v| !v.is_null()).ok_or("pause_project needs `project`")?;
+                let p = self.find_project(named)?;
+                let reason = text(args, "reason").filter(|r| !r.trim().is_empty()).ok_or("pause_project needs a `reason`")?;
+                let p = s.pause_project(p.id, &reason, "supervisor").map_err(|e| e.0)?;
+                json!({ "paused": p.name, "reason": p.paused.map(|x| x.reason) })
+            }
+            "resume_project" => {
+                let named = args.get("project").filter(|v| !v.is_null()).ok_or("resume_project needs `project`")?;
+                let p = self.find_project(named)?;
+                let was = s.resume_project(p.id, "the supervisor resumed it").map_err(|e| e.0)?;
+                json!({ "resumed": p.name, "was_paused": was })
+            }
             "judge_issue" => {
                 if !sup {
                     return Err("only the supervisor chat can use judge_issue".into());
@@ -1765,6 +1782,8 @@ impl Api for StoreApi {
                 | "judge_session"
                 | "check_in"
                 | "groom_done"
+                | "pause_project"
+                | "resume_project"
                 | "judge_issue"
                 | "set_automation"
                 | "approve_action"

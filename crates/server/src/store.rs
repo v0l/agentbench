@@ -362,6 +362,9 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("projects", "merge_method", "TEXT NOT NULL DEFAULT 'merge'"),
     ("projects", "judge_unset_goals", "INTEGER"),
     ("projects", "sign_commits", "INTEGER NOT NULL DEFAULT 0"),
+    ("projects", "paused_reason", "TEXT NOT NULL DEFAULT ''"),
+    ("projects", "paused_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("projects", "paused_by", "TEXT NOT NULL DEFAULT ''"),
     ("issues", "judge_state", "TEXT NOT NULL DEFAULT ''"),
     ("issues", "judge_at", "INTEGER NOT NULL DEFAULT 0"),
 ];
@@ -869,6 +872,10 @@ fn project_row(row: &Row) -> rusqlite::Result<Project> {
         merge_method: MergeMethod::parse(&row.get::<_, String>("merge_method")?).unwrap_or_default(),
         judge_unset_goals: row.get("judge_unset_goals")?,
         sign_commits: row.get("sign_commits")?,
+        paused: match row.get::<_, i64>("paused_at")? {
+            0 => None,
+            at => Some(agentbench_core::ProjectPause { reason: row.get("paused_reason")?, at, by: row.get("paused_by")? }),
+        },
         model_levels: agentbench_core::ModelLevels {
             low: row.get("model_low")?,
             med: row.get("model_med")?,
@@ -1399,6 +1406,41 @@ impl Store {
         self.project(id)
     }
 
+    pub fn pause_project(&self, id: Id, reason: &str, by: &str) -> Result<Project> {
+        let project = self.project(id)?;
+        if project.builtin() {
+            return Err(StoreError("a built in project cannot be paused".into()));
+        }
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(StoreError("pausing a project needs a reason".into()));
+        }
+        {
+            let db = self.db();
+            db.execute(
+                "UPDATE projects SET paused_reason = ?2, paused_at = ?3, paused_by = ?4 WHERE id = ?1",
+                params![id, reason, now().max(1), by.trim()],
+            )?;
+            Store::changed(&db, "project", id)?;
+        }
+        self.log_autopilot(Some(id), None, &format!("paused {}: {reason}", project.name))?;
+        self.project(id)
+    }
+
+    pub fn resume_project(&self, id: Id, why: &str) -> Result<bool> {
+        let project = self.project(id)?;
+        if project.paused.is_none() {
+            return Ok(false);
+        }
+        {
+            let db = self.db();
+            db.execute("UPDATE projects SET paused_reason = '', paused_at = 0, paused_by = '' WHERE id = ?1", [id])?;
+            Store::changed(&db, "project", id)?;
+        }
+        self.log_autopilot(Some(id), None, &format!("resumed {}: {}", project.name, why.trim()))?;
+        Ok(true)
+    }
+
     pub fn delete_project(&self, id: Id) -> Result<()> {
         if self.project(id)?.builtin() {
             return Err(StoreError("that project is built in and cannot be removed".into()));
@@ -1644,6 +1686,9 @@ impl Store {
             let _ = self.delete_issue(id);
             return Err(e);
         }
+        if new.state.unwrap_or(IssueState::Todo) == IssueState::Todo {
+            self.resume_project(new.project_id, &format!("todo issue #{id} filed"))?;
+        }
         self.issue(id)
     }
 
@@ -1724,6 +1769,9 @@ impl Store {
         let waiting = |i: &Issue| matches!(i.state, IssueState::Backlog | IssueState::Todo) && i.goal.is_none() && !i.off_vision;
         if waiting(&issue) && !waiting(&before) || issue.project_id != before.project_id {
             self.set_judge_mark(id, "", 0)?;
+        }
+        if issue.state == IssueState::Todo && (before.state != IssueState::Todo || issue.project_id != before.project_id) {
+            self.resume_project(issue.project_id, &format!("#{id} moved to todo"))?;
         }
         let issue = self.issue(id)?;
         if issue.source == IssueSource::Github {
@@ -3120,6 +3168,7 @@ impl Store {
             Store::changed(&db, "project", project_id)?;
             id
         };
+        self.resume_project(project_id, "the vision changed")?;
         self.vision_versions(project_id)?
             .into_iter()
             .find(|v| v.id == id)

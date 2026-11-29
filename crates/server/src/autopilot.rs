@@ -201,6 +201,16 @@ pub fn state(store: &Store) -> AutopilotState {
         untrusted_turns_today: crate::github::caps::turns_today(store, crate::store::now()) as u32,
         judge_unset_goals: crate::judging::global_on(store),
         groom_hours: crate::groom::groom_hours(store),
+        idle_minutes: crate::groom::idle_minutes(store),
+        paused_projects: store
+            .projects()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| {
+                let pause = p.paused?;
+                Some(agentbench_core::PausedProject { project_id: p.id, project: p.name, reason: pause.reason, at: pause.at, by: pause.by })
+            })
+            .collect(),
         workers: workers.iter().filter(|w| is_active(&w.state)).count() as u32,
         activity: store.autopilot_log(30).unwrap_or_default(),
         pressure: None,
@@ -261,6 +271,9 @@ pub fn apply(store: &Store, patch: &AutopilotPatch) -> Result<AutopilotState, St
     }
     if let Some(n) = patch.groom_hours {
         store.set_setting(GROOM_HOURS, &n.to_string())?;
+    }
+    if let Some(n) = patch.idle_minutes {
+        store.set_setting(crate::groom::IDLE_MINUTES, &n.max(1).to_string())?;
     }
     if let Some(on) = patch.groom {
         store.set_setting(GROOM, if on { "1" } else { "0" })?;
@@ -1020,7 +1033,7 @@ impl Autopilot {
             self.start_more();
         }
         if flag(store, ENABLED) {
-            self.groom(now);
+            self.idle_projects(now);
             self.judge_unset(now);
         }
     }
@@ -5018,109 +5031,259 @@ mod tests {
             .id
     }
 
-    async fn grooms(r: &Rig) -> Vec<String> {
+    async fn idles(r: &Rig) -> Vec<String> {
         idle(r, r.boss.unwrap()).await;
         said_to_boss(r)
             .iter()
-            .flat_map(|t| t.split("UTC] groom ").skip(1).map(|p| format!("groom {p}")).collect::<Vec<_>>())
+            .flat_map(|t| t.split("UTC] idle: ").skip(1).map(str::to_string).collect::<Vec<_>>())
             .collect()
     }
 
+    const IDLE_MS: i64 = 60 * 60_000;
+
+    fn second_project(r: &Rig, name: &str) -> Id {
+        let repo = r._dir.path().join(name);
+        crate::git::testing::repo(&repo);
+        let p = crate::projects::add(&r.store, &repo, None, false).unwrap();
+        set_level(&r.store, p.id, Some(Automation::Autowork));
+        p.id
+    }
+
+    fn sup(r: &Rig, tool: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+        r.ap.runner.tools().call(tool, &args, r.boss.unwrap())
+    }
+
     #[tokio::test]
-    async fn an_empty_todo_queue_with_a_backlog_gets_one_groom_message() {
+    async fn an_idle_project_with_an_empty_backlog_gets_one_idle_message_after_idle_minutes() {
+        let r = rig(DONE);
+        on(&r);
+        with_vision(&r);
+        let t = crate::store::now();
+        r.ap.idle_projects(t);
+        r.ap.idle_projects(t + IDLE_MS - 60_000);
+        assert!(idles(&r).await.is_empty(), "not before idle_minutes");
+        assert_eq!(crate::groom::idle_since(&r.store, r.project), Some(t));
+        r.ap.idle_projects(t + IDLE_MS);
+        let told = idles(&r).await;
+        assert_eq!(told.len(), 1, "{told:?}");
+        let m = &told[0];
+        assert!(m.starts_with("1 project at autowork or above has been idle for at least 60 minutes"), "{m}");
+        assert!(m.contains("1. demo (id ") && m.contains("idle 60 minutes"), "{m}");
+        assert!(m.contains("Last commit on main: 2") && m.contains("g1: ship") && m.contains("(empty)"), "{m}");
+        assert!(m.contains("promote") && m.contains("file_issue") && m.contains("pause_project") && m.contains("groom_done"), "{m}");
+        assert!(feed(&r).iter().any(|l| l == "demo is idle, asked the supervisor to promote, scope or pause it"), "{:?}", feed(&r));
+        r.ap.idle_projects(t + IDLE_MS + 60_000);
+        assert_eq!(idles(&r).await.len(), 1, "not again inside idle_minutes");
+        let open = r.store.open_items(r.boss.unwrap()).unwrap();
+        assert!(open.iter().any(|i| i.kind == "idle" && i.target == Some(r.project.to_string())), "{open:?}");
+    }
+
+    #[tokio::test]
+    async fn an_idle_project_with_only_backlog_is_told_every_idle_minutes() {
         let r = rig(DONE);
         on(&r);
         with_vision(&r);
         let a = backlog(&r, "old idea");
-        r.ap.tick();
-        let told = grooms(&r).await;
-        assert_eq!(told.len(), 1, "{told:?}");
-        assert!(told[0].starts_with("groom demo:") && told[0].contains(&format!("#{a} old idea")), "{}", told[0]);
-        assert!(told[0].contains("g1: ship") && told[0].contains("groom_done"), "{}", told[0]);
-        assert!(feed(&r).iter().any(|l| l == "groom requested for demo"));
-        r.ap.tick();
-        assert_eq!(grooms(&r).await.len(), 1, "not again on the next tick");
+        let t = crate::store::now();
+        r.ap.idle_projects(t);
+        for (at, want) in [(IDLE_MS, 1), (IDLE_MS + 30 * 60_000, 1), (2 * IDLE_MS, 2), (3 * IDLE_MS, 3)] {
+            r.ap.idle_projects(t + at);
+            let told = idles(&r).await;
+            assert_eq!(told.len(), want, "at {at}: {told:?}");
+            assert!(told[want - 1].contains(&format!("#{a} old idea")), "{}", told[want - 1]);
+        }
+        let open: Vec<_> = r.store.open_items(r.boss.unwrap()).unwrap().into_iter().filter(|i| i.kind == "idle").collect();
+        assert_eq!(open.len(), 1, "a newer idle message replaces the item: {open:?}");
     }
 
     #[tokio::test]
-    async fn no_groom_with_todo_issues_a_running_worker_an_empty_backlog_or_a_low_level() {
+    async fn several_idle_projects_arrive_in_one_batched_numbered_message() {
+        let r = rig(DONE);
+        on(&r);
+        with_vision(&r);
+        let other = second_project(&r, "zeta");
+        let t = crate::store::now();
+        r.ap.idle_projects(t);
+        r.ap.idle_projects(t + IDLE_MS);
+        let told = idles(&r).await;
+        assert_eq!(told.len(), 1, "{told:?}");
+        let m = &told[0];
+        assert!(m.starts_with("2 projects at autowork or above have been idle"), "{m}");
+        assert!(m.contains("1. demo (id ") && m.contains("2. zeta (id "), "{m}");
+        assert!(m.contains("This project has no vision") && m.contains("reason \"no vision\""), "{m}");
+        let targets: Vec<_> =
+            r.store.open_items(r.boss.unwrap()).unwrap().into_iter().filter(|i| i.kind == "idle").filter_map(|i| i.target).collect();
+        assert_eq!(targets, vec![r.project.to_string(), other.to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_paused_project_gets_nothing_and_resume_a_todo_issue_or_a_vision_change_resumes_it() {
+        let r = rig(DONE);
+        on(&r);
+        with_vision(&r);
+        let t = crate::store::now();
+        r.ap.idle_projects(t);
+        let out = sup(&r, "pause_project", serde_json::json!({"project": "demo", "reason": "all goals done"})).unwrap();
+        assert_eq!(out["paused"], "demo");
+        let p = r.store.project(r.project).unwrap().paused.unwrap();
+        assert_eq!((p.reason.as_str(), p.by.as_str()), ("all goals done", "supervisor"));
+        assert!(feed(&r).iter().any(|l| l == "paused demo: all goals done"));
+        assert_eq!(state(&r.store).paused_projects[0].reason, "all goals done");
+        r.ap.idle_projects(t + 3 * IDLE_MS);
+        assert!(idles(&r).await.is_empty(), "paused");
+
+        sup(&r, "resume_project", serde_json::json!({"project": "demo"})).unwrap();
+        assert!(r.store.project(r.project).unwrap().paused.is_none());
+        assert!(feed(&r).iter().any(|l| l == "resumed demo: the supervisor resumed it"));
+        r.ap.idle_projects(t + 4 * IDLE_MS);
+        assert_eq!(idles(&r).await.len(), 1, "resumed");
+
+        sup(&r, "pause_project", serde_json::json!({"project": r.project, "reason": "later"})).unwrap();
+        let i = todo(&r, "fresh work", 0, &[]);
+        assert!(r.store.project(r.project).unwrap().paused.is_none(), "a todo issue resumes it");
+        assert!(feed(&r).iter().any(|l| l == &format!("resumed demo: todo issue #{i} filed")), "{:?}", feed(&r));
+
+        r.store.update_issue(i, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+        sup(&r, "pause_project", serde_json::json!({"project": "demo", "reason": "later"})).unwrap();
+        let b = backlog(&r, "parked idea");
+        assert!(r.store.project(r.project).unwrap().paused.is_some(), "a backlog issue does not");
+        r.store.update_issue(b, &IssuePatch { state: Some(IssueState::Todo), goal: Some("g1".into()), ..Default::default() }).unwrap();
+        assert!(r.store.project(r.project).unwrap().paused.is_none(), "promoting to todo resumes it");
+
+        r.store.update_issue(b, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+        sup(&r, "pause_project", serde_json::json!({"project": "demo", "reason": "later"})).unwrap();
+        let goals = vec![agentbench_core::Goal { id: "g2".into(), text: "more".into(), status: Default::default() }];
+        r.store.set_vision(r.project, agentbench_core::VisionBody { summary: "s2".into(), goals, non_goals: vec![] }, "user").unwrap();
+        assert!(r.store.project(r.project).unwrap().paused.is_none(), "a vision change resumes it");
+        assert!(feed(&r).iter().any(|l| l == "resumed demo: the vision changed"));
+    }
+
+    #[tokio::test]
+    async fn a_todo_issue_in_a_paused_project_still_starts() {
         let r = rig(LONG);
         on(&r);
-        backlog(&r, "idea");
-        let t = todo(&r, "queued", 0, &[]);
-        r.ap.groom(crate::store::now());
-        assert!(grooms(&r).await.is_empty(), "todo issue");
-
+        let i = todo(&r, "work", 0, &[]);
+        sup(&r, "pause_project", serde_json::json!({"project": "demo", "reason": "quiet"})).unwrap();
         r.ap.tick();
-        r.store.update_issue(t, &IssuePatch { state: Some(IssueState::Doing), ..Default::default() }).unwrap();
+        assert!(r.store.workers().unwrap().iter().any(|w| w.issue == i), "started while paused");
+    }
+
+    #[tokio::test]
+    async fn delegate_and_supervisor_projects_are_never_idle() {
+        let r = rig(DONE);
+        on(&r);
+        with_vision(&r);
+        set_level(&r.store, r.project, Some(Automation::Delegate));
+        let boss_project = r.store.supervisor_project().unwrap().unwrap().id;
+        set_level(&r.store, boss_project, Some(Automation::Autowork));
+        let t = crate::store::now();
+        r.ap.idle_projects(t);
+        r.ap.idle_projects(t + 3 * IDLE_MS);
+        assert!(idles(&r).await.is_empty());
+        assert_eq!(crate::groom::idle_since(&r.store, r.project), None);
+        assert_eq!(crate::groom::idle_since(&r.store, boss_project), None);
+        assert!(sup(&r, "pause_project", serde_json::json!({"project": boss_project, "reason": "x"})).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_project_with_a_running_worker_or_a_todo_issue_is_never_idle() {
+        let r = rig(LONG);
+        on(&r);
+        let t = crate::store::now();
+        r.ap.idle_projects(t);
+        assert_eq!(crate::groom::idle_since(&r.store, r.project), Some(t));
+        let i = todo(&r, "queued", 0, &[]);
+        r.ap.idle_projects(t + 1);
+        assert_eq!(crate::groom::idle_since(&r.store, r.project), None, "a todo issue clears it");
+        r.ap.idle_projects(t + 3 * IDLE_MS);
+        assert!(idles(&r).await.is_empty(), "todo issue");
+        r.ap.tick();
         assert!(!r.store.workers().unwrap().is_empty());
-        r.ap.groom(crate::store::now());
-        assert!(grooms(&r).await.is_empty(), "running worker");
-
-        let empty = rig(DONE);
-        on(&empty);
-        empty.ap.tick();
-        assert!(grooms(&empty).await.is_empty(), "empty backlog");
-
-        let low = rig(DONE);
-        on(&low);
-        set_level(&low.store, low.project, Some(Automation::Assist));
-        backlog(&low, "idea");
-        low.ap.tick();
-        assert!(grooms(&low).await.is_empty(), "level below autowork");
+        r.store.update_issue(i, &IssuePatch { state: Some(IssueState::Review), ..Default::default() }).unwrap();
+        r.ap.idle_projects(t + 6 * IDLE_MS);
+        r.ap.idle_projects(t + 9 * IDLE_MS);
+        assert!(r.ap.runner.is_running(r.store.workers().unwrap()[0].session));
+        assert_eq!(crate::groom::idle_since(&r.store, r.project), None, "a running worker");
+        assert!(idles(&r).await.is_empty(), "running worker");
     }
 
     #[tokio::test]
-    async fn a_groom_waits_groom_hours_and_a_backlog_change() {
-        let r = rig(DONE);
-        on(&r);
-        backlog(&r, "idea");
-        let now = crate::store::now();
-        r.ap.groom(now);
-        assert_eq!(grooms(&r).await.len(), 1);
-        let later = now + 25 * 3_600_000;
-        r.ap.groom(later);
-        assert_eq!(grooms(&r).await.len(), 1, "unchanged backlog");
-        backlog(&r, "another");
-        r.ap.groom(now + 3_600_000);
-        assert_eq!(grooms(&r).await.len(), 1, "changed but inside groom_hours");
-        r.ap.groom(later);
-        assert_eq!(grooms(&r).await.len(), 2, "changed and past groom_hours");
-        r.store.set_setting(crate::autopilot::GROOM, "0").unwrap();
-        backlog(&r, "third");
-        r.ap.groom(later + 48 * 3_600_000);
-        assert_eq!(grooms(&r).await.len(), 2, "switched off");
+    async fn idle_since_and_the_pause_survive_a_store_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("demo");
+        crate::git::testing::repo(&repo);
+        let file = dir.path().join("db.sqlite");
+        let t = crate::store::now();
+        let (a, b) = {
+            let store = Store::open(&file).unwrap();
+            let a = crate::projects::add(&store, &repo, None, false).unwrap().id;
+            let other = dir.path().join("other");
+            crate::git::testing::repo(&other);
+            let b = crate::projects::add(&store, &other, None, false).unwrap().id;
+            apply(&store, &AutopilotPatch { enabled: Some(true), ..Default::default() }).unwrap();
+            set_level(&store, a, Some(Automation::Autowork));
+            Autopilot::new(Runner::new(store.clone(), vec![])).idle_projects(t);
+            store.pause_project(b, "no vision", "supervisor").unwrap();
+            (a, b)
+        };
+        let store = Store::open(&file).unwrap();
+        assert_eq!(crate::groom::idle_since(&store, a), Some(t));
+        let p = store.project(b).unwrap().paused.unwrap();
+        assert_eq!((p.reason.as_str(), p.by.as_str()), ("no vision", "supervisor"));
+        assert!(p.at > 0);
     }
 
     #[tokio::test]
-    async fn groom_done_writes_the_feed_line_and_resets_the_debounce() {
+    async fn groom_done_writes_the_feed_line_and_restarts_the_wait() {
         let r = rig(DONE);
         on(&r);
+        with_vision(&r);
         backlog(&r, "idea");
-        let now = crate::store::now();
-        r.ap.groom(now);
-        assert_eq!(grooms(&r).await.len(), 1);
-        let out = r
-            .ap
-            .runner
-            .tools()
-            .call("groom_done", &serde_json::json!({"project": "demo", "summary": "closed 1 stale"}), r.boss.unwrap())
-            .unwrap();
+        let t = crate::store::now();
+        r.ap.idle_projects(t);
+        r.ap.idle_projects(t + IDLE_MS);
+        assert_eq!(idles(&r).await.len(), 1);
+        let out = sup(&r, "groom_done", serde_json::json!({"project": "demo", "summary": "closed 1 stale"})).unwrap();
         assert_eq!(out["groomed"], "demo");
         assert!(feed(&r).iter().any(|l| l == "groomed demo: closed 1 stale"), "{:?}", feed(&r));
-        backlog(&r, "new");
-        r.ap.groom(now + 3_600_000);
-        assert_eq!(grooms(&r).await.len(), 1, "inside groom_hours of groom_done");
+        assert!(r.store.open_items(r.boss.unwrap()).unwrap().iter().all(|i| i.kind != "idle"), "groom_done closes the idle item");
+        let done_at = crate::store::now();
+        r.ap.idle_projects(done_at + IDLE_MS / 2);
+        assert_eq!(idles(&r).await.len(), 1, "inside idle_minutes of groom_done");
+        r.ap.idle_projects(done_at + IDLE_MS);
+        assert_eq!(idles(&r).await.len(), 2);
     }
 
     #[tokio::test]
-    async fn a_project_without_a_vision_is_told_to_ask_the_user_for_one() {
+    async fn pause_project_refuses_an_unknown_project_a_missing_reason_and_a_worker() {
+        let r = rig(DONE);
+        let e = sup(&r, "pause_project", serde_json::json!({"project": "nope", "reason": "x"})).unwrap_err();
+        assert!(e.contains("no project"), "{e}");
+        let e = sup(&r, "pause_project", serde_json::json!({"project": "demo"})).unwrap_err();
+        assert!(e.contains("reason"), "{e}");
+        let e = sup(&r, "resume_project", serde_json::json!({"project": 9999})).unwrap_err();
+        assert!(e.contains("no project"), "{e}");
+        let tree = r.store.main_worktree(r.project).unwrap();
+        let other = r.store.add_session(tree.id, "echo", "w", None, None).unwrap();
+        let e = r.ap.runner.tools().call("pause_project", &serde_json::json!({"project": "demo", "reason": "x"}), other.id).unwrap_err();
+        assert!(e.contains("only the supervisor"), "{e}");
+        assert!(r.store.project(r.project).unwrap().paused.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_idle_switch_and_idle_minutes_are_in_the_autopilot_tool() {
         let r = rig(DONE);
         on(&r);
-        backlog(&r, "idea");
-        r.ap.groom(crate::store::now());
-        let told = grooms(&r).await;
-        assert!(told[0].contains("no vision") && told[0].contains("Ask the user for one"), "{}", told[0]);
+        with_vision(&r);
+        let out = sup(&r, "autopilot", serde_json::json!({"idle_minutes": 30})).unwrap();
+        assert_eq!(out["idle_minutes"], 30);
+        let t = crate::store::now();
+        r.ap.idle_projects(t);
+        r.ap.idle_projects(t + 30 * 60_000);
+        assert_eq!(idles(&r).await.len(), 1);
+        sup(&r, "autopilot", serde_json::json!({"groom": false})).unwrap();
+        r.ap.idle_projects(t + 5 * IDLE_MS);
+        assert_eq!(idles(&r).await.len(), 1, "switched off");
     }
 
     async fn judge_asks(r: &Rig) -> Vec<String> {

@@ -146,6 +146,8 @@ pub fn router(api: Api) -> Router {
         .route("/api/projects", get(list_projects).post(add_project))
         .route("/api/projects/{id}", delete(delete_project).patch(update_project))
         .route("/api/projects/{id}/sync", post(sync_project))
+        .route("/api/projects/{id}/pause", post(pause_project))
+        .route("/api/projects/{id}/resume", post(resume_project))
         .route("/api/projects/{id}/github", get(github_status))
         .route("/api/projects/{id}/github/webhook", post(webhook_secret))
         .route("/api/projects/{id}/outbox/approve-all", post(outbox_approve_all))
@@ -775,6 +777,29 @@ async fn update_project(
     let project = crate::autopilot::set_project(api.runner.store(), id, &patch)?;
     changed(&api);
     Ok(Json(project))
+}
+
+#[derive(Deserialize, Default)]
+struct PauseBody {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn pause_project(
+    State(api): State<Api>,
+    Path(id): Path<Id>,
+    body: Option<Json<PauseBody>>,
+) -> Reply<agentbench_core::Project> {
+    let reason = body.and_then(|b| b.0.reason).filter(|r| !r.trim().is_empty()).unwrap_or_else(|| "paused by the user".into());
+    let project = api.runner.store().pause_project(id, &reason, "user")?;
+    changed(&api);
+    Ok(Json(project))
+}
+
+async fn resume_project(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::Project> {
+    api.runner.store().resume_project(id, "the user resumed it")?;
+    changed(&api);
+    Ok(Json(api.runner.store().project(id)?))
 }
 
 #[derive(Deserialize, Default)]
@@ -2400,6 +2425,25 @@ mod tests {
         let (_, a) = call(&f.app, "PATCH", "/api/autopilot", Some(json!({"default_level": "ship"})), T).await;
         assert_eq!(a["default_level"], "ship");
         assert!(a["activity"].as_array().unwrap().iter().any(|x| x["text"].as_str().unwrap().contains("default automation level set to ship")));
+    }
+
+    #[tokio::test]
+    async fn a_project_is_paused_and_resumed_over_the_api() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let (s, p) = call(&f.app, "POST", &format!("/api/projects/{pid}/pause"), Some(json!({"reason": "nothing to do"})), T).await;
+        assert_eq!(s, StatusCode::OK, "{p}");
+        assert_eq!((p["paused"]["reason"].clone(), p["paused"]["by"].clone()), (json!("nothing to do"), json!("user")));
+        let (_, o) = call(&f.app, "GET", "/api/overview", None, T).await;
+        assert_eq!(o["projects"][0]["paused"]["reason"], "nothing to do");
+        assert_eq!(o["autopilot"]["paused_projects"][0]["project"], "demo");
+        let (s, p) = call(&f.app, "POST", &format!("/api/projects/{pid}/resume"), None, T).await;
+        assert_eq!(s, StatusCode::OK, "{p}");
+        assert!(p["paused"].is_null());
+        let (_, a) = call(&f.app, "GET", "/api/autopilot", None, T).await;
+        assert!(a["activity"].as_array().unwrap().iter().any(|x| x["text"] == "resumed demo: the user resumed it"), "{a}");
+        let (s, _) = call(&f.app, "POST", "/api/projects/9999/pause", None, T).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

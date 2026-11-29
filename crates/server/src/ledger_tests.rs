@@ -408,6 +408,45 @@ fn a_groom_request_is_logged_under_its_project() {
 }
 
 #[test]
+fn each_idle_project_is_its_own_item_closed_by_its_own_action() {
+    let w = world();
+    let other_dir = w._dir.path().join("o");
+    crate::git::testing::repo(&other_dir);
+    let other = crate::projects::add(&w.store, &other_dir, Some("other"), false).unwrap().id;
+    let name = w.store.project(w.project).unwrap().name;
+    let idle_targets = |w: &World| -> Vec<String> {
+        w.store.open_items(w.boss.id).unwrap().into_iter().filter(|i| i.kind == "idle").filter_map(|i| i.target).collect()
+    };
+    let both = || vec![(w.project, name.clone()), (other, "other".to_string())];
+    let null = serde_json::Value::Null;
+
+    idle_delivered(&w.store, w.boss.id, &both());
+    assert_eq!(idle_targets(&w), vec![w.project.to_string(), other.to_string()]);
+    let block = pending_block(&w.store, w.boss.id, crate::store::now() + LATER);
+    assert!(block.contains(&format!("idle project {}", w.project)) && block.contains("other is idle"), "{block}");
+
+    closed_by(&w.store, "pause_project", &serde_json::json!({"project": "other", "reason": "no vision"}), w.boss.id, &null);
+    assert_eq!(idle_targets(&w), vec![w.project.to_string()], "pause_project closes only its project");
+
+    closed_by(&w.store, "groom_done", &serde_json::json!({"project": name, "summary": "promoted two"}), w.boss.id, &null);
+    assert!(idle_targets(&w).is_empty(), "groom_done");
+
+    idle_delivered(&w.store, w.boss.id, &both());
+    let filed = w.store.add_issue(&agentbench_core::NewIssue { project_id: other, title: "scoped".into(), ..Default::default() }).unwrap();
+    closed_by(&w.store, "file_issue", &serde_json::json!({"title": "scoped", "project": "other"}), w.boss.id, &serde_json::json!({"filed": filed.id}));
+    assert_eq!(idle_targets(&w), vec![w.project.to_string()], "file_issue closes the project it filed in");
+
+    closed_by(&w.store, "start_session", &serde_json::json!({"prompt": "scope it"}), w.boss.id, &serde_json::json!({"session": w.worker.id.to_string()}));
+    assert!(idle_targets(&w).is_empty(), "start_session closes the project the session runs in");
+
+    idle_delivered(&w.store, w.boss.id, &both());
+    idle_delivered(&w.store, w.boss.id, &both());
+    assert_eq!(idle_targets(&w).len(), 2, "a repeat replaces the item");
+    let logged = w.store.log_items(&agentbench_core::LogQuery { kind: Some("idle".into()), ..Default::default() }).unwrap().items;
+    assert!(logged.iter().any(|l| l.project_id == Some(other) && l.action == "pause_project"), "{logged:?}");
+}
+
+#[test]
 fn a_question_for_the_user_is_logged_once_answered_by_a_comment_and_carried_to_the_next_brief() {
     let w = world();
     let issue = w.store.add_issue(&agentbench_core::NewIssue { project_id: w.project, title: "pick a key".into(), ..Default::default() }).unwrap().id;

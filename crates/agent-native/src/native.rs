@@ -367,7 +367,7 @@ impl Native {
 }
 
 /// The tools the tracker answers, through `Api`.
-pub const AGENTBENCH_TOOLS: [&str; 43] = [
+pub const AGENTBENCH_TOOLS: [&str; 45] = [
     "github_post",
     "github_outbox",
     "list_issues",
@@ -409,6 +409,8 @@ pub const AGENTBENCH_TOOLS: [&str; 43] = [
     "judge_session",
     "check_in",
     "groom_done",
+    "pause_project",
+    "resume_project",
     "judge_issue",
     "main_checkout",
 ];
@@ -640,7 +642,7 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "groom_done",
-            "Supervisor chat only. Close a groom message about a project whose todo queue ran empty: say what you did in one line. It goes to the autopilot feed and restarts the wait before the next groom of that project.",
+            "Supervisor chat only. Close an idle message for a project you groomed: say what you promoted in one line. It goes to the autopilot feed and restarts the wait before the next idle message for that project.",
             object(
                 json!({
                     "project": string("The project that was groomed, by name or id"),
@@ -648,6 +650,22 @@ fn agentbench_specs() -> Vec<Spec> {
                 }),
                 &["project", "summary"],
             ),
+        ),
+        Spec::new(
+            "pause_project",
+            "Supervisor chat only. Pause an idle project for enhancement when nothing is worth doing there now, with the reason. A paused project gets no idle messages; a todo issue in it still starts. Filing a todo issue there, a vision change or resume_project resumes it.",
+            object(
+                json!({
+                    "project": string("The project, by name or id"),
+                    "reason": string("Why there is nothing worth doing now, such as `no vision` or `all goals done`"),
+                }),
+                &["project", "reason"],
+            ),
+        ),
+        Spec::new(
+            "resume_project",
+            "Supervisor chat only. Resume a paused project, so idle messages about it start again.",
+            object(json!({ "project": string("The project, by name or id") }), &["project"]),
         ),
         Spec::new(
             "stop_session",
@@ -808,8 +826,8 @@ fn agentbench_specs() -> Vec<Spec> {
                     "max_nudges": id("Nudges before a stuck session is stopped"),
                     "check_in_minutes": id("Minutes a worker on a lower model runs between check_in messages to you; 0 turns them off"),
                     "check_in_all": json!({ "type": "boolean", "description": "Also check in on workers already on the top model (default off)" }),
-                    "groom": json!({ "type": "boolean", "description": "Send you a groom message when a project at autowork or above has an empty todo queue, no running worker and a backlog (default on)" }),
-                    "groom_hours": id("Hours between groom messages for one project (default 24); it is also sent only after the backlog changed"),
+                    "groom": json!({ "type": "boolean", "description": "Send you an idle message for projects at autowork or above with no todo or doing issue and no worker, so you promote, scope or pause each (default on)" }),
+                    "idle_minutes": id("Minutes a project stays idle before the idle message, and between repeats while it stays idle (default 60)"),
                     "judge_unset_goals": json!({ "type": "boolean", "description": "Send you judge_issues messages listing backlog and todo issues with no goal, to judge against the vision with judge_issue (default on; a project can override it with set_automation)" }),
                     "auto_escalate": json!({ "type": "boolean", "description": "Escalate a stuck worker to the top model without waiting for you (default off)" }),
                     "stuck_failed_runs": id("Same test or build command failing this many times in a row marks a check_in stuck"),

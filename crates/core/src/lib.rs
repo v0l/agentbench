@@ -316,6 +316,18 @@ pub struct Project {
     pub judge_unset_goals: Option<bool>,
     #[serde(default)]
     pub sign_commits: bool,
+    #[serde(default)]
+    pub paused: Option<ProjectPause>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectPause {
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub at: i64,
+    #[serde(default)]
+    pub by: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -2504,6 +2516,10 @@ pub struct AutopilotState {
     #[serde(default)]
     pub groom_hours: u64,
     #[serde(default)]
+    pub idle_minutes: u64,
+    #[serde(default)]
+    pub paused_projects: Vec<PausedProject>,
+    #[serde(default)]
     pub stuck_failed_runs: u32,
     #[serde(default)]
     pub stuck_compactions: u32,
@@ -2523,6 +2539,19 @@ pub struct AutopilotState {
     pub pressure: Option<HostPressure>,
     #[serde(default)]
     pub kept_worktrees: Vec<KeptWorktree>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PausedProject {
+    pub project_id: Id,
+    #[serde(default)]
+    pub project: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub at: i64,
+    #[serde(default)]
+    pub by: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2692,6 +2721,8 @@ pub struct AutopilotPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groom_hours: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_minutes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck_failed_runs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck_compactions: Option<u32>,
@@ -2843,7 +2874,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 17;
+pub const API_VERSION: u32 = 18;
+pub const API_PROJECT_PAUSE: u32 = 18;
 pub const API_SIGN_COMMITS: u32 = 17;
 pub const API_SUPERVISOR_LOG: u32 = 16;
 pub const API_VOICE_MODE: u32 = 15;

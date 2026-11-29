@@ -728,6 +728,11 @@ pub fn commit_times(path: &Path, limit: usize) -> Vec<i64> {
         .unwrap_or_default()
 }
 
+pub fn last_commit_at(path: &Path, branch: Option<&str>) -> Option<i64> {
+    let rev = branch.filter(|b| !b.trim().is_empty()).unwrap_or("HEAD");
+    git(path, &["log", "-1", "--format=%ct", rev, "--"]).ok()?.trim().parse::<i64>().ok().map(|t| t * 1000)
+}
+
 pub fn valid_branch(main: &Path, branch: &str) -> bool {
     !branch.trim().is_empty() && git(main, &["check-ref-format", "--branch", branch]).is_ok()
 }

@@ -24,7 +24,7 @@ fn kind_of(source: &str) -> &str {
 }
 
 fn is_tracked(kind: &str) -> bool {
-    matches!(kind, "judge" | "check_in" | "watch" | "groom" | "judge_issues" | "main_dirty" | "question" | "user")
+    matches!(kind, "judge" | "check_in" | "watch" | "groom" | "idle" | "judge_issues" | "main_dirty" | "question" | "user")
 }
 
 fn clip(text: &str) -> String {
@@ -41,6 +41,9 @@ fn short(text: &str) -> String {
 
 pub fn delivered(store: &Store, supervisor: SessionId, source: &str, worker: Option<SessionId>, text: &str) {
     let kind = kind_of(source);
+    if kind == crate::groom::SOURCE {
+        return;
+    }
     let tracked = is_tracked(kind);
     let target = worker.map(|w| w.to_string());
     let already = tracked
@@ -68,6 +71,50 @@ pub fn delivered(store: &Store, supervisor: SessionId, source: &str, worker: Opt
         .then(|| worker.and_then(|w| store.session(w).ok()).and_then(|s| crate::autopilot::head_of(store, &s)))
         .flatten();
     let _ = store.add_open_item(supervisor, kind, target.as_deref(), head.as_deref(), &clip(text), log_id);
+}
+
+pub fn idle_delivered(store: &Store, supervisor: SessionId, projects: &[(agentbench_core::Id, String)]) {
+    prune(store);
+    for (id, name) in projects {
+        let target = id.to_string();
+        close_where(store, supervisor, &Closing::new("superseded").outcome("a newer idle message replaced this one"), |i| {
+            i.kind == crate::groom::SOURCE && i.target.as_deref() == Some(target.as_str())
+        });
+        let line = format!("{name} is idle: promote, scope or pause it");
+        let item = NewLogItem {
+            supervisor: Some(supervisor),
+            kind: crate::groom::SOURCE,
+            asker: "autopilot",
+            project_id: Some(*id),
+            question: &line,
+            needs_answer: true,
+            ..Default::default()
+        };
+        let log_id = store.add_log(&item).ok();
+        let _ = store.add_open_item(supervisor, crate::groom::SOURCE, Some(&target), None, &line, log_id);
+    }
+}
+
+fn close_idle(store: &Store, supervisor: SessionId, closing: &Closing, project: Option<agentbench_core::Id>) {
+    let Some(project) = project else { return };
+    let target = project.to_string();
+    close_where(store, supervisor, closing, |i| i.kind == crate::groom::SOURCE && i.target.as_deref() == Some(target.as_str()));
+}
+
+fn named_project(store: &Store, args: &Value) -> Option<agentbench_core::Id> {
+    let v = args.get("project")?;
+    let projects = store.projects().ok()?;
+    match v {
+        Value::Number(n) => n.as_i64().filter(|id| projects.iter().any(|p| p.id == *id)),
+        Value::String(s) => {
+            let s = s.trim();
+            s.parse::<agentbench_core::Id>()
+                .ok()
+                .filter(|id| projects.iter().any(|p| p.id == *id))
+                .or_else(|| projects.iter().find(|p| p.name.eq_ignore_ascii_case(s)).map(|p| p.id))
+        }
+        _ => None,
+    }
 }
 
 fn log_arrival(
@@ -177,6 +224,7 @@ pub fn closing_for(tool: &str, args: &Value, out: &Value) -> Closing {
             c
         }
         "groom_done" => Closing::new(tool).outcome(short(arg(args, "summary"))),
+        "pause_project" => Closing::new(tool).outcome(short(arg(args, "reason"))),
         "judge_issue" => Closing::new(tool).outcome(short(arg(args, "reason"))),
         "main_checkout" => Closing::new(tool).detail(arg(args, "action")).outcome(short(arg(args, "message"))),
         other => Closing::new(other),
@@ -328,8 +376,22 @@ pub fn closed_by(store: &Store, tool: &str, args: &Value, supervisor: SessionId,
             if let Some(item) = oldest {
                 close_items(store, &[item], &closing);
             }
+            let project = match tool {
+                "file_issue" => out.get("filed").and_then(Value::as_i64).and_then(|n| store.issue(n).ok()).map(|i| i.project_id),
+                _ => out
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<SessionId>().ok())
+                    .and_then(|s| store.session(s).ok())
+                    .map(|s| s.project_id),
+            };
+            close_idle(store, supervisor, &closing, project.or_else(|| named_project(store, args)));
         }
-        "groom_done" => close_where(store, supervisor, &closing, |i| i.kind == "groom"),
+        "groom_done" => {
+            close_where(store, supervisor, &closing, |i| i.kind == "groom");
+            close_idle(store, supervisor, &closing, named_project(store, args));
+        }
+        "pause_project" => close_idle(store, supervisor, &closing, named_project(store, args)),
         "judge_issue" if crate::judging::all_answered(store) => {
             close_where(store, supervisor, &closing, |i| i.kind == "judge_issues")
         }
@@ -436,6 +498,7 @@ fn waited(ms: i64) -> String {
 fn line(n: usize, item: &OpenItem, now: i64) -> String {
     let who = match item.kind.as_str() {
         "user" => "user message".to_string(),
+        "idle" => format!("idle project {}", item.target.as_deref().unwrap_or_default()),
         kind => match &item.target {
             Some(t) => format!("{kind} for session {t}"),
             None => kind.to_string(),

@@ -2,10 +2,14 @@ use crate::autopilot::{self, Autopilot, clip, number};
 use crate::runner::Origin;
 use crate::store::{Store, StoreError};
 use agentbench_core::{Id, Issue, IssueState, Project, Vision, span};
+use std::path::Path;
 
 const BACKLOG_SHOWN: usize = 40;
 const DONE_SHOWN: usize = 10;
 const BODY_CHARS: usize = 200;
+pub const SOURCE: &str = "idle";
+pub(crate) const IDLE_MINUTES: &str = "autopilot_idle_minutes";
+pub const DEFAULT_IDLE_MINUTES: u64 = 60;
 
 pub(crate) fn groom_on(store: &Store) -> bool {
     store.setting(autopilot::GROOM).ok().flatten().as_deref() != Some("0")
@@ -15,17 +19,20 @@ pub(crate) fn groom_hours(store: &Store) -> u64 {
     number(store, autopilot::GROOM_HOURS, autopilot::DEFAULT_GROOM_HOURS)
 }
 
-fn at_key(project: Id) -> String {
-    format!("groom_at_{project}")
+pub(crate) fn idle_minutes(store: &Store) -> u64 {
+    number(store, IDLE_MINUTES, DEFAULT_IDLE_MINUTES).max(1)
 }
 
-fn seen_key(project: Id) -> String {
-    format!("groom_seen_{project}")
+fn since_key(project: Id) -> String {
+    format!("idle_since_{project}")
 }
 
-fn signature(backlog: &[&Issue]) -> String {
-    let newest = backlog.iter().map(|i| i.updated_at).max().unwrap_or(0);
-    format!("{}:{newest}", backlog.len())
+fn told_key(project: Id) -> String {
+    format!("idle_told_{project}")
+}
+
+pub fn idle_since(store: &Store, project: Id) -> Option<i64> {
+    store.setting(&since_key(project)).ok().flatten().and_then(|v| v.trim().parse().ok())
 }
 
 fn backlog_of(issues: &[Issue], project: Id) -> Vec<&Issue> {
@@ -35,14 +42,8 @@ fn backlog_of(issues: &[Issue], project: Id) -> Vec<&Issue> {
     backlog
 }
 
-fn remember(store: &Store, project: Id, now: i64, backlog: &[&Issue]) {
-    let _ = store.set_setting(&at_key(project), &now.to_string());
-    let _ = store.set_setting(&seen_key(project), &signature(backlog));
-}
-
 pub fn done(store: &Store, project: &Project, summary: &str, now: i64) -> Result<(), StoreError> {
-    let issues = store.issues()?;
-    remember(store, project.id, now, &backlog_of(&issues, project.id));
+    store.set_setting(&told_key(project.id), &now.to_string())?;
     let line = match summary.trim() {
         "" => format!("groomed {}", project.name),
         s => format!("groomed {}: {}", project.name, clip(s, 300)),
@@ -79,20 +80,26 @@ pub(crate) fn issue_line(i: &Issue, now: i64) -> String {
     line
 }
 
-pub(crate) fn message(
-    project: &Project,
-    vision: Option<&Vision>,
-    backlog: &[&Issue],
-    finished: &[&Issue],
-    now: i64,
-) -> String {
+pub(crate) struct Idle<'a> {
+    pub project: &'a Project,
+    pub vision: Option<Vision>,
+    pub backlog: Vec<&'a Issue>,
+    pub finished: Vec<&'a Issue>,
+    pub last_commit: Option<i64>,
+    pub idle_ms: i64,
+}
+
+fn entry(n: usize, e: &Idle, now: i64) -> String {
+    let p = e.project;
+    let commit = e.last_commit.map(crate::maindirty::date_of).unwrap_or_else(|| "unknown".into());
     let mut out = format!(
-        "The todo queue of {} is empty, nothing is running on it, and its backlog has {} issue{}. Groom the backlog.\n\n",
-        project.name,
-        backlog.len(),
-        if backlog.len() == 1 { "" } else { "s" }
+        "{n}. {} (id {}): idle {} minutes, no todo or doing issue and no worker. Last commit on {}: {commit}.\n",
+        p.name,
+        p.id,
+        e.idle_ms / 60_000,
+        p.branch.as_deref().unwrap_or("the default branch"),
     );
-    match vision {
+    match &e.vision {
         Some(v) => {
             out.push_str(&format!("Vision: {}\nActive goals:\n", v.body.summary.trim()));
             let mut any = false;
@@ -103,81 +110,128 @@ pub(crate) fn message(
             if !any {
                 out.push_str("- (none)\n");
             }
+            if !v.body.non_goals.is_empty() {
+                out.push_str("Non goals:\n");
+                for g in &v.body.non_goals {
+                    out.push_str(&format!("- {}\n", g.trim()));
+                }
+            }
         }
-        None => out.push_str(
-            "This project has no vision. Ask the user for one (tell them in this chat, then use set_vision for what they confirm). Do not promote anything to todo until it exists.\n",
-        ),
+        None => out.push_str(&format!(
+            "This project has no vision. Ask the user for one (tell them in this chat, then use set_vision for what they confirm), and pause it with pause_project project={} reason \"no vision\". Promote and scope nothing until it exists.\n",
+            p.name
+        )),
     }
-    out.push_str(&format!("\nBacklog, oldest first ({} shown of {}):\n", backlog.len().min(BACKLOG_SHOWN), backlog.len()));
-    for i in backlog.iter().take(BACKLOG_SHOWN) {
+    out.push_str(&format!("Backlog, oldest first ({} shown of {}):\n", e.backlog.len().min(BACKLOG_SHOWN), e.backlog.len()));
+    if e.backlog.is_empty() {
+        out.push_str("- (empty)\n");
+    }
+    for i in e.backlog.iter().take(BACKLOG_SHOWN) {
         out.push_str(&issue_line(i, now));
         out.push('\n');
     }
-    if backlog.len() > BACKLOG_SHOWN {
-        out.push_str(&format!("...and {} more, not shown. Groom these first; the rest follow on the next groom.\n", backlog.len() - BACKLOG_SHOWN));
+    if e.backlog.len() > BACKLOG_SHOWN {
+        out.push_str(&format!("...and {} more, not shown.\n", e.backlog.len() - BACKLOG_SHOWN));
     }
-    out.push_str("\nRecently done, for context:\n");
-    if finished.is_empty() {
+    out.push_str("Last done:\n");
+    if e.finished.is_empty() {
         out.push_str("- (none)\n");
     }
-    for i in finished {
+    for i in &e.finished {
         out.push_str(&format!("- #{} {}\n", i.id, i.title.trim()));
     }
-    out.push_str(&format!(
-        "\nGrooming means:\n\
-         - Promote to todo (update_issue state todo) only issues that serve an active goal and are still wanted. Set the goal and priority first.\n\
-         - Merge duplicates: comment on the one you keep, close the other as done with a comment saying it is a duplicate.\n\
-         - Close stale or superseded issues with a comment giving the reason.\n\
-         - Fix labels and depends_on where they are wrong.\n\
-         - Never promote an off-vision or goalless issue without the user; ask them instead.\n\
-         When finished, call the groom_done tool with project={} and a one-line summary. Leave anything you are unsure about in the backlog.",
-        project.name
-    ));
     out
 }
 
+pub(crate) fn message(entries: &[Idle], minutes: u64, now: i64) -> String {
+    let n = entries.len();
+    let mut out = format!(
+        "{n} project{} at autowork or above {} been idle for at least {minutes} minutes. The goal is workers running all the time, so put one todo line per numbered project and end each with exactly one of:\n\
+         - promote: move backlog issues that serve an active goal and are still wanted to todo (update_issue state todo, with goal and priority), then groom_done with the project and a one line summary;\n\
+         - scope: file 1 or more concrete todo issues (file_issue with project, state todo, an active goal, and the implementation steps in the body) that the user would want, never busywork and never off vision. For a large or unfamiliar repo, start_session a read only scoping worker in that project that reads the repo and the vision and files the issues itself;\n\
+         - pause: pause_project with the project and a reason, when there is nothing worth doing now. That is the honest answer, better than busywork. A new todo issue, a vision change or the user resumes it.\n\n",
+        if n == 1 { "" } else { "s" },
+        if n == 1 { "has" } else { "have" },
+    );
+    for (k, e) in entries.iter().enumerate() {
+        out.push_str(&entry(k + 1, e, now));
+        out.push('\n');
+    }
+    out.trim_end().to_string()
+}
+
 impl Autopilot {
-    pub(crate) fn groom(&self, now: i64) {
+    pub(crate) fn idle_projects(&self, now: i64) {
         let store = self.store();
         if !groom_on(store) {
             return;
         }
-        let Some(sup) = self.runner.supervisor_session() else { return };
         let issues = store.issues().unwrap_or_default();
         let workers = store.workers().unwrap_or_default();
-        let window = groom_hours(store) as i64 * 3_600_000;
-        for p in store.projects().unwrap_or_default() {
+        let window = idle_minutes(store) as i64 * 60_000;
+        let projects = store.projects().unwrap_or_default();
+        let mut due: Vec<(&Project, i64)> = Vec::new();
+        for p in &projects {
             if p.builtin() || !autopilot::enabled_for(store, p.id) {
                 continue;
             }
-            if issues.iter().any(|i| i.project_id == p.id && i.state == IssueState::Todo)
-                || workers.iter().any(|w| w.project == p.id && autopilot::is_active(&w.state))
-            {
-                continue;
-            }
-            let backlog = backlog_of(&issues, p.id);
-            if backlog.is_empty() {
-                continue;
-            }
-            let last: i64 = number(store, &at_key(p.id), 0);
-            let unchanged = store.setting(&seen_key(p.id)).ok().flatten().as_deref() == Some(signature(&backlog).as_str());
-            if last > 0 && (now - last < window || unchanged) {
-                continue;
-            }
-            let mut finished: Vec<&Issue> =
-                issues.iter().filter(|i| i.project_id == p.id && i.state == IssueState::Done).collect();
-            finished.sort_by_key(|i| std::cmp::Reverse(i.updated_at));
-            finished.truncate(DONE_SHOWN);
-            let vision = store.vision(p.id).ok().flatten();
-            let text = message(&p, vision.as_ref(), &backlog, &finished, now);
-            let origin = Origin::named(format!("groom {}", p.name), None);
-            match self.runner.tell(&sup, &text, origin) {
-                Ok(()) => {
-                    remember(store, p.id, now, &backlog);
-                    self.log(Some(p.id), None, &format!("groom requested for {}", p.name));
+            let busy = issues.iter().any(|i| i.project_id == p.id && matches!(i.state, IssueState::Todo | IssueState::Doing))
+                || workers.iter().any(|w| w.project == p.id && autopilot::is_active(&w.state));
+            if busy {
+                if idle_since(store, p.id).is_some() {
+                    let _ = store.delete_setting(&since_key(p.id));
                 }
-                Err(e) => self.log(Some(p.id), None, &format!("could not ask the supervisor to groom {}: {}", p.name, clip(&e.0, 160))),
+                continue;
             }
+            let since = match idle_since(store, p.id) {
+                Some(t) => t,
+                None => {
+                    let _ = store.set_setting(&since_key(p.id), &now.to_string());
+                    now
+                }
+            };
+            if p.paused.is_some() || now - since < window {
+                continue;
+            }
+            let told: i64 = number(store, &told_key(p.id), 0);
+            if told > 0 && now - told < window {
+                continue;
+            }
+            due.push((p, now - since));
+        }
+        if due.is_empty() {
+            return;
+        }
+        let Some(sup) = self.runner.supervisor_session() else { return };
+        let entries: Vec<Idle> = due
+            .iter()
+            .map(|(p, idle_ms)| {
+                let mut finished: Vec<&Issue> =
+                    issues.iter().filter(|i| i.project_id == p.id && i.state == IssueState::Done).collect();
+                finished.sort_by_key(|i| std::cmp::Reverse(i.updated_at));
+                finished.truncate(DONE_SHOWN);
+                Idle {
+                    project: p,
+                    vision: store.vision(p.id).ok().flatten(),
+                    backlog: backlog_of(&issues, p.id),
+                    finished,
+                    last_commit: crate::git::last_commit_at(Path::new(&p.path), p.branch.as_deref()),
+                    idle_ms: *idle_ms,
+                }
+            })
+            .collect();
+        let text = message(&entries, idle_minutes(store), now);
+        let names: Vec<String> = entries.iter().map(|e| e.project.name.clone()).collect();
+        match self.runner.tell(&sup, &text, Origin::named(SOURCE.into(), None)) {
+            Ok(()) => {
+                let listed: Vec<(Id, String)> = entries.iter().map(|e| (e.project.id, e.project.name.clone())).collect();
+                crate::ledger::idle_delivered(store, sup.id, &listed);
+                for e in &entries {
+                    let _ = store.set_setting(&told_key(e.project.id), &now.to_string());
+                    self.log(Some(e.project.id), None, &format!("{} is idle, asked the supervisor to promote, scope or pause it", e.project.name));
+                }
+            }
+            Err(e) => self.log(None, None, &format!("could not tell the supervisor about idle projects {}: {}", names.join(", "), clip(&e.0, 160))),
         }
     }
 }
