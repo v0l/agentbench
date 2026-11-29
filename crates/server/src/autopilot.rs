@@ -2549,6 +2549,100 @@ mod tests {
         assert_eq!(s.project(b.id).unwrap().automation, Some(Automation::Delegate), "its own off is kept");
     }
 
+    struct Outage {
+        up: Arc<std::sync::atomic::AtomicBool>,
+        runs: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::agent::Agent for Outage {
+        fn name(&self) -> &str {
+            "echo"
+        }
+        fn label(&self) -> &str {
+            "Outage"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            String::new()
+        }
+        fn resumable(&self) -> bool {
+            false
+        }
+        async fn provider_answers(&self, _model: Option<&str>) -> Option<bool> {
+            Some(self.up.load(std::sync::atomic::Ordering::SeqCst))
+        }
+        async fn run(&self, _turn: &crate::agent::Turn<'_>, io: &dyn crate::agent::Io) -> Result<(), String> {
+            let n = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.up.load(std::sync::atomic::Ordering::SeqCst) {
+                io.emit(crate::agent::Event::Text { delta: format!("done {n}") });
+                return Ok(());
+            }
+            io.emit(crate::agent::Event::Unavailable);
+            Err("provider unavailable: host".into())
+        }
+    }
+
+    fn outage_rig() -> (Rig, Arc<std::sync::atomic::AtomicBool>, Arc<std::sync::atomic::AtomicUsize>) {
+        let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("demo");
+        crate::git::testing::repo(&repo);
+        let store = Store::memory().unwrap();
+        let project = crate::projects::add(&store, &repo, None, false).unwrap();
+        let agent: Box<dyn crate::agent::Agent> = Box::new(Outage { up: up.clone(), runs: runs.clone() });
+        let runner = Runner::new(store.clone(), vec![agent]);
+        store.set_setting("autorun_agent", "echo").unwrap();
+        store.set_setting(crate::ledger::HOLD_SETTING, "0").unwrap();
+        let r = Rig { ap: Autopilot::new(runner), store, project: project.id, repo, boss: None, _dir: dir };
+        (r, up, runs)
+    }
+
+    #[tokio::test]
+    async fn the_autopilot_resumes_a_provider_unavailable_worker_once_the_provider_answers() {
+        let (r, up, runs) = outage_rig();
+        todo(&r, "a", 0, &[]);
+        on(&r);
+        r.ap.tick();
+        settle(&r).await;
+        let sid = r.store.workers().unwrap()[0].session;
+        assert_eq!(r.store.session(sid).unwrap().status, SessionStatus::Unavailable);
+        for _ in 0..3 {
+            r.ap.tick();
+            settle(&r).await;
+        }
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1, "not resumed while the provider is down");
+        assert_eq!(r.store.session(sid).unwrap().status, SessionStatus::Unavailable);
+        up.store(true, std::sync::atomic::Ordering::SeqCst);
+        r.ap.tick();
+        settle(&r).await;
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2, "resumed once");
+        assert_eq!(r.store.session(sid).unwrap().status, SessionStatus::Idle);
+        assert!(feed(&r).iter().any(|l| l.contains("the provider answers again")));
+    }
+
+    #[tokio::test]
+    async fn the_autopilot_does_not_resume_a_session_the_user_stopped() {
+        let (r, up, runs) = outage_rig();
+        todo(&r, "a", 0, &[]);
+        on(&r);
+        r.ap.tick();
+        settle(&r).await;
+        let sid = r.store.workers().unwrap()[0].session;
+        assert_eq!(r.store.session(sid).unwrap().status, SessionStatus::Unavailable);
+        r.store.set_status(sid, SessionStatus::Stopped).unwrap();
+        up.store(true, std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..3 {
+            r.ap.tick();
+            settle(&r).await;
+        }
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(r.store.session(sid).unwrap().status, SessionStatus::Stopped);
+    }
+
     fn script_agent(script: &str) -> Box<dyn crate::agent::Agent> {
         named_agent("echo", script)
     }
