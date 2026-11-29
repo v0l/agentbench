@@ -71,8 +71,9 @@ impl View {
             return None;
         }
         let mut rows = Vec::new();
-        for i in a.0..=h.0.min(self.lines.len().saturating_sub(1)) {
-            let text = line_text(&self.lines[i]);
+        let last = h.0.min(self.lines.len().saturating_sub(1));
+        for (i, line) in self.lines.iter().enumerate().take(last + 1).skip(a.0) {
+            let text = line_text(line);
             let from = if i == a.0 { a.1 } else { 0 };
             let to = if i == h.0 { h.1 + 1 } else { usize::MAX };
             rows.push(slice_cols(&text, from, to).trim_end().to_string());

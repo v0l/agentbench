@@ -216,7 +216,7 @@ impl App {
                         }
                     });
                     if let Some(p) = &row.project.paused {
-                        note(ui, &format!("paused: {}", p.reason), WARN);
+                        note(ui, format!("paused: {}", p.reason), WARN);
                     }
                     count_chips(ui, &row.counts, true);
                     Line::new().note(format!("last activity {}", ago(row.last))).size(10.5).elided(ui);
@@ -301,7 +301,7 @@ impl App {
             line(ui, "risky actions", risky);
             line(ui, "deploy", p.deploy.clone().unwrap_or_else(|| "not set".into()));
             if let Some(pause) = &p.paused {
-                note(ui, &format!("paused: {}", pause.reason), WARN);
+                note(ui, format!("paused: {}", pause.reason), WARN);
                 Line::new().note(format!("paused by {} {}", pause.by, ago(pause.at))).size(10.5).wrapped(ui);
                 if self.resume_key(ui, id, &p.name) {
                     resume = true;

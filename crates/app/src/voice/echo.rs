@@ -92,8 +92,7 @@ impl Fft {
 
     fn run(&self, data: &mut [C], inverse: bool) {
         let n = data.len();
-        for i in 0..n {
-            let j = self.order[i];
+        for (i, &j) in self.order.iter().enumerate().take(n) {
             if i < j {
                 data.swap(i, j);
             }
