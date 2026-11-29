@@ -393,6 +393,10 @@ impl Client {
         self.act::<()>(Method::POST, &format!("/api/projects/{id}/sync"), None, "");
     }
 
+    pub fn resume_project(&mut self, id: Id) {
+        self.act::<()>(Method::POST, &format!("/api/projects/{id}/resume"), None, "project resumed");
+    }
+
     pub fn github_status(&mut self, project: Id) {
         let req = self.request(Method::GET, &format!("/api/projects/{project}/github"), None).timeout(Duration::from_secs(45));
         self.send(req, move |s| Reply::GithubStatus(project, s));

@@ -187,6 +187,7 @@ impl App {
             note(ui, "No project matches. Clear the filter or add a project from the agents tab.", LEGEND);
         }
         let mut open = None;
+        let mut resume = None;
         for row in &rows {
             let r = clickable(ui, ("project-row", row.project.id), |ui| {
                 section_panel(ui, |ui| {
@@ -214,6 +215,9 @@ impl App {
                             chip(ui, "github", VALUE, true).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "github project"));
                         }
                     });
+                    if let Some(p) = &row.project.paused {
+                        note(ui, &format!("paused: {}", p.reason), WARN);
+                    }
                     count_chips(ui, &row.counts, true);
                     Line::new().note(format!("last activity {}", ago(row.last))).size(10.5).elided(ui);
                     ui.add_space(4.0);
@@ -225,9 +229,33 @@ impl App {
             if r.clicked() {
                 open = Some(row.project.id);
             }
+            if row.project.paused.is_some() && self.resume_key(ui, row.project.id, &row.project.name) {
+                resume = Some(row.project.id);
+            }
+        }
+        if let Some(id) = resume {
+            self.resume_project(id);
         }
         if let Some(id) = open {
             self.open_project_view(id);
+        }
+    }
+
+    fn resume_key(&self, ui: &mut Ui, id: Id, name: &str) -> bool {
+        if !self.server_has(id, agentbench_core::API_PROJECT_PAUSE) {
+            return false;
+        }
+        let r = ui.add(Key::new("resume").outline(VALUE)).on_hover_text("Resume idle checks for this project");
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("resume project {name}")));
+        r.clicked()
+    }
+
+    pub fn resume_project(&mut self, id: Id) {
+        if let Some(p) = self.overview.as_mut().and_then(|o| o.projects.iter_mut().find(|p| p.id == id)) {
+            p.paused = None;
+        }
+        if let Some(c) = &mut self.client {
+            c.resume_project(id);
         }
     }
 
@@ -241,6 +269,7 @@ impl App {
         let mut show_all = false;
         let mut open_chat: Option<(SessionId, Id)> = None;
         let mut open_issue: Option<Id> = None;
+        let mut resume = false;
         ui.horizontal_wrapped(|ui| {
             back = ui.add(Key::new("all projects").outline(VALUE)).clicked();
             Line::new().value(&p.name).size(15.0).elided(ui);
@@ -271,6 +300,13 @@ impl App {
             };
             line(ui, "risky actions", risky);
             line(ui, "deploy", p.deploy.clone().unwrap_or_else(|| "not set".into()));
+            if let Some(pause) = &p.paused {
+                note(ui, &format!("paused: {}", pause.reason), WARN);
+                Line::new().note(format!("paused by {} {}", pause.by, ago(pause.at))).size(10.5).wrapped(ui);
+                if self.resume_key(ui, id, &p.name) {
+                    resume = true;
+                }
+            }
             Line::new().legend("automation").size(10.0).show(ui);
             self.level_row(ui, &p, if phone { 150.0 } else { 220.0 });
             if self.server_has(id, agentbench_core::API_MODEL_LEVEL) {
@@ -427,6 +463,9 @@ impl App {
 
         if back {
             self.close_project_view();
+        }
+        if resume {
+            self.resume_project(id);
         }
         if edit {
             self.open_vision(id);

@@ -614,15 +614,25 @@ The older settings `_io_full`, `_memory_some`, `_mem_available_gb`, `_swap_gb`,
 `_critical_swap_pages` and `_critical_swap_gb` are no longer read and can be
 deleted.
 
-When a project at autowork or above has no `todo` issue, no running worker and at
-least one `backlog` issue, the autopilot sends the supervisor one `groom <project>:`
-message with the vision, active goals, the backlog (oldest first, 40 at most) and
-the last 10 done issues. The supervisor grooms with `update_issue` and
-`comment_on_issue` (promote only issues that serve an active goal, merge
-duplicates, close stale ones; with no vision it asks the user for one) and ends
-with the `groom_done` tool, whose one-line summary goes to the autopilot feed.
-A project is groomed at most once per `groom_hours` (24) and again only after its
-backlog changed. `groom` (on) and `groom_hours` are in the `autopilot` tool.
+The aim is workers running all the time. When a project at autowork or above
+(not built in, not paused) has had no `todo` or `doing` issue and no worker for
+`idle_minutes` (60), the autopilot sends the supervisor one `idle:` message,
+batched and numbered across every idle project not reported in the last
+`idle_minutes`. Each entry has the vision summary, active goals and non goals,
+the backlog (oldest first, 40 at most), the last 10 done issues, the last commit
+date on the default branch and the minutes idle. The supervisor ends each project
+with one of: promote backlog issues to todo and call `groom_done`, scope new todo
+issues with `file_issue` (or a read only scoping worker with `start_session`), or
+`pause_project` with a reason. Each project is its own open item and is closed by
+any of those calls for it. The message repeats every `idle_minutes` while the
+project stays idle. `idle_since` is kept in the store, so it survives a restart.
+`groom` (on) and `idle_minutes` are in the `autopilot` tool.
+
+A paused project (`paused: {reason, at, by}` on the project, set by
+`pause_project` or `POST /api/projects/{id}/pause`) gets no idle messages. A todo
+issue in it still starts. Filing a todo issue there, moving one to todo, a vision
+change, `resume_project` or `POST /api/projects/{id}/resume` (the Resume button
+in the app) resumes it, each with a feed line.
 
 A `backlog` or `todo` issue with no goal and not marked off vision is never
 started. It gets the `needs-judgement` label and, 15 minutes after it is filed or

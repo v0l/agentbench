@@ -4722,6 +4722,39 @@ fn off_sideways(h: &Harness<'_, App>, size: [f32; 2]) -> Vec<String> {
     sideways(h, size)
 }
 
+#[test]
+fn a_paused_project_shows_its_reason_and_resumes_from_the_list_and_the_view() {
+    for size in [[1280.0, 900.0], [390.0, 844.0], [412.0, 900.0]] {
+        let (rig, id) = project_rig();
+        rig.store.pause_project(id, "all goals done", "supervisor").unwrap();
+        let mut h = harness_at(rig.url.clone(), size);
+        open_projects(&mut h);
+        until(&mut h, "the pause", |h| h.state().overview().unwrap().projects.iter().any(|p| p.paused.is_some()));
+        h.run_steps(3);
+        let tag = size[0] as u32;
+        h.get_by_label("paused: all goals done");
+        shot(&mut h, &format!("projects-paused-{tag}"));
+        let bad = off_sideways(&h, size);
+        assert!(bad.is_empty(), "list at {size:?}: {bad:?}");
+        h.get_by_label("resume project demo").click();
+        let store = rig.store.clone();
+        until(&mut h, "the resume", |_| store.project(id).unwrap().paused.is_none());
+        h.run_steps(3);
+        assert!(h.query_by_label("resume project demo").is_none());
+
+        rig.store.pause_project(id, "no vision", "supervisor").unwrap();
+        until(&mut h, "the second pause", |h| h.state().overview().unwrap().projects.iter().any(|p| p.paused.is_some()));
+        h.state_mut().open_project_view(id);
+        h.run_steps(3);
+        shot(&mut h, &format!("project-view-paused-{tag}"));
+        h.get_by_label("paused: no vision");
+        let bad = off_sideways(&h, size);
+        assert!(bad.is_empty(), "view at {size:?}: {bad:?}");
+        h.get_by_label("resume project demo").click();
+        until(&mut h, "the resume from the view", |_| store.project(id).unwrap().paused.is_none());
+    }
+}
+
 fn sideways(h: &Harness<'_, App>, size: [f32; 2]) -> Vec<String> {
     use egui_kittest::kittest::NodeT as _;
     h.root()

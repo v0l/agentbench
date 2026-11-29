@@ -591,6 +591,11 @@ impl Hub {
         c.sync_project(id);
     }
 
+    pub fn resume_project(&mut self, id: Id) {
+        let (c, id) = self.by_id(id);
+        c.resume_project(id);
+    }
+
     pub fn github_status(&mut self, project: Id) {
         let (c, id) = self.by_id(project);
         c.github_status(id);
