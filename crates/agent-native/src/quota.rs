@@ -93,7 +93,7 @@ impl Clock {
         match &self.0 {
             Some(t) => {
                 t.fetch_add(d.as_millis() as i64, std::sync::atomic::Ordering::SeqCst);
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(2)).await;
             }
             None => tokio::time::sleep(d).await,
         }

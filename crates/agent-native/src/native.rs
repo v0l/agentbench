@@ -1987,6 +1987,11 @@ impl Agent for Native {
         models(&m.url, &m.key).await
     }
 
+    async fn provider_answers(&self, model: Option<&str>) -> Option<bool> {
+        let m = self.model.get().choose(model.unwrap_or_default());
+        Some(provider_answers(&m.url, &m.key).await)
+    }
+
     fn steerable(&self) -> bool {
         true
     }
@@ -2456,7 +2461,7 @@ struct Silent<'a>(&'a dyn Io);
 #[async_trait]
 impl Io for Silent<'_> {
     fn emit(&self, event: Event) {
-        if matches!(event, Event::Usage(_) | Event::Notice(_) | Event::Warning(_) | Event::Paused { .. } | Event::Resumed) {
+        if matches!(event, Event::Usage(_) | Event::Notice(_) | Event::Warning(_) | Event::Outage(_) | Event::Paused { .. } | Event::Resumed) {
             self.0.emit(event);
         }
     }
@@ -2868,9 +2873,16 @@ async fn complete(
     }
     let mut attempt = 0;
     let mut limits = 0;
+    let mut outages = 0u32;
+    let mut waited = Duration::ZERO;
     loop {
         let failure = match attempt_once(model, &body, patience, pace, io).await {
-            Ok(reply) => return Ok(reply),
+            Ok(reply) => {
+                if outages > 0 {
+                    io.emit(Event::Outage(String::new()));
+                }
+                return Ok(reply);
+            }
             Err(Failure::Fatal(e)) => return Err(e),
             Err(Failure::Limited { message, retry_after_ms }) => {
                 limits += 1;
@@ -2884,6 +2896,28 @@ async fn complete(
                 }
             }
             Err(Failure::Transient(e)) => e,
+            Err(Failure::Outage(e)) => {
+                if io.stopped() {
+                    return Err("stopped".into());
+                }
+                let host = agentbench_core::host_of(&model.url);
+                let Some(wait) = outage_wait(outages, waited) else {
+                    io.emit(Event::Unavailable);
+                    return Err(format!("provider unavailable: {host}: {e}"));
+                };
+                outages += 1;
+                waited += wait;
+                let next = pace.clock.now() + wait.as_millis() as i64;
+                io.emit(Event::Outage(format!(
+                    "provider unreachable, retrying ({outages}), next at {} ({host}: {e})",
+                    agentbench_core::clock_hm(next)
+                )));
+                tokio::select! {
+                    _ = io.stop().cancelled() => return Err("stopped".into()),
+                    _ = pace.clock.sleep(wait) => {}
+                }
+                continue;
+            }
             Err(Failure::EffortRefused(message)) => {
                 let current = body.get("reasoning_effort").and_then(Value::as_str).unwrap_or("").to_string();
                 let accepted = accepted_efforts(&message).unwrap_or_default();
@@ -2959,6 +2993,29 @@ fn refused_picture(error: &str) -> bool {
 
 const MAX_PAUSES: u32 = 12;
 
+const OUTAGE_CAP: Duration = Duration::from_secs(900);
+
+fn outage_wait(tries: u32, waited: Duration) -> Option<Duration> {
+    if waited >= OUTAGE_CAP {
+        return None;
+    }
+    Some(Duration::from_secs(match tries {
+        0 => 30,
+        1 => 60,
+        _ => 120,
+    }))
+}
+
+pub async fn provider_answers(url: &str, key: &str) -> bool {
+    let mut req = crate::http::client()
+        .get(format!("{}/models", crate::quota::base_of(url)))
+        .timeout(Duration::from_secs(10));
+    if !key.trim().is_empty() {
+        req = req.bearer_auth(key.trim());
+    }
+    matches!(req.send().await, Ok(resp) if resp.status().as_u16() == 200)
+}
+
 async fn known_reset(model: &Model, pace: &Pace, retry_after_ms: Option<i64>) -> Option<i64> {
     let now = pace.clock.now();
     let host = agentbench_core::host_of(&model.url);
@@ -3022,6 +3079,8 @@ enum Failure {
     Limited { message: String, retry_after_ms: Option<i64> },
     /// Worth sending again: the server never answered, went quiet or dropped the line.
     Transient(String),
+    /// The provider could not be reached or sent a gateway error: worth waiting minutes for.
+    Outage(String),
     /// The server answered with a refusal, or the user stopped the turn.
     Fatal(String),
     /// The reply ran into the server's output limit, usually because thinking used it all.
@@ -3095,7 +3154,8 @@ async fn attempt_once(
                 let waited = patience.headers.as_secs_f32();
                 return Err(Failure::Transient(format!("no answer in {waited}s")));
             }
-            Ok(Err(e)) => return Err(Failure::Transient(describe(&e))),
+            Ok(Err(e)) if e.is_builder() || e.is_redirect() => return Err(Failure::Transient(describe(&e))),
+            Ok(Err(e)) => return Err(Failure::Outage(describe(&e))),
             Ok(Ok(resp)) => resp,
         },
     };
@@ -3110,6 +3170,8 @@ async fn attempt_once(
         }
         return Err(if status.as_u16() == 400 && accepted_efforts(&e).is_some() && body_has_effort(body) {
             Failure::EffortRefused(e)
+        } else if matches!(status.as_u16(), 502..=504) {
+            Failure::Outage(e)
         } else if status.is_server_error() && status.as_u16() != 500 {
             Failure::Transient(e)
         } else {
@@ -3690,7 +3752,7 @@ fn refusal(message: String) -> Failure {
     let limited = lower.contains("rate limit") || lower.contains("quota");
     match crate::quota::retry_after_ms(&reqwest::header::HeaderMap::new(), &message) {
         Some(ms) if limited => Failure::Limited { message, retry_after_ms: Some(ms) },
-        _ if provider_outage(&lower) => Failure::Transient(message),
+        _ if provider_outage(&lower) => Failure::Outage(message),
         _ => Failure::Fatal(message),
     }
 }
@@ -5919,13 +5981,14 @@ for line in sys.stdin:
     async fn a_dropped_connection_is_retried() {
         let dir = tempfile::tempdir().unwrap();
         let url = flaky(2, vec![say("hello")]);
-        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        native.pace.clock = crate::quota::Clock::fake(1_900_000_000_000);
         let io = TestIo::new(Arc::new(FakeApi));
         run(&native, dir.path(), "go", &io).await.unwrap();
         let events = io.events();
         let notices = events
             .iter()
-            .filter(|e| matches!(e, Event::Warning(n) if n.contains("retrying")))
+            .filter(|e| matches!(e, Event::Outage(n) if n.contains("provider unreachable")))
             .count();
         assert_eq!(notices, 2);
         assert!(events.iter().any(|e| matches!(e, Event::Text { delta } if delta == "hello")));
@@ -5977,10 +6040,7 @@ for line in sys.stdin:
     #[tokio::test]
     async fn retries_give_up_and_report_the_error() {
         let dir = tempfile::tempdir().unwrap();
-        let url = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            format!("http://{}/v1", l.local_addr().unwrap())
-        };
+        let (url, _) = stub(vec![vec![]; 1 + RETRIES as usize]);
         let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
         let io = TestIo::new(Arc::new(FakeApi));
         let e = run(&native, dir.path(), "go", &io).await.unwrap_err();
@@ -6335,15 +6395,116 @@ for line in sys.stdin:
         let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
         let io = TestIo::new(Arc::new(FakeApi));
         run(&native, dir.path(), "go", &io).await.unwrap();
-        let warnings: Vec<String> = io
+        let outages: Vec<String> = io
             .events()
             .into_iter()
             .filter_map(|e| match e {
-                Event::Warning(w) => Some(w),
+                Event::Outage(w) if !w.is_empty() => Some(w),
                 _ => None,
             })
             .collect();
-        assert_eq!(warnings, vec![format!("{host}: 502 Bad Gateway (nginx), retrying in 1s (1/{RETRIES})")]);
+        assert_eq!(outages.len(), 1, "{outages:?}");
+        assert!(outages[0].contains(&host) && outages[0].contains("502 Bad Gateway (nginx)"), "{outages:?}");
+    }
+
+    fn closed_port() -> (std::net::SocketAddr, String) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        (addr, format!("http://{addr}/v1"))
+    }
+
+    fn answers_after(addr: std::net::SocketAddr, clock: crate::quota::Clock, at: i64, replies: Vec<Vec<Value>>) {
+        std::thread::spawn(move || {
+            while clock.now() < at {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let listener = std::net::TcpListener::bind(addr).unwrap();
+            let (_url, asked) = stub_on(listener, replies);
+            std::mem::forget(asked);
+        });
+    }
+
+    fn outage_notices(io: &TestIo) -> Vec<String> {
+        io.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Outage(t) if !t.is_empty() => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_refuses_for_forty_seconds_is_waited_for() {
+        let start = 1_900_000_000_000;
+        let (addr, url) = closed_port();
+        let clock = crate::quota::Clock::fake(start);
+        answers_after(addr, clock.clone(), start + 40_000, vec![vec![say("back")]]);
+        let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        native.pace.clock = clock;
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, Path::new("."), "go", &io).await.unwrap();
+        let events = io.events();
+        assert!(events.iter().any(|e| matches!(e, Event::Text { delta } if delta == "back")));
+        assert!(!events.iter().any(|e| matches!(e, Event::Error(_) | Event::Unavailable)));
+        let notices = outage_notices(&io);
+        assert!(!notices.is_empty() && notices.iter().all(|n| n.starts_with("provider unreachable, retrying (") && n.contains("next at ")), "{notices:?}");
+        assert!(!events.iter().any(|e| matches!(e, Event::Warning(w) if w.contains("retrying"))));
+        assert!(matches!(events.iter().rev().find(|e| matches!(e, Event::Outage(_))), Some(Event::Outage(t)) if t.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_stays_down_ends_the_turn_unavailable() {
+        let start = 1_900_000_000_000;
+        let (_addr, url) = closed_port();
+        let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        native.pace.clock = crate::quota::Clock::fake(start);
+        let io = TestIo::new(Arc::new(FakeApi));
+        let e = run(&native, Path::new("."), "go", &io).await.unwrap_err();
+        assert!(e.starts_with("provider unavailable"), "{e}");
+        let events = io.events();
+        assert!(events.iter().any(|e| matches!(e, Event::Unavailable)));
+        let waited = native.pace.clock.now() - start;
+        assert!((900_000..=1_100_000).contains(&waited), "{waited}");
+        assert!(outage_notices(&io).len() >= 5);
+    }
+
+    #[tokio::test]
+    async fn a_gateway_error_is_waited_out_and_a_client_error_is_not() {
+        let start = 1_900_000_000_000;
+        for code in [502, 503, 504] {
+            let (url, seen) = crate::testing::titles::server(vec![
+                (code, "{}".into()),
+                (200, format!("data: {}\n\ndata: [DONE]\n\n", say("ok"))),
+            ]);
+            let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+            native.pace.clock = crate::quota::Clock::fake(start);
+            let io = TestIo::new(Arc::new(FakeApi));
+            run(&native, Path::new("."), "go", &io).await.unwrap();
+            assert_eq!(seen.lock().unwrap().len(), 2, "{code}");
+            assert_eq!(outage_notices(&io).len(), 1, "{code}");
+        }
+        for code in [400, 401, 402, 403, 404] {
+            let (url, seen) = crate::testing::titles::server(vec![(code, "{\"error\":\"nope\"}".into())]);
+            let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+            native.pace.clock = crate::quota::Clock::fake(start);
+            let io = TestIo::new(Arc::new(FakeApi));
+            let e = run(&native, Path::new("."), "go", &io).await.unwrap_err();
+            assert!(e.contains(&code.to_string()) && !e.contains("unavailable"), "{e}");
+            assert_eq!(seen.lock().unwrap().len(), 1, "{code}");
+            assert!(outage_notices(&io).is_empty());
+            assert_eq!(native.pace.clock.now(), start);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_provider_probe_wants_a_200_from_models() {
+        let (url, _) = crate::testing::titles::server(vec![(200, "{}".into())]);
+        assert!(provider_answers(&url, "").await);
+        let (url, _) = crate::testing::titles::server(vec![(503, "{}".into())]);
+        assert!(!provider_answers(&url, "").await);
+        let (_, url) = closed_port();
+        assert!(!provider_answers(&url, "").await);
     }
 
     #[tokio::test]
@@ -6864,8 +7025,8 @@ for line in sys.stdin:
         run(&native, Path::new("."), "go", &io).await.unwrap();
         let events = io.events();
         assert!(!events.iter().any(|e| matches!(e, Event::Paused { .. })));
-        assert!(events.iter().any(|e| matches!(e, Event::Warning(w) if w.contains("retrying"))));
-        assert_eq!(native.pace.clock.now(), start);
+        assert!(events.iter().any(|e| matches!(e, Event::Outage(w) if w.contains("provider unreachable"))));
+        assert_eq!(native.pace.clock.now(), start + 30_000);
     }
 
     #[tokio::test]
@@ -6877,11 +7038,12 @@ for line in sys.stdin:
         ] {
             let failed = ok(sse(&[json!({"error": {"message": message}})]));
             let (url, seen) = server(vec![failed, ok(usage_events(json!({})))], None);
-            let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+            let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+            native.pace.clock = crate::quota::Clock::fake(1_900_000_000_000);
             let io = TestIo::new(Arc::new(FakeApi));
             run(&native, Path::new("."), "go", &io).await.unwrap();
             assert_eq!(seen.lock().unwrap().len(), 2, "{message}");
-            assert!(io.events().iter().any(|e| matches!(e, Event::Warning(w) if w.contains("retrying"))));
+            assert!(io.events().iter().any(|e| matches!(e, Event::Outage(w) if w.contains("provider unreachable"))));
         }
     }
 

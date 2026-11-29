@@ -130,6 +130,8 @@ pub enum Event {
     Paused { until: i64, text: String, long: bool, model: String },
     Resumed,
     Warning(String),
+    Outage(String),
+    Unavailable,
     PicturesRemoved,
     Trimmed(Vec<agentbench_core::Trim>),
     Diagnostics { text: String, broken: Vec<String> },
@@ -216,6 +218,10 @@ pub trait Agent: Send + Sync {
     /// window offers a plain text field instead of a dropdown.
     async fn models(&self) -> Result<Vec<String>, String> {
         Ok(Vec::new())
+    }
+
+    async fn provider_answers(&self, _model: Option<&str>) -> Option<bool> {
+        None
     }
 
     fn info(&self) -> AgentInfo {
