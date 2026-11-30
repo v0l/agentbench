@@ -166,6 +166,7 @@ pub struct Score {
     pub matched: u32,
     pub total: u32,
     pub identifier: bool,
+    pub terms: u32,
 }
 
 impl Score {
@@ -177,6 +178,7 @@ impl Score {
 pub struct Gate {
     terms: Vec<Term>,
     need: u32,
+    need_terms: u32,
     has_identifiers: bool,
 }
 
@@ -185,8 +187,13 @@ impl Gate {
         let terms = terms(query);
         let total: u32 = terms.iter().map(|t| t.weight as u32).sum();
         let need = ((total as f32 * 0.35).ceil() as u32).clamp(2, 4).min(total);
+        let need_terms = match terms.len() {
+            0 | 1 => terms.len() as u32,
+            2..=5 => 2,
+            _ => 3,
+        };
         let has_identifiers = terms.iter().any(|t| t.weight == Weight::Identifier);
-        Gate { terms, need, has_identifiers }
+        Gate { terms, need, need_terms, has_identifiers }
     }
 
     pub fn terms(&self) -> &[Term] {
@@ -197,20 +204,29 @@ impl Gate {
         let text = Text::of(hit);
         let mut matched = 0;
         let mut identifier = false;
+        let mut count = 0;
         for t in &self.terms {
             if text.has(t) {
                 matched += t.weight as u32;
+                count += 1;
                 identifier |= t.weight == Weight::Identifier;
             }
         }
-        Score { matched, total: self.terms.iter().map(|t| t.weight as u32).sum(), identifier }
+        Score {
+            matched,
+            total: self.terms.iter().map(|t| t.weight as u32).sum(),
+            identifier,
+            terms: count,
+        }
     }
 
     pub fn passes(&self, score: &Score) -> bool {
         if self.terms.is_empty() {
             return true;
         }
-        score.matched >= self.need && (!self.has_identifiers || score.identifier)
+        score.matched >= self.need
+            && score.terms >= self.need_terms
+            && (!self.has_identifiers || score.identifier)
     }
 
     pub fn relevant(&self, hit: &Hit) -> bool {
@@ -330,6 +346,13 @@ mod tests {
             "Marked mineral oil (green diesel) - Revenue",
             "https://www.revenue.ie/en/marked-oil",
             "Rules for using marked gas oil in a generator.",
+        )));
+        let gate = Gate::new("gov.ie household emergency preparedness 72 hours guidance Ireland supplies list");
+        assert!(!gate.relevant(&hit("Government of Ireland: Welcome to gov.ie", "https://www.gov.ie/", "")));
+        assert!(gate.relevant(&hit(
+            "Be Emergency Ready - Gov.ie",
+            "https://www.gov.ie/en/office-of-emergency-planning/",
+            "Prepare your household for an emergency.",
         )));
     }
 

@@ -292,3 +292,213 @@ pub fn format(query: &str, answer: &Answer) -> String {
 pub fn error(query: &str, answer: &Answer) -> String {
     format!("every search engine failed for {query:?}: {}", tried(answer))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::providers::Kind;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    type Routes = HashMap<String, (u16, String)>;
+
+    async fn serve(routes: Routes) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else { return };
+                let routes = routes.clone();
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    log.lock().unwrap().push(path.clone());
+                    let (code, body) = routes.get(&path).cloned().unwrap_or((404, String::new()));
+                    let head = format!(
+                        "HTTP/1.1 {code} X\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = s.write_all(head.as_bytes()).await;
+                    let _ = s.write_all(body.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://{addr}"), asked)
+    }
+
+    fn q(path: &str, query: &str) -> String {
+        let mut u = url::Url::parse("http://x/").unwrap();
+        u.set_path(path);
+        u.query_pairs_mut().append_pair("q", query);
+        format!("{}?{}", u.path(), u.query().unwrap())
+    }
+
+    fn ddg(results: &[(&str, &str, &str)]) -> String {
+        let mut page = String::from("<html><body>");
+        for (title, url, snippet) in results {
+            page.push_str(&format!(
+                r#"<div class="result"><a class="result__a" href="{url}">{title}</a><a class="result__snippet">{snippet}</a></div>"#
+            ));
+        }
+        page + "</body></html>"
+    }
+
+    fn provider(name: &str, kind: Kind, url: String) -> Provider {
+        Provider { name: name.into(), ..Provider::at(kind, url) }
+    }
+
+    fn plan(keyed: Vec<Provider>, scrapers: Vec<Provider>) -> Plan {
+        Plan { keyed, sites: Vec::new(), scrapers, deadline: Duration::from_secs(20) }
+    }
+
+    const LONG: &str = "vLLM deepseek_v41 compressor ratio 1 kv_source_layer_ids";
+
+    fn junk() -> String {
+        ddg(&[
+            ("Irish Independent", "https://www.independent.ie/", "News from Ireland."),
+            ("The Irish Times", "https://www.irishtimes.com/", "Breaking news."),
+            ("vLLM", "https://vllm.ai/", "Fast LLM serving."),
+        ])
+    }
+
+    fn good() -> String {
+        ddg(&[
+            (
+                "vllm/models/deepseek_v41/compressor.py at main",
+                "https://github.com/vllm-project/vllm/blob/main/vllm/models/deepseek_v41/compressor.py",
+                "kv_source_layer_ids",
+            ),
+            ("The Irish Times", "https://www.irishtimes.com/", "Breaking news."),
+        ])
+    }
+
+    #[tokio::test]
+    async fn junk_from_every_engine_becomes_an_honest_empty_answer() {
+        let mut routes = Routes::new();
+        for v in variants(LONG) {
+            routes.insert(q("/a", &v.query), (200, junk()));
+            routes.insert(q("/b", &v.query), (200, junk()));
+        }
+        let (site, _) = serve(routes).await;
+        let p = plan(
+            vec![],
+            vec![provider("A", Kind::DuckDuckGo, format!("{site}/a")), provider("B", Kind::DuckDuckGo, format!("{site}/b"))],
+        );
+        let stats = Stats::default();
+        let answer = run(&p, LONG, &[], 8, &stats).await;
+        assert!(answer.hits.is_empty());
+        let text = format(LONG, &answer);
+        assert!(text.starts_with(&format!("no relevant results for {LONG:?}.\nTried: A: 3 results, none about the query for {LONG:?}")), "{text}");
+        assert!(!text.contains("Irish"), "{text}");
+        assert!(text.contains("for \"vllm deepseek_v41 compressor kv_source_layer_ids\""), "{text}");
+        assert_eq!(stats.snapshot()["A"].junk, 3);
+        assert_eq!(stats.snapshot()["B"].junk, 3);
+    }
+
+    #[tokio::test]
+    async fn a_shorter_query_answers_when_the_long_one_gets_junk() {
+        let short = &variants(LONG)[1].query;
+        let mut routes = Routes::new();
+        routes.insert(q("/a", LONG), (200, junk()));
+        routes.insert(q("/a", short), (200, good()));
+        let (site, asked) = serve(routes).await;
+        let p = plan(vec![], vec![provider("A", Kind::DuckDuckGo, format!("{site}/a"))]);
+        let answer = run(&p, LONG, &[], 8, &Stats::default()).await;
+        let text = format(LONG, &answer);
+        assert!(text.starts_with("1. vllm/models/deepseek_v41/compressor.py at main [A]\n"), "{text}");
+        assert!(!text.contains("Irish"), "{text}");
+        assert!(
+            text.contains(&format!("Answered for a shorter query {short:?}, as {LONG:?} found nothing relevant.")),
+            "{text}"
+        );
+        assert!(text.contains("Dropped 4 results unrelated to the query."), "{text}");
+        assert_eq!(asked.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn keyed_providers_go_first_and_the_scrapers_wait() {
+        let mut routes = Routes::new();
+        routes.insert("/searx/search?q=rust+serde&format=json".into(), (200, serde_json::json!({"results": [
+            {"title": "Serde, a Rust framework", "url": "https://serde.rs/", "content": "serialize"},
+            {"title": "Unrelated shop", "url": "https://shop.example/", "content": "buy"}
+        ]}).to_string()));
+        let (site, asked) = serve(routes).await;
+        let p = plan(
+            vec![provider("Searx", Kind::Searxng, format!("{site}/searx")), provider("Brave API", Kind::BraveApi, format!("{site}/brave"))],
+            vec![provider("A", Kind::DuckDuckGo, format!("{site}/a"))],
+        );
+        let answer = run(&p, "rust serde", &[], 8, &Stats::default()).await;
+        let text = format("rust serde", &answer);
+        assert!(text.starts_with("1. Serde, a Rust framework [Searx]\n   https://serde.rs/\n"), "{text}");
+        assert!(!text.contains("shop"), "{text}");
+        assert!(text.contains("Not answering: Brave API needs a key: set BRAVE_SEARCH_API_KEY."), "{text}");
+        assert!(asked.lock().unwrap().iter().all(|p| !p.starts_with("/a")), "the scraper was not asked");
+    }
+
+    #[tokio::test]
+    #[ignore = "reaches the internet; WEB_AUDIT_QUERIES names a jsonl file of {query, domains}"]
+    async fn live_audit() {
+        let file = std::env::var("WEB_AUDIT_QUERIES").expect("WEB_AUDIT_QUERIES");
+        let settings = settings();
+        let stats = Stats::default();
+        for line in std::fs::read_to_string(file).unwrap().lines() {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            let query = v["query"].as_str().unwrap();
+            let domains: Vec<String> = v["domains"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d.as_str().map(str::to_string))
+                .collect();
+            let plan = Plan::for_query(&settings, query, &domains);
+            let start = std::time::Instant::now();
+            let answer = run(&plan, query, &domains, 8, &stats).await;
+            let hits: Vec<serde_json::Value> = answer
+                .hits
+                .iter()
+                .zip(&answer.scores)
+                .map(|(h, s)| serde_json::json!({"title": h.title, "url": h.url, "source": h.source, "score": s.fraction()}))
+                .collect();
+            println!(
+                "AUDIT {}",
+                serde_json::json!({
+                    "query": query,
+                    "domains": domains,
+                    "hits": hits,
+                    "variant": answer.answered.as_ref().map(|v| v.query.clone()),
+                    "tried": tried(&answer),
+                    "ms": start.elapsed().as_millis() as u64,
+                })
+            );
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        }
+        for (name, c) in stats.snapshot() {
+            println!("STATS {name}: ok {} junk {} empty {} failed {} avg {} ms {}", c.ok, c.junk, c.empty, c.failed, c.avg_ms(), c.last_error);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_same_page_from_two_providers_is_listed_once() {
+        let json = |url: &str| {
+            serde_json::json!({"results": [{"title": "Serde rust", "url": url, "content": ""}]}).to_string()
+        };
+        let mut routes = Routes::new();
+        routes.insert("/k/search?q=serde+rust&format=json".into(), (200, json("https://serde.rs/")));
+        routes.insert("/s/search?q=serde+rust&format=json".into(), (200, json("https://www.serde.rs")));
+        let (site, _) = serve(routes).await;
+        let p = plan(
+            vec![provider("K", Kind::Searxng, format!("{site}/k")), provider("S", Kind::Searxng, format!("{site}/s"))],
+            vec![],
+        );
+        let answer = run(&p, "serde rust", &[], 8, &Stats::default()).await;
+        assert_eq!(answer.hits.len(), 1);
+        assert_eq!(answer.attempts.len(), 2);
+        assert_eq!(url_key("https://www.serde.rs"), url_key("http://serde.rs/#top"));
+    }
+}

@@ -272,8 +272,24 @@ fn mentions(words: &[String], domains: &[String], names: &[&str], hosts: &[&str]
 }
 
 fn code_like(word: &str) -> bool {
-    word.contains('_')
-        || (word.chars().any(|c| c.is_ascii_digit()) && word.chars().any(char::is_alphabetic))
+    word.chars().next().is_some_and(char::is_alphabetic)
+        && (word.contains('_')
+            || (word.chars().any(|c| c.is_ascii_digit()) && word.chars().any(char::is_alphabetic)))
+        && !word.starts_with("cve")
+}
+
+fn model_name(word: &str) -> bool {
+    let letters = word.chars().filter(|c| c.is_alphabetic()).count();
+    word.chars().next().is_some_and(char::is_alphabetic)
+        && letters >= 3
+        && word.chars().any(|c| c.is_ascii_digit())
+        && word.chars().count() >= 5
+        && !word.starts_with("cve")
+}
+
+fn code_symbol(word: &str) -> bool {
+    let parts: Vec<&str> = word.split('_').filter(|p| !p.is_empty()).collect();
+    parts.len() >= 2 && word.chars().count() >= 6
 }
 
 pub fn site_providers(query: &str, domains: &[String]) -> Vec<Provider> {
@@ -287,14 +303,15 @@ pub fn site_providers(query: &str, domains: &[String]) -> Vec<Provider> {
     let mut out = Vec::new();
     let explicit = |names: &[&str], hosts: &[&str]| mentions(&words, domains, names, hosts);
     let github = explicit(&["github", "repo", "repository"], &["github.com"]);
-    let code = ids.iter().any(|w| code_like(w));
+    let code = ids.iter().any(|w| code_like(w) && w.chars().count() >= 5);
+    let symbol = ids.iter().any(|w| code_symbol(w));
     if github || (code && !restricted) {
         out.push(Provider::new(Kind::GitHub));
-        if code && let Some(token) = github_token() {
-            out.push(Provider { key: Some(token), ..Provider::new(Kind::GitHubCode) });
-        }
     }
-    let model = ids.iter().any(|w| w.chars().any(|c| c.is_ascii_digit()) && w.chars().any(char::is_alphabetic));
+    if symbol && (github || !restricted) && let Some(token) = github_token() {
+        out.push(Provider { key: Some(token), ..Provider::new(Kind::GitHubCode) });
+    }
+    let model = ids.iter().any(|w| model_name(w));
     if explicit(&["huggingface", "hf"], &["huggingface.co", "hf.co"]) || (model && !restricted) {
         out.push(Provider::new(Kind::HuggingFace));
     }
@@ -460,7 +477,7 @@ impl Provider {
             }
             Kind::GitHubCode => {
                 let ids = identifiers(query);
-                let words: Vec<String> = ids.iter().filter(|w| code_like(w)).cloned().collect();
+                let words: Vec<String> = ids.iter().filter(|w| code_symbol(w)).cloned().collect();
                 let q = if words.is_empty() { site_query(query) } else { words.join(" ") };
                 let url = self.with_query(&[("q", q), ("per_page", n)])?;
                 let req = self
@@ -585,6 +602,9 @@ pub fn parse_github(v: &Value) -> Vec<Hit> {
         .flatten()
         .filter_map(|r| {
             let stars = r.get("stargazers_count").and_then(Value::as_u64).unwrap_or(0);
+            if stars == 0 {
+                return None;
+            }
             let about = format!("{} ({stars} stars)", str_at(r, "description"));
             web_hit(str_at(r, "full_name"), str_at(r, "html_url"), about.trim())
         })
@@ -683,4 +703,135 @@ pub fn parse_stackoverflow(v: &Value) -> Vec<Hit> {
             web_hit(str_at(r, "title"), str_at(r, "link"), &about)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn titles(hits: &[Hit]) -> Vec<(&str, &str)> {
+        hits.iter().map(|h| (h.title.as_str(), h.url.as_str())).collect()
+    }
+
+    #[test]
+    fn the_keyed_apis_are_read() {
+        let brave = json!({"web": {"results": [
+            {"title": "<strong>Serde</strong>", "url": "https://serde.rs/", "description": "A <strong>framework</strong>."},
+            {"title": "bad", "url": "javascript:x"}
+        ]}});
+        assert_eq!(parse_brave_api(&brave), vec![Hit::new("Serde".into(), "https://serde.rs/".into(), "A framework.".into())]);
+        let searx = json!({"results": [{"title": "A", "url": "https://a.example/", "content": "x"}]});
+        assert_eq!(titles(&parse_searxng(&searx)), [("A", "https://a.example/")]);
+        let kagi = json!({"data": [
+            {"t": 0, "title": "K", "url": "https://k.example/", "snippet": "s"},
+            {"t": 1, "list": ["related"]}
+        ]});
+        assert_eq!(titles(&parse_kagi(&kagi)), [("K", "https://k.example/")]);
+        let tavily = json!({"results": [{"title": "T", "url": "https://t.example/", "content": "c"}]});
+        assert_eq!(titles(&parse_results(&tavily, "results", "title", "url", "content")), [("T", "https://t.example/")]);
+    }
+
+    #[test]
+    fn the_developer_sites_are_read() {
+        let gh = json!({"items": [
+            {"full_name": "luminal-ai/luminal", "html_url": "https://github.com/luminal-ai/luminal", "description": "Deep learning", "stargazers_count": 3},
+            {"full_name": "spam/luminal-download", "html_url": "https://github.com/spam/luminal-download", "description": "luminal rust compiler free", "stargazers_count": 0}
+        ]});
+        let h = parse_github(&gh);
+        assert_eq!(titles(&h), [("luminal-ai/luminal", "https://github.com/luminal-ai/luminal")]);
+        assert_eq!(h[0].snippet, "Deep learning (3 stars)");
+        let code = json!({"items": [{"path": "vllm/models/deepseek_v41/compressor.py", "html_url": "https://github.com/vllm-project/vllm/blob/x/c.py",
+            "repository": {"full_name": "vllm-project/vllm"}, "text_matches": [{"fragment": "kv_source_layer_ids =\n  []"}]}]});
+        let h = parse_github_code(&code);
+        assert_eq!(h[0].title, "vllm-project/vllm: vllm/models/deepseek_v41/compressor.py");
+        assert_eq!(h[0].snippet, "kv_source_layer_ids = []");
+        let crates = json!({"crates": [{"name": "luminal", "description": "Deep learning.", "max_version": "0.2.0", "downloads": 8122}]});
+        let h = parse_crates(&crates);
+        assert_eq!(titles(&h), [("luminal (Rust crate)", "https://crates.io/crates/luminal")]);
+        assert!(h[0].snippet.contains("https://docs.rs/luminal"));
+        let pypi = json!({"info": {"name": "vllm", "summary": "Serving.", "version": "0.9"}});
+        assert_eq!(titles(&parse_pypi(&pypi)), [("vllm (Python package)", "https://pypi.org/project/vllm/")]);
+        let hf = json!([{"id": "Qwen/Qwen3.8-27B", "pipeline_tag": "text-generation", "downloads": 5, "likes": 2}]);
+        assert_eq!(titles(&parse_huggingface(&hf)), [("Qwen/Qwen3.8-27B", "https://huggingface.co/Qwen/Qwen3.8-27B")]);
+        let feed = r#"<feed><entry><id>http://arxiv.org/abs/2604.19528v2</id><title>Revisiting
+            TurboQuant</title><summary>A note.</summary></entry></feed>"#;
+        assert_eq!(titles(&parse_arxiv(feed)), [("Revisiting TurboQuant", "https://arxiv.org/abs/2604.19528v2")]);
+        let so = json!({"items": [{"title": "How flatten struct | Serde", "link": "https://stackoverflow.com/q/1", "is_answered": true, "score": 4, "tags": ["rust", "serde"]}]});
+        let h = parse_stackoverflow(&so);
+        assert_eq!(h[0].snippet, "answered, score 4, tags: rust, serde");
+    }
+
+    fn kinds(query: &str, domains: &[&str]) -> Vec<Kind> {
+        let domains: Vec<String> = domains.iter().map(|d| d.to_string()).collect();
+        site_providers(query, &domains).into_iter().map(|p| p.kind).filter(|k| *k != Kind::GitHubCode).collect()
+    }
+
+    #[test]
+    fn code_search_is_only_for_code_symbols() {
+        assert!(code_symbol("deepseek_v41") && code_symbol("kv_source_layer_ids") && code_symbol("phi4_mini_json"));
+        assert!(!code_symbol("mk3") && !code_symbol("192gb") && !code_symbol("_x") && !code_symbol("a_b"));
+        assert!(kinds("Victron MK2 protocol VE.Bus MK3", &[]).is_empty());
+        assert!(kinds("best open weights model 1M context vLLM 192GB", &[]).is_empty());
+        assert!(kinds("nginx CVE-2026 vulnerability", &[]).is_empty());
+        assert!(model_name("qwen3.8") && model_name("haru-4b") && !model_name("a30m"));
+    }
+
+    #[test]
+    fn the_query_or_domains_pick_the_developer_sites() {
+        assert_eq!(kinds("vLLM deepseek_v41 compressor", &[]), [Kind::GitHub, Kind::HuggingFace]);
+        assert_eq!(kinds("Qwen3.8 GGUF quantised", &[]), [Kind::GitHub, Kind::HuggingFace]);
+        assert_eq!(kinds("luminal rust crate", &[]), [Kind::Crates]);
+        assert_eq!(kinds("serde flatten", &["docs.rs"]), [Kind::Crates]);
+        assert_eq!(kinds("TurboQuant arxiv paper", &[]), [Kind::Arxiv]);
+        assert_eq!(kinds("serde flatten", &["stackoverflow.com"]), [Kind::StackOverflow]);
+        assert_eq!(kinds("vllm pypi", &[]), [Kind::PyPi]);
+        assert_eq!(kinds("mesh-llm github", &[]), [Kind::GitHub]);
+        assert!(kinds("Storm Eowyn power outages Ireland", &[]).is_empty());
+        assert!(kinds("XTOOL A30M", &["amazon.com"]).is_empty(), "a domain list keeps the guesses out");
+    }
+
+    #[test]
+    fn keys_come_from_the_environment_or_a_file_never_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("kagi");
+        std::fs::write(&file, "  kagi-secret\n").unwrap();
+        let settings: Settings = toml_like(&format!(
+            r#"{{"providers": [
+                {{"type": "searxng", "url": "https://searx.example/"}},
+                {{"type": "brave", "key_env": "MY_BRAVE"}},
+                {{"type": "kagi", "key_file": "{}"}},
+                {{"type": "exa", "disabled": true}},
+                {{"type": "nonsense"}}
+            ]}}"#,
+            file.display()
+        ));
+        let env = |k: &str| match k {
+            "MY_BRAVE" => Some("brave-secret".to_string()),
+            "TAVILY_API_KEY" => Some("tavily-secret".to_string()),
+            "EXA_API_KEY" => Some("exa-secret".to_string()),
+            _ => None,
+        };
+        let got = keyed_providers(&settings, &env);
+        let shown: Vec<(&str, &str, Option<&str>)> =
+            got.iter().map(|p| (p.name.as_str(), p.url.as_str(), p.key.as_deref())).collect();
+        assert_eq!(
+            shown,
+            [
+                ("SearXNG", "https://searx.example", None),
+                ("Brave API", "https://api.search.brave.com/res/v1/web/search", Some("brave-secret")),
+                ("Kagi", "https://kagi.com/api/v0/search", Some("kagi-secret")),
+                ("Tavily", "https://api.tavily.com/search", Some("tavily-secret")),
+            ]
+        );
+        assert!(got.iter().all(|p| p.ready().is_ok()));
+        let none = keyed_providers(&Settings::default(), &|_| None);
+        assert!(none.is_empty());
+        let off = Settings { scrapers: false, ..Settings::default() };
+        assert!(scrapers(&off).is_empty());
+        assert_eq!(scrapers(&Settings::default()).len(), 4);
+    }
+
+    fn toml_like(json: &str) -> Settings {
+        serde_json::from_str(json).unwrap()
+    }
 }
