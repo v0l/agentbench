@@ -1,6 +1,21 @@
 //! `web_search` and `web_fetch`: let an agent look things up on the web and read or download a
-//! page. Search tries DuckDuckGo, Bing and Brave's keyless HTML pages in turn, moving on when one rate limits; fetch turns a page into readable markdown
+//! page. Search asks the keyed providers, the developer sites and the keyless scrapers, and keeps only results about the query; fetch turns a page into readable markdown
 //! (no scripts, menus or footers) that the agent can read in pages, or have a small model answer a question about.
+
+mod providers;
+pub mod relevance;
+mod scrape;
+pub mod search;
+pub mod stats;
+#[cfg(test)]
+mod fixtures;
+
+pub use providers::{Kind as ProviderKind, Provider, ProviderConfig, Settings};
+pub use scrape::{parse_bing, parse_brave, parse_duckduckgo, parse_duckduckgo_lite};
+pub use providers::{
+    parse_arxiv, parse_brave_api, parse_crates, parse_github, parse_github_code, parse_huggingface,
+    parse_kagi, parse_pypi, parse_searxng, parse_stackoverflow,
+};
 
 use super::grants::Access;
 use super::tools::{number, text as pick};
@@ -13,9 +28,6 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-const DUCKDUCKGO_URL: &str = "https://html.duckduckgo.com/html/";
-const BING_URL: &str = "https://www.bing.com/search";
-const BRAVE_URL: &str = "https://search.brave.com/search";
 const SEARCH_RESULTS: usize = 8;
 const SEARCH_MAX: usize = 20;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -53,11 +65,18 @@ async fn until_stopped<T>(
 
 // ---- search ----
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     pub title: String,
     pub url: String,
     pub snippet: String,
+    pub source: String,
+}
+
+impl Hit {
+    pub fn new(title: String, url: String, snippet: String) -> Hit {
+        Hit { title, url, snippet, source: String::new() }
+    }
 }
 
 fn sel(css: &str) -> Selector {
@@ -66,200 +85,6 @@ fn sel(css: &str) -> Selector {
 
 fn squash(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// DuckDuckGo wraps each result link in a redirect that carries the real address in `uddg`.
-fn result_url(href: &str) -> Option<String> {
-    let link = Url::parse(DUCKDUCKGO_URL).ok()?.join(href).ok()?;
-    let target = link
-        .query_pairs()
-        .find(|(k, _)| k == "uddg")
-        .map(|(_, v)| Url::parse(&v))
-        .unwrap_or(Ok(link))
-        .ok()?;
-    matches!(target.scheme(), "http" | "https").then(|| target.to_string())
-}
-
-pub fn parse_duckduckgo(page: &str) -> Result<Vec<Hit>, String> {
-    let doc = Html::parse_document(page);
-    if doc.select(&sel(".anomaly-modal__box, #challenge-form")).next().is_some() {
-        return Err("DuckDuckGo asked for a bot check and is rate limiting".into());
-    }
-    let (result, link, snippet) = (sel(".result"), sel(".result__a"), sel(".result__snippet"));
-    let mut hits = Vec::new();
-    for r in doc.select(&result) {
-        if r.value().classes().any(|c| c == "result--ad") {
-            continue;
-        }
-        let Some(a) = r.select(&link).next() else { continue };
-        let title = squash(&a.text().collect::<String>());
-        let Some(url) = a.value().attr("href").and_then(result_url) else { continue };
-        if title.is_empty() {
-            continue;
-        }
-        let snippet = r.select(&snippet).next().map(|s| squash(&s.text().collect::<String>()));
-        hits.push(Hit { title, url, snippet: snippet.unwrap_or_default() });
-    }
-    Ok(hits)
-}
-
-fn bing_target(href: &str) -> Option<String> {
-    use base64::Engine;
-    let link = Url::parse(href).ok()?;
-    let Some((_, encoded)) = link.query_pairs().find(|(k, _)| k == "u") else {
-        return matches!(link.scheme(), "http" | "https").then(|| link.to_string());
-    };
-    let raw = encoded.strip_prefix("a1")?;
-    let bytes =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(raw.trim_end_matches('=')).ok()?;
-    let target = Url::parse(&String::from_utf8(bytes).ok()?).ok()?;
-    matches!(target.scheme(), "http" | "https").then(|| target.to_string())
-}
-
-pub fn parse_bing(page: &str) -> Result<Vec<Hit>, String> {
-    let doc = Html::parse_document(page);
-    let (result, link, snippet) =
-        (sel("li.b_algo"), sel("h2 a"), sel(".b_caption p, p.b_lineclamp2, .b_algoSlug"));
-    let mut hits = Vec::new();
-    for r in doc.select(&result) {
-        let Some(a) = r.select(&link).next() else { continue };
-        let title = squash(&a.text().collect::<String>());
-        let Some(url) = a.value().attr("href").and_then(bing_target) else { continue };
-        if title.is_empty() {
-            continue;
-        }
-        let text = r
-            .select(&snippet)
-            .next()
-            .map(|s| squash(&s.text().collect::<String>()))
-            .unwrap_or_default();
-        let text = text.strip_suffix("Read more").unwrap_or(&text).trim().to_string();
-        hits.push(Hit { title, url, snippet: text });
-    }
-    Ok(hits)
-}
-
-pub fn parse_brave(page: &str) -> Result<Vec<Hit>, String> {
-    let doc = Html::parse_document(page);
-    let (result, link, title, snippet) = (
-        sel(r#".snippet[data-type="web"]"#),
-        sel(".result-content > a[href]"),
-        sel(".title"),
-        sel(".generic-snippet .content"),
-    );
-    let mut hits = Vec::new();
-    for r in doc.select(&result) {
-        let Some(a) = r.select(&link).next() else { continue };
-        let Some(url) = a
-            .value()
-            .attr("href")
-            .filter(|h| h.starts_with("http://") || h.starts_with("https://"))
-            .map(str::to_string)
-        else {
-            continue;
-        };
-        let name = a
-            .select(&title)
-            .next()
-            .map(|t| squash(&t.text().collect::<String>()))
-            .unwrap_or_default();
-        if name.is_empty() {
-            continue;
-        }
-        let text = r.select(&snippet).next().map(|s| squash(&s.text().collect::<String>()));
-        hits.push(Hit { title: name, url, snippet: text.unwrap_or_default() });
-    }
-    Ok(hits)
-}
-
-pub struct Engine {
-    pub name: &'static str,
-    pub url: String,
-    pub query_key: &'static str,
-    pub extra: &'static [(&'static str, &'static str)],
-    pub parse: fn(&str) -> Result<Vec<Hit>, String>,
-}
-
-pub fn engines() -> Vec<Engine> {
-    vec![
-        Engine {
-            name: "DuckDuckGo",
-            url: DUCKDUCKGO_URL.into(),
-            query_key: "q",
-            extra: &[],
-            parse: parse_duckduckgo,
-        },
-        Engine {
-            name: "Bing",
-            url: BING_URL.into(),
-            query_key: "q",
-            extra: &[("setlang", "en")],
-            parse: parse_bing,
-        },
-        Engine {
-            name: "Brave",
-            url: BRAVE_URL.into(),
-            query_key: "q",
-            extra: &[],
-            parse: parse_brave,
-        },
-    ]
-}
-
-async fn ask_engine(engine: &Engine, query: &str) -> Result<Vec<Hit>, String> {
-    let mut url = Url::parse(&engine.url).map_err(|e| e.to_string())?;
-    {
-        let mut pairs = url.query_pairs_mut();
-        pairs.append_pair(engine.query_key, query);
-        for (k, v) in engine.extra {
-            pairs.append_pair(k, v);
-        }
-    }
-    let resp = super::http::client()
-        .get(url)
-        .header("Accept", "text/html")
-        .header("Accept-Language", "en-US,en;q=0.9")
-        .header("User-Agent", BROWSER)
-        .timeout(READ_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| format!("{} failed: {}", engine.name, client_error(e)))?;
-    let status = resp.status();
-    if matches!(status.as_u16(), 202 | 403 | 429) {
-        return Err(format!("{} is rate limiting ({status})", engine.name));
-    }
-    let body = resp.text().await.map_err(client_error)?;
-    if !status.is_success() {
-        return Err(format!("{} failed: {status}", engine.name));
-    }
-    (engine.parse)(&body).map_err(|e| format!("{}: {e}", engine.name))
-}
-
-pub async fn search_with(
-    engines: &[Engine],
-    query: &str,
-    domains: &[String],
-    want: usize,
-) -> Result<Vec<Hit>, String> {
-    let mut failures = Vec::new();
-    let mut answered = false;
-    for engine in engines {
-        match ask_engine(engine, query).await {
-            Ok(hits) => {
-                answered = true;
-                let hits: Vec<Hit> = filter_domains(hits, domains).into_iter().take(want).collect();
-                if !hits.is_empty() {
-                    return Ok(hits);
-                }
-            }
-            Err(e) => failures.push(e),
-        }
-    }
-    if answered {
-        Ok(Vec::new())
-    } else {
-        Err(format!("every search engine failed: {}", failures.join("; ")))
-    }
 }
 
 fn host_matches(url: &str, domain: &str) -> bool {
@@ -295,21 +120,6 @@ fn list_of(args: &Value, keys: &[&str]) -> Vec<String> {
     out
 }
 
-pub fn format_hits(query: &str, hits: &[Hit]) -> String {
-    if hits.is_empty() {
-        return format!("no results for {query:?}; try other words, or fewer filters");
-    }
-    let mut out = String::new();
-    for (i, h) in hits.iter().enumerate() {
-        out.push_str(&format!("{}. {}\n   {}\n", i + 1, h.title, h.url));
-        if !h.snippet.is_empty() {
-            out.push_str(&format!("   {}\n", h.snippet));
-        }
-    }
-    out.push_str("\nRead a result in full with web_fetch.");
-    out
-}
-
 pub async fn search(args: &Value, stop: &CancellationToken) -> Result<String, String> {
     let query = pick(args, &QUERY).map(str::trim).unwrap_or_default();
     if query.is_empty() {
@@ -320,8 +130,23 @@ pub async fn search(args: &Value, stop: &CancellationToken) -> Result<String, St
         .filter(|n| *n > 0)
         .unwrap_or(SEARCH_RESULTS)
         .min(SEARCH_MAX);
-    let hits = until_stopped(stop, search_with(&engines(), query, &domains, want)).await?;
-    Ok(format_hits(query, &hits))
+    let plan = search::Plan::for_query(&search::settings(), query, &domains);
+    search_plan(&plan, query, &domains, want, stop).await
+}
+
+pub async fn search_plan(
+    plan: &search::Plan,
+    query: &str,
+    domains: &[String],
+    want: usize,
+    stop: &CancellationToken,
+) -> Result<String, String> {
+    let work = async { Ok(search::run(plan, query, domains, want, stats::global()).await) };
+    let answer = until_stopped(stop, work).await?;
+    if answer.hits.is_empty() && answer.all_failed() {
+        return Err(search::error(query, &answer));
+    }
+    Ok(search::format(query, &answer))
 }
 
 // ---- fetch ----
@@ -772,29 +597,24 @@ mod tests {
       <div class="result"><a class="result__a" href="javascript:void(0)">Bad</a></div>
     </body></html>"#;
 
+    fn hit(title: &str, url: &str, snippet: &str) -> Hit {
+        Hit::new(title.into(), url.into(), snippet.into())
+    }
+
     #[test]
     fn search_results_are_read_from_duckduckgo_html() {
         let hits = parse_duckduckgo(DDG).unwrap();
         assert_eq!(
             hits,
             vec![
-                Hit {
-                    title: "The Rust Programming Language".into(),
-                    url: "https://doc.rust-lang.org/book/".into(),
-                    snippet: "Learn Rust with the book.".into(),
-                },
-                Hit {
-                    title: "rust-lang/rust".into(),
-                    url: "https://github.com/rust-lang/rust".into(),
-                    snippet: String::new(),
-                },
+                hit(
+                    "The Rust Programming Language",
+                    "https://doc.rust-lang.org/book/",
+                    "Learn Rust with the book."
+                ),
+                hit("rust-lang/rust", "https://github.com/rust-lang/rust", ""),
             ]
         );
-        let text = format_hits("rust", &hits);
-        assert!(text.starts_with(
-            "1. The Rust Programming Language\n   https://doc.rust-lang.org/book/\n   Learn Rust"
-        ));
-        assert!(format_hits("zzz", &[]).starts_with("no results for \"zzz\""));
         assert!(
             parse_duckduckgo(r#"<div id="challenge-form"></div>"#)
                 .unwrap_err()
@@ -1024,16 +844,8 @@ mod tests {
         assert_eq!(
             hits,
             vec![
-                Hit {
-                    title: "Rust Programming Language".into(),
-                    url: "https://rust-lang.org/".into(),
-                    snippet: "Rust is fast.".into(),
-                },
-                Hit {
-                    title: "Serde".into(),
-                    url: "https://serde.rs/".into(),
-                    snippet: String::new()
-                },
+                hit("Rust Programming Language", "https://rust-lang.org/", "Rust is fast."),
+                hit("Serde", "https://serde.rs/", ""),
             ]
         );
     }
@@ -1043,32 +855,33 @@ mod tests {
         let hits = parse_brave(BRAVE).unwrap();
         assert_eq!(
             hits,
-            vec![Hit {
-                title: "Overview \u{b7} Serde".into(),
-                url: "https://serde.rs/".into(),
-                snippet: "Serde is a framework.".into(),
-            }]
+            vec![hit("Overview \u{b7} Serde", "https://serde.rs/", "Serde is a framework.")]
         );
     }
 
-    fn engine(
-        name: &'static str,
-        url: String,
-        parse: fn(&str) -> Result<Vec<Hit>, String>,
-    ) -> Engine {
-        Engine { name, url, query_key: "q", extra: &[], parse }
+    fn named(name: &str, kind: ProviderKind, url: String) -> Provider {
+        Provider { name: name.into(), ..Provider::at(kind, url) }
+    }
+
+    fn plan(scrapers: Vec<Provider>) -> search::Plan {
+        search::Plan { scrapers, deadline: Duration::from_secs(20), ..Default::default() }
+    }
+
+    async fn ask(plan: &search::Plan, query: &str, domains: &[String]) -> Result<String, String> {
+        search_plan(plan, query, domains, 8, &CancellationToken::new()).await
     }
 
     #[tokio::test]
     async fn search_moves_to_the_next_engine_when_one_is_rate_limited() {
         let site = serve(vec![("/ok?q=rust", "text/html", DDG.as_bytes().to_vec())]).await;
-        let engines = vec![
-            engine("First", format!("{site}/limited"), parse_duckduckgo),
-            engine("Second", format!("{site}/ok"), parse_duckduckgo),
-        ];
-        let hits = search_with(&engines, "rust", &[], 8).await.unwrap();
-        assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].title, "The Rust Programming Language");
+        let p = plan(vec![
+            named("First", ProviderKind::DuckDuckGo, format!("{site}/limited")),
+            named("Second", ProviderKind::DuckDuckGo, format!("{site}/ok")),
+        ]);
+        let out = ask(&p, "rust", &[]).await.unwrap();
+        assert!(out.starts_with("1. The Rust Programming Language [Second]\n"), "{out}");
+        assert!(out.contains("2. rust-lang/rust [Second]"), "{out}");
+        assert!(out.contains("Not answering: First: 404 Not Found."), "{out}");
     }
 
     #[tokio::test]
@@ -1078,48 +891,68 @@ mod tests {
             ("/ok?q=rust", "text/html", DDG.as_bytes().to_vec()),
         ])
         .await;
-        let engines = vec![
-            engine("First", format!("{site}/bot"), parse_duckduckgo),
-            engine("Second", format!("{site}/ok"), parse_duckduckgo),
-        ];
-        assert_eq!(search_with(&engines, "rust", &[], 8).await.unwrap().len(), 2);
+        let p = plan(vec![
+            named("First", ProviderKind::DuckDuckGo, format!("{site}/bot")),
+            named("Second", ProviderKind::DuckDuckGo, format!("{site}/ok")),
+        ]);
+        let out = ask(&p, "rust", &[]).await.unwrap();
+        assert!(out.contains("2. rust-lang/rust"), "{out}");
+        assert!(out.contains("First: bot check"), "{out}");
     }
 
     #[tokio::test]
     async fn search_reports_every_engine_when_all_fail() {
         let site = serve(vec![]).await;
-        let engines = vec![
-            engine("First", format!("{site}/a"), parse_duckduckgo),
-            engine("Second", format!("{site}/b"), parse_duckduckgo),
-        ];
-        let err = search_with(&engines, "rust", &[], 8).await.unwrap_err();
-        assert!(err.contains("First") && err.contains("Second"), "{err}");
+        let p = plan(vec![
+            named("First", ProviderKind::DuckDuckGo, format!("{site}/a")),
+            named("Second", ProviderKind::DuckDuckGo, format!("{site}/b")),
+        ]);
+        let err = ask(&p, "rust", &[]).await.unwrap_err();
+        assert!(err.contains("First: 404") && err.contains("Second: 404"), "{err}");
     }
 
     #[tokio::test]
     async fn search_with_no_matches_is_an_empty_answer_not_an_error() {
-        let site = serve(vec![("/ok?q=rust", "text/html", DDG.as_bytes().to_vec())]).await;
-        let engines = vec![engine("Only", format!("{site}/ok"), parse_duckduckgo)];
-        let hits = search_with(&engines, "rust", &["nowhere.example".into()], 8).await.unwrap();
-        assert!(hits.is_empty());
+        let site = serve(vec![(
+            "/ok?q=rust+site%3Anowhere.example",
+            "text/html",
+            DDG.as_bytes().to_vec(),
+        )])
+        .await;
+        let p = plan(vec![named("Only", ProviderKind::DuckDuckGo, format!("{site}/ok"))]);
+        let out = ask(&p, "rust", &["nowhere.example".into()]).await.unwrap();
+        assert!(out.starts_with("no relevant results for \"rust\"."), "{out}");
+    }
+
+    #[tokio::test]
+    async fn the_live_engines_are_described_by_their_provider() {
+        let mut answered = 0;
+        for kind in [ProviderKind::DuckDuckGo, ProviderKind::DuckDuckGoLite, ProviderKind::Bing] {
+            assert_eq!(Provider::new(kind).ready(), Ok(()));
+            answered += 1;
+        }
+        assert_eq!(answered, 3);
+        assert!(Provider::new(ProviderKind::BraveApi).ready().unwrap_err().contains("BRAVE_SEARCH_API_KEY"));
+        assert!(Provider::new(ProviderKind::Searxng).ready().unwrap_err().contains("no url"));
     }
 
     #[tokio::test]
     #[ignore = "reaches the internet"]
     async fn live_most_engines_answer() {
         let mut answered = 0;
-        for e in engines() {
-            match ask_engine(&e, "rust serde").await {
+        for kind in [ProviderKind::DuckDuckGo, ProviderKind::DuckDuckGoLite, ProviderKind::Bing, ProviderKind::Brave] {
+            let p = Provider::new(kind);
+            match p.ask("rust serde", 10).await {
                 Ok(hits) => {
-                    println!("{}: {} hits, first {:?}", e.name, hits.len(), hits.first());
-                    assert!(hits.len() >= 3, "{} gave {}", e.name, hits.len());
+                    println!("{}: {} hits, first {:?}", p.name, hits.len(), hits.first());
+                    assert!(hits.len() >= 3, "{} gave {}", p.name, hits.len());
                     assert!(
                         hits.iter()
                             .all(|h| h.url.starts_with("http") && !h.url.contains("bing.com/ck"))
                     );
                     answered += 1;
                 }
-                Err(err) => println!("{}: {err}", e.name),
+                Err(err) => println!("{}: {}", p.name, err.0),
             }
         }
         assert!(answered >= 2);
