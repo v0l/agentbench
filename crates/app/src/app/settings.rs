@@ -657,7 +657,7 @@ pub(super) fn web_search_section(
     section(ui, "web search", "what web_search asks, in this order", |ui| {
         note(
             ui,
-            &format!("Keyed providers answer first, then GitHub, Hugging Face and the other developer sites when the query names code or a model, then the keyless scrapers. Results that do not mention the query are dropped. Add providers and keys under {}; keys are read from the environment or a file, never the config.", ws.configured_in),
+            format!("Keyed providers answer first, then GitHub, Hugging Face and the other developer sites when the query names code or a model, then the keyless scrapers. Results that do not mention the query are dropped. Add providers and keys under {}; keys are read from the environment or a file, never the config.", ws.configured_in),
             LEGEND,
         );
         let narrow = ui.ctx().content_rect().width() < 720.0;
