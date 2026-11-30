@@ -76,6 +76,12 @@ fn producer_before(before: &str) -> bool {
     re(&R, r"\b(cat|printf|echo)\b").is_match(segment)
 }
 
+fn downloads(before: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let line = before.rsplit('\n').next().unwrap_or(before);
+    re(&R, r"(?:^|\s)(curl|wget|xh|http)\s").is_match(line)
+}
+
 fn written_target(head: &str, heredoc: bool) -> Option<(Shape, String)> {
     static REDIRECT: OnceLock<Regex> = OnceLock::new();
     static TEE: OnceLock<Regex> = OnceLock::new();
@@ -87,6 +93,9 @@ fn written_target(head: &str, heredoc: bool) -> Option<(Shape, String)> {
             continue;
         }
         let before = &head[..whole.start()];
+        if downloads(before) {
+            continue;
+        }
         if known_extension(&target) || heredoc || producer_before(before) {
             let shape = if &c[1] == ">>" { Shape::Append } else { Shape::NewFile };
             return Some((shape, target));
@@ -382,6 +391,10 @@ mod tests {
             "ls -la > files.list",
             "cargo test 2>&1 >/dev/null",
             "echo a 2>&1",
+            "curl -s https://x.io/a > page.html",
+            "curl -s https://x.io/a | jq . > out.json",
+            "wget -qO- https://x.io/a > page.html",
+            "curl -o page.html https://x.io/a",
             "git diff | head",
             "cat src/main.rs",
             "echo \"a -> b\"",
