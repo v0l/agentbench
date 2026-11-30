@@ -90,6 +90,7 @@ struct Run<'a> {
     attempts: Vec<Attempt>,
     failed: HashSet<String>,
     web_found: bool,
+    named: Vec<String>,
 }
 
 impl Run<'_> {
@@ -110,11 +111,12 @@ impl Run<'_> {
                 let mut kept = 0;
                 for h in hits {
                     let score = self.gate.score(&h);
-                    if !self.gate.passes(&score) {
+                    let key = url_key(&h.url);
+                    if !self.gate.passes(&score) && !self.named.contains(&key) {
                         continue;
                     }
                     kept += 1;
-                    if self.seen.insert(url_key(&h.url)) {
+                    if self.seen.insert(key) {
                         self.found.push((score, rank, h));
                     }
                 }
@@ -164,6 +166,7 @@ pub async fn run(plan: &Plan, query: &str, domains: &[String], want: usize, stat
         attempts: Vec::new(),
         failed: HashSet::new(),
         web_found: false,
+        named: providers::repo_names(query).into_iter().map(|(o, r)| format!("github.com/{o}/{r}").to_lowercase()).collect(),
     };
     let mut answered = None;
     let mut out_of_time = false;
@@ -568,6 +571,22 @@ mod tests {
         assert!(!text.contains("shop"), "{text}");
         assert!(text.contains("Not answering: Brave API needs a key: set BRAVE_SEARCH_API_KEY."), "{text}");
         assert!(asked.lock().unwrap().iter().all(|p| !p.starts_with("/a")), "the scraper was not asked");
+    }
+
+    #[tokio::test]
+    async fn a_repository_the_query_names_is_kept_without_the_other_words() {
+        let hit = serde_json::json!({"results": [
+            {"title": "actions/download-artifact", "url": "https://github.com/actions/download-artifact", "content": ""},
+            {"title": "someone/else", "url": "https://github.com/someone/else", "content": ""}
+        ]});
+        let mut routes = Routes::new();
+        let query = "actions/download-artifact v4 merge-multiple overwritten";
+        routes.insert(format!("/k/search?{}&format=json", q("/", query).split_once('?').unwrap().1), (200, hit.to_string()));
+        let (site, _) = serve(routes).await;
+        let p = plan(vec![provider("K", Kind::Searxng, format!("{site}/k"))], vec![]);
+        let answer = run(&p, query, &[], 8, &Stats::default()).await;
+        let urls: Vec<&str> = answer.hits.iter().map(|h| h.url.as_str()).collect();
+        assert_eq!(urls, ["https://github.com/actions/download-artifact"]);
     }
 
     #[tokio::test]
