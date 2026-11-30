@@ -2285,6 +2285,68 @@ pub struct RestartSettings {
 pub const RESTART_DRAIN_DEFAULT: u64 = 600;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WebSearchProvider {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub problem: String,
+    #[serde(default)]
+    pub ok: u64,
+    #[serde(default)]
+    pub junk: u64,
+    #[serde(default)]
+    pub empty: u64,
+    #[serde(default)]
+    pub failed: u64,
+    #[serde(default)]
+    pub avg_ms: u64,
+    #[serde(default)]
+    pub last_error: String,
+    #[serde(default)]
+    pub dead: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WebSearchStatus {
+    #[serde(default)]
+    pub providers: Vec<WebSearchProvider>,
+    #[serde(default)]
+    pub configured_in: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WebSearchTest {
+    #[serde(default)]
+    pub queries: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WebSearchTestRow {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub results: u32,
+    #[serde(default)]
+    pub relevant: u32,
+    #[serde(default)]
+    pub best: f32,
+    #[serde(default)]
+    pub ms: u64,
+    #[serde(default)]
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WebSearchTestResult {
+    #[serde(default)]
+    pub rows: Vec<WebSearchTestRow>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Job {
     pub handle: String,
     pub command: String,
@@ -2877,7 +2939,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 19;
+pub const API_VERSION: u32 = 20;
+pub const API_WEB_SEARCH: u32 = 20;
 pub const API_PROVIDER_UNAVAILABLE: u32 = 19;
 pub const API_PROJECT_PAUSE: u32 = 18;
 pub const API_SIGN_COMMITS: u32 = 17;

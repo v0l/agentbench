@@ -339,6 +339,54 @@ shown to the model. `${VAR}` is filled in from the server's environment, and `ti
 call's limit in seconds (300 by default). The old SSE transport and OAuth sign-in are not
 supported. MCP servers run as you, with no sandbox, so add only ones you trust.
 
+### Web search
+
+`web_search` asks several providers and keeps only results that mention the query: a hit
+must name enough of the query's words, and when the query has a rare word such as
+`deepseek_v41`, `A30M` or `Qwen3.8`, it must name that one. When every provider answers with
+unrelated pages, the tool retries with a shorter query, then with the rare words in quotes,
+and otherwise says plainly that nothing relevant was found and what it tried, with each
+engine's failure (a 202 bot check, a 429, a timeout). Every result names the provider it came
+from. The order is:
+
+1. keyed providers, asked together: Brave Search API, SearXNG, Kagi, Tavily and Exa;
+2. developer sites, when the query or `domains` points there: GitHub (repositories, and code
+   search for identifiers like `kv_source_layer_ids` when `gh` is logged in or `GITHUB_TOKEN`
+   is set), Hugging Face for model names, crates.io and docs.rs, PyPI, arXiv and Stack Overflow;
+3. keyless scrapers, one at a time until one answers: DuckDuckGo, DuckDuckGo lite, Bing and Brave.
+
+With no keys it works on the developer sites and the scrapers alone. A keyed provider is
+added by setting its key in the server's environment (`BRAVE_SEARCH_API_KEY`, `KAGI_API_KEY`,
+`TAVILY_API_KEY`, `EXA_API_KEY`), or listed in `agentbench.toml`:
+
+```toml
+[web_search]
+scrapers = true        # the keyless scrapers as a fallback
+sites = true           # GitHub, Hugging Face and the other developer sites
+deadline_secs = 25     # one search gives up after this
+
+[[web_search.providers]]
+type = "searxng"
+url = "https://searx.example.org"
+
+[[web_search.providers]]
+type = "brave"
+key_env = "BRAVE_SEARCH_API_KEY"
+
+[[web_search.providers]]
+type = "kagi"
+key_file = "~/.agents/secrets/kagi"
+```
+
+Keys are only ever read from the environment (`key_env`) or a file (`key_file`), never
+written in the config. A SearXNG instance must have the JSON format turned on. Settings,
+agent, **web search** lists every provider with what it still needs and how it has done
+(relevant, junk, empty, failed, average time), and **test search** runs the queries that
+used to come back as junk through each one. A provider that fails or returns junk five times
+in a row is noted in the autopilot feed. The same is `GET /api/web-search` and
+`POST /api/web-search/test`. [docs/web-search-audit.md](docs/web-search-audit.md) has the
+audit this came from.
+
 ### Code tools
 
 The native agent can read code by its units instead of by raw text, through whatever

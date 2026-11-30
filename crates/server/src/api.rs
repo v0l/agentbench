@@ -132,6 +132,8 @@ pub fn router(api: Api) -> Router {
         .route("/api/settings/cross-project", get(get_cross).delete(clear_cross))
         .route("/api/settings/autorun", get(get_autorun).put(put_autorun))
         .route("/api/settings/restart", get(get_restart).put(put_restart))
+        .route("/api/web-search", get(get_web_search))
+        .route("/api/web-search/test", post(test_web_search))
         .route("/api/server/restart", post(restart_server))
         .route("/api/global-notes", get(get_global_notes).put(put_global_note))
         .route("/api/autopilot", get(get_autopilot).patch(patch_autopilot))
@@ -1423,6 +1425,17 @@ async fn put_global_note(
     crate::compact::after_write(&api.runner, crate::memory::Scope::Global);
     changed(&api);
     get_global_notes(State(api)).await
+}
+
+async fn get_web_search() -> Reply<agentbench_core::WebSearchStatus> {
+    Ok(Json(crate::web_search::status()))
+}
+
+async fn test_web_search(
+    body: Option<Json<agentbench_core::WebSearchTest>>,
+) -> Reply<agentbench_core::WebSearchTestResult> {
+    let ask = body.map(|b| b.0).unwrap_or_default();
+    Ok(Json(crate::web_search::test(ask.queries).await))
 }
 
 async fn get_restart(State(api): State<Api>) -> Reply<agentbench_core::RestartSettings> {
@@ -3573,6 +3586,32 @@ mod tests {
         keep("request_restart", &json!({"drain_secs": 0}));
         keep("restarted", &json!(agentbench_core::Restarted { waited: 2, finished: 1, interrupted: 1, restarting: true, ..Default::default() }));
         let _: Vec<agentbench_core::PullRequest> = serde_json::from_value(pulls).unwrap();
+        let (s, web) = call(&f.app, "GET", "/api/web-search", None, T).await;
+        assert_eq!(s, StatusCode::OK, "{web}");
+        let mut web: agentbench_core::WebSearchStatus = serde_json::from_value(web).unwrap();
+        web.providers.retain(|p| p.name == "Brave API" || p.name == "DuckDuckGo");
+        for p in web.providers.iter_mut() {
+            p.problem = if p.name == "Brave API" { "Brave API needs a key: set BRAVE_SEARCH_API_KEY".into() } else { String::new() };
+            p.ok = 3;
+            p.junk = 1;
+            p.avg_ms = 420;
+        }
+        keep("web_search", &json!(web));
+        keep("request_web_search_test", &json!({"queries": ["XTOOL A30M VCI"]}));
+        keep(
+            "web_search_test",
+            &json!(agentbench_core::WebSearchTestResult {
+                rows: vec![agentbench_core::WebSearchTestRow {
+                    provider: "DuckDuckGo".into(),
+                    query: "XTOOL A30M VCI".into(),
+                    results: 10,
+                    relevant: 7,
+                    best: 1.0,
+                    ms: 640,
+                    error: String::new(),
+                }]
+            }),
+        );
         let overview: agentbench_core::Overview = serde_json::from_value(overview).unwrap();
         assert_eq!(overview.api_version, agentbench_core::API_VERSION);
         let _: agentbench_core::ChangesFeed = serde_json::from_value(changes).unwrap();

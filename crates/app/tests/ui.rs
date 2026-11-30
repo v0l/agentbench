@@ -4696,6 +4696,64 @@ fn the_settings_restart_the_server_after_asking_and_fit_a_phone() {
 }
 
 #[test]
+fn the_settings_list_web_search_providers_and_test_them_at_every_width() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let searx = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = if req.contains("A30M") {
+                r#"{"results":[{"title":"XTOOL A30M VCI review","url":"https://x.example/a30m","content":""}]}"#
+            } else {
+                r#"{"results":[{"title":"Poki games","url":"https://poki.example/","content":""}]}"#
+            };
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    agentbench_server::web_search::configure(agentbench_server::web_search::Settings {
+        providers: vec![agentbench_server::web_search::ProviderConfig { kind: "searxng".into(), name: "Local SearXNG".into(), url: searx, ..Default::default() }],
+        scrapers: false,
+        sites: false,
+        deadline_secs: 20,
+    });
+    for size in [[1280.0, 800.0], [390.0, 844.0], [412.0, 900.0]] {
+        let rig = rig();
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_settings_page("agent");
+        h.run_steps(2);
+        until(&mut h, "the web search status", |h| h.state().settings_web_search().is_some());
+        until(&mut h, "the agent page", |h| h.state().settings_loaded() == Some(true));
+        h.run_steps(3);
+        let st = h.state().settings_web_search().unwrap();
+        let names: Vec<&str> = st.providers.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.starts_with(&["Local SearXNG"]), "{names:?}");
+        h.get_by_label("test search").scroll_to_me();
+        h.run_steps(3);
+        h.get_by_label("test search").click();
+        until(&mut h, "the test search", |h| h.state().settings_web_test().is_some());
+        h.run_steps(4);
+        let rows = h.state().settings_web_test().unwrap().unwrap().rows;
+        let mine: Vec<(&str, u32)> =
+            rows.iter().filter(|r| r.provider == "Local SearXNG").map(|r| (r.query.as_str(), r.relevant)).collect();
+        assert_eq!(mine.len(), 7, "{rows:?}");
+        assert_eq!(mine.iter().filter(|(_, n)| *n > 0).count(), 1, "only the A30M query is relevant: {mine:?}");
+        h.get_by_label("test search").scroll_to_me();
+        h.run_steps(3);
+        let tag = size[0] as u32;
+        shot(&mut h, &format!("settings-web-search-{tag}"));
+        for label in ["test search", "save", "cancel"] {
+            let r = h.get_by_label(label).rect();
+            assert!(r.min.x >= 0.0 && r.max.x <= size[0], "{label} at {size:?}: {r:?}");
+        }
+    }
+}
+
+#[test]
 fn the_projects_screens_fit_a_phone() {
     for size in [[390.0, 844.0], [412.0, 900.0]] {
         let (rig, id) = project_rig();

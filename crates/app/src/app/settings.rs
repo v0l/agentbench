@@ -68,6 +68,9 @@ impl App {
             supervisor_loaded: false,
             restart: None,
             restart_asked: false,
+            web_search: None,
+            web_test: None,
+            web_testing: false,
             audio: None,
             voices: None,
             speech_models: None,
@@ -89,6 +92,12 @@ impl App {
             && let Some(c) = &mut self.client
         {
             c.restart_settings();
+        }
+        if !cfg!(target_os = "android")
+            && self.client.as_ref().is_some_and(|h| h.server_has(h.focus().unwrap_or(0), agentbench_core::API_WEB_SEARCH))
+            && let Some(c) = &mut self.client
+        {
+            c.web_search();
         }
     }
 
@@ -112,6 +121,7 @@ impl App {
         };
         let (mut save, mut close, mut probe, mut probe_title) = (false, false, false, false);
         let mut restart_now = false;
+        let mut web_test = false;
         let mut clip_action = None;
         let recording = self.voice.recording();
         let local_voice = self.local_voice(&st.speech);
@@ -401,6 +411,10 @@ impl App {
                 );
                 ui.add_space(8.0);
                 hint(ui, "Worker agents can call switch_model to go up a level for hard work and down for easy work. A level with no model is left out. In a worker chat, /model high does the same by hand, and /model with nothing goes back to the default. The supervisor never switches: it always runs on the supervisor model chosen per provider, or the supervisor setting under providers (high by default).");
+                if let Some(ws) = &st.web_search {
+                    ui.add_space(14.0);
+                    web_test = web_search_section(ui, ws, st.web_test.as_ref(), st.web_testing);
+                }
                 } else if st.title_loaded {
                     section(
                         ui,
@@ -538,6 +552,13 @@ impl App {
             c.restart_server(r.drain_secs);
             self.notice = Some((true, format!("the server restarts once running turns reach their next tool boundary; a tool call is cut after {} s", r.drain_secs)));
         }
+        if web_test && !st.web_testing {
+            st.web_testing = true;
+            st.web_test = None;
+            if let Some(c) = &mut self.client {
+                c.test_web_search(Vec::new());
+            }
+        }
         if let Some(start) = clip_action {
             match self.voice_clip(ctx, start) {
                 Ok(Some(path)) => {
@@ -624,6 +645,82 @@ impl App {
             self.settings = Some(st);
         }
     }
+}
+
+pub(super) fn web_search_section(
+    ui: &mut Ui,
+    ws: &agentbench_core::WebSearchStatus,
+    test: Option<&Result<agentbench_core::WebSearchTestResult, String>>,
+    testing: bool,
+) -> bool {
+    let mut go = false;
+    section(ui, "web search", "what web_search asks, in this order", |ui| {
+        note(
+            ui,
+            &format!("Keyed providers answer first, then GitHub, Hugging Face and the other developer sites when the query names code or a model, then the keyless scrapers. Results that do not mention the query are dropped. Add providers and keys under {}; keys are read from the environment or a file, never the config.", ws.configured_in),
+            LEGEND,
+        );
+        let narrow = ui.ctx().content_rect().width() < 720.0;
+        for p in &ws.providers {
+            let asked = p.ok + p.junk + p.empty + p.failed;
+            let state = if !p.problem.is_empty() {
+                p.problem.strip_prefix(&format!("{} ", p.name)).unwrap_or(&p.problem).to_string()
+            } else if asked == 0 {
+                "ready, not used yet".to_string()
+            } else {
+                let mut s = format!("{} relevant, {} junk, {} empty, {} failed, {} ms", p.ok, p.junk, p.empty, p.failed, p.avg_ms);
+                if !p.last_error.is_empty() {
+                    s.push_str(&format!("; last error {}", p.last_error));
+                }
+                s
+            };
+            let good = p.problem.is_empty() && !p.dead;
+            let label = format!("{} ({})", p.name, p.group);
+            if narrow {
+                ui.add(egui::Label::new(egui_bench::text::legend(&label)).wrap());
+                status(ui, good, &state);
+            } else {
+                row(ui, &label, |ui| status(ui, good, &state));
+            }
+        }
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let k = ui.add(Key::new(if testing { "testing" } else { "test search" }).outline(VALUE).enabled(!testing));
+            k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !testing, "test search"));
+            go = k.clicked();
+            note(ui, "Runs the queries that used to return junk through every provider.", LEGEND);
+        });
+        match test {
+            Some(Err(e)) => status(ui, false, e),
+            Some(Ok(r)) => {
+                let mut names: Vec<&str> = Vec::new();
+                for row in &r.rows {
+                    if !names.contains(&row.provider.as_str()) {
+                        names.push(&row.provider);
+                    }
+                }
+                for name in names {
+                    let rows: Vec<&agentbench_core::WebSearchTestRow> = r.rows.iter().filter(|x| x.provider == name).collect();
+                    let failed = rows.iter().find(|x| !x.error.is_empty());
+                    let relevant = rows.iter().filter(|x| x.relevant > 0).count();
+                    let score = rows.iter().map(|x| x.best).sum::<f32>() / rows.len().max(1) as f32;
+                    let summary = match failed {
+                        Some(f) if relevant == 0 => f.error.clone(),
+                        _ => format!("relevant for {relevant} of {} queries, score {:.0}%", rows.len(), score * 100.0),
+                    };
+                    let good = relevant * 2 >= rows.len() && relevant > 0;
+                    if narrow {
+                        ui.add(egui::Label::new(egui_bench::text::legend(name)).wrap());
+                        status(ui, good, &summary);
+                    } else {
+                        row(ui, name, |ui| status(ui, good, &summary));
+                    }
+                }
+            }
+            None => {}
+        }
+    });
+    go
 }
 
 pub(super) fn restart_section(ui: &mut Ui, r: &mut agentbench_core::RestartSettings, asked: &mut bool) -> bool {

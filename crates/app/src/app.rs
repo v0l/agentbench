@@ -496,6 +496,9 @@ struct Settings {
     supervisor_loaded: bool,
     restart: Option<agentbench_core::RestartSettings>,
     restart_asked: bool,
+    web_search: Option<agentbench_core::WebSearchStatus>,
+    web_test: Option<Result<agentbench_core::WebSearchTestResult, String>>,
+    web_testing: bool,
     /// Where the server runs speech: `None` until it answers, `Some(None)` when it cannot say.
     audio: Option<Option<agentbench_core::AudioStatus>>,
     /// The voices the server reads aloud in: `None` until it answers.
@@ -1482,6 +1485,14 @@ impl App {
 
     pub fn settings_restart(&self) -> Option<agentbench_core::RestartSettings> {
         self.settings.as_ref().and_then(|s| s.restart.clone())
+    }
+
+    pub fn settings_web_search(&self) -> Option<agentbench_core::WebSearchStatus> {
+        self.settings.as_ref().and_then(|s| s.web_search.clone())
+    }
+
+    pub fn settings_web_test(&self) -> Option<Result<agentbench_core::WebSearchTestResult, String>> {
+        self.settings.as_ref().and_then(|s| s.web_test.clone())
     }
 
     /// Fill in one model level (low, medium or high) as the settings dialog would.
@@ -3135,6 +3146,20 @@ impl App {
             Reply::RestartSettings(r) => {
                 if let Some(st) = self.settings.as_mut() {
                     st.restart = Some(r);
+                }
+            }
+            Reply::WebSearch(s) => {
+                if let Some(st) = self.settings.as_mut() {
+                    st.web_search = Some(s);
+                }
+            }
+            Reply::WebSearchTest(r) => {
+                if let Some(st) = self.settings.as_mut() {
+                    st.web_testing = false;
+                    st.web_test = Some(r);
+                }
+                if let Some(c) = &mut self.client {
+                    c.web_search();
                 }
             }
             Reply::Onboarding(o) => self.onboarding_reply(o),

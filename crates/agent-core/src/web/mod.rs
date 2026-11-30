@@ -10,7 +10,7 @@ pub mod stats;
 #[cfg(test)]
 mod fixtures;
 
-pub use providers::{Kind as ProviderKind, Provider, ProviderConfig, Settings};
+pub use providers::{Group as ProviderGroup, Kind as ProviderKind, Provider, ProviderConfig, Settings};
 pub use scrape::{parse_bing, parse_brave, parse_duckduckgo, parse_duckduckgo_lite};
 pub use providers::{
     parse_arxiv, parse_brave_api, parse_crates, parse_github, parse_github_code, parse_huggingface,

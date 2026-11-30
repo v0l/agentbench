@@ -293,6 +293,135 @@ pub fn error(query: &str, answer: &Answer) -> String {
     format!("every search engine failed for {query:?}: {}", tried(answer))
 }
 
+pub const AUDIT_QUERIES: [&str; 7] = [
+    "TurboQuant KV cache quantization",
+    "luminal Rust ML compiler",
+    "vLLM deepseek_v41 compressor",
+    "XTOOL A30M VCI",
+    "RIPE geofeed",
+    "Mirage persistent kernel",
+    "Allstric OBD2",
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub name: String,
+    pub group: Group,
+    pub kind: Kind,
+    pub problem: String,
+}
+
+pub fn listed(settings: &Settings) -> Vec<Listed> {
+    let mut all: Vec<Provider> = providers::keyed_providers(settings, &env);
+    for kind in Kind::KEYED {
+        if !all.iter().any(|p| p.kind == kind) && kind != Kind::Searxng {
+            all.push(Provider::new(kind));
+        }
+    }
+    if settings.sites {
+        for kind in [Kind::GitHub, Kind::HuggingFace, Kind::Crates, Kind::PyPi, Kind::Arxiv, Kind::StackOverflow] {
+            all.push(Provider::new(kind));
+        }
+        all.push(Provider { key: providers::github_token(), key_hint: "gh auth login".into(), ..Provider::new(Kind::GitHubCode) });
+    }
+    all.extend(providers::scrapers(settings));
+    all.into_iter()
+        .map(|p| Listed {
+            group: p.kind.group(),
+            kind: p.kind,
+            problem: p.ready().err().unwrap_or_default(),
+            name: p.name,
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProbeRow {
+    pub provider: String,
+    pub query: String,
+    pub results: usize,
+    pub relevant: usize,
+    pub best: f32,
+    pub ms: u64,
+    pub error: String,
+}
+
+pub async fn probe(settings: &Settings, queries: &[String], stats: &Stats) -> Vec<ProbeRow> {
+    let mut all: Vec<Provider> = providers::keyed_providers(settings, &env);
+    if settings.sites {
+        for kind in [Kind::GitHub, Kind::HuggingFace, Kind::Arxiv, Kind::StackOverflow] {
+            all.push(Provider::new(kind));
+        }
+        if let Some(token) = providers::github_token() {
+            all.push(Provider { key: Some(token), ..Provider::new(Kind::GitHubCode) });
+        }
+    }
+    all.extend(providers::scrapers(settings));
+    probe_with(&all, queries, stats).await
+}
+
+pub async fn probe_with(all: &[Provider], queries: &[String], stats: &Stats) -> Vec<ProbeRow> {
+    let per = join_all(all.iter().map(|p| async move {
+        let mut rows = Vec::new();
+        for q in queries {
+            let gate = Gate::new(q);
+            let start = Instant::now();
+            let r = match tokio::time::timeout(providers::PROVIDER_TIMEOUT, p.ask(q, 10)).await {
+                Ok(r) => r.map_err(|f| f.0),
+                Err(_) => Err(format!("{}: timed out", p.name)),
+            };
+            let took = start.elapsed();
+            let row = match r {
+                Ok(hits) => {
+                    let scores: Vec<Score> = hits.iter().map(|h| gate.score(h)).collect();
+                    let relevant = scores.iter().filter(|s| gate.passes(s)).count();
+                    let outcome = match (hits.len(), relevant) {
+                        (0, _) => Outcome::Empty,
+                        (_, 0) => Outcome::Junk,
+                        _ => Outcome::Ok,
+                    };
+                    stats.record(&p.name, outcome, took, "");
+                    ProbeRow {
+                        provider: p.name.clone(),
+                        query: q.clone(),
+                        results: hits.len(),
+                        relevant,
+                        best: scores.iter().map(Score::fraction).fold(0.0, f32::max),
+                        ms: took.as_millis() as u64,
+                        error: String::new(),
+                    }
+                }
+                Err(e) => {
+                    let short = e
+                        .strip_prefix(&format!("{}: ", p.name))
+                        .or_else(|| e.strip_prefix(&format!("{} ", p.name)))
+                        .unwrap_or(&e)
+                        .to_string();
+                    if p.ready().is_ok() {
+                        stats.record(&p.name, Outcome::Failed, took, &short);
+                    }
+                    ProbeRow {
+                        provider: p.name.clone(),
+                        query: q.clone(),
+                        results: 0,
+                        relevant: 0,
+                        best: 0.0,
+                        ms: took.as_millis() as u64,
+                        error: short,
+                    }
+                }
+            };
+            rows.push(row);
+            if p.ready().is_err() {
+                break;
+            }
+        }
+        rows
+    }))
+    .await;
+    per.into_iter().flatten().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,6 +568,39 @@ mod tests {
         assert!(!text.contains("shop"), "{text}");
         assert!(text.contains("Not answering: Brave API needs a key: set BRAVE_SEARCH_API_KEY."), "{text}");
         assert!(asked.lock().unwrap().iter().all(|p| !p.starts_with("/a")), "the scraper was not asked");
+    }
+
+    #[tokio::test]
+    async fn the_test_search_scores_each_provider_per_query() {
+        let mut routes = Routes::new();
+        routes.insert(q("/a", "XTOOL A30M VCI"), (200, ddg(&[
+            ("XTOOL A30M VCI review", "https://x.example/a30m", ""),
+            ("xTool laser cutters", "https://www.xtool.com/", ""),
+        ])));
+        routes.insert(q("/a", "RIPE geofeed"), (200, ddg(&[("Google Maps help", "https://support.google.com/", "")])));
+        let (site, _) = serve(routes).await;
+        let all = vec![
+            provider("A", Kind::DuckDuckGo, format!("{site}/a")),
+            Provider::new(Kind::BraveApi),
+        ];
+        let queries = vec!["XTOOL A30M VCI".to_string(), "RIPE geofeed".to_string()];
+        let rows = probe_with(&all, &queries, &Stats::default()).await;
+        let shown: Vec<(&str, &str, usize, usize, &str)> = rows
+            .iter()
+            .map(|r| (r.provider.as_str(), r.query.as_str(), r.results, r.relevant, r.error.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("A", "XTOOL A30M VCI", 2, 1, ""),
+                ("A", "RIPE geofeed", 1, 0, ""),
+                ("Brave API", "XTOOL A30M VCI", 0, 0, "needs a key: set BRAVE_SEARCH_API_KEY"),
+            ]
+        );
+        assert_eq!(rows[0].best, 1.0);
+        let names: Vec<String> = listed(&Settings::default()).into_iter().map(|l| l.name).collect();
+        assert!(names.starts_with(&["Brave API".into(), "Kagi".into(), "Tavily".into(), "Exa".into(), "GitHub".into()]), "{names:?}");
+        assert!(names.ends_with(&["DuckDuckGo".into(), "DuckDuckGo lite".into(), "Bing".into(), "Brave".into()]), "{names:?}");
     }
 
     #[tokio::test]

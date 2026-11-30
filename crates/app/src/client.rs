@@ -35,6 +35,8 @@ pub enum Reply {
     Title(agentbench_core::TitleSettings),
     SupervisorModel(String),
     RestartSettings(agentbench_core::RestartSettings),
+    WebSearch(agentbench_core::WebSearchStatus),
+    WebSearchTest(Result<agentbench_core::WebSearchTestResult, String>),
     /// Where the server runs its speech models. `None` when the server is too old to say.
     Audio(Option<agentbench_core::AudioStatus>),
     /// The voices the server reads aloud in, as (id, label). `None` when it cannot say.
@@ -672,6 +674,29 @@ impl Client {
     pub fn set_restart_settings(&mut self, s: &agentbench_core::RestartSettings) {
         let req = self.request(Method::PUT, "/api/settings/restart", Self::json(s));
         self.send(req, Reply::RestartSettings);
+    }
+
+    pub fn web_search(&mut self) {
+        let req = self.request(Method::GET, "/api/web-search", None);
+        self.dispatch(req, |res| match res.ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+            Some(s) => Reply::WebSearch(s),
+            None => Reply::Done(String::new()),
+        });
+    }
+
+    pub fn test_web_search(&mut self, queries: Vec<String>) {
+        let body = agentbench_core::WebSearchTest { queries };
+        let req = self
+            .request(Method::POST, "/api/web-search/test", Self::json(&body))
+            .timeout(Duration::from_secs(120));
+        self.dispatch(req, |res| match res {
+            Ok(b) => match serde_json::from_slice(&b) {
+                Ok(r) => Reply::WebSearchTest(Ok(r)),
+                Err(e) => Reply::WebSearchTest(Err(e.to_string())),
+            },
+            Err(Reply::Failed(e) | Reply::Offline(e)) => Reply::WebSearchTest(Err(e)),
+            Err(_) => Reply::WebSearchTest(Err("the server did not answer".into())),
+        });
     }
 
     pub fn restart_server(&mut self, drain_secs: u64) {

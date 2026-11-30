@@ -41,6 +41,7 @@ pub mod titles;
 pub mod tools;
 pub mod triage;
 pub mod tui;
+pub mod web_search;
 pub mod worktree_sweep;
 pub mod engine;
 pub mod audio;
@@ -72,6 +73,8 @@ pub struct Config {
     pub prices: quota::Prices,
     #[serde(default)]
     pub speech: engine::Settings,
+    #[serde(default)]
+    pub web_search: agent_core::web::Settings,
 }
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7420";
@@ -212,6 +215,7 @@ pub async fn serve_config(
         tracing::info!("{said}");
     }
     let model = agent::native::Shared::new(saved_model(&store, &config.model));
+    web_search::configure(config.web_search.clone());
     let titles = titles::Titles::new(saved_title_model(&store, &config.title_model), model.clone());
     let audio = Audio::new(config.speech.clone(), home().join("models"), &speech_model(&store), home().join("speech-engine"));
     let agents = config.agents_with_speech(model.clone(), Some(titles.clone()), Some(audio.ears()));
@@ -331,6 +335,7 @@ async fn serve_inner(
     *runner.base.lock().unwrap_or_else(|e| e.into_inner()) =
         runner::Base { url: local_url(listen), token: token.clone() };
     let api = api::Api { runner, token, model, engines };
+    web_search::spawn_alerts(api.runner.store().clone());
     api.runner.resume(&stale);
     api.runner.deliver_backlog();
     if let Err(e) = parking::migrate(&api.runner) {
