@@ -278,6 +278,22 @@ fn code_like(word: &str) -> bool {
         && !word.starts_with("cve")
 }
 
+pub fn repo_names(query: &str) -> Vec<(String, String)> {
+    let ok = |s: &str| {
+        !s.is_empty() && s.len() <= 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    query
+        .split_whitespace()
+        .filter(|w| !w.contains("://") && w.matches('/').count() == 1)
+        .filter_map(|w| {
+            let (o, r) = w.trim_matches(|c: char| !c.is_ascii_alphanumeric()).split_once('/')?;
+            let r = r.split('@').next().unwrap_or(r);
+            (ok(o) && ok(r) && !o.contains('.')).then(|| (o.to_string(), r.to_string()))
+        })
+        .take(2)
+        .collect()
+}
+
 fn model_name(word: &str) -> bool {
     let letters = word.chars().filter(|c| c.is_alphabetic()).count();
     word.chars().next().is_some_and(char::is_alphabetic)
@@ -468,12 +484,25 @@ impl Provider {
                 parse_results(&self.json(req).await?, "results", "title", "url", "text")
             }
             Kind::GitHub => {
+                let mut hits = Vec::new();
+                for (owner, repo) in repo_names(query) {
+                    let url = Url::parse(&format!("https://api.github.com/repos/{owner}/{repo}"))
+                        .map_err(|e| Failure(format!("{}: {e}", self.name)))?;
+                    let mut req = self.request(reqwest::Method::GET, url).header("Accept", "application/vnd.github+json");
+                    if let Some(token) = github_token() {
+                        req = req.bearer_auth(token);
+                    }
+                    if let Ok(v) = self.json(req).await {
+                        hits.extend(parse_github(&json!({"items": [v]})));
+                    }
+                }
                 let url = self.with_query(&[("q", site_query(query)), ("per_page", n)])?;
                 let mut req = self.request(reqwest::Method::GET, url).header("Accept", "application/vnd.github+json");
                 if let Some(token) = github_token() {
                     req = req.bearer_auth(token);
                 }
-                parse_github(&self.json(req).await?)
+                hits.extend(parse_github(&self.json(req).await?));
+                hits
             }
             Kind::GitHubCode => {
                 let ids = identifiers(query);
@@ -786,6 +815,10 @@ mod tests {
         assert_eq!(kinds("serde flatten", &["stackoverflow.com"]), [Kind::StackOverflow]);
         assert_eq!(kinds("vllm pypi", &[]), [Kind::PyPi]);
         assert_eq!(kinds("mesh-llm github", &[]), [Kind::GitHub]);
+        assert_eq!(
+            repo_names("actions/download-artifact@v4 merge-multiple and/or vllm-project/vllm https://x.io/a/b docs.rs/serde"),
+            [("actions".to_string(), "download-artifact".to_string()), ("and".to_string(), "or".to_string())]
+        );
         assert!(kinds("Storm Eowyn power outages Ireland", &[]).is_empty());
         assert!(kinds("XTOOL A30M", &["amazon.com"]).is_empty(), "a domain list keeps the guesses out");
     }
