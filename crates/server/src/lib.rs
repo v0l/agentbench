@@ -31,6 +31,7 @@ pub mod quota;
 pub mod pressure;
 pub mod providers;
 pub mod restart;
+pub mod shell_setting;
 pub mod runner;
 pub mod seed;
 pub mod store;
@@ -318,6 +319,7 @@ async fn serve_inner(
         let _ = projects::ensure_home(&store, &dir);
     }
     let _ = projects::ensure_supervisor(&store, &home().join("supervisor"));
+    shell_setting::apply(&store);
     autopilot::migrate(&store).map_err(|e| e.0)?;
     let token = token(&store).map_err(|e| e.0)?;
     let Audio { engines } = audio.unwrap_or_else(|| {

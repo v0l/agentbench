@@ -108,7 +108,7 @@ fn expand(path: &Path) -> PathBuf {
 
 fn canonical(path: &Path) -> Result<PathBuf, StoreError> {
     let expanded = expand(path);
-    expanded.canonicalize().map_err(|e| StoreError(format!("{}: {e}", path.display())))
+    dunce::canonicalize(&expanded).map_err(|e| StoreError(format!("{}: {e}", path.display())))
 }
 
 fn seen(trees: &[git::Tree], main: &Path) -> Vec<SeenTree> {
@@ -182,7 +182,7 @@ pub fn ensure_home(store: &Store, dir: &Path) -> Result<Project, StoreError> {
     if let Some(p) = store.home_project()? {
         return Ok(p);
     }
-    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     if store.project_by_path(&dir.to_string_lossy())?.is_some() {
         return Err(StoreError(format!("{} is already a project", dir.display())));
     }
@@ -394,7 +394,7 @@ mod tests {
         let s = Store::memory().unwrap();
         let p = add(&s, &side, None, false).unwrap();
         assert_eq!(p.name, "snort", "added from inside a worktree, still names the repo");
-        assert_eq!(Path::new(&p.path), main.canonicalize().unwrap());
+        assert_eq!(Path::new(&p.path), dunce::canonicalize(&main).unwrap());
         assert_eq!(p.branch.as_deref(), Some("main"));
         let trees = s.worktrees(Some(p.id)).unwrap();
         assert_eq!(trees.len(), 2);
@@ -412,7 +412,7 @@ mod tests {
         assert_eq!(home.name, "chats");
         assert_eq!(ensure_home(&s, dir.path()).unwrap().id, home.id, "made once");
         let tree = s.main_worktree(home.id).unwrap();
-        assert_eq!(Path::new(&tree.path), dir.path().canonicalize().unwrap());
+        assert_eq!(Path::new(&tree.path), dunce::canonicalize(dir.path()).unwrap());
 
         assert!(!sync(&s, home.id, None).unwrap(), "never scanned for worktrees");
         assert_eq!(s.worktrees(Some(home.id)).unwrap().len(), 1);
@@ -500,7 +500,7 @@ mod tests {
         let trees = s.worktrees(Some(p.id)).unwrap();
         assert_eq!(trees.len(), 1);
         assert!(trees[0].main);
-        assert_eq!(Path::new(&trees[0].path), folder.canonicalize().unwrap());
+        assert_eq!(Path::new(&trees[0].path), dunce::canonicalize(&folder).unwrap());
         assert!(!folder.join(".git").exists());
         assert_eq!(tree_digest(&folder), before, "nothing was written into the folder");
 

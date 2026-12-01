@@ -4727,7 +4727,7 @@ mod tests {
             .start_session(NewSession { project_id: p.id, agent: "echo".into(), ..Default::default() })
             .unwrap();
         let w = store.worktree(s.worktree_id).unwrap();
-        assert_eq!(std::path::Path::new(&w.path), folder.canonicalize().unwrap());
+        assert_eq!(std::path::Path::new(&w.path), dunce::canonicalize(&folder).unwrap());
         let refused = runner.start_session(NewSession {
             project_id: p.id,
             agent: "echo".into(),

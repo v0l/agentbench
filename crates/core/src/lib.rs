@@ -2292,6 +2292,16 @@ pub struct RestartSettings {
 
 pub const RESTART_DRAIN_DEFAULT: u64 = 600;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellSettings {
+    #[serde(default)]
+    pub shell: String,
+    #[serde(default)]
+    pub choices: Vec<String>,
+    #[serde(default)]
+    pub windows: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WebSearchProvider {
     #[serde(default)]
@@ -2947,7 +2957,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 21;
+pub const API_VERSION: u32 = 22;
+pub const API_SHELL_SETTING: u32 = 22;
 pub const API_FOLDER_PROJECT: u32 = 21;
 pub const API_WEB_SEARCH: u32 = 20;
 pub const API_PROVIDER_UNAVAILABLE: u32 = 19;

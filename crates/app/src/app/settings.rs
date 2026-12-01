@@ -67,6 +67,7 @@ impl App {
             supervisor_model: String::new(),
             supervisor_loaded: false,
             restart: None,
+            shell: None,
             restart_asked: false,
             web_search: None,
             web_test: None,
@@ -86,6 +87,12 @@ impl App {
         {
             c.supervisor_model();
             c.model();
+        }
+        if !cfg!(target_os = "android")
+            && self.client.as_ref().is_some_and(|h| h.server_has(h.focus().unwrap_or(0), agentbench_core::API_SHELL_SETTING))
+            && let Some(c) = &mut self.client
+        {
+            c.shell_settings();
         }
         if !cfg!(target_os = "android")
             && self.client.as_ref().is_some_and(|h| h.server_has(h.focus().unwrap_or(0), agentbench_core::API_RESTART))
@@ -243,6 +250,10 @@ impl App {
                     if let Some(r) = st.restart.as_mut() {
                         ui.add_space(14.0);
                         restart_now = restart_section(ui, r, &mut st.restart_asked);
+                    }
+                    if let Some(s) = st.shell.as_mut().filter(|s| s.windows) {
+                        ui.add_space(14.0);
+                        shell_section(ui, s);
                     }
                 } else if st.page == Page::Speech {
                     speech_section(ui, &mut st.speech, st.voices.as_ref(), st.speech_models.as_ref());
@@ -616,6 +627,9 @@ impl App {
                 if let Some(r) = &st.restart {
                     c.set_restart_settings(r);
                 }
+                if let Some(s) = st.shell.as_ref().filter(|s| s.windows) {
+                    c.set_shell_settings(s);
+                }
                 if st.title_loaded {
                     c.set_title(&st.title);
                 }
@@ -721,6 +735,21 @@ pub(super) fn web_search_section(
         }
     });
     go
+}
+
+pub(super) fn shell_section(ui: &mut Ui, s: &mut agentbench_core::ShellSettings) {
+    section(ui, "shell", "which shell the bash tool runs commands in on this server", |ui| {
+        row_help(ui, "shell", "PowerShell is the default. Windows has no sandbox, so commands run open. Git Bash is used only when you pick it and it is installed at C:\\Program Files\\Git\\bin\\bash.exe; WSL is never used.", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for name in std::iter::once("").chain(s.choices.iter().map(String::as_str).filter(|n| *n != "bash")) {
+                    let label = if name.is_empty() { "default" } else { name };
+                    if tap_toggle(ui, label, s.shell == name).clicked() {
+                        s.shell = name.to_string();
+                    }
+                }
+            });
+        });
+    });
 }
 
 pub(super) fn restart_section(ui: &mut Ui, r: &mut agentbench_core::RestartSettings, asked: &mut bool) -> bool {
