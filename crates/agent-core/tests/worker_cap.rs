@@ -45,7 +45,8 @@ async fn a_20_gb_allocating_child_is_killed_alone_under_the_worker_ceiling() {
     assert!(sib.contains("running") || !sib.contains("killed"), "{sib}");
     let _ = jobs.kill("t-1722-sibling", &sibling).await;
     let _ = bystander.kill();
+    let _ = bystander.wait();
     let _ = std::process::Command::new("systemctl")
-        .args(["--user", "stop", &format!("{}", cap::slice_name("t-1722-hog")), &cap::slice_name("t-1722-sibling"), "agentbench-workers.slice"])
+        .args(["--user", "stop", &cap::slice_name("t-1722-hog"), &cap::slice_name("t-1722-sibling"), "agentbench-workers.slice"])
         .status();
 }

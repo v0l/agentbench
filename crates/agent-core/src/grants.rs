@@ -69,6 +69,7 @@ impl Grants {
     }
 
     pub fn grant(&self, path: PathBuf, write: bool) {
+        let path = dunce::canonicalize(&path).unwrap_or(path);
         let mut state = self.lock();
         match state.granted.iter_mut().find(|g| g.path == path) {
             Some(existing) => existing.write |= write,
@@ -293,6 +294,26 @@ mod tests {
         grants.revoke(Path::new("/data/parts"));
         assert!(!grants.covers(Path::new("/data/parts/a"), false));
         assert!(grants.list().is_empty());
+    }
+
+    #[test]
+    fn a_grant_is_kept_under_its_real_name_not_the_alias_it_was_given() {
+        let dir = scratch("grant-alias");
+        fs::create_dir_all(dir.join("inner")).unwrap();
+        let real = dunce::canonicalize(dir.join("inner")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("inner"), dir.join("alias")).unwrap();
+        #[cfg(windows)]
+        {
+            let junction = format!("New-Item -ItemType Junction -Path '{}' -Target '{}'", dir.join("alias").display(), real.display());
+            assert!(std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &junction])
+                .status().unwrap().success());
+        }
+        let grants = Grants::default();
+        grants.grant(dir.join("alias"), false);
+        assert!(grants.covers(&real.join("in.txt"), false));
+        assert!(!grants.covers(&dir, false), "the parent stays outside");
     }
 
     #[test]
