@@ -5,7 +5,7 @@ use std::sync::RwLock;
 const GIT_BASH: &str = "C:\\Program Files\\Git\\bin\\bash.exe";
 const POWERSHELL_ARGS: [&str; 5] =
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"];
-const POWERSHELL_PRELUDE: &str = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+const POWERSHELL_PRELUDE: &str = "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
 $OutputEncoding = [System.Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'; \
 $ErrorActionPreference = 'Continue'\n";
 const POWERSHELL_EPILOGUE: &str =
