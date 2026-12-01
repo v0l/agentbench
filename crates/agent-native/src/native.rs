@@ -2248,6 +2248,9 @@ impl Agent for Native {
                         Err(format!("{name} is not available in this chat"))
                     }
                     Ok(args) => tokio::time::timeout(limit, async {
+                        if let Some(why) = super::secrets::logged_command_refusal(name, &args) {
+                            return Err(why);
+                        }
                         let args = self.secrets.fill(&session_key, &args)?;
                         match name {
                         "switch_model" if turn.context.supervisor => Err(
@@ -4540,6 +4543,29 @@ mod tests {
         assert!(last[1].contains("got {{secret:TOKEN}}"), "{last:?}");
         assert!(last[2].contains("no secret called"), "{last:?}");
         assert!(!format!("{:?}", io.events()).contains("s3cr3t-value"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_nine_character_secret_is_masked_in_a_later_call_that_prints_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mask = super::super::secrets::placeholder("PW");
+        let (url, asked) = stub(vec![
+            vec![call("c1", "request_secret", json!({"name": "PW", "reason": "login"}))],
+            vec![call("c2", "bash", json!({"command": format!("true {mask}")}))],
+            vec![call("c3", "bash", json!({"command": "echo Started /p:Zq7nT4kLp"}))],
+            vec![say("done")],
+        ]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        io.answers.lock().unwrap().push("Zq7nT4kLp".into());
+        run(&native, dir.path(), "login", &io).await.unwrap();
+        let mut last = Vec::new();
+        while let Ok(req) = asked.try_recv() {
+            last = tool_results(&req);
+        }
+        assert!(last.iter().all(|r| !r.contains("Zq7nT4kLp")), "{last:?}");
+        assert!(last[2].contains(&format!("Started /p:{mask}")), "{last:?}");
     }
 
     #[tokio::test]

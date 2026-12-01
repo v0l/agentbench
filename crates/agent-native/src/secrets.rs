@@ -4,7 +4,23 @@ use std::sync::{Arc, Mutex};
 
 const OPEN: &str = "{{secret:";
 const CLOSE: &str = "}}";
-const SCRUB_MIN: usize = 10;
+const SCRUB_MIN: usize = 8;
+
+const LOGGED_STARTERS: [&str; 3] = ["systemd-run", "logger ", "docker run"];
+
+pub fn logged_command_refusal(tool: &str, args: &Value) -> Option<String> {
+    if !tool.eq_ignore_ascii_case("bash") {
+        return None;
+    }
+    let command = args.get("command")?.as_str()?;
+    if !command.contains(OPEN) || !LOGGED_STARTERS.iter().any(|s| command.contains(s)) {
+        return None;
+    }
+    Some(
+        "refused: a secret placeholder inside systemd-run, logger or docker run would be written in plain text to the journal or process list. Put the value in a file under ~/.agents/secrets/ with mode 600 and have the program read it (EnvironmentFile, --env-file or stdin)."
+            .to_string(),
+    )
+}
 
 #[derive(Clone, Default)]
 pub struct Secrets(Arc<Mutex<HashMap<(String, String), String>>>);
@@ -167,6 +183,23 @@ mod tests {
         assert_eq!(filled["n"][1], "hunter2-long");
         assert_eq!(s.scrub("a", "sent hunter2-long ok"), "sent {{secret:API_KEY}} ok");
         assert_eq!(s.scrub("b", "sent hunter2-long ok"), "sent hunter2-long ok");
+    }
+
+    #[test]
+    fn a_nine_character_password_is_scrubbed() {
+        let s = Secrets::default();
+        s.set("a", "PW", "Zq7nT4kLp");
+        let mask = placeholder("PW");
+        assert_eq!(s.scrub("a", "Started /p:Zq7nT4kLp"), format!("Started /p:{mask}"));
+    }
+
+    #[test]
+    fn a_placeholder_in_systemd_run_is_refused() {
+        let ask = placeholder("PW");
+        let args = json!({"command": format!("systemd-run --user xfreerdp3 /p:{ask}")});
+        assert!(logged_command_refusal("bash", &args).unwrap().contains("journal"));
+        let ok = json!({"command": format!("echo {ask}")});
+        assert!(logged_command_refusal("bash", &ok).is_none());
     }
 
     #[test]

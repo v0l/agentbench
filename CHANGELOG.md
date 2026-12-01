@@ -7,6 +7,7 @@ All notable changes to Agentbench are listed here. The format follows
 ## [Unreleased]
 
 ### Changed
+- A secret value of 8 or more characters is hidden from every later tool result, and a secret placeholder inside `systemd-run`, `logger` or `docker run` is refused so the value never reaches the journal or process list.
 - A worker's whole process tree (agent CLI turns, bash, background jobs and everything cargo spawns) runs in a transient systemd scope under `agentbench-workers.slice`, with MemoryMax set to MemTotal less what the rest of the desktop uses, so a runaway test is killed alone. The host pressure watch also reads the full memory stall and tells running workers to pause when memory stalls.
 - A turn loads a chat only from its last summary, not the whole transcript.
 - Voice input and read aloud run in the inference-bench engine. The server starts `inference-bench-server` as a child process on a GPU (or the CPU) on the first speech request and passes `/v1/audio/*` to it; the window's "this device" voice input posts to the server on this machine. The routes take and answer what they did before, so phones, the web build and other clients change nothing. `[speech]` in `agentbench.toml` sets `gpu`, `cpu`, `program` and `idle_secs`.
