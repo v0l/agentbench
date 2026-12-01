@@ -276,6 +276,9 @@ impl App {
                 row_help(ui, "new folder", "Make the folder if it is missing and run git init in it, so a brand new project can start here.", |ui| {
                     ui.checkbox(&mut a.create, "create it");
                 });
+                row_help(ui, "plain folder", "No git: no worktrees or branches, sessions run in the folder itself. The tracker stays in the server database and nothing is ever written into the folder.", |ui| {
+                    ui.checkbox(&mut a.folder, "plain folder, no git");
+                });
             });
             footer(ui, |ui| {
                 if ui.add(Key::new(if a.create { "create" } else { "add" }).solid(READOUT).enabled(!a.path.trim().is_empty()).min_width(100.0)).clicked() {
@@ -293,7 +296,8 @@ impl App {
             let new = NewProject {
                 path: a.path.trim().to_string(),
                 name: Some(a.name.trim().to_string()).filter(|n| !n.is_empty()),
-                create: a.create,
+                create: a.create && !a.folder,
+                folder: a.folder,
             };
             let slot = self.add_project.as_ref().map(|a| a.slot).unwrap_or(0);
             if let Some(c) = &mut self.client {

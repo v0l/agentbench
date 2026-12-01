@@ -360,9 +360,9 @@ impl Runner {
                 }
                 w
             }
-            Place::New { .. } if project.builtin() => {
+            Place::New { .. } if !project.has_worktrees() => {
                 return Err(
-                    bad("the home folder is not a git repo, so it has no worktrees".into()),
+                    bad("this project is not a git repo, so it has no worktrees".into()),
                 );
             }
             Place::New { branch } => {
@@ -4712,6 +4712,31 @@ mod tests {
             })
             .unwrap();
         assert_eq!(worker.model, None);
+    }
+
+    #[tokio::test]
+    async fn a_session_in_a_plain_folder_runs_in_place_and_refuses_a_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("plain");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), "x").unwrap();
+        let store = Store::memory().unwrap();
+        let p = crate::projects::add_folder(&store, &folder, None).unwrap();
+        let runner = Runner::new(store.clone(), vec![script_agent("echo", "read p")]);
+        let s = runner
+            .start_session(NewSession { project_id: p.id, agent: "echo".into(), ..Default::default() })
+            .unwrap();
+        let w = store.worktree(s.worktree_id).unwrap();
+        assert_eq!(std::path::Path::new(&w.path), folder.canonicalize().unwrap());
+        let refused = runner.start_session(NewSession {
+            project_id: p.id,
+            agent: "echo".into(),
+            place: Place::New { branch: "x".into() },
+            ..Default::default()
+        });
+        assert!(refused.is_err());
+        assert!(!folder.join(".git").exists());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     }
 
     #[tokio::test]

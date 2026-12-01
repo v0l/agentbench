@@ -758,6 +758,9 @@ async fn add_project(
 ) -> Reply<agentbench_core::Project> {
     let store = api.runner.store().clone();
     let project = tokio::task::spawn_blocking(move || {
+        if new.folder {
+            return projects::add_folder(&store, std::path::Path::new(new.path.trim()), new.name.as_deref());
+        }
         projects::add(
             &store,
             std::path::Path::new(new.path.trim()),

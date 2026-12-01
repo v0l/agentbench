@@ -1,0 +1,50 @@
+{
+  "items": [
+    {
+      "action": "judge_session",
+      "arrived_at": 1764158400000,
+      "asker": "13510e2c-7b7a-4ecd-9bf3-b58a36094f17",
+      "asker_title": "hello",
+      "clipped": false,
+      "closed_at": 1764158460000,
+      "detail": "concluded_pass",
+      "id": 2,
+      "issue_id": null,
+      "issue_state": null,
+      "kind": "judge",
+      "merge": "",
+      "needs_answer": true,
+      "outcome": "tests pass",
+      "project": "demo",
+      "project_id": 1,
+      "question": "judge it",
+      "reply": "",
+      "session": "13510e2c-7b7a-4ecd-9bf3-b58a36094f17",
+      "supervisor": "0a5ebe94-ffb8-482b-8ec0-b874b3be9d87"
+    },
+    {
+      "action": "answer_session",
+      "arrived_at": 1764158400000,
+      "asker": "13510e2c-7b7a-4ecd-9bf3-b58a36094f17",
+      "asker_title": "hello",
+      "clipped": false,
+      "closed_at": 1764158460000,
+      "detail": "",
+      "id": 1,
+      "issue_id": null,
+      "issue_state": null,
+      "kind": "question",
+      "merge": "",
+      "needs_answer": true,
+      "outcome": "sqlite",
+      "project": "demo",
+      "project_id": 1,
+      "question": "which database",
+      "reply": "",
+      "session": "13510e2c-7b7a-4ecd-9bf3-b58a36094f17",
+      "supervisor": "0a5ebe94-ffb8-482b-8ec0-b874b3be9d87"
+    }
+  ],
+  "next_before": null,
+  "open": 0
+}

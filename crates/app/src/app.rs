@@ -419,6 +419,7 @@ struct AddProject {
     path: String,
     name: String,
     create: bool,
+    folder: bool,
 }
 
 struct FileIssue {
@@ -2694,7 +2695,7 @@ impl App {
     }
 
     pub fn add_project_on_server(&mut self, slot: u32, path: &str) {
-        let new = NewProject { path: path.to_string(), name: None, create: false };
+        let new = NewProject { path: path.to_string(), name: None, create: false, folder: false };
         if let Some(c) = &mut self.client {
             c.add_project_on(slot, &new);
         }
@@ -4718,6 +4719,7 @@ mod tests {
             created_at: id,
             home: false,
             supervisor: false,
+            folder: false,
             pinned: false,
             tags: vec![],
             automation: None,

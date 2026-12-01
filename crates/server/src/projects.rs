@@ -124,6 +124,24 @@ fn seen(trees: &[git::Tree], main: &Path) -> Vec<SeenTree> {
         .collect()
 }
 
+pub fn add_folder(store: &Store, path: &Path, name: Option<&str>) -> Result<Project, StoreError> {
+    let dir = canonical(path)?;
+    if !dir.is_dir() {
+        return Err(StoreError(format!("{} is not a folder", dir.display())));
+    }
+    let dir_path = dir.to_string_lossy().into_owned();
+    if let Some(existing) = store.project_by_path(&dir_path)? {
+        return Err(StoreError(format!("{} is already the project {}", dir_path, existing.name)));
+    }
+    let name = name
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "folder".into());
+    store.add_folder(&name, &dir_path)
+}
+
 pub fn add(
     store: &Store,
     path: &Path,
@@ -181,7 +199,7 @@ pub fn ensure_supervisor(store: &Store, dir: &Path) -> Result<Project, StoreErro
 
 pub fn sync(store: &Store, project_id: Id, created: Option<&Path>) -> Result<bool, StoreError> {
     let project = store.project(project_id)?;
-    if project.builtin() {
+    if !project.has_worktrees() {
         return Ok(false);
     }
     let main = PathBuf::from(&project.path);
@@ -208,7 +226,7 @@ pub fn add_worktree(
     base: Option<&str>,
 ) -> Result<Worktree, StoreError> {
     let project = store.project(project_id)?;
-    if project.builtin() {
+    if !project.has_worktrees() {
         return Err(StoreError("that folder is not a git repo, so it has no worktrees".into()));
     }
     let main = PathBuf::from(&project.path);
@@ -444,6 +462,61 @@ mod tests {
         let s = Store::memory().unwrap();
         add(&s, &real, None, false).unwrap();
         assert!(ensure_home(&s, &link).is_err());
+    }
+
+    fn tree_digest(root: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                if p.is_dir() {
+                    out.push((rel, Vec::new()));
+                    stack.push(p);
+                } else {
+                    out.push((rel, std::fs::read(&p).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_plain_folder_is_a_project_with_no_worktrees_and_stays_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("internal");
+        std::fs::create_dir_all(folder.join("src")).unwrap();
+        std::fs::write(folder.join("src").join("a.txt"), "secret\r\n").unwrap();
+        let before = tree_digest(&folder);
+        let s = Store::memory().unwrap();
+        let p = add_folder(&s, &folder, None).unwrap();
+        assert!(p.folder && !p.builtin() && !p.has_worktrees());
+        assert_eq!(p.name, "internal");
+        assert!(add_folder(&s, &folder, None).is_err(), "the same folder twice");
+        assert!(!sync(&s, p.id, None).unwrap());
+        assert!(add_worktree(&s, p.id, "x", None).is_err());
+        let trees = s.worktrees(Some(p.id)).unwrap();
+        assert_eq!(trees.len(), 1);
+        assert!(trees[0].main);
+        assert_eq!(Path::new(&trees[0].path), folder.canonicalize().unwrap());
+        assert!(!folder.join(".git").exists());
+        assert_eq!(tree_digest(&folder), before, "nothing was written into the folder");
+
+        let repo_dir = dir.path().join("r");
+        repo(&repo_dir);
+        let r = add(&s, &repo_dir, None, false).unwrap();
+        assert!(!r.folder && r.has_worktrees());
+    }
+
+    #[test]
+    fn an_old_project_without_the_folder_field_reads_as_a_repo() {
+        let json = r#"{"id":1,"name":"a","path":"/a","branch":null,"remote":null,"created_at":0}"#;
+        let p: Project = serde_json::from_str(json).unwrap();
+        assert!(!p.folder && p.has_worktrees());
+        let new: agentbench_core::NewProject = serde_json::from_str(r#"{"path":"/a"}"#).unwrap();
+        assert!(!new.folder);
     }
 
     #[test]

@@ -108,7 +108,7 @@ pub fn migrate(store: &Store) -> Result<(), StoreError> {
     let global = flag(store, ENABLED);
     let running = if flag(store, MERGE) { Automation::Ship } else { Automation::Autowork };
     let projects: Vec<Project> =
-        store.projects()?.into_iter().filter(|p| !p.builtin()).collect();
+        store.projects()?.into_iter().filter(|p| p.has_worktrees()).collect();
     let mut any_on = false;
     for p in &projects {
         let set = match (old_override(store, p.id), global) {
@@ -338,7 +338,7 @@ pub fn summary(store: &Store) -> String {
         default.about(),
         if flag(store, ENABLED) { "on" } else { "paused" }
     );
-    for p in store.projects().unwrap_or_default().iter().filter(|p| !p.builtin()) {
+    for p in store.projects().unwrap_or_default().iter().filter(|p| p.has_worktrees()) {
         let own = if p.automation.is_some() { "" } else { ", the default" };
         let risky: Vec<&str> = p.risky.iter().map(|r| r.as_str()).collect();
         let risky = if risky.is_empty() { "none".to_string() } else { risky.join(", ") };
@@ -358,7 +358,7 @@ pub fn summary(store: &Store) -> String {
 
 pub fn visions(store: &Store) -> String {
     let mut out = String::new();
-    for p in store.projects().unwrap_or_default().iter().filter(|p| !p.builtin()) {
+    for p in store.projects().unwrap_or_default().iter().filter(|p| p.has_worktrees()) {
         match store.vision(p.id).ok().flatten() {
             None => out.push_str(&format!("- {} (id {}): no vision yet\n", p.name, p.id)),
             Some(v) => {
@@ -1744,7 +1744,7 @@ impl Autopilot {
             .projects()
             .unwrap_or_default()
             .into_iter()
-            .map(|p| (p.id, !p.builtin() && crate::git::main_worktree(Path::new(&p.path)).is_ok()))
+            .map(|p| (p.id, p.has_worktrees() && crate::git::main_worktree(Path::new(&p.path)).is_ok()))
             .collect();
         let enabled = |p: Id| enabled_for(store, p);
         let git_repo = |p: Id| repos.get(&p).copied().unwrap_or(false);

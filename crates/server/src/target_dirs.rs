@@ -244,7 +244,7 @@ pub fn release(store: &Store, tree: &Worktree, ctx: &Ctx) -> Vec<Freed> {
 pub fn sweep(store: &Store, ctx: &Ctx) -> Vec<Freed> {
     let Ok(entries) = std::fs::read_dir(&ctx.root) else { return Vec::new() };
     let entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !p.is_symlink()).collect();
-    let projects: Vec<Project> = store.projects().unwrap_or_default().into_iter().filter(|p| !p.builtin()).collect();
+    let projects: Vec<Project> = store.projects().unwrap_or_default().into_iter().filter(|p| p.has_worktrees()).collect();
     let sessions = store.sessions().unwrap_or_default();
     let mut out = Vec::new();
     for path in &entries {

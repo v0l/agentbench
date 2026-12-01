@@ -1,6 +1,6 @@
-use crate::Config;
 use crate::agent::native::{Model, Native, Scope, Shared};
 use crate::memory::{Memory, Scope as Notes};
+use crate::Config;
 use agent_native::Context;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,8 +48,10 @@ fn database(home: &Path) -> Option<rusqlite::Connection> {
 
 fn saved_model(db: Option<&rusqlite::Connection>, fallback: &Model) -> Model {
     db.and_then(|db| {
-        db.query_row("SELECT value FROM settings WHERE key = 'model'", [], |r| r.get::<_, String>(0))
-            .ok()
+        db.query_row("SELECT value FROM settings WHERE key = 'model'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok()
     })
     .and_then(|text| serde_json::from_str(&text).ok())
     .unwrap_or_else(|| fallback.clone())
@@ -71,7 +73,10 @@ pub fn load(home: &Path, cwd: &Path, model: Option<&str>, flags: Flags) -> Resul
     let db = database(home);
     let base = saved_model(db.as_ref(), &config.model);
     if base.choose(model.unwrap_or_default()).model.trim().is_empty() {
-        return Err("no model is set: pick one in the agentbench window, or put [model] in agentbench.toml".into());
+        return Err(
+            "no model is set: pick one in the agentbench window, or put [model] in agentbench.toml"
+                .into(),
+        );
     }
     let shared = Shared::new(base);
     let mut native = Native::shared(shared.clone());
@@ -125,13 +130,19 @@ mod tests {
     fn loading_reads_the_config_and_creates_nothing_in_the_data_dir() {
         let home = tempfile::tempdir().unwrap();
         let cwd = tempfile::tempdir().unwrap();
-        std::fs::write(home.path().join("agentbench.toml"), "[model]\nmodel = \"fake\"\nurl = \"http://127.0.0.1:1/v1\"\n").unwrap();
-        let before: Vec<_> = std::fs::read_dir(home.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+        std::fs::write(
+            home.path().join("agentbench.toml"),
+            "[model]\nmodel = \"fake\"\nurl = \"http://127.0.0.1:1/v1\"\n",
+        )
+        .unwrap();
+        let before: Vec<_> =
+            std::fs::read_dir(home.path()).unwrap().flatten().map(|e| e.file_name()).collect();
         let loaded = load(home.path(), cwd.path(), None, Flags::bare()).unwrap();
         assert_eq!(loaded.native.scope, Flags::bare().scope());
         assert!(!loaded.native.scope.tracked);
         assert!(loaded.context.api_url.is_empty() && loaded.context.notes.is_empty());
-        let after: Vec<_> = std::fs::read_dir(home.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+        let after: Vec<_> =
+            std::fs::read_dir(home.path()).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(before, after);
         assert!(!home.path().join("agentbench.db").exists());
     }

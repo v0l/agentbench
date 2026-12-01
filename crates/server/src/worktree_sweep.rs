@@ -69,7 +69,7 @@ fn in_use(sessions: &[&Session], s: &Sweep, tree: &Worktree) -> Option<String> {
 pub fn sweep(store: &Store, s: &Sweep) -> Swept {
     let mut out = Swept::default();
     let sessions = store.sessions().unwrap_or_default();
-    for project in store.projects().unwrap_or_default().iter().filter(|p| !p.builtin()) {
+    for project in store.projects().unwrap_or_default().iter().filter(|p| p.has_worktrees()) {
         let main = Path::new(&project.path);
         if !main.is_dir() {
             continue;
