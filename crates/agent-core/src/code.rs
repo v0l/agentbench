@@ -1851,7 +1851,7 @@ mod tests {
         assert_eq!(c.lsp[0].ids["zon"], "zon");
         let d: Settings = serde_json::from_value(json!({})).unwrap();
         assert!(d.diagnostics && d.role == "user" && d.lsp.is_empty());
-        assert!(d.confine.sandboxed());
+        assert_eq!(d.confine.sandboxed(), cfg!(not(windows)));
     }
 
     fn project(files: &[&str]) -> tempfile::TempDir {
@@ -2098,6 +2098,7 @@ mod tests {
     }
 
     /// Needs rust-analyzer; skipped where it is not installed.
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn it_finds_units_and_their_users_through_rust_analyzer() {
         if spawn::resolve(Path::new("rust-analyzer")).is_none() {
@@ -2268,6 +2269,7 @@ done
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_session_with_no_code_call_starts_no_language_server() {
         let f = fake(quick());
@@ -2282,6 +2284,7 @@ done
         assert_eq!(f.code.status(dir.path())[0].health, Health::Idle);
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn the_first_code_call_starts_the_server_and_edits_then_use_it() {
         let f = fake(quick());
@@ -2297,6 +2300,7 @@ done
         assert_eq!(f.code.launches(), 1);
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn an_idle_server_stops_after_the_timeout_and_restarts_saying_so_once() {
         let f = fake(quick());
@@ -2317,6 +2321,7 @@ done
         assert!(!again.contains("restarted"), "said once: {again}");
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn the_third_session_queues_then_hears_who_holds_the_servers() {
         let f = fake(super::super::pool::Config { max: 2, ..quick() });
@@ -2339,6 +2344,7 @@ done
         assert!(out.contains("thing") && !out.contains("restarted"), "{out}");
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_answering_a_call_is_never_stopped() {
         let f = fake(quick());
@@ -2355,6 +2361,7 @@ done
         assert_eq!(f.pool.stop_idle_language_servers().servers, 1);
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn pressure_stops_idle_servers_and_keeps_one_used_in_the_last_minute() {
         let f = fake(quick());
