@@ -93,7 +93,10 @@ impl Shell {
                 let program = powershell().ok_or("neither pwsh.exe nor powershell.exe was found")?;
                 let mut args: Vec<OsString> = POWERSHELL_ARGS.iter().map(Into::into).collect();
                 args.push("-".into());
-                let input = format!("{POWERSHELL_PRELUDE}{line}{POWERSHELL_EPILOGUE}");
+                let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, line.as_bytes());
+                let input = format!(
+                    "{POWERSHELL_PRELUDE}Invoke-Expression ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}')))\n{POWERSHELL_EPILOGUE}"
+                );
                 Ok(Invocation { program, args, raw: None, input: Some(input) })
             }
             Shell::Cmd => {
@@ -217,7 +220,7 @@ mod tests {
     #[test]
     fn powershell_gets_the_command_on_stdin_and_cmd_gets_it_raw() {
         let ps = Shell::PowerShell.invocation("Get-Date").unwrap();
-        assert!(ps.input.unwrap().contains("Get-Date"));
+        assert!(ps.input.unwrap().contains("FromBase64String"));
         assert_eq!(ps.args.last().unwrap(), "-");
         let cmd = Shell::Cmd.invocation("dir").unwrap();
         assert!(cmd.raw.unwrap().contains("dir"));
