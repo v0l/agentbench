@@ -4251,6 +4251,7 @@ mod tests {
         assert_eq!(symbol_looked_up("read_file", &json!({"path": "x"})), None);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_first_symbol_search_points_at_code_find_and_only_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -4301,6 +4302,7 @@ mod tests {
     }
 
     /// Needs rust-analyzer; skipped where it is not installed.
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn errors_from_the_language_server_follow_an_edit_in_the_configured_role() {
         if crate::resolve(Path::new("rust-analyzer")).is_none() {
@@ -4353,6 +4355,7 @@ mod tests {
     }
 
     /// Needs rust-analyzer; skipped where it is not installed.
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn diagnostics_from_an_earlier_turn_are_replayed_and_a_fix_in_a_later_one_is_reported() {
         if crate::resolve(Path::new("rust-analyzer")).is_none() {
