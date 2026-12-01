@@ -16,6 +16,9 @@ sandbox = ["dep:nono"]
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 nono = { version = "0.80", default-features = false, optional = true }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [dependencies]
 async-trait = "0.1"
 base64 = "0.23"

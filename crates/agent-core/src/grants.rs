@@ -57,7 +57,7 @@ impl Grants {
     }
 
     pub fn covers(&self, real: &Path, write: bool) -> bool {
-        self.lock().granted.iter().any(|g| real.starts_with(&g.path) && (!write || g.write))
+        self.lock().granted.iter().any(|g| within(real, &g.path) && (!write || g.write))
     }
 
     pub fn list(&self) -> Vec<Grant> {
@@ -158,10 +158,24 @@ const SYSTEM: [&str; 11] = [
 ];
 
 #[cfg(windows)]
-const SYSTEM: [&str; 2] = ["C:\\Windows", "C:\\Program Files"];
+const SYSTEM: [&str; 4] =
+    ["C:\\Windows", "C:\\Program Files", "C:\\Program Files (x86)", "C:\\ProgramData"];
 
 #[cfg(not(any(unix, windows)))]
 const SYSTEM: [&str; 0] = [];
+
+fn fold(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix("\\\\?\\").unwrap_or(&text);
+    PathBuf::from(text.replace('/', "\\").to_lowercase())
+}
+
+pub fn within(path: &Path, base: &Path) -> bool {
+    if path.starts_with(base) {
+        return true;
+    }
+    cfg!(windows) && fold(path).starts_with(fold(base))
+}
 
 fn tidy(path: &Path) -> String {
     path.display().to_string()
@@ -188,6 +202,16 @@ pub fn vet_with(
     if text.is_empty() {
         return Err("give the path of a folder or file".into());
     }
+    if cfg!(windows) {
+        let slashed = text.replace('/', "\\");
+        let unc = match slashed.strip_prefix("\\\\?\\") {
+            Some(rest) => rest.to_ascii_uppercase().starts_with("UNC\\"),
+            None => slashed.starts_with("\\\\"),
+        };
+        if unc {
+            return Err(format!("{text} is a network path; share a mapped drive letter instead"));
+        }
+    }
     let expanded = match (text.strip_prefix('~'), home) {
         (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
             home.join(rest.trim_start_matches(['/', '\\']))
@@ -207,7 +231,7 @@ pub fn vet_with(
         secrets.push(dunce::canonicalize(config).unwrap_or_else(|_| config.to_path_buf()));
     }
     for secret in &secrets {
-        if secret.starts_with(&real) || real.starts_with(secret) {
+        if within(secret, &real) || within(&real, secret) {
             let why = match real == *home.unwrap_or(Path::new("")) {
                 true => "the whole home folder holds credentials",
                 false => "it holds or contains credentials",
@@ -215,7 +239,7 @@ pub fn vet_with(
             return Err(format!("{} cannot be shared: {why}", tidy(&real)));
         }
     }
-    if write && SYSTEM.iter().any(|s| real.starts_with(s)) {
+    if write && SYSTEM.iter().any(|s| within(&real, Path::new(s))) {
         return Err(format!("{} is a system folder and cannot be written", tidy(&real)));
     }
     Ok(real)

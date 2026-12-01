@@ -101,7 +101,7 @@ fn err(e: String) -> StoreError {
 
 fn expand(path: &Path) -> PathBuf {
     match path.strip_prefix("~") {
-        Ok(rest) => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(rest),
+        Ok(rest) => dirs::home_dir().unwrap_or_default().join(rest),
         Err(_) => path.to_path_buf(),
     }
 }

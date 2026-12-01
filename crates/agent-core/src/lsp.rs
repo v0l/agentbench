@@ -320,7 +320,7 @@ impl Client {
         options: Option<Value>,
         limit: Duration,
     ) -> Result<Client, String> {
-        let Prepared { mut command, scratch } = prepared;
+        let Prepared { mut command, scratch, .. } = prepared;
         let mut child = command
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

@@ -182,11 +182,7 @@ pub fn search_path(extra: &[PathBuf]) -> std::ffi::OsString {
 }
 
 fn program(command: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
-    let cmd = Path::new(command);
-    if cmd.components().count() > 1 {
-        return cmd.is_file().then(|| cmd.to_path_buf());
-    }
-    std::env::split_paths(path).map(|d| d.join(cmd)).find(|p| p.is_file())
+    crate::spawn::resolve_in(Path::new(command), path, std::env::var_os("PATHEXT").as_deref())
 }
 
 fn spawn(server: &Server, root: &Path, tool_dirs: &[PathBuf]) -> Result<Child, String> {

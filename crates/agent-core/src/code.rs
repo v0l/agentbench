@@ -129,7 +129,7 @@ impl ServerSpec {
 }
 
 fn toolchain_dirs() -> Vec<PathBuf> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Vec::new() };
+    let Some(home) = dirs::home_dir() else { return Vec::new() };
     let mut dirs: Vec<PathBuf> = [
         ".cargo/bin",
         ".cargo/registry",
@@ -158,7 +158,7 @@ fn toolchain_dirs() -> Vec<PathBuf> {
 }
 
 fn toolchain_env() -> Vec<(String, String)> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = dirs::home_dir();
     let mut env = Vec::new();
     let mut put = |name: &str, fallback: Option<PathBuf>| {
         let value = std::env::var_os(name).map(PathBuf::from).or(fallback);
@@ -178,7 +178,7 @@ fn toolchain_env() -> Vec<(String, String)> {
 }
 
 fn tool_dirs() -> Vec<PathBuf> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Vec::new() };
+    let Some(home) = dirs::home_dir() else { return Vec::new() };
     let mut dirs = vec![
         home.join(".cargo/bin"),
         home.join("go/bin"),
@@ -466,9 +466,8 @@ impl Code {
         on_path.extend(tool_dirs().into_iter().filter(|d| d.is_dir()));
         let readable: Vec<PathBuf> = toolchain_dirs().into_iter().filter(|d| d.exists()).collect();
         let confine = self.settings.confine.widened(&on_path, &readable, &toolchain_env());
-        let line = spawn::line(program, &spec.args);
         self.started.fetch_add(1, Ordering::Relaxed);
-        spawn::prepare(&line, root, &confine)
+        spawn::prepare_program(program, &spec.args, root, &confine)
     }
 
     fn serves_any(&self, path: &Path) -> bool {
@@ -737,6 +736,7 @@ impl Code {
             Some(mb) if config.scope && scope::available() => spawn::Prepared {
                 command: scope::wrap(prepared.command, mb),
                 scratch: prepared.scratch,
+                input: prepared.input,
             },
             _ => prepared,
         };
