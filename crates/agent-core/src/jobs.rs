@@ -81,7 +81,7 @@ pub struct Snapshot {
 #[derive(Clone, Default)]
 pub struct Jobs(Arc<Mutex<HashMap<(Owner, String), Job>>>);
 
-pub(crate) mod scope {
+pub mod scope {
     use std::process::ExitStatus;
     use tokio::process::Command;
 
@@ -106,10 +106,18 @@ pub(crate) mod scope {
     }
 
     pub fn wrap(cmd: Command, mb: u64) -> Command {
+        wrap_in(cmd, mb, None)
+    }
+
+    pub fn wrap_in(cmd: Command, mb: u64, slice: Option<&str>) -> Command {
         let inner = cmd.as_std();
         let mut wrapped = Command::new("systemd-run");
+        wrapped.args(["--user", "--scope", "--quiet"]);
+        if let Some(slice) = slice {
+            wrapped.arg(format!("--slice={slice}"));
+        }
         wrapped
-            .args(["--user", "--scope", "--quiet", "-p"])
+            .arg("-p")
             .arg(format!("MemoryMax={mb}M"))
             .args(["-p", "MemorySwapMax=0", "-p", "CPUWeight=30", "-p", "IOWeight=30", "--"])
             .arg(inner.get_program())
@@ -196,9 +204,10 @@ impl Jobs {
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
+        let limits = Limits { memory_mb: crate::cap::effective_mb(limits.memory_mb) };
         let scoped = limits.memory_mb.is_some() && use_scope;
         let mut cmd = match limits.memory_mb {
-            Some(mb) if scoped => scope::wrap(cmd, mb),
+            Some(mb) if scoped => scope::wrap_in(cmd, mb, crate::cap::slice_for(session).as_deref()),
             _ => cmd,
         };
         let mut child = cmd.spawn().map_err(|e| format!("bash: {e}"))?;

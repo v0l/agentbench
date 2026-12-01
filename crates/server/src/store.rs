@@ -3306,6 +3306,23 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn messages_since_summary(&self, session_id: SessionId) -> Result<Vec<Message>> {
+        let db = self.db();
+        let from: Id = db
+            .query_row(
+                "SELECT id FROM messages WHERE session_id = ?1 AND entry LIKE '{\"kind\":\"summary\"%' \
+                 ORDER BY id DESC LIMIT 1",
+                [session_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let mut stmt =
+            db.prepare("SELECT * FROM messages WHERE session_id = ?1 AND id >= ?2 ORDER BY id")?;
+        let rows = stmt.query_map(params![session_id, from], message_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn messages(&self, session_id: SessionId, after: Id) -> Result<Vec<Message>> {
         let db = self.db();
         let mut stmt =
@@ -3803,6 +3820,27 @@ mod tests {
         );
         s.update_message(m1.id, &Entry::user("edited")).unwrap();
         assert_eq!(s.messages(sess.id, 0).unwrap()[0].entry.text(), "edited");
+    }
+
+    #[test]
+    fn a_long_chat_loads_only_from_its_last_summary() {
+        let s = Store::memory().unwrap();
+        let (_, main) = project(&s, "/r");
+        let sess = s.add_session(main.id, "pi", "t", None, None).unwrap();
+        let other = s.add_session(main.id, "pi", "t", None, None).unwrap();
+        for i in 0..50 {
+            s.add_message(sess.id, &Entry::user(&format!("old {i}"))).unwrap();
+        }
+        assert_eq!(s.messages_since_summary(sess.id).unwrap().len(), 50);
+        s.add_message(sess.id, &Entry::Summary { text: "first".into() }).unwrap();
+        s.add_message(other.id, &Entry::user("elsewhere")).unwrap();
+        s.add_message(sess.id, &Entry::user("mid")).unwrap();
+        s.add_message(sess.id, &Entry::Summary { text: "second".into() }).unwrap();
+        s.add_message(sess.id, &Entry::user("new")).unwrap();
+        let rows: Vec<Entry> = s.messages_since_summary(sess.id).unwrap().into_iter().map(|m| m.entry).collect();
+        assert_eq!(rows, vec![Entry::Summary { text: "second".into() }, Entry::user("new")]);
+        let all: Vec<Entry> = s.messages(sess.id, 0).unwrap().into_iter().map(|m| m.entry).collect();
+        assert_eq!(agentbench_core::since_summary(&all), &rows[..]);
     }
 
     #[test]

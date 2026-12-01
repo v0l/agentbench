@@ -117,22 +117,37 @@ struct Hit {
 #[derive(Clone, Copy)]
 enum Stall {
     Memory,
+    MemoryFull,
     Io,
 }
 
 impl Stall {
-    const ALL: [Stall; 2] = [Stall::Memory, Stall::Io];
+    const ALL: [Stall; 3] = [Stall::Memory, Stall::MemoryFull, Stall::Io];
 
     fn key(self) -> &'static str {
         match self {
             Stall::Memory => "memory",
+            Stall::MemoryFull => "memory_full",
             Stall::Io => "io",
         }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Stall::Memory => "memory stall",
+            Stall::MemoryFull => "memory full stall",
+            Stall::Io => "io stall",
+        }
+    }
+
+    fn is_memory(self) -> bool {
+        !matches!(self, Stall::Io)
     }
 
     fn some(self, r: &PressureReadings) -> (Option<f32>, Option<f32>) {
         match self {
             Stall::Memory => (r.memory_some10, r.memory_some60),
+            Stall::MemoryFull => (r.memory_full10, r.memory_full60),
             Stall::Io => (r.io_some10, r.io_some60),
         }
     }
@@ -273,7 +288,7 @@ impl Monitor {
                 let line = self.stall_line(s.key(), l, now);
                 match s.some(r) {
                     (Some(ten), Some(sixty)) if ten > line && sixty > line => {
-                        Some(Hit { key: s.key(), text: format!("{} stall {ten:.0} percent", s.key()) })
+                        Some(Hit { key: s.key(), text: format!("{} {ten:.0} percent", s.label()) })
                     }
                     _ => None,
                 }
@@ -331,7 +346,7 @@ impl Monitor {
         }
         let mut p = self.stall_hits(&r, l, now);
         if now - started < l.start_grace_ms && swapping(&r) {
-            p.retain(|h| h.key != Stall::Memory.key());
+            p.retain(|h| h.key != Stall::Memory.key() && h.key != Stall::MemoryFull.key());
         }
         let c = self.critical_hits(&r, l);
         self.remember(&r, l, now);
@@ -397,6 +412,12 @@ impl Monitor {
         self.last_cap = Some(cap);
         self.last_at = now;
         events
+    }
+
+    pub fn memory_strained(&self) -> bool {
+        self.state == PressureState::Critical
+            || (self.state == PressureState::Pressure
+                && Stall::ALL.into_iter().filter(|s| s.is_memory()).any(|s| self.held.contains_key(s.key())))
     }
 
     pub fn cap(&self, configured: u32, l: &Limits) -> u32 {
@@ -963,5 +984,31 @@ pub(crate) mod tests {
         assert_eq!(line, "starts paused, 0 of 8: 2.0 GB available, under the largest worker's 6.0 GB; swapping 5000 pages/s, swap 20 GB (swap on nvme1n1p1)");
         let p = HostPressure { state: PressureState::Pressure, effective_cap: 2, reason: "io stall 22 percent".into(), ..snap };
         assert_eq!(p.line().unwrap(), "scaled to 2 of 8: io stall 22 percent");
+    }
+
+    #[test]
+    fn a_full_memory_stall_is_pressure_on_its_own_and_tells_running_workers() {
+        let mut m = Monitor::default();
+        let full = PressureReadings { memory_full10: Some(18.0), memory_full60: Some(18.0), ..calm() };
+        observe_all(&mut m, &Limits::default(), &vec![full; 8], 0);
+        assert_eq!(m.state(), PressureState::Pressure);
+        assert_eq!(m.reason, "memory full stall 18 percent");
+        assert!(m.memory_strained());
+    }
+
+    #[test]
+    fn an_io_only_stall_does_not_tell_workers_to_pause_for_memory() {
+        let mut m = Monitor::default();
+        observe_all(&mut m, &Limits::default(), &vec![busy(); 8], 0);
+        assert_eq!(m.state(), PressureState::Pressure);
+        assert!(!m.memory_strained());
+    }
+
+    #[test]
+    fn the_watch_is_on_until_someone_turns_it_off() {
+        let s = Store::memory().unwrap();
+        assert!(enabled(&s));
+        s.set_setting(SETTING, "off").unwrap();
+        assert!(!enabled(&s));
     }
 }

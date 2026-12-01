@@ -965,8 +965,12 @@ impl Autopilot {
             let what = if *to == PressureState::Critical { "no new workers start".to_string() } else { format!("scaled to {cap} of {configured} workers") };
             self.notify(&format!("the host is under sustained load ({reason}): {what} until it clears"));
         }
-        if self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).state() == PressureState::Critical {
+        let memory_strained = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).memory_strained();
+        if memory_strained {
             self.pause_for_pressure();
+        }
+        if self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).state() == PressureState::Ok {
+            self.resume_after_pressure();
         }
     }
 
@@ -2224,20 +2228,30 @@ pub fn spawn(runner: Runner) {
     let watcher = ap.clone();
     tokio::spawn(async move {
         let mut reader = Some(crate::host::Reader::system());
+        let mut desktop_peak = 0u64;
         loop {
             let this = watcher.clone();
             let Some(mut r) = reader.take() else { break };
-            reader = tokio::task::spawn_blocking(move || {
+            let peak = desktop_peak;
+            let (back, peak) = tokio::task::spawn_blocking(move || {
+                let mut desktop_peak = peak;
                 if crate::pressure::enabled(this.store()) {
                     let readings = r.sample(&crate::pressure::devices(this.store()));
                     this.observe_pressure(readings, crate::store::now());
                 } else {
                     this.observe_pressure(Default::default(), crate::store::now());
                 }
-                r
+                if let Some((desktop, total)) = agent_core::cap::host_desktop_and_total() {
+                    desktop_peak = desktop_peak.max(desktop);
+                    agent_core::cap::set_ceiling_mb(Some(agent_core::cap::ceiling_for(total, desktop_peak) >> 20));
+                }
+                (r, desktop_peak)
             })
             .await
-            .ok();
+            .ok()
+            .unzip();
+            reader = back;
+            desktop_peak = peak.unwrap_or(desktop_peak);
             tokio::time::sleep(crate::pressure::SAMPLE_EVERY).await;
         }
     });

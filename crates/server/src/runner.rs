@@ -1620,7 +1620,7 @@ impl Runner {
     ) -> SessionStatus {
         let history: Vec<Entry> = self
             .store
-            .messages(session.id, 0)
+            .messages_since_summary(session.id)
             .unwrap_or_default()
             .into_iter()
             .map(|m| m.entry)

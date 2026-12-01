@@ -3867,6 +3867,11 @@ async fn bash(
         .kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
+    let capped = agent_core::cap::ceiling_mb().filter(|_| agent_core::jobs::scope::available());
+    if let Some(mb) = capped {
+        let slice = agent_core::cap::slice_for(&cx.session.to_string());
+        cmd = agent_core::jobs::scope::wrap_in(cmd, mb, slice.as_deref());
+    }
     let started = Instant::now();
     let mut child = cmd.spawn().map_err(|e| format!("bash: {e}"))?;
     let read = |pipe: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
@@ -3926,6 +3931,10 @@ async fn bash(
     let took = started.elapsed().as_secs_f32();
     match status {
         Some(s) if s.success() => Ok(format!("{text}\n[exit 0 in {took:.1}s]")),
+        Some(s) if capped.is_some() && agent_core::jobs::scope::killed_by_signal(&Some(s)).is_some() => Err(format!(
+            "{text}\n[killed: over the worker memory cap of {} MB]",
+            capped.unwrap_or_default()
+        )),
         Some(s) => Err(format!("{text}\n[exit {} in {took:.1}s]", s.code().unwrap_or(-1))),
         None if io.stopped() => Err("stopped".into()),
         None if over_memory.is_some() => Err(format!(

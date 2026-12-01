@@ -80,13 +80,17 @@ async fn run_process<T: Cli + ?Sized>(
     cmd.args(&launch.args)
         .current_dir(turn.cwd)
         .envs(turn.context.env())
-        .envs(launch.env.iter().cloned())
-        .stdin(if launch.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .envs(launch.env.iter().cloned());
+    #[cfg(unix)]
+    cmd.process_group(0);
+    if let Some(mb) = agent_core::cap::ceiling_mb().filter(|_| resolve(&launch.program).is_some() && agent_core::jobs::scope::available()) {
+        let slice = agent_core::cap::slice_for(&turn.context.session.to_string());
+        cmd = agent_core::jobs::scope::wrap_in(cmd, mb, slice.as_deref());
+    }
+    cmd.stdin(if launch.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
-    cmd.process_group(0);
     let mut child =
         cmd.spawn().map_err(|e| format!("could not start {}: {e}", launch.program.display()))?;
     if let (Some(text), Some(mut stdin)) = (launch.stdin, child.stdin.take()) {
