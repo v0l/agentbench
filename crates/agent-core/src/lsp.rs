@@ -327,6 +327,7 @@ impl Client {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| format!("{name}: {e}"))?;
+        crate::spawn::track(&child, None);
         let stderr: Arc<Mutex<String>> = Default::default();
         if let Some(mut err) = child.stderr.take() {
             let kept = stderr.clone();

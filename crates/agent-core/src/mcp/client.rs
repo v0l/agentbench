@@ -209,7 +209,7 @@ fn spawn(server: &Server, root: &Path, tool_dirs: &[PathBuf]) -> Result<Child, S
     cmd.process_group(0);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
-    cmd.spawn().map_err(|e| format!("{command}: {e}"))
+    cmd.spawn().map_err(|e| format!("{command}: {e}")).inspect(|child| crate::spawn::track(child, None))
 }
 
 pub fn root_uri(root: &Path) -> Option<String> {
@@ -538,6 +538,8 @@ impl Drop for Client {
         match &self.link {
             Link::Stdio(s) =>
             {
+                #[cfg(windows)]
+                crate::spawn::untrack(lock(&s.child).id());
                 #[cfg(unix)]
                 if let Some(pid) = lock(&s.child).id() {
                     let _ = std::process::Command::new("kill")
