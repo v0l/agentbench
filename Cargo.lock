@@ -292,6 +292,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ignore",
+ "libc",
  "portable-pty",
  "ratatui",
  "rcgen",
