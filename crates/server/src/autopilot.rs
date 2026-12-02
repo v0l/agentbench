@@ -3234,6 +3234,117 @@ mod tests {
         assert_eq!(running_issues(&r), 1);
     }
 
+    fn pair_builder(r: &Rig) -> Id {
+        let (token, _) = r.store.new_node_link("builder").unwrap();
+        let seen = crate::nodes::Seen { version: "1".into(), api_version: 26, os: "linux".into(), arch: "x86_64".into() };
+        match r.store.pair_node(&token, "builder", &seen).unwrap() {
+            crate::nodes::Pair::Paired { id, .. } => id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn bring_online(r: &Rig, id: Id, home: &Path) {
+        let links = r.ap.runner.links.clone();
+        let (conn, mut commands) = links.begin(id, "builder", "linux", Vec::new(), Default::default(), 5 << 30);
+        let (mine, theirs) = agent_native::remote::loopback();
+        let agent_native::remote::Way { tx: to_node, rx: mut from_node } = mine;
+        tokio::spawn(agent_native::remote::Node::at_home(home.to_path_buf()).serve(theirs));
+        tokio::spawn(async move {
+            while let Some(f) = commands.recv().await {
+                let _ = to_node.send(f);
+            }
+        });
+        tokio::spawn(async move {
+            while let Some(f) = from_node.recv().await {
+                links.deliver(id, conn, f);
+            }
+        });
+    }
+
+    fn start_on(r: &Rig, issue: Id, node: &str) -> Result<serde_json::Value, String> {
+        on(r);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let args = serde_json::json!({"project": r.project, "issue": issue, "agent": "echo", "node": node});
+        r.ap.runner.tools().call("start_session", &args, r.boss.unwrap())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn start_session_with_a_node_places_the_worktree_and_session_on_that_node() {
+        let r = rig(LONG);
+        let id = pair_builder(&r);
+        let home = tempfile::tempdir().unwrap();
+        bring_online(&r, id, home.path());
+        let a = todo(&r, "a", 0, &[]);
+        let out = start_on(&r, a, "builder").unwrap();
+        let sid: agentbench_core::SessionId = serde_json::from_value(out["session"].clone()).unwrap();
+        let s = r.store.session(sid).unwrap();
+        assert_eq!(s.node, "builder");
+        assert_eq!(r.store.worktree(s.worktree_id).unwrap().node, id);
+        assert_eq!(r.store.worktree(s.worktree_id).unwrap().node_name, "builder");
+        let listed = r.ap.runner.tools().call("list_sessions", &serde_json::json!({}), r.boss.unwrap()).unwrap();
+        assert!(listed.to_string().contains("\"node\":\"builder\""), "{listed}");
+        let trees = r.ap.runner.tools().call("list_worktrees", &serde_json::json!({"project": r.project}), r.boss.unwrap()).unwrap();
+        assert!(trees.to_string().contains("\"node\":\"builder\""), "{trees}");
+        let nodes = r.ap.runner.tools().call("list_nodes", &serde_json::json!({}), r.boss.unwrap()).unwrap();
+        assert_eq!(nodes[0]["name"], "builder");
+        assert_eq!(nodes[0]["state"], "ok");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn start_session_on_an_offline_or_unknown_node_fails_and_starts_nothing() {
+        let r = rig(LONG);
+        pair_builder(&r);
+        let a = todo(&r, "a", 0, &[]);
+        let e = start_on(&r, a, "builder").unwrap_err();
+        assert!(e.contains("node builder is offline") && e.contains("nothing was started on another host"), "{e}");
+        let e = start_on(&r, a, "ghost").unwrap_err();
+        assert!(e.contains("no node named ghost"), "{e}");
+        assert!(r.store.sessions().unwrap().iter().all(|s| s.issue_id != Some(a)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn file_issue_with_a_node_stores_a_node_need_and_refuses_an_offline_node() {
+        let r = rig(LONG);
+        let id = pair_builder(&r);
+        let args = serde_json::json!({"project": r.project, "title": "pinned", "node": "builder"});
+        let e = r.ap.runner.tools().call("file_issue", &args, r.boss.unwrap()).unwrap_err();
+        assert!(e.contains("offline"), "{e}");
+        let home = tempfile::tempdir().unwrap();
+        bring_online(&r, id, home.path());
+        let out = r.ap.runner.tools().call("file_issue", &args, r.boss.unwrap()).unwrap();
+        let issue = r.store.issue(out["filed"].as_i64().unwrap()).unwrap();
+        assert!(issue.labels.contains(&"node:builder".to_string()), "{:?}", issue.labels);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_drained_node_takes_no_new_sessions_and_finishes_its_running_ones() {
+        let r = rig(LONG);
+        let id = pair_builder(&r);
+        let home = tempfile::tempdir().unwrap();
+        bring_online(&r, id, home.path());
+        let a = todo(&r, "a", 0, &[]);
+        let out = start_on(&r, a, "builder").unwrap();
+        let running: agentbench_core::SessionId = serde_json::from_value(out["session"].clone()).unwrap();
+        let tree = r.store.session(running).unwrap().worktree_id;
+        r.store.drain_node(id).unwrap();
+        assert!(r.ap.runner.is_running(running), "a drain leaves the running session alone");
+        let b = todo(&r, "b", 0, &[]);
+        let e = start_on(&r, b, "builder").unwrap_err();
+        assert!(e.contains("drained") && e.contains("takes no new sessions"), "{e}");
+        let new = agentbench_core::NewSession {
+            project_id: r.project,
+            agent: "echo".into(),
+            place: agentbench_core::Place::Existing { worktree_id: tree },
+            prompt: Some("more".into()),
+            ..Default::default()
+        };
+        let e = r.ap.runner.start_session(new).unwrap_err();
+        assert!(e.0.contains("drained"), "{}", e.0);
+        let nodes = r.ap.runner.tools().call("list_nodes", &serde_json::json!({}), r.boss.unwrap()).unwrap();
+        assert_eq!(nodes[0]["drained"], true);
+        assert!(r.ap.runner.is_running(running));
+    }
+
     #[tokio::test]
     async fn sixty_seconds_of_pressure_halve_the_workers_the_loop_starts() {
         use crate::pressure::tests::busy;
