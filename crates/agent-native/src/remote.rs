@@ -415,8 +415,73 @@ impl ToolHost for RemoteHost {
         }
     }
 
-    async fn git(&self, _root: &Path, _args: &[String]) -> Result<String, String> {
-        Err(format!("git is not available on node {} yet", self.name))
+    async fn git(&self, root: &Path, args: &[String]) -> Result<String, String> {
+        self.git_raw(root, args, Vec::new(), false).await.map(|(text, _)| text)
+    }
+}
+
+impl RemoteHost {
+    pub async fn git_raw(&self, root: &Path, args: &[String], tail: Vec<u8>, raw: bool) -> Result<(String, Vec<u8>), String> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let (to, mut from) = unbounded_channel();
+        lock(&self.routes).insert(id, to);
+        let head = Wire::Git { id, root: root.to_string_lossy().into_owned(), args: args.to_vec(), raw };
+        if self.tx.send(Frame::with_tail(head, tail)).is_err() {
+            lock(&self.routes).remove(&id);
+            return Err(format!("node {} lost", self.name));
+        }
+        loop {
+            let Some(frame) = from.recv().await else { return Err(format!("node {} lost", self.name)) };
+            if let Wire::Done { ok, text, .. } = frame.head {
+                return if ok { Ok((text, frame.tail)) } else { Err(text) };
+            }
+        }
+    }
+}
+
+pub fn node_home() -> String {
+    std::env::var("HOME").unwrap_or_default()
+}
+
+async fn serve_git(home: &str, root: &str, args: Vec<String>, tail: Vec<u8>, raw: bool) -> Result<(String, Vec<u8>), String> {
+    if args.first().map(String::as_str) == Some("@home") {
+        return Ok((home.to_string(), Vec::new()));
+    }
+    if args.first().map(String::as_str) == Some("@mtime") {
+        let newest = args[1..]
+            .iter()
+            .filter_map(|p| std::fs::metadata(Path::new(root).join(p)).and_then(|m| m.modified()).ok())
+            .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .max()
+            .unwrap_or(0);
+        return Ok((newest.to_string(), Vec::new()));
+    }
+    let spool = if tail.is_empty() {
+        None
+    } else {
+        let file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+        std::fs::write(file.path(), &tail).map_err(|e| e.to_string())?;
+        Some(file)
+    };
+    let spooled = spool.as_ref().map(|f| f.path().to_string_lossy().into_owned()).unwrap_or_default();
+    let mut cmd = tokio::process::Command::new("git");
+    if !root.is_empty() {
+        cmd.arg("-C").arg(root);
+    }
+    cmd.args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]);
+    cmd.args(args.iter().map(|a| a.replace("@TAIL", &spooled)));
+    cmd.env("GIT_TERMINAL_PROMPT", "0").env("GPG_TTY", "").stdin(std::process::Stdio::null());
+    let out = cmd.output().await.map_err(|e| format!("could not run git: {e}"))?;
+    if out.status.success() {
+        if raw {
+            Ok((String::new(), out.stdout))
+        } else {
+            Ok((String::from_utf8_lossy(&out.stdout).trim_end().to_string(), Vec::new()))
+        }
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() { format!("git {} failed", args.join(" ")) } else { err })
     }
 }
 
@@ -448,11 +513,18 @@ struct Remembered {
 pub struct Node {
     host: LocalHost,
     agents: Option<PathBuf>,
+    home: Option<PathBuf>,
+}
+
+impl Node {
+    pub fn at_home(home: PathBuf) -> Node {
+        Node { host: LocalHost::default(), agents: None, home: Some(home) }
+    }
 }
 
 impl Default for Node {
     fn default() -> Self {
-        Node { host: LocalHost::default(), agents: None }
+        Node { host: LocalHost::default(), agents: None, home: None }
     }
 }
 
@@ -492,12 +564,12 @@ fn shell_of(args: &Value) -> Shell {
 
 impl Node {
     pub fn with_host(host: LocalHost) -> Node {
-        Node { host, agents: None }
+        Node { host, agents: None, home: None }
     }
 
     pub fn mirrored(agents: PathBuf) -> Node {
         agent_core::mirror::use_skills(Some(agents.join("skills")));
-        Node { host: LocalHost::default(), agents: Some(agents) }
+        Node { host: LocalHost::default(), agents: Some(agents), home: None }
     }
 
     pub fn held(agents: &Path) -> std::collections::BTreeMap<String, String> {
@@ -542,6 +614,18 @@ impl Node {
                     let (node, tx, tail) = (node.clone(), way.tx.clone(), frame.tail);
                     tokio::spawn(async move {
                         let _ = tx.send(Frame::new(node.mirror(id, kind, version, tail).await));
+                    });
+                }
+                Wire::Git { id, root, args, raw } => {
+                    let tx = way.tx.clone();
+                    let tail = frame.tail;
+                    let home = node.home.clone().map(|h| h.to_string_lossy().into_owned()).unwrap_or_else(node_home);
+                    tokio::spawn(async move {
+                        let reply = match serve_git(&home, &root, args, tail, raw).await {
+                            Ok((text, bytes)) => Frame::with_tail(Wire::Done { id, ok: true, text, parts: Vec::new(), spans: Vec::new() }, bytes),
+                            Err(text) => Frame::new(Wire::Done { id, ok: false, text, parts: Vec::new(), spans: Vec::new() }),
+                        };
+                        let _ = tx.send(reply);
                     });
                 }
                 Wire::Call { id, session, root, tool, args, env, .. } => {

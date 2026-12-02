@@ -199,6 +199,16 @@ pub enum Wire {
         #[serde(default)]
         text: String,
     },
+    Git {
+        #[serde(default)]
+        id: u64,
+        #[serde(default)]
+        root: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        raw: bool,
+    },
     Bye {
         #[serde(default)]
         reason: String,
