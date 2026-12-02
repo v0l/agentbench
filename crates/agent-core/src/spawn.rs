@@ -196,10 +196,20 @@ pub struct Output {
 }
 
 pub async fn run(
+    prepared: Prepared,
+    stdin: Option<&str>,
+    timeout: Duration,
+    stop: &CancellationToken,
+) -> Result<Output, String> {
+    run_limited(prepared, stdin, timeout, stop, None).await
+}
+
+pub async fn run_limited(
     mut prepared: Prepared,
     stdin: Option<&str>,
     timeout: Duration,
     stop: &CancellationToken,
+    memory_mb: Option<u64>,
 ) -> Result<Output, String> {
     let input = prepared.input.clone().or_else(|| stdin.map(str::to_string));
     let cmd = &mut prepared.command;
@@ -207,7 +217,8 @@ pub async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    track(&child, None);
+    track(&child, memory_mb);
+    let root_pid = child.id();
     feed(&mut child, input);
     let drain = |pipe: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
         tokio::spawn(async move {
@@ -231,9 +242,11 @@ pub async fn run(
         }
         _ = stop.cancelled() => {
             kill_tree(&mut child).await;
+            untrack(root_pid);
             return Err("stopped".into());
         }
     };
+    untrack(root_pid);
     let mut text = String::new();
     for reader in [out, err] {
         let Ok(Ok(bytes)) = tokio::time::timeout(Duration::from_millis(500), reader).await else {

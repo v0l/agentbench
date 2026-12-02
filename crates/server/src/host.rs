@@ -40,6 +40,7 @@ pub struct Reader {
     root: PathBuf,
     cores: u32,
     live: bool,
+    native: bool,
     last: HashMap<String, (i64, DiskCounters)>,
     vm: VecDeque<(i64, u64, u64)>,
     workers_of: Option<u32>,
@@ -61,7 +62,8 @@ impl Reader {
         Reader {
             root: PathBuf::from("/"),
             cores: std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1),
-            live: cfg!(target_os = "linux"),
+            live: cfg!(any(target_os = "linux", windows)),
+            native: cfg!(windows),
             last: HashMap::new(),
             vm: VecDeque::new(),
             workers_of: Some(std::process::id()),
@@ -69,7 +71,7 @@ impl Reader {
     }
 
     pub fn at(root: &Path, cores: u32) -> Reader {
-        Reader { root: root.to_path_buf(), cores: cores.max(1), live: true, last: HashMap::new(), vm: VecDeque::new(), workers_of: None }
+        Reader { root: root.to_path_buf(), cores: cores.max(1), live: true, native: false, last: HashMap::new(), vm: VecDeque::new(), workers_of: None }
     }
 
     fn read(&self, path: &str) -> Option<String> {
@@ -97,6 +99,9 @@ impl Reader {
         let mut r = PressureReadings::default();
         if !self.live {
             return r;
+        }
+        if self.native {
+            return native_readings(self.workers_of);
         }
         if let Some(text) = self.read("/proc/pressure/cpu") {
             let p = psi(&text);
@@ -166,6 +171,52 @@ impl Reader {
         }
         out
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MemoryStatus {
+    pub total_physical: u64,
+    pub available_physical: u64,
+    pub commit_limit: u64,
+    pub commit_available: u64,
+}
+
+pub(crate) fn windows_readings(m: MemoryStatus) -> PressureReadings {
+    let commit_charge = m.commit_limit.saturating_sub(m.commit_available);
+    let pagefile = m.commit_limit.saturating_sub(m.total_physical);
+    PressureReadings {
+        known: true,
+        mem_available: Some(m.available_physical),
+        swap_total: Some(pagefile),
+        swap_used: Some(commit_charge.saturating_sub(m.total_physical).min(pagefile)),
+        ..PressureReadings::default()
+    }
+}
+
+#[cfg(windows)]
+fn memory_status() -> Option<MemoryStatus> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut s: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    s.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    (unsafe { GlobalMemoryStatusEx(&mut s) } != 0).then_some(MemoryStatus {
+        total_physical: s.ullTotalPhys,
+        available_physical: s.ullAvailPhys,
+        commit_limit: s.ullTotalPageFile,
+        commit_available: s.ullAvailPageFile,
+    })
+}
+
+#[cfg(not(windows))]
+fn memory_status() -> Option<MemoryStatus> {
+    None
+}
+
+fn native_readings(workers_of: Option<u32>) -> PressureReadings {
+    let mut r = memory_status().map(windows_readings).unwrap_or_default();
+    if let Some(root) = workers_of {
+        r.worker_resident = Some(agent_core::limits::largest_child(root));
+    }
+    r
 }
 
 pub fn default_devices() -> Vec<String> {
@@ -422,6 +473,42 @@ pub(crate) mod tests {
         let swap = r.disks.iter().find(|d| d.device == "nvme1n1p1").expect("the swap device is read");
         assert_eq!(swap.bytes_rate, 20_000.0 * 512.0 / 10.0);
         assert_eq!(swap.write_ms, 15.0);
+    }
+
+    #[test]
+    fn windows_memory_is_available_physical_and_the_commit_beyond_ram() {
+        let gib = 1u64 << 30;
+        let r = windows_readings(MemoryStatus {
+            total_physical: 32 * gib,
+            available_physical: 20 * gib,
+            commit_limit: 40 * gib,
+            commit_available: 3 * gib,
+        });
+        assert!(r.known);
+        assert_eq!(r.mem_available, Some(20 * gib));
+        assert_eq!(r.swap_total, Some(8 * gib));
+        assert_eq!(r.swap_used, Some(5 * gib));
+        assert_eq!((r.memory_some10, r.memory_full10, r.io_some10, r.cpu_some10), (None, None, None, None));
+    }
+
+    #[test]
+    fn windows_commit_under_ram_is_no_swap_use() {
+        let gib = 1u64 << 30;
+        let r = windows_readings(MemoryStatus {
+            total_physical: 32 * gib,
+            available_physical: 30 * gib,
+            commit_limit: 40 * gib,
+            commit_available: 35 * gib,
+        });
+        assert_eq!(r.swap_used, Some(0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_reader_reads_the_host_memory() {
+        let r = Reader::system().sample(&[]);
+        assert!(r.known);
+        assert!(r.mem_available.is_some_and(|m| m > 0));
     }
 
     #[test]

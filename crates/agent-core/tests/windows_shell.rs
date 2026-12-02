@@ -135,3 +135,26 @@ fn a_crlf_file_keeps_crlf_through_an_edit() {
     ws.edit("a.txt", "b\nc", "B\nC", false).unwrap();
     assert_eq!(std::fs::read(dir.path().join("a.txt")).unwrap(), b"a\r\nB\r\nC\r\n");
 }
+
+#[tokio::test]
+async fn a_foreground_command_past_its_memory_cap_dies_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = format!("hog{}", std::process::id());
+    let line = format!(
+        "$host.UI.RawUI.WindowTitle='{marker}'; Write-Output before; $b = New-Object byte[] (400MB); for ($i = 0; $i -lt $b.Length; $i += 4096) {{ $b[$i] = 1 }}; Write-Output after; Start-Sleep 60"
+    );
+    let prepared = spawn::prepare_with(Shell::PowerShell, &line, dir.path(), &open()).unwrap();
+    let started = std::time::Instant::now();
+    let out = spawn::run_limited(prepared, None, Duration::from_secs(60), &CancellationToken::new(), Some(100)).await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(50), "{}", out.text);
+    assert!(!out.text.contains("after"), "{}", out.text);
+    assert_ne!(out.status, Status::Exited(0), "{}", out.text);
+    assert_ne!(out.status, Status::TimedOut, "{}", out.text);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let listing = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", &format!("(Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*{marker}*' -and $_.ProcessId -ne $PID }} | Measure-Object).Count")])
+        .output()
+        .unwrap();
+    let left: i32 = String::from_utf8_lossy(&listing.stdout).trim().parse().unwrap_or(-1);
+    assert_eq!(left, 0, "orphans left behind");
+}

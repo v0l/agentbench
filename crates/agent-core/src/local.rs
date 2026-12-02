@@ -222,7 +222,8 @@ impl Toolbox<'_> {
         )
         .map_err(|e| format!("bash is {e}"))?;
         let started = Instant::now();
-        let out = spawn::run(prepared, None, Duration::from_secs(timeout), &self.cx.stop).await?;
+        let limits = crate::limits::Limits::from_args(args);
+        let out = spawn::run_limited(prepared, None, Duration::from_secs(timeout), &self.cx.stop, limits.memory_mb).await?;
         spawn::report(format!("$ {command}\n"), out, started.elapsed(), timeout)
     }
 }
