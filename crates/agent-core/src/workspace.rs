@@ -22,6 +22,10 @@ impl Workspace {
         Ok(Self { root, grants: Grants::default() })
     }
 
+    pub fn remote(root: &Path) -> Self {
+        Self { root: root.to_path_buf(), grants: Grants::default() }
+    }
+
     pub fn with_grants(mut self, grants: Grants) -> Self {
         self.grants = grants;
         self

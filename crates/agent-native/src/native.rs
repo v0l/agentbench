@@ -241,6 +241,8 @@ pub struct Native {
     pub pace: Pace,
     pub scope: Scope,
     pub host: Option<Arc<dyn ToolHost>>,
+    pub router: std::sync::OnceLock<crate::host::Router>,
+    placed: std::sync::Mutex<std::collections::HashMap<agentbench_core::SessionId, Arc<dyn ToolHost>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,6 +319,8 @@ impl Default for Native {
             pace: Pace::default(),
             scope: Scope::default(),
             host: None,
+            router: std::sync::OnceLock::new(),
+            placed: Default::default(),
         }
     }
 }
@@ -335,16 +339,38 @@ impl Native {
         crate::host::usable_languages(&self.code, root)
     }
 
+    fn local_host(&self) -> Arc<dyn ToolHost> {
+        Arc::new(LocalHost {
+            jobs: self.jobs.clone(),
+            code: self.code.clone(),
+            browsers: self.browsers.clone(),
+            mcp: self.mcp.clone(),
+        })
+    }
+
     pub fn host(&self) -> Arc<dyn ToolHost> {
         match &self.host {
             Some(host) => host.clone(),
-            None => Arc::new(LocalHost {
-                jobs: self.jobs.clone(),
-                code: self.code.clone(),
-                browsers: self.browsers.clone(),
-                mcp: self.mcp.clone(),
-            }),
+            None => self.local_host(),
         }
+    }
+
+    fn place(&self, session: agentbench_core::SessionId, root: &Path) -> Result<Arc<dyn ToolHost>, String> {
+        let chosen = match (&self.host, self.router.get()) {
+            (Some(host), _) => host.clone(),
+            (None, Some(route)) => match route(root)? {
+                Some(remote) => remote,
+                None => self.local_host(),
+            },
+            (None, None) => self.local_host(),
+        };
+        self.placed.lock().unwrap_or_else(|e| e.into_inner()).insert(session, chosen.clone());
+        Ok(chosen)
+    }
+
+    fn host_of(&self, session: agentbench_core::SessionId) -> Arc<dyn ToolHost> {
+        let placed = self.placed.lock().unwrap_or_else(|e| e.into_inner()).get(&session).cloned();
+        placed.unwrap_or_else(|| self.host())
     }
 
     pub fn new(model: Model) -> Native {
@@ -1969,13 +1995,14 @@ impl Agent for Native {
     }
 
     fn end(&self, session: agentbench_core::SessionId) {
-        settled(self.host().end(session));
+        settled(self.host_of(session).end(session));
+        self.placed.lock().unwrap_or_else(|e| e.into_inner()).remove(&session);
         self.secrets.forget(&session.to_string());
     }
 
     fn jobs(&self, session: agentbench_core::SessionId) -> Vec<agentbench_core::Job> {
         let key = session.to_string();
-        settled(self.host().jobs(session))
+        settled(self.host_of(session).jobs(session))
             .into_iter()
             .map(|j| agentbench_core::Job {
                 text: self.secrets.scrub(&key, &j.text),
@@ -1990,7 +2017,7 @@ impl Agent for Native {
         session: agentbench_core::SessionId,
         handle: &str,
     ) -> Result<(), String> {
-        self.host().job_kill(&Place::bare(session), handle).await.map(|_| ())
+        self.host_of(session).job_kill(&Place::bare(session), handle).await.map(|_| ())
     }
 
     fn label(&self) -> &str {
@@ -2087,8 +2114,12 @@ impl Agent for Native {
         if model.model.trim().is_empty() {
             return Err("pick a server and model for the native agent under settings".into());
         }
-        let workspace = open_workspace(turn.cwd)?;
-        let host = self.host();
+        let host = self.place(turn.context.session, turn.cwd)?;
+        let workspace = if host.node().is_some() {
+            Workspace::remote(turn.cwd)
+        } else {
+            open_workspace(turn.cwd)?
+        };
         let at = Place::of(turn.context, workspace.root());
         let languages =
             if turn.context.home { Vec::new() } else { host.languages(workspace.root()).await };
@@ -2307,7 +2338,7 @@ impl Agent for Native {
                         }
                         "read_file" if media::is_audio(&args) && self.ears.is_some() => {
                             let ears = self.ears.clone().expect("checked above");
-                            transcribe(&workspace, &args, ears.as_ref()).await
+                            transcribe(host.as_ref(), &at, &args, ears.as_ref()).await
                         }
                         "read_file" => host.file(&at, name, &args).await.map(|ran| {
                             attached.extend(ran.parts);
@@ -2734,19 +2765,12 @@ pub trait Ears: Send + Sync {
 /// A sound file read as the words in it, with Whisper. The model is told it is a transcript, so it
 /// knows it has the words and not the voice.
 async fn transcribe(
-    ws: &Workspace,
+    host: &dyn ToolHost,
+    at: &Place,
     args: &Value,
     speech: &dyn Ears,
 ) -> Result<String, String> {
-    let path = files::text(args, &files::PATH).ok_or("missing `path`")?.to_string();
-    let file = ws.resolve_for(&path, agent_core::grants::Access::Read)?;
-    let shown = ws.shown(&file);
-    let pcm = {
-        let (file, shown) = (file.clone(), shown.clone());
-        tokio::task::spawn_blocking(move || media::samples(&file, &shown))
-            .await
-            .map_err(|e| e.to_string())??
-    };
+    let (shown, pcm) = host.samples(at, args).await?;
     let seconds = pcm.len() as f32 / SPEECH_RATE as f32;
     let model = speech.pick("");
     let (text, on) = speech.read(&model, pcm).await?;
@@ -3267,7 +3291,7 @@ impl Native {
     ) -> Result<String, String> {
         let limit = Duration::from_secs(timeout.unwrap_or(BASH_DEFAULT).clamp(1, BASH_MAX));
         let out = lsp_out(io);
-        self.host()
+        self.host_of(at.session)
             .bash(at, command, limit, super::limits::Limits::from_args(args), shell, &out, io.stop())
             .await
     }
@@ -3281,7 +3305,7 @@ impl Native {
         io: &dyn Io,
     ) -> Result<String, String> {
         let number = |keys: &[&str]| files::number(args, keys);
-        let host = self.host();
+        let host = self.host_of(cx.session);
         let at = Place::of(cx, ws.root());
         match name {
             "list_files" | "read_file" | "write_file" | "save_file" | "edit_file"
@@ -3876,6 +3900,21 @@ pub(crate) async fn bash_run(
     env: &[(String, String)],
     stop: &tokio_util::sync::CancellationToken,
 ) -> Result<String, String> {
+    bash_stream(cwd, command, limit, limits, shell, session, env, stop, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn bash_stream(
+    cwd: &Path,
+    command: &str,
+    limit: Duration,
+    limits: super::limits::Limits,
+    shell: agent_core::shell::Shell,
+    session: agentbench_core::SessionId,
+    env: &[(String, String)],
+    stop: &tokio_util::sync::CancellationToken,
+    sink: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+) -> Result<String, String> {
     if command.trim().is_empty() {
         return Err("`command` is empty".into());
     }
@@ -3901,6 +3940,7 @@ pub(crate) async fn bash_run(
     let read = |pipe: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
         let buf = Arc::new(std::sync::Mutex::new(Vec::new()));
         let shared = buf.clone();
+        let sink = sink.clone();
         let task = tokio::spawn(async move {
             let Some(mut p) = pipe else { return };
             let mut chunk = [0u8; 8192];
@@ -3910,6 +3950,9 @@ pub(crate) async fn bash_run(
                 }
                 if let Ok(mut b) = shared.lock() {
                     b.extend_from_slice(&chunk[..n]);
+                }
+                if let Some(sink) = &sink {
+                    let _ = sink.send(chunk[..n].to_vec());
                 }
             }
         });
@@ -7292,6 +7335,9 @@ for line in sys.stdin:
     impl ToolHost for Counting {
         fn node(&self) -> Option<&str> {
             self.inner.node()
+        }
+        async fn samples(&self, at: &Place, args: &Value) -> Result<(String, Vec<f32>), String> {
+            self.inner.samples(at, args).await
         }
         async fn file(&self, at: &Place, tool: &str, args: &Value) -> Result<crate::host::Ran, String> {
             self.seen("file");
