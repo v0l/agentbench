@@ -34,10 +34,10 @@ pub fn spawn_trim() {
             tokio::time::sleep(TRIM_EVERY).await;
             let before = resident_anon_kb();
             let _ = tokio::task::spawn_blocking(give_back).await;
-            if let (Some(before), Some(after)) = (before, resident_anon_kb()) {
-                if before.saturating_sub(after) > 256 * 1024 {
-                    tracing::info!("returned {} MB of freed memory to the system", (before - after) / 1024);
-                }
+            if let (Some(before), Some(after)) = (before, resident_anon_kb())
+                && before.saturating_sub(after) > 256 * 1024
+            {
+                tracing::info!("returned {} MB of freed memory to the system", (before - after) / 1024);
             }
         }
     });

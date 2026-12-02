@@ -73,7 +73,7 @@ fn samples_to_bytes(pcm: &[f32]) -> Vec<u8> {
 }
 
 fn samples_from_bytes(bytes: &[u8]) -> Vec<f32> {
-    bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+    bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
 }
 
 struct Answer {
@@ -571,6 +571,7 @@ struct Remembered {
     mcp: Option<String>,
 }
 
+#[derive(Default)]
 pub struct Node {
     host: LocalHost,
     agents: Option<PathBuf>,
@@ -583,11 +584,6 @@ impl Node {
     }
 }
 
-impl Default for Node {
-    fn default() -> Self {
-        Node { host: LocalHost::default(), agents: None, home: None }
-    }
-}
 
 fn path_env(agents: &Path, mut env: Vec<(String, String)>) -> Vec<(String, String)> {
     let bin = agents.join("bin");

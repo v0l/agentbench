@@ -4155,6 +4155,7 @@ impl App {
                 blocked_word(&mine).is_some()
             });
         }
+        #[allow(deprecated)]
         let expand_key = egui::Id::new(("column_all", label));
         let collapsed = label == "backlog"
             && group.len() > BACKLOG_SHOWN

@@ -142,6 +142,7 @@ fn decode_icon(icon: &str) -> Option<egui::ColorImage> {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod icon_tests {
     use super::*;
 

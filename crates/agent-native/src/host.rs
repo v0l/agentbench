@@ -218,10 +218,10 @@ impl ToolHost for LocalHost {
         let ws = open_workspace(&at.root)?;
         let (tool, args) = (tool.to_string(), args.clone());
         tokio::task::spawn_blocking(move || {
-            if tool == "read_file" {
-                if let Some(found) = media::read(&ws, &args) {
-                    return found.map(|m| Ran { text: m.note, parts: m.parts });
-                }
+            if tool == "read_file"
+                && let Some(found) = media::read(&ws, &args)
+            {
+                return found.map(|m| Ran { text: m.note, parts: m.parts });
             }
             file_tool(&tool, &args, &ws).map(Ran::of)
         })

@@ -1817,6 +1817,7 @@ fn judge_row(ui: &mut Ui, p: &agentbench_core::Project, global: bool, action: &m
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn projects_section(
     ui: &mut Ui,
     rows: &[(agentbench_core::Project, Vec<Worktree>)],

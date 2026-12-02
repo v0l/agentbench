@@ -160,6 +160,7 @@ impl Links {
         g.1.get(&id).map(|l| l.held.clone()).unwrap_or_default()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn note(&self, id: Id, conn: u64, readings: PressureReadings, sessions: u32, limits: &crate::pressure::Limits, configured: u32, now: i64) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
