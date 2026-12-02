@@ -135,7 +135,7 @@ impl Links {
         Links { every, sources: Sources::default(), mirror_every: MIRROR_EVERY, inner: Default::default() }
     }
 
-    fn begin(&self, id: Id, name: &str, os: &str, gpus: Vec<String>, held: std::collections::BTreeMap<String, String>, disk_free: u64) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Frame>) {
+    pub(crate) fn begin(&self, id: Id, name: &str, os: &str, gpus: Vec<String>, held: std::collections::BTreeMap<String, String>, disk_free: u64) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Frame>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let (inbound, from_node) = tokio::sync::mpsc::unbounded_channel();
         let remote = Arc::new(agent_native::remote::RemoteHost::new(name, agent_native::remote::Way { tx: tx.clone(), rx: from_node }));
@@ -189,7 +189,7 @@ impl Links {
         g.1.get(&id).filter(|l| l.online).and_then(|l| l.remote.clone())
     }
 
-    fn deliver(&self, id: Id, conn: u64, frame: Frame) {
+    pub(crate) fn deliver(&self, id: Id, conn: u64, frame: Frame) {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(l) = g.1.get(&id).filter(|l| l.conn == conn) {
             let _ = l.inbound.send(frame);
