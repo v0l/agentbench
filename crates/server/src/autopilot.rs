@@ -3203,6 +3203,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_issue_pinned_to_an_offline_node_gets_a_note_and_starts_nothing_elsewhere() {
+        let r = pressure_rig(4, 0);
+        let (token, _) = r.store.new_node_link("builder").unwrap();
+        r.store
+            .pair_node(&token, "builder", &crate::nodes::Seen { version: "1".into(), api_version: 25, os: "linux".into(), arch: "x86_64".into() })
+            .unwrap();
+        let id = todo(&r, "pinned", 5, &["node:builder"]);
+        r.ap.tick();
+        r.ap.tick();
+        assert_eq!(running_issues(&r), 0);
+        assert_eq!(r.store.issue(id).unwrap().state, IssueState::Todo);
+        let notes: Vec<String> = r.store.comments(id).unwrap().into_iter().map(|c| c.body).collect();
+        assert!(notes.iter().any(|b| b.contains("pinned to node builder") && b.contains("offline")), "{notes:?}");
+        let st = state_for(&r.ap.runner);
+        assert_eq!(st.nodes.len(), 1);
+        assert_eq!((st.nodes[0].name.as_str(), st.nodes[0].online, st.nodes[0].reason.as_str()), ("builder", false, "offline"));
+    }
+
+    #[tokio::test]
+    async fn an_unpinned_issue_still_starts_on_the_primary_when_a_node_is_offline() {
+        let r = pressure_rig(4, 0);
+        let (token, _) = r.store.new_node_link("builder").unwrap();
+        r.store
+            .pair_node(&token, "builder", &crate::nodes::Seen { version: "1".into(), api_version: 25, os: "linux".into(), arch: "x86_64".into() })
+            .unwrap();
+        todo(&r, "anywhere", 5, &[]);
+        r.ap.tick();
+        r.ap.tick();
+        assert_eq!(running_issues(&r), 1);
+    }
+
+    #[tokio::test]
     async fn sixty_seconds_of_pressure_halve_the_workers_the_loop_starts() {
         use crate::pressure::tests::busy;
         let r = pressure_rig(4, 6);

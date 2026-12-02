@@ -412,6 +412,30 @@ async fn the_system_prompt_files_come_from_the_node_worktree() {
 }
 
 #[tokio::test]
+async fn the_sweep_frame_deletes_only_stale_named_dirs_inside_the_node_home() {
+    let home = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = home.path().join("cargo-target");
+    std::fs::create_dir_all(root.join("demo-4/debug")).unwrap();
+    std::fs::create_dir_all(root.join("keep")).unwrap();
+    std::fs::write(root.join("demo-4/debug/a"), vec![1u8; 16384]).unwrap();
+    std::fs::create_dir_all(outside.path().join("demo-4")).unwrap();
+    let (primary, far) = loopback();
+    tokio::spawn(Node::at_home(home.path().to_path_buf()).serve(far));
+    let host = RemoteHost::new("loopback", primary);
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let fresh = host.git(&root, &s(&["@sweep", "3600000", "demo-4"])).await.unwrap();
+    assert_eq!(fresh, "", "a fresh dir is kept");
+    assert!(host.git(outside.path(), &s(&["@sweep", "0", "demo-4"])).await.is_err());
+    assert!(outside.path().join("demo-4").exists());
+    let out = host.git(&root, &s(&["@sweep", "-1000000", "demo-4", "../escape", "keep-not-named"])).await.unwrap();
+    let (name, bytes) = out.split_once('\t').unwrap();
+    assert_eq!(name, "demo-4");
+    assert!(bytes.parse::<u64>().unwrap() >= 16384, "{out}");
+    assert!(!root.join("demo-4").exists() && root.join("keep").exists());
+}
+
+#[tokio::test]
 async fn the_git_frame_refuses_what_could_run_a_command_or_leave_the_home() {
     let home = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
