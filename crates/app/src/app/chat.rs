@@ -392,6 +392,13 @@ impl App {
                     }
                     if let Some(w) = tree.filter(|_| !home) {
                         chip(ui, &w.label(), VALUE, false).on_hover_text(&about);
+                        if !w.node_name.is_empty() {
+                            let down = self.node_lost(&w.node_name);
+                            let text = if down { format!("{} node lost", w.node_name) } else { w.node_name.clone() };
+                            chip(ui, &text, if down { FAULT } else { TRACE }, down).widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Label, true, format!("worktree on node {text}"))
+                            });
+                        }
                     }
                     let family = self.family_of(s);
                     if let Some((pid, ptitle, pproject)) = family.0 {

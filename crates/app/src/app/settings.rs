@@ -141,6 +141,7 @@ impl App {
         let installed = self.installed.clone();
         let scanning = self.font_scan.is_some();
         let main_list = self.agent_models.get("native").cloned();
+        let lost_nodes = self.lost_node_names();
         let project_rows: Vec<(agentbench_core::Project, Vec<Worktree>)> = self
             .overview
             .iter()
@@ -277,6 +278,7 @@ impl App {
                         default_level,
                         judge_default,
                         server_work,
+                        &lost_nodes,
                     );
                 } else if !can_close && st.place == Where::Remote {
                     hint(ui, "Connect to a server to set up its agents.");
@@ -1824,6 +1826,7 @@ fn projects_section(
     default: Automation,
     judge_default: Option<bool>,
     server_work: bool,
+    lost: &std::collections::HashSet<String>,
 ) -> Option<ProjectAction> {
     let mut action = None;
     let phone = ui.ctx().content_rect().width() < 720.0;
@@ -1870,6 +1873,13 @@ fn projects_section(
                     Line::new().value(w.label()).tint(tint).size(11.5).show(ui);
                     if w.main {
                         chip(ui, "main", LEGEND, false);
+                    }
+                    if !w.node_name.is_empty() {
+                        let down = lost.contains(&w.node_name);
+                        let text = if down { format!("{} node lost", w.node_name) } else { w.node_name.clone() };
+                        chip(ui, &text, if down { FAULT } else { TRACE }, down).widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Label, true, format!("worktree {} on node {text}", w.label()))
+                        });
                     }
                     if w.missing {
                         chip(ui, "gone", FAULT, true);

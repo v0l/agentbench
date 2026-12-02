@@ -74,6 +74,9 @@ pub enum Reply {
     WorkSummary(Id, agentbench_core::work::WorkSummary),
     Notes(Id, Vec<agentbench_core::NoteHistory>),
     Prompts(Id, Vec<agentbench_core::prompts::Template>),
+    Nodes(Vec<agentbench_core::nodes::Node>),
+    NodeDrained(agentbench_core::nodes::Node),
+    NodeLink(agentbench_core::nodes::NodeLinkMade),
     VisionVersions(Id, Vec<agentbench_core::Vision>),
     GithubStatus(Id, agentbench_core::GithubStatus),
     Outbox(Id, agentbench_core::OutboxList),
@@ -364,6 +367,22 @@ impl Client {
     pub fn notes(&mut self, project: Id) {
         let req = self.request(Method::GET, &format!("/api/projects/{project}/notes"), None);
         self.send(req, move |n| Reply::Notes(project, n));
+    }
+
+    pub fn nodes(&mut self) {
+        let req = self.request(Method::GET, "/api/nodes", None);
+        self.send(req, Reply::Nodes);
+    }
+
+    pub fn drain_node(&mut self, id: Id) {
+        let req = self.request(Method::POST, &format!("/api/nodes/{id}/drain"), None);
+        self.send(req, Reply::NodeDrained);
+    }
+
+    pub fn node_link(&mut self, name: Option<String>) {
+        let body = agentbench_core::nodes::NewNodeLink { name, url: None };
+        let req = self.request(Method::POST, "/api/nodes/link", Self::json(&body));
+        self.send(req, Reply::NodeLink);
     }
 
     pub fn prompts(&mut self, project: Id) {
