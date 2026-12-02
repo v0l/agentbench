@@ -1486,8 +1486,19 @@ impl Autopilot {
                 self.release(w);
             }
             SessionStatus::Unavailable => self.resume_when_provider_answers(w, session),
+            _ if self.paused_by_pressure(w.session) => {
+                self.log_once(Some(w.project), Some(w.issue), &format!("#{}: paused for host pressure, it gets the resume message when the host recovers", w.issue));
+            }
             _ => self.ask(w, session, now),
         }
+    }
+
+    fn paused_by_pressure(&self, session: SessionId) -> bool {
+        if !self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).messaged.contains(&session) {
+            return false;
+        }
+        let reply = last_reply(self.store(), session).to_lowercase();
+        reply.contains("blocked") || reply.contains("paus")
     }
 
     fn provider_answers(&self, session: &Session) -> bool {
@@ -3478,6 +3489,30 @@ mod tests {
         settle(&r).await;
         let sid = r.store.workers().unwrap()[0].session;
         (r, a, sid)
+    }
+
+    const PAUSED: &str = r#"echo '{"text":"BLOCKED #1 paused as asked"}'"#;
+
+    #[tokio::test]
+    async fn a_turn_that_ended_paused_for_pressure_is_resumed_not_judged() {
+        let r = rig(PAUSED);
+        let a = todo(&r, "a", 0, &[]);
+        on(&r);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        r.ap.tick();
+        let sid = r.store.workers().unwrap()[0].session;
+        r.ap.runner.pressure.lock().unwrap().messaged.insert(sid);
+        settle(&r).await;
+        for _ in 0..3 {
+            r.ap.tick();
+        }
+        assert!(said_to_boss(&r).is_empty(), "nothing reaches the judge: {:?}", said_to_boss(&r));
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing);
+        r.ap.observe_pressure(crate::pressure::tests::calm(), 10 * S);
+        r.ap.observe_pressure(crate::pressure::tests::calm(), 20 * S);
+        settle(&r).await;
+        let resumes = told(&r, sid).iter().chain(r.ap.runner.queued(sid).iter()).filter(|t| t.contains(crate::pressure::RESUME_TEXT)).count();
+        assert_eq!(resumes, 1, "exactly one resume");
     }
 
     #[tokio::test]

@@ -8,8 +8,8 @@ pub const DEVICES: &str = "autopilot_pressure_devices";
 pub const SAMPLE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
-pub const PAUSE_TEXT: &str = "the host is under heavy IO or memory pressure: pause test and build runs, commit what you have, resume when told";
-pub const RESUME_TEXT: &str = "the host pressure has eased: you can resume test and build runs";
+pub const PAUSE_TEXT: &str = "the host is under heavy IO or memory pressure: keep editing, committing and reading, and hold only the heavy build and test commands. Check /proc/pressure/io and free -g before each one, and continue by yourself when the numbers recover. Do not end your turn or report BLOCKED because of this";
+pub const RESUME_TEXT: &str = "the host pressure has eased: carry on with your task, including build and test runs";
 
 pub const NOTICEABLE_STALL_PCT: f32 = 5.0;
 const NORMAL_PERCENTILE: f32 = 0.95;
