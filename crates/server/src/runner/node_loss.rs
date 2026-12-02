@@ -99,6 +99,12 @@ impl Runner {
             if let Some(l) = self.live().get(&s.id) {
                 l.stop.cancel();
             }
+            for _ in 0..100 {
+                if !self.is_running(s.id) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
             self.node_parked().retain(|x| *x != s.id);
             let _ = self.store.set_status(s.id, SessionStatus::Stopped);
             let text = format!(
@@ -123,5 +129,112 @@ impl Runner {
             return Err(StoreError("that worktree already has a running session".into()));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    fn paired(store: &Store) -> Id {
+        let (token, _) = store.new_node_link("box").unwrap();
+        let seen = crate::nodes::Seen { version: "1".into(), api_version: 24, os: "linux".into(), arch: "x86_64".into() };
+        match store.pair_node(&token, "box", &seen).unwrap() {
+            crate::nodes::Pair::Paired { id, .. } => id,
+            _ => panic!("not paired"),
+        }
+    }
+
+    struct Rig {
+        runner: Runner,
+        store: Store,
+        node: Id,
+        tree: agentbench_core::Worktree,
+        issue: Id,
+        _dir: tempfile::TempDir,
+    }
+
+    fn rig() -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("proj");
+        crate::git::testing::repo(&main);
+        let store = Store::memory().unwrap();
+        let project = crate::projects::add(&store, &main, None, false).unwrap();
+        let node = paired(&store);
+        let path = dir.path().join("node-tree");
+        std::fs::create_dir_all(&path).unwrap();
+        let tree = store
+            .add_node_worktree(project.id, &path.to_string_lossy(), Some("feat"), Some("abcdef1234567890"), node)
+            .unwrap();
+        let issue = store
+            .add_issue(&agentbench_core::NewIssue { project_id: project.id, title: "on a node".into(), ..Default::default() })
+            .unwrap()
+            .id;
+        let agent: Box<dyn Agent> = Box::new(crate::agent::JsonCommand {
+            name: "slow".into(),
+            label: None,
+            program: "sh".into(),
+            args: vec!["-c".into(), "read p; sleep 30".into(), "sh".into()],
+            resume_args: vec!["{session}".into()],
+            model_args: vec![],
+            prompt_on_stdin: true,
+            session: Some("/session".into()),
+            text: Some("/text".into()),
+            error: Some("/error".into()),
+            input_tokens: Some("/in".into()),
+            output_tokens: None,
+            plain: false,
+        });
+        let runner = Runner::new(store.clone(), vec![agent]);
+        Rig { runner, store, node, tree, issue, _dir: dir }
+    }
+
+    async fn running(r: &Rig, session: &Session) {
+        r.runner.send(session, "go").unwrap();
+        for _ in 0..100 {
+            if r.runner.is_running(session.id) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("never started");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removed_node_ends_its_sessions_and_the_issue_shows_the_last_head() {
+        let r = rig();
+        let session = r.store.add_session(r.tree.id, "slow", "w", None, Some(r.issue)).unwrap();
+        running(&r, &session).await;
+        let ended = r.runner.remove_node(r.node).await.unwrap();
+        assert_eq!(ended, 1);
+        for _ in 0..100 {
+            if !r.runner.is_running(session.id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert!(!r.runner.is_running(session.id));
+        assert_eq!(r.store.session(session.id).unwrap().status, SessionStatus::Stopped);
+        let comments = r.store.comments(r.issue).unwrap();
+        assert!(comments.iter().any(|c| c.body.contains("node removed") && c.body.contains("abcdef123456")), "{comments:?}");
+        assert!(r.store.node(r.node).unwrap().revoked);
+        assert!(r.store.worktree(r.tree.id).unwrap().missing);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_session_on_a_worktree_with_a_running_one_is_refused() {
+        let r = rig();
+        let first = r.store.add_session(r.tree.id, "slow", "a", None, None).unwrap();
+        running(&r, &first).await;
+        let new = agentbench_core::NewSession {
+            project_id: r.tree.project_id,
+            agent: "slow".into(),
+            place: Place::Existing { worktree_id: r.tree.id },
+            ..Default::default()
+        };
+        let e = r.runner.start_session(new).unwrap_err();
+        assert!(e.0.contains("already has a running session"), "{}", e.0);
+        r.runner.interrupt(first.id);
     }
 }
