@@ -3916,6 +3916,17 @@ pub(crate) async fn bash_run(
     bash_stream(cwd, command, limit, limits, shell, session, env, stop, None).await
 }
 
+fn exit_code(status: &std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return 128 + signal;
+        }
+    }
+    status.code().unwrap_or(-1)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn bash_stream(
     cwd: &Path,
@@ -4020,7 +4031,7 @@ pub(crate) async fn bash_stream(
             "{text}\n[killed: over the worker memory cap of {} MB]",
             capped.unwrap_or_default()
         )),
-        Some(s) => Err(format!("{text}\n[exit {} in {took:.1}s]", s.code().unwrap_or(-1))),
+        Some(s) => Err(format!("{text}\n[exit {} in {took:.1}s]", exit_code(&s))),
         None if stop.is_cancelled() => Err("stopped".into()),
         None if over_memory.is_some() => Err(format!(
             "{text}\n[killed: used {} MB, over memory_mb {}]",
@@ -5916,6 +5927,57 @@ for line in sys.stdin:
         .unwrap();
         assert!(ran.contains("before") && ran.contains("after"), "{ran}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_that_signals_its_group_keeps_its_output_and_a_nonzero_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let io = TestIo::new(Arc::new(FakeApi));
+        let c = context();
+        let err = bash(dir.path(), "echo before; kill -TERM 0; sleep 1; echo after", None, Default::default(), agent_core::shell::Shell::current(), &c, &io)
+            .await
+            .unwrap_err();
+        assert!(err.contains("before") && !err.contains("after"), "{err}");
+        assert!(err.contains("[exit 143 "), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_that_kills_its_own_group_by_pid_reports_the_signal() {
+        let dir = tempfile::tempdir().unwrap();
+        let io = TestIo::new(Arc::new(FakeApi));
+        let c = context();
+        let err = bash(dir.path(), "echo before; kill -TERM -$$; sleep 1", None, Default::default(), agent_core::shell::Shell::current(), &c, &io)
+            .await
+            .unwrap_err();
+        assert!(err.contains("before") && err.contains("[exit 143 "), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pkill_f_matching_its_own_command_line_reports_the_signal() {
+        let dir = tempfile::tempdir().unwrap();
+        let io = TestIo::new(Arc::new(FakeApi));
+        let c = context();
+        let err = bash(dir.path(), "echo trying; pkill -f 'vite preview t1824'; echo after", None, Default::default(), agent_core::shell::Shell::current(), &c, &io)
+            .await
+            .unwrap_err();
+        assert!(err.contains("trying") && !err.contains("after") && err.contains("[exit 143 "), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_slow_command_is_killed_with_its_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let io = TestIo::new(Arc::new(FakeApi));
+        let c = context();
+        let marker = dir.path().join("child");
+        let cmd = format!("(sleep 3; touch {}) & sleep 30", marker.display());
+        let err = bash(dir.path(), &cmd, Some(1), Default::default(), agent_core::shell::Shell::current(), &c, &io).await.unwrap_err();
+        assert!(err.contains("killed after 1s"), "{err}");
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!marker.exists());
     }
 
     #[test]
