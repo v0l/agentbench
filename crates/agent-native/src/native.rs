@@ -429,15 +429,15 @@ fn agentbench_specs() -> Vec<Spec> {
     vec![
         Spec::new(
             "list_issues",
-            "List this project's issues with their state. Pass state to filter: backlog, todo, doing, review or done. Each issue says its source: internal, or github with its GitHub number, url and author.",
+            "List this project's issues as compact rows: id, title, state, goal, priority, labels, waiting_on, model, body_start (first 160 characters) and body_length. Read the whole issue with get_issue. Pass state to filter: backlog, todo, doing, review or done. Each issue says its source: internal, or github with its GitHub number, url and author. At most limit rows (default 50, max 200) are returned from offset; a final line says `showing N of M, use offset` when more exist.",
             object(
-                json!({ "state": string("Only issues in this state"), "goal": string("Only issues linked to this goal id"), "project": string("Supervisor chat only: the project by name or id. Without it, list tools cover every project"), }),
+                json!({ "state": string("Only issues in this state"), "goal": string("Only issues linked to this goal id"), "project": string("Supervisor chat only: the project by name or id. Without it, list tools cover every project"), "limit": id("Most rows, default 50, max 200"), "offset": id("Rows to skip, to read the next page"), }),
                 &[],
             ),
         ),
         Spec::new(
             "get_issue",
-            "Read one issue in full: its description, labels, dependencies (depends_on, waiting_on, blocks) and every comment. Read it before working on an issue you were given.",
+            "Read one issue in full: its description, labels, dependencies (depends_on, waiting_on, blocks) and the last 20 comments with the total count. Read it before working on an issue you were given.",
             object(json!({ "id": id("The issue number") }), &["id"]),
         ),
         Spec::new(
@@ -548,9 +548,9 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "list_sessions",
-            "List the agent sessions in this project: which agent, which worktree, what they are doing.",
+            "List the agent sessions in this project: which agent, which worktree, what they are doing. At most limit rows (default 50) from offset, with a final line when more exist.",
             object(
-                json!({ "project": string("Supervisor chat only: the project by name or id. Without it, list tools cover every project"), }),
+                json!({ "project": string("Supervisor chat only: the project by name or id. Without it, list tools cover every project"), "limit": id("Most rows, default 50, max 200"), "offset": id("Rows to skip"), }),
                 &[],
             ),
         ),
@@ -816,9 +816,10 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "autopilot",
-            "Supervisor chat only. Read the autopilot loop (its pause switch, caps, workers and recent activity feed) or change it. The loop starts workers on todo issues by priority up to the caps in projects at autowork or above, hands each finished worker to you to judge with judge_session and acts only on your verdict, nudges stuck sessions, sends you a check_in message for workers on lower models (answer it with check_in: continue, message or escalate) and, in projects at ship or above, merges and pushes branches you judged concluded_pass. Levels are set with set_automation. Call with no arguments to read it.",
+            "Supervisor chat only. Read the autopilot loop (its pause switch, caps, workers and recent activity feed) or change it. The loop starts workers on todo issues by priority up to the caps in projects at autowork or above, hands each finished worker to you to judge with judge_session and acts only on your verdict, nudges stuck sessions, sends you a check_in message for workers on lower models (answer it with check_in: continue, message or escalate) and, in projects at ship or above, merges and pushes branches you judged concluded_pass. Levels are set with set_automation. Call with no arguments to read it. Activity texts are cut to 160 characters and kept worktrees are counted, not listed, unless full is true.",
             object(
                 json!({
+                    "full": json!({ "type": "boolean", "description": "List kept worktrees and whole activity texts" }),
                     "enabled": json!({ "type": "boolean", "description": "Run or pause the loop everywhere" }),
                     "cap": id("Most workers at once, all projects"),
                     "project_cap": id("Most workers at once in one project"),

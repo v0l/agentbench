@@ -63,7 +63,7 @@ agentbench github pause
 agentbench github resume
 ```
 
-The supervisor reads the same rows with its `github_outbox` tool, and its `list_issues` names each issue's source, GitHub number, url and author.
+The supervisor reads the same rows with its `github_outbox` tool, and its `list_issues` names each issue's source, GitHub number, url and author. `list_issues` returns compact rows (id, title, state, goal, priority, labels, waiting_on, model, a 160 character `body_start` and `body_length`), 50 per call by default and at most 200, with `offset` to page and a final `showing N of M, use offset` line; `get_issue` gives the full body and the last 20 comments.
 
 Posted comments end with a line saying agentbench posted them for the repo owner. Text that looks like a secret or a path on this machine is refused before it is queued and again before it is sent. A 5xx answer is retried with backoff; a 4xx answer marks the row failed with GitHub's message.
 

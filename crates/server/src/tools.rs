@@ -151,6 +151,65 @@ fn issue_json(i: &agentbench_core::Issue) -> Value {
     out
 }
 
+const BODY_START: usize = 160;
+const LIST_DEFAULT: usize = 50;
+const LIST_MAX: usize = 200;
+const RESULT_CAP: usize = 50_000;
+const COMMENTS_SHOWN: usize = 20;
+
+fn clip_chars(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}...", &text[..at]),
+        None => text.to_string(),
+    }
+}
+
+fn issue_row(i: &agentbench_core::Issue) -> Value {
+    let start = clip_chars(&i.body, BODY_START);
+    let (title, body_start) = if i.trust.is_untrusted() {
+        let who = i.external_author.as_deref().unwrap_or("unknown");
+        (agentbench_core::untrusted_block(who, &i.title), agentbench_core::untrusted_block(who, &start))
+    } else {
+        (i.title.clone(), start)
+    };
+    let mut out = json!({
+        "id": i.id, "title": title, "state": i.state, "goal": i.goal, "priority": i.priority, "off_vision": i.off_vision,
+        "labels": i.labels, "waiting_on": i.waiting_on, "model": i.model_level.map(|l| l.as_str()),
+        "body_start": body_start, "body_length": i.body.chars().count(), "trust": i.trust,
+        "source": i.source.as_str(),
+    });
+    if i.source == agentbench_core::IssueSource::Github {
+        out["number"] = json!(i.external_number);
+        out["url"] = json!(i.external_url);
+        out["author"] = json!(i.external_author);
+    }
+    out
+}
+
+fn paged_rows(rows: Vec<Value>, args: &Value) -> Value {
+    let total = rows.len();
+    let limit = args.get("limit").and_then(Value::as_u64).map_or(LIST_DEFAULT, |n| n as usize).clamp(1, LIST_MAX);
+    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let mut shown: Vec<Value> = rows.into_iter().skip(offset).take(limit).collect();
+    let mut size = 0;
+    let mut keep = 0;
+    for r in &shown {
+        size += r.to_string().len() + 1;
+        if size > RESULT_CAP && keep > 0 {
+            break;
+        }
+        keep += 1;
+    }
+    let cut = keep < shown.len();
+    shown.truncate(keep);
+    let end = offset + shown.len();
+    if end < total {
+        let narrow = if cut { ", or narrow with state, goal or a smaller limit" } else { "" };
+        shown.push(json!(format!("showing {} of {total} from offset {offset}, use offset {end}{narrow}", shown.len())));
+    }
+    json!(shown)
+}
+
 fn model_arg(args: &Value) -> Result<Option<Option<agentbench_core::ModelLevel>>, String> {
     match args.get("model") {
         None => Ok(None),
@@ -847,7 +906,7 @@ impl Api for StoreApi {
             "list_issues" => {
                 let filter = state(args)?;
                 let goal = text(args, "goal").map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
-                let issues: Vec<Value> = s
+                let rows: Vec<Value> = s
                     .issues()
                     .map_err(|e| e.0)?
                     .into_iter()
@@ -855,14 +914,14 @@ impl Api for StoreApi {
                     .filter(|i| filter.is_none_or(|f| i.state == f))
                     .filter(|i| goal.as_deref().is_none_or(|g| i.goal.as_deref() == Some(g)))
                     .map(|i| {
-                        let mut out = issue_json(&i);
+                        let mut out = issue_row(&i);
                         if sup {
                             out["project"] = json!(i.project_id);
                         }
                         out
                     })
                     .collect();
-                json!(issues)
+                paged_rows(rows, args)
             }
             "file_issue" => {
                 let title = text(args, "title").ok_or("missing `title`")?;
@@ -950,10 +1009,12 @@ impl Api for StoreApi {
             "get_issue" => {
                 let issue = id(args)?;
                 let i = own(issue)?;
-                let comments: Vec<Value> = s
-                    .comments(issue)
-                    .map_err(|e| e.0)?
+                let all_comments = s.comments(issue).map_err(|e| e.0)?;
+                let comments_total = all_comments.len();
+                let hidden = comments_total.saturating_sub(COMMENTS_SHOWN);
+                let comments: Vec<Value> = all_comments
                     .into_iter()
+                    .skip(hidden)
                     .map(|c| {
                         let body = if c.trust.is_untrusted() { agentbench_core::untrusted_block(&c.author, &c.body) } else { c.body };
                         json!({ "author": c.author, "body": body, "at": c.created_at, "trust": c.trust })
@@ -961,6 +1022,10 @@ impl Api for StoreApi {
                     .collect();
                 let mut out = issue_json(&i);
                 out["comments"] = json!(comments);
+                out["comments_total"] = json!(comments_total);
+                if hidden > 0 {
+                    out["comments_note"] = json!(format!("showing the last {COMMENTS_SHOWN} of {comments_total} comments"));
+                }
                 out
             }
             "github_outbox" => {
@@ -1042,7 +1107,7 @@ impl Api for StoreApi {
                         })
                     })
                     .collect();
-                json!(sessions)
+                paged_rows(sessions, args)
             }
             "read_session" => {
                 let other = s.session(session_id(args)?).map_err(|e| e.0)?;
@@ -1055,6 +1120,8 @@ impl Api for StoreApi {
                     .iter()
                     .map(|m| match &m.entry {
                         Entry::Tool { name, input, error, .. } => {
+                            let raw = input.to_string();
+                            let input = if raw.len() > 1000 { json!(clip(&raw, 1000)) } else { json!(input) };
                             json!({ "tool": name, "input": input, "error": error })
                         }
                         e => json!({ "kind": kind(e), "text": clip(e.text(), 2000) }),
@@ -1129,7 +1196,7 @@ impl Api for StoreApi {
                     )
                     .into_iter()
                     .filter(|m| matches!(m.entry, Entry::User { .. }))
-                    .map(|m| json!({ "at": m.created_at, "text": clip(m.entry.text(), 1000) }))
+                    .map(|m| json!({ "at": m.created_at, "text": clip(m.entry.text(), 600) }))
                     .collect();
                     if asks.is_empty() {
                         continue;
@@ -1637,11 +1704,11 @@ impl Api for StoreApi {
                     judge_unset_goals: flag("judge_unset_goals"),
                     pressure: flag("pressure"),
                 };
-                let mut state = json!(crate::autopilot::apply(s, &patch).map_err(|e| e.0)?);
+                let mut state = crate::autopilot::apply(s, &patch).map_err(|e| e.0)?;
                 if let Ok(runner) = self.runner.get() {
-                    state = json!(crate::autopilot::state_for(&runner));
+                    state = crate::autopilot::state_for(&runner);
                 }
-                state
+                compact_autopilot(state, flag("full").unwrap_or(false))
             }
             "merge_branch" | "set_automation" | "risky_action" | "restart_server" | "approve_action" | "set_vision" | "main_checkout" if !sup => {
                 return Err(format!("only the supervisor chat can use {tool}"));
@@ -1873,6 +1940,23 @@ fn kind(e: &Entry) -> &'static str {
         Entry::Unknown => "unknown",
         Entry::Summary { .. } | Entry::Section { .. } => "summary",
     }
+}
+
+fn compact_autopilot(mut state: agentbench_core::AutopilotState, full: bool) -> Value {
+    if full {
+        return json!(state);
+    }
+    let kept = state.kept_worktrees.len();
+    state.kept_worktrees.clear();
+    for a in &mut state.activity {
+        a.text = clip_chars(&a.text, BODY_START);
+    }
+    let mut out = json!(state);
+    if kept > 0 {
+        out["kept_worktrees_count"] = json!(kept);
+        out["kept_worktrees_note"] = json!("pass full true to list them");
+    }
+    out
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -2749,6 +2833,59 @@ mod tests {
         assert!(api.call("file_issue", &json!({"title": "B", "model": "huge"}), me.id).is_err());
         let listed = api.call("list_issues", &json!({}), me.id).unwrap();
         assert!(listed[0].get("model").is_some());
+    }
+
+    #[test]
+    fn list_issues_pages_compact_rows_under_a_cap() {
+        let b = boss();
+        let body = "x".repeat(2000);
+        for n in 0..300 {
+            b.s.add_issue(&NewIssue { project_id: b.project, title: format!("t{n}"), body: body.clone(), ..Default::default() }).unwrap();
+        }
+        for who in [b.boss, b.worker] {
+            let args = if who == b.boss { json!({"project": b.project}) } else { json!({}) };
+            let first = b.api.call("list_issues", &args, who).unwrap();
+            assert!(first.to_string().len() < 50_000, "{}", first.to_string().len());
+            let rows = first.as_array().unwrap();
+            assert_eq!(rows.len(), 51);
+            assert_eq!(rows[50], json!("showing 50 of 301 from offset 0, use offset 50"));
+            assert_eq!(rows[0]["body_length"], 2000);
+            assert_eq!(rows[0]["body_start"].as_str().unwrap().len(), 163);
+            assert!(rows[0].get("body").is_none());
+            let mut seen = std::collections::HashSet::new();
+            let mut offset = 0;
+            loop {
+                let mut a = args.clone();
+                a["limit"] = json!(70);
+                a["offset"] = json!(offset);
+                let page = b.api.call("list_issues", &a, who).unwrap();
+                let page = page.as_array().unwrap();
+                let mut n = 0;
+                for r in page.iter().filter(|r| r.is_object()) {
+                    assert!(seen.insert(r["id"].as_i64().unwrap()));
+                    n += 1;
+                }
+                offset += n;
+                if n == page.len() {
+                    break;
+                }
+            }
+            assert_eq!(seen.len(), 301);
+        }
+        let got = b.api.call("get_issue", &json!({"id": b.issue + 1}), b.boss).unwrap();
+        assert_eq!(got["body"].as_str().unwrap().len(), 2000);
+    }
+
+    #[test]
+    fn get_issue_clips_comments_to_the_last_twenty() {
+        let b = boss();
+        for n in 0..30 {
+            b.s.add_comment(b.issue, &NewComment { author: Some("a".into()), body: format!("c{n}") }).unwrap();
+        }
+        let got = b.api.call("get_issue", &json!({"id": b.issue}), b.boss).unwrap();
+        assert_eq!(got["comments"].as_array().unwrap().len(), 20);
+        assert_eq!(got["comments"][0]["body"], "c10");
+        assert_eq!(got["comments_total"], 30);
     }
 
     #[test]
