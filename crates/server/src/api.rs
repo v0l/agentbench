@@ -67,7 +67,7 @@ async fn nosniff(req: Request, next: Next) -> Response {
     res
 }
 
-async fn auth(State(api): State<Api>, headers: HeaderMap, req: Request, next: Next) -> Response {
+async fn auth(State(api): State<Api>, headers: HeaderMap, mut req: Request, next: Next) -> Response {
     let given = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -77,15 +77,21 @@ async fn auth(State(api): State<Api>, headers: HeaderMap, req: Request, next: Ne
         let Some(session) = crate::scope::verify(&api.token, given) else {
             return Failure(StatusCode::UNAUTHORIZED, "missing or wrong token".into()).into_response();
         };
-        if let Err(why) = scoped(&api, session, req.method().as_str(), req.uri().path()) {
-            return Failure(StatusCode::FORBIDDEN, why).into_response();
+        match scoped(&api, session, req.method().as_str(), req.uri().path(), req.uri().query()) {
+            Ok(project) => {
+                req.extensions_mut().insert(SessionScope(project));
+            }
+            Err(why) => return Failure(StatusCode::FORBIDDEN, why).into_response(),
         }
     }
     note_client(&headers);
     next.run(req).await
 }
 
-fn scoped(api: &Api, session: SessionId, method: &str, path: &str) -> Result<(), String> {
+#[derive(Clone, Copy)]
+struct SessionScope(Id);
+
+fn scoped(api: &Api, session: SessionId, method: &str, path: &str, query: Option<&str>) -> Result<Id, String> {
     let store = api.runner.store();
     let me = store.session(session).map_err(|_| "this session has ended, so its token no longer works".to_string())?;
     if !agentbench_core::nodes::session_may(method, path) {
@@ -102,7 +108,22 @@ fn scoped(api: &Api, session: SessionId, method: &str, path: &str) -> Result<(),
     {
         return Err("that project is not this session's project".into());
     }
-    Ok(())
+    if let Some(other) = crate::scope::session_id_in(path)
+        && other != session
+        && store.session(other).map_err(|e| e.0)?.project_id != me.project_id
+    {
+        return Err("that session belongs to another project".into());
+    }
+    let asked = query.into_iter().flat_map(|q| q.split('&')).find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        (k == "project" || k == "project_id").then(|| v.parse::<Id>().ok())
+    });
+    if let Some(asked) = asked
+        && asked != Some(me.project_id)
+    {
+        return Err("that project is not this session's project".into());
+    }
+    Ok(me.project_id)
 }
 
 async fn scoped_body(State(api): State<Api>, req: Request, next: Next) -> Response {
@@ -821,8 +842,16 @@ async fn login_close(State(api): State<Api>) -> Result<StatusCode, Failure> {
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn list_projects(State(api): State<Api>) -> Reply<Vec<agentbench_core::Project>> {
-    Ok(Json(api.runner.store().projects()?.into_iter().filter(|p| !p.supervisor).collect()))
+async fn list_projects(State(api): State<Api>, scope: Option<axum::Extension<SessionScope>>) -> Reply<Vec<agentbench_core::Project>> {
+    let only = scope.map(|axum::Extension(SessionScope(project))| project);
+    Ok(Json(
+        api.runner
+            .store()
+            .projects()?
+            .into_iter()
+            .filter(|p| !p.supervisor && only.is_none_or(|id| p.id == id))
+            .collect(),
+    ))
 }
 
 async fn add_project(
@@ -1315,8 +1344,12 @@ async fn remove_worktree(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn issues(State(api): State<Api>) -> Reply<Vec<agentbench_core::Issue>> {
-    Ok(Json(api.runner.store().issues()?))
+async fn issues(State(api): State<Api>, scope: Option<axum::Extension<SessionScope>>) -> Reply<Vec<agentbench_core::Issue>> {
+    let mut all = api.runner.store().issues()?;
+    if let Some(axum::Extension(SessionScope(project))) = scope {
+        all.retain(|i| i.project_id == project);
+    }
+    Ok(Json(all))
 }
 
 async fn issue(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::Issue> {
@@ -1748,8 +1781,12 @@ async fn add_comment(
     Ok(Json(c))
 }
 
-async fn sessions(State(api): State<Api>) -> Reply<Vec<agentbench_core::Session>> {
-    Ok(Json(api.runner.with_queued(api.runner.store().sessions()?)))
+async fn sessions(State(api): State<Api>, scope: Option<axum::Extension<SessionScope>>) -> Reply<Vec<agentbench_core::Session>> {
+    let mut all = api.runner.store().sessions()?;
+    if let Some(axum::Extension(SessionScope(project))) = scope {
+        all.retain(|s| s.project_id == project);
+    }
+    Ok(Json(api.runner.with_queued(all)))
 }
 
 async fn session(
@@ -3858,6 +3895,59 @@ mod tests {
         assert_eq!(call(&f.app, "GET", "/api/issues", None, Some("abs.junk")).await.0, StatusCode::UNAUTHORIZED);
         store.delete_session(me.id).unwrap();
         assert_eq!(call(&f.app, "GET", "/api/issues", None, tok).await.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn a_session_token_lists_only_its_own_projects_rows() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let store = f.api.runner.store();
+        let tree = store.main_worktree(pid).unwrap();
+        let me = store.add_session(tree.id, "echo", "w", None, None).unwrap();
+        let other_dir = f._dir.path().join("other");
+        repo(&other_dir);
+        let (_, o) = call(&f.app, "POST", "/api/projects", Some(json!({"path": other_dir.to_string_lossy()})), T).await;
+        let other = o["id"].as_i64().unwrap();
+        let other_tree = store.main_worktree(other).unwrap();
+        store.add_session(other_tree.id, "echo", "theirs", None, None).unwrap();
+        let (_, mine) = call(&f.app, "POST", "/api/issues", Some(json!({"project_id": pid, "title": "mine"})), T).await;
+        let (_, theirs) = call(&f.app, "POST", "/api/issues", Some(json!({"project_id": other, "title": "theirs", "depends_on": [mine["id"]]})), T).await;
+        let t = crate::scope::mint("secret", me.id);
+        let tok = Some(t.as_str());
+
+        let (s, issues) = call(&f.app, "GET", "/api/issues", None, tok).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!issues.as_array().unwrap().is_empty());
+        assert!(issues.as_array().unwrap().iter().all(|i| i["project_id"] == pid));
+        let (_, all) = call(&f.app, "GET", "/api/issues", None, T).await;
+        assert!(all.as_array().unwrap().iter().any(|i| i["project_id"] == other));
+
+        assert_eq!(call(&f.app, "GET", &format!("/api/issues?project={other}"), None, tok).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&f.app, "GET", &format!("/api/issues?project={pid}"), None, tok).await.0, StatusCode::OK);
+
+        let (s, sessions) = call(&f.app, "GET", "/api/sessions", None, tok).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!sessions.as_array().unwrap().is_empty());
+        assert!(sessions.as_array().unwrap().iter().all(|x| x["project_id"] == pid));
+
+        let (s, projects) = call(&f.app, "GET", "/api/projects", None, tok).await;
+        assert_eq!(s, StatusCode::OK);
+        let ids: Vec<_> = projects.as_array().unwrap().iter().map(|p| p["id"].clone()).collect();
+        assert_eq!(ids, vec![json!(pid)]);
+        let (_, all) = call(&f.app, "GET", "/api/projects", None, T).await;
+        assert!(all.as_array().unwrap().len() >= 2);
+
+        let foreign_session = store.sessions().unwrap().into_iter().find(|x| x.project_id == other).unwrap();
+        assert_eq!(call(&f.app, "GET", &format!("/api/sessions/{}", foreign_session.id), None, tok).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&f.app, "GET", &format!("/api/sessions/{}", me.id), None, tok).await.0, StatusCode::OK);
+
+        let (s, deps) = call(&f.app, "GET", &format!("/api/issues/{}/deps", theirs["id"]), None, tok).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{deps}");
+        let (s, deps) = call(&f.app, "GET", &format!("/api/issues/{}/deps", mine["id"]), None, tok).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(deps["blocks"], json!([theirs["id"]]));
+        assert!(!deps.to_string().contains("theirs"));
+        assert_eq!(call(&f.app, "GET", &format!("/api/issues/{}/comments", theirs["id"]), None, tok).await.0, StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
