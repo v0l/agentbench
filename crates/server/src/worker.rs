@@ -41,12 +41,20 @@ pub struct Worker {
     pub name: String,
     pub version: String,
     pub every: Duration,
+    pub node: std::sync::OnceLock<std::sync::Arc<agent_native::remote::Node>>,
 }
 
 impl Worker {
+    pub fn node(&self) -> &std::sync::Arc<agent_native::remote::Node> {
+        self.node.get_or_init(|| {
+            let node = agent_native::remote::Node::mirrored(self.home.join("agents")).listing(PathBuf::from(agent_native::remote::node_home()));
+            std::sync::Arc::new(node)
+        })
+    }
+
     pub fn from_link(home: &Path, link: &str, name: Option<String>) -> Result<Worker, String> {
         if let Some(saved) = load(home).filter(|s| s.node_id != 0 && !s.secret.is_empty()) {
-            return Ok(Worker { home: home.to_path_buf(), saved, token: String::new(), name: name.unwrap_or_default(), version: link::primary_version().into(), every: crate::pressure::SAMPLE_EVERY });
+            return Ok(Worker { home: home.to_path_buf(), saved, token: String::new(), name: name.unwrap_or_default(), version: link::primary_version().into(), every: crate::pressure::SAMPLE_EVERY, node: Default::default() });
         }
         let p = agentbench_core::pairing::Pairing::parse(link).ok_or("that is not an agentbench pairing link")?;
         if p.fp.trim().is_empty() {
@@ -60,6 +68,7 @@ impl Worker {
             name,
             version: link::primary_version().into(),
             every: crate::pressure::SAMPLE_EVERY,
+            node: Default::default(),
         })
     }
 
@@ -76,6 +85,9 @@ impl Worker {
             save(&self.home, &self.saved)?;
         }
         tracing::info!("linked to the primary {} as node {}", welcome.primary_version, welcome.node_id);
+        if welcome.drain_secs > 0 {
+            self.node().set_hold(Duration::from_secs(welcome.drain_secs));
+        }
         self.beat(&mut ws).await
     }
 
@@ -88,7 +100,8 @@ impl Worker {
         let mut tick = tokio::time::interval(self.every);
         let (mine, theirs) = agent_native::remote::loopback();
         let agent_native::remote::Way { tx: to_node, rx: mut from_node } = mine;
-        let serving = tokio::spawn(agent_native::remote::Node::mirrored(self.home.join("agents")).serve(theirs));
+        let node = self.node().clone();
+        let serving = tokio::spawn(async move { node.link(theirs).await });
         let result: Result<(), String> = async {
             loop {
                 tokio::select! {

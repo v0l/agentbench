@@ -43,7 +43,7 @@ struct Live {
     sessions: u32,
     commands: tokio::sync::mpsc::UnboundedSender<Frame>,
     inbound: tokio::sync::mpsc::UnboundedSender<Frame>,
-    remote: Option<Arc<agent_native::remote::RemoteHost>>,
+    remote: Arc<agent_native::remote::RemoteHost>,
     gpus: Vec<String>,
     held: std::collections::BTreeMap<String, String>,
     os: String,
@@ -103,6 +103,7 @@ pub struct Links {
     pub every: Duration,
     pub sources: Sources,
     pub mirror_every: Duration,
+    pub notify: Arc<tokio::sync::Notify>,
     inner: Arc<Mutex<(u64, HashMap<Id, Live>)>>,
 }
 
@@ -132,20 +133,40 @@ pub struct State {
 
 impl Links {
     pub fn every(every: Duration) -> Links {
-        Links { every, sources: Sources::default(), mirror_every: MIRROR_EVERY, inner: Default::default() }
+        Links { every, sources: Sources::default(), mirror_every: MIRROR_EVERY, notify: Default::default(), inner: Default::default() }
+    }
+
+    pub fn ids(&self) -> Vec<Id> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.1.keys().copied().collect()
+    }
+
+    pub fn host(&self, id: Id) -> Option<Arc<agent_native::remote::RemoteHost>> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.1.get(&id).map(|l| l.remote.clone())
     }
 
     pub(crate) fn begin(&self, id: Id, name: &str, os: &str, gpus: Vec<String>, held: std::collections::BTreeMap<String, String>, disk_free: u64) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Frame>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let (inbound, from_node) = tokio::sync::mpsc::unbounded_channel();
-        let remote = Arc::new(agent_native::remote::RemoteHost::new(name, agent_native::remote::Way { tx: tx.clone(), rx: from_node }));
+        let way = agent_native::remote::Way { tx: tx.clone(), rx: from_node };
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.0 += 1;
         let conn = g.0;
-        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote: Some(remote), gpus, held, os: os.to_string(), disk_free };
+        let remote = match g.1.get(&id) {
+            Some(old) => {
+                old.remote.link_down();
+                old.remote.attach(way);
+                old.remote.clone()
+            }
+            None => Arc::new(agent_native::remote::RemoteHost::new(name, way)),
+        };
+        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote, gpus, held, os: os.to_string(), disk_free };
         if let Some(old) = g.1.insert(id, live) {
             let _ = old.commands.send(Frame::new(Wire::Bye { reason: "replaced by a newer connection".into() }));
         }
+        drop(g);
+        self.notify.notify_one();
         (conn, rx)
     }
     fn mirrored(&self, id: Id, conn: u64, sent: Vec<(String, String)>) {
@@ -176,7 +197,10 @@ impl Links {
         if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
             l.online = false;
             l.lost = lost;
+            l.remote.link_down();
         }
+        drop(g);
+        self.notify.notify_one();
     }
 
     pub fn command(&self, id: Id, frame: Wire) -> bool {
@@ -186,7 +210,7 @@ impl Links {
 
     pub fn remote(&self, id: Id) -> Option<Arc<agent_native::remote::RemoteHost>> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.1.get(&id).filter(|l| l.online).and_then(|l| l.remote.clone())
+        g.1.get(&id).filter(|l| l.online).map(|l| l.remote.clone())
     }
 
     pub(crate) fn deliver(&self, id: Id, conn: u64, frame: Frame) {
@@ -295,6 +319,10 @@ where
                 }
                 Ok(None) | Ok(Some(Err(_))) => break,
                 Ok(Some(Ok(frame))) => match frame.head {
+                    Wire::Inventory { .. } => {
+                        note_heads(&store, &frame);
+                        links.deliver(id, conn, frame);
+                    }
                     Wire::Chunk { .. } | Wire::Done { .. } | Wire::Synced { .. } | Wire::Pong { .. } | Wire::JobEvent { .. } => links.deliver(id, conn, frame),
                     Wire::Readings { readings, sessions } => {
                         let limits = crate::pressure::limits(&store);
@@ -326,6 +354,14 @@ where
     }
     links.end(id, conn, lost);
     tracing::info!("node {id} link closed");
+}
+
+fn note_heads(store: &crate::store::Store, frame: &Frame) {
+    if let Wire::Inventory { worktrees, .. } = &frame.head {
+        for t in worktrees {
+            let _ = store.note_head(&t.path, &t.head);
+        }
+    }
 }
 
 pub fn capacity() -> Capacity {
@@ -529,6 +565,7 @@ mod tests {
             name: "box".into(),
             version: primary_version().into(),
             every: Duration::from_millis(500),
+            node: Default::default(),
         };
         tokio::spawn(async move { worker.beat(&mut client).await });
         let mut remote = None;
@@ -592,6 +629,7 @@ mod tests {
             name: "box".into(),
             version: primary_version().into(),
             every: Duration::from_millis(500),
+            node: Default::default(),
         };
         tokio::spawn(async move { worker.beat(&mut client).await });
         let want = agent_core::mirror::pack(&skills).version;
