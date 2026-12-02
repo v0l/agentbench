@@ -1,3 +1,4 @@
+pub mod nodes;
 pub mod pairing;
 pub mod pin;
 pub mod prompts;
@@ -2964,7 +2965,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 23;
+pub const API_VERSION: u32 = 24;
+pub const API_NODES: u32 = nodes::API_NODES;
 pub const API_ISSUE_WORK: u32 = work::API_ISSUE_WORK;
 pub const API_SHELL_SETTING: u32 = 22;
 pub const API_FOLDER_PROJECT: u32 = 21;

@@ -1,0 +1,215 @@
+use crate::store::{Result, Store, StoreError, now};
+use agentbench_core::Id;
+use agentbench_core::nodes::Node;
+use rusqlite::{OptionalExtension, params};
+
+pub const LINK_TTL_MS: i64 = 15 * 60 * 1000;
+
+pub fn random_token() -> std::result::Result<String, StoreError> {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).map_err(|e| StoreError(e.to_string()))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn hash(secret: &str) -> String {
+    let d = ring::digest::digest(&ring::digest::SHA256, secret.as_bytes());
+    d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Saved {
+    pub url: String,
+    pub fp: String,
+    pub node_id: Id,
+    pub secret: String,
+}
+
+pub fn make_link(store: &Store, url: &str, name: &str) -> Result<agentbench_core::nodes::NodeLinkMade> {
+    let (token, expires_at) = store.new_node_link(name)?;
+    let fp = store.setting("tls_fingerprint")?.unwrap_or_default();
+    let link = agentbench_core::pairing::Pairing { url: url.to_string(), token, name: name.to_string(), fp }.link();
+    Ok(agentbench_core::nodes::NodeLinkMade { link, name: name.to_string(), expires_at })
+}
+
+fn same(a: &str, b: &str) -> bool {
+    let mut acc = a.len() ^ b.len();
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        acc |= (x ^ y) as usize;
+    }
+    acc == 0
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Pair {
+    Paired { id: Id, secret: String },
+    Refused(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Seen {
+    pub version: String,
+    pub api_version: u32,
+    pub os: String,
+    pub arch: String,
+}
+
+fn node_row(r: &rusqlite::Row) -> rusqlite::Result<Node> {
+    Ok(Node {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        created_at: r.get(2)?,
+        last_seen: r.get(3)?,
+        version: r.get(4)?,
+        api_version: r.get::<_, i64>(5)? as u32,
+        os: r.get(6)?,
+        arch: r.get(7)?,
+        revoked: r.get::<_, i64>(8)? != 0,
+        drained: r.get::<_, i64>(9)? != 0,
+        ..Default::default()
+    })
+}
+
+const COLUMNS: &str = "id, name, created_at, last_seen, version, api_version, os, arch, revoked, drained";
+
+impl Store {
+    pub fn new_node_link(&self, name: &str) -> Result<(String, i64)> {
+        let token = random_token()?;
+        let expires = now() + LINK_TTL_MS;
+        self.db().execute(
+            "INSERT INTO node_links (token_hash, name, expires_at) VALUES (?1, ?2, ?3)",
+            params![hash(&token), name, expires],
+        )?;
+        Ok((token, expires))
+    }
+
+    pub fn pair_node(&self, token: &str, claimed: &str, seen: &Seen) -> Result<Pair> {
+        let db = self.db();
+        let row: Option<(String, i64, i64)> = db
+            .query_row(
+                "SELECT name, expires_at, used FROM node_links WHERE token_hash = ?1",
+                [hash(token)],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((name, expires, used)) = row else {
+            return Ok(Pair::Refused("the pairing token is not known to this primary".into()));
+        };
+        if used != 0 {
+            return Ok(Pair::Refused("the pairing token was already used; make a new link".into()));
+        }
+        if expires < now() {
+            return Ok(Pair::Refused("the pairing token has expired; make a new link".into()));
+        }
+        db.execute("UPDATE node_links SET used = 1 WHERE token_hash = ?1", [hash(token)])?;
+        let name = if name.is_empty() { claimed.to_string() } else { name };
+        let secret = random_token()?;
+        db.execute(
+            "INSERT INTO nodes (name, secret_hash, created_at, last_seen, version, api_version, os, arch)
+             VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7)",
+            params![name, hash(&secret), now(), seen.version, seen.api_version as i64, seen.os, seen.arch],
+        )?;
+        Ok(Pair::Paired { id: db.last_insert_rowid(), secret })
+    }
+
+    pub fn node_login(&self, id: Id, secret: &str, seen: &Seen) -> Result<std::result::Result<Node, String>> {
+        let db = self.db();
+        let row: Option<(String, bool)> = db
+            .query_row("SELECT secret_hash, revoked FROM nodes WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)))
+            .optional()?;
+        let Some((stored, revoked)) = row else {
+            return Ok(Err(format!("node {id} is not known to this primary")));
+        };
+        if revoked {
+            return Ok(Err("this node was revoked".into()));
+        }
+        if !same(&stored, &hash(secret)) {
+            return Ok(Err("the node secret is wrong".into()));
+        }
+        db.execute(
+            "UPDATE nodes SET last_seen = ?2, version = ?3, api_version = ?4, os = ?5, arch = ?6 WHERE id = ?1",
+            params![id, now(), seen.version, seen.api_version as i64, seen.os, seen.arch],
+        )?;
+        let node = db.query_row(&format!("SELECT {COLUMNS} FROM nodes WHERE id = ?1"), [id], node_row)?;
+        Ok(Ok(node))
+    }
+
+    pub fn touch_node(&self, id: Id) -> Result<()> {
+        self.db().execute("UPDATE nodes SET last_seen = ?2 WHERE id = ?1", params![id, now()])?;
+        Ok(())
+    }
+
+    pub fn nodes(&self) -> Result<Vec<Node>> {
+        let db = self.db();
+        let mut stmt = db.prepare(&format!("SELECT {COLUMNS} FROM nodes ORDER BY id"))?;
+        let rows = stmt.query_map([], node_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn node(&self, id: Id) -> Result<Node> {
+        self.db()
+            .query_row(&format!("SELECT {COLUMNS} FROM nodes WHERE id = ?1"), [id], node_row)
+            .optional()?
+            .ok_or_else(|| StoreError(format!("node {id} not found")))
+    }
+
+    pub fn revoke_node(&self, id: Id) -> Result<()> {
+        let n = self.db().execute("UPDATE nodes SET revoked = 1 WHERE id = ?1", [id])?;
+        if n == 0 {
+            return Err(StoreError(format!("node {id} not found")));
+        }
+        Ok(())
+    }
+
+    pub fn drain_node(&self, id: Id) -> Result<()> {
+        let n = self.db().execute("UPDATE nodes SET drained = 1 WHERE id = ?1", [id])?;
+        if n == 0 {
+            return Err(StoreError(format!("node {id} not found")));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen() -> Seen {
+        Seen { version: "1".into(), api_version: 24, os: "linux".into(), arch: "x86_64".into() }
+    }
+
+    #[test]
+    fn a_link_token_pairs_once() {
+        let s = Store::memory().unwrap();
+        let (token, _) = s.new_node_link("box").unwrap();
+        let Pair::Paired { id, secret } = s.pair_node(&token, "", &seen()).unwrap() else { panic!("not paired") };
+        assert_eq!(s.node(id).unwrap().name, "box");
+        match s.pair_node(&token, "", &seen()).unwrap() {
+            Pair::Refused(why) => assert!(why.contains("already used"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(s.node_login(id, &secret, &seen()).unwrap().is_ok());
+    }
+
+    #[test]
+    fn an_expired_or_unknown_token_is_refused() {
+        let s = Store::memory().unwrap();
+        let (token, _) = s.new_node_link("box").unwrap();
+        s.db().execute("UPDATE node_links SET expires_at = 1", []).unwrap();
+        assert!(matches!(s.pair_node(&token, "", &seen()).unwrap(), Pair::Refused(w) if w.contains("expired")));
+        assert!(matches!(s.pair_node("nope", "", &seen()).unwrap(), Pair::Refused(w) if w.contains("not known")));
+    }
+
+    #[test]
+    fn a_wrong_secret_or_a_revoked_node_cannot_log_in() {
+        let s = Store::memory().unwrap();
+        let (token, _) = s.new_node_link("box").unwrap();
+        let Pair::Paired { id, secret } = s.pair_node(&token, "", &seen()).unwrap() else { panic!() };
+        assert!(s.node_login(id, "wrong", &seen()).unwrap().is_err());
+        s.revoke_node(id).unwrap();
+        assert!(s.node_login(id, &secret, &seen()).unwrap().unwrap_err().contains("revoked"));
+        assert!(s.node(id).unwrap().revoked);
+        s.drain_node(id).unwrap();
+        assert!(s.node(id).unwrap().drained);
+        assert!(s.revoke_node(99).is_err());
+    }
+}

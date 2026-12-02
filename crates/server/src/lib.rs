@@ -24,6 +24,12 @@ pub mod ledger;
 pub mod local;
 pub mod maindirty;
 pub mod memory;
+pub mod nodes;
+#[cfg(test)]
+mod cluster_tests;
+pub mod worker;
+pub mod scope;
+pub mod link;
 pub mod parking;
 pub mod process;
 pub mod projects;

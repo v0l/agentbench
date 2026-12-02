@@ -1,0 +1,369 @@
+use agentbench_core::nodes::{Capacity, Wire, MISSED_READINGS, version_refusal};
+use agentbench_core::{Id, PressureReadings};
+use futures_util::{SinkExt, StreamExt};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+
+pub type Link<S> = WebSocketStream<S>;
+
+pub struct Frame {
+    pub head: Wire,
+    pub tail: Vec<u8>,
+}
+
+pub fn encode(head: &Wire, tail: &[u8]) -> Vec<u8> {
+    let json = serde_json::to_vec(head).unwrap_or_default();
+    let mut out = Vec::with_capacity(4 + json.len() + tail.len());
+    out.extend_from_slice(&(json.len() as u32).to_be_bytes());
+    out.extend_from_slice(&json);
+    out.extend_from_slice(tail);
+    out
+}
+
+pub fn decode(bytes: &[u8]) -> Result<Frame, String> {
+    let len = bytes.get(..4).ok_or("a frame shorter than its length prefix")?;
+    let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
+    let json = bytes.get(4..4 + len).ok_or("a frame shorter than its header")?;
+    let head = serde_json::from_slice(json).map_err(|e| format!("bad frame header: {e}"))?;
+    Ok(Frame { head, tail: bytes[4 + len..].to_vec() })
+}
+
+pub async fn send<S>(ws: &mut Link<S>, head: &Wire, tail: &[u8]) -> Result<(), String>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    ws.send(Message::Binary(encode(head, tail).into())).await.map_err(|e| e.to_string())
+}
+
+pub async fn recv<S>(ws: &mut Link<S>) -> Option<Result<Frame, String>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    loop {
+        match ws.next().await? {
+            Ok(Message::Binary(b)) => return Some(decode(&b)),
+            Ok(Message::Close(_)) => return None,
+            Ok(_) => continue,
+            Err(e) => return Some(Err(e.to_string())),
+        }
+    }
+}
+
+struct Live {
+    conn: u64,
+    online: bool,
+    lost: bool,
+    readings: Option<PressureReadings>,
+    sessions: u32,
+    commands: tokio::sync::mpsc::UnboundedSender<Wire>,
+}
+
+#[derive(Clone)]
+pub struct Links {
+    pub every: Duration,
+    inner: Arc<Mutex<(u64, HashMap<Id, Live>)>>,
+}
+
+impl Default for Links {
+    fn default() -> Self {
+        Links::every(crate::pressure::SAMPLE_EVERY)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct State {
+    pub online: bool,
+    pub lost: bool,
+    pub readings: Option<PressureReadings>,
+    pub sessions: u32,
+}
+
+impl Links {
+    pub fn every(every: Duration) -> Links {
+        Links { every, inner: Default::default() }
+    }
+
+    fn begin(&self, id: Id) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Wire>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.0 += 1;
+        let conn = g.0;
+        if let Some(old) = g.1.insert(id, Live { conn, online: true, lost: false, readings: None, sessions: 0, commands: tx }) {
+            let _ = old.commands.send(Wire::Bye { reason: "replaced by a newer connection".into() });
+        }
+        (conn, rx)
+    }
+
+    fn note(&self, id: Id, conn: u64, readings: PressureReadings, sessions: u32) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
+            l.readings = Some(readings);
+            l.sessions = sessions;
+            l.lost = false;
+        }
+    }
+
+    fn end(&self, id: Id, conn: u64, lost: bool) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
+            l.online = false;
+            l.lost = lost;
+        }
+    }
+
+    pub fn command(&self, id: Id, frame: Wire) -> bool {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.1.get(&id).is_some_and(|l| l.online && l.commands.send(frame).is_ok())
+    }
+
+    pub fn state(&self, id: Id) -> State {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.1.get(&id).map(|l| State { online: l.online, lost: l.lost, readings: l.readings.clone(), sessions: l.sessions }).unwrap_or_default()
+    }
+}
+
+pub fn primary_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+async fn refuse<S>(ws: &mut Link<S>, reason: &str)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    tracing::warn!("node refused: {reason}");
+    let _ = send(ws, &Wire::Refused { reason: reason.to_string() }, &[]).await;
+    let _ = ws.close(None).await;
+}
+
+pub async fn serve<S>(mut ws: Link<S>, store: crate::store::Store, links: Links)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let first = tokio::time::timeout(Duration::from_secs(10), recv(&mut ws)).await;
+    let Ok(Some(Ok(Frame { head: Wire::Hello { node_id, token, name, version, api_version, os, arch, .. }, .. }))) = first else {
+        refuse(&mut ws, "the first frame must be a hello").await;
+        return;
+    };
+    if version != primary_version() {
+        refuse(&mut ws, &version_refusal(&version, primary_version())).await;
+        return;
+    }
+    let seen = crate::nodes::Seen { version, api_version, os, arch };
+    let (id, secret) = if node_id == 0 {
+        match store.pair_node(&token, &name, &seen) {
+            Ok(crate::nodes::Pair::Paired { id, secret }) => (id, secret),
+            Ok(crate::nodes::Pair::Refused(why)) => return refuse(&mut ws, &why).await,
+            Err(e) => return refuse(&mut ws, &e.0).await,
+        }
+    } else {
+        match store.node_login(node_id, &token, &seen) {
+            Ok(Ok(n)) => (n.id, String::new()),
+            Ok(Err(why)) => return refuse(&mut ws, &why).await,
+            Err(e) => return refuse(&mut ws, &e.0).await,
+        }
+    };
+    let welcome = Wire::Welcome { node_id: id, secret, primary_version: primary_version().to_string() };
+    if send(&mut ws, &welcome, &[]).await.is_err() {
+        return;
+    }
+    tracing::info!("node {id} linked");
+    let (conn, mut commands) = links.begin(id);
+    if store.node(id).is_ok_and(|n| n.drained) {
+        let _ = send(&mut ws, &Wire::Drain {}, &[]).await;
+    }
+    let deadline = links.every * MISSED_READINGS;
+    let mut lost = false;
+    loop {
+        tokio::select! {
+            got = tokio::time::timeout(deadline, recv(&mut ws)) => match got {
+                Err(_) => {
+                    tracing::warn!("node {id} missed {MISSED_READINGS} readings, lost");
+                    lost = true;
+                    break;
+                }
+                Ok(None) | Ok(Some(Err(_))) => break,
+                Ok(Some(Ok(frame))) => match frame.head {
+                    Wire::Readings { readings, sessions } => {
+                        links.note(id, conn, readings, sessions);
+                        let _ = store.touch_node(id);
+                    }
+                    Wire::Ping { id: n } => {
+                        if send(&mut ws, &Wire::Pong { id: n }, &[]).await.is_err() {
+                            break;
+                        }
+                    }
+                    Wire::Bye { .. } => break,
+                    _ => {}
+                },
+            },
+            cmd = commands.recv() => match cmd {
+                Some(frame) => {
+                    let closing = matches!(frame, Wire::Bye { .. });
+                    let _ = send(&mut ws, &frame, &[]).await;
+                    if closing {
+                        let _ = ws.close(None).await;
+                        break;
+                    }
+                }
+                None => break,
+            },
+        }
+    }
+    links.end(id, conn, lost);
+    tracing::info!("node {id} link closed");
+}
+
+pub fn capacity() -> Capacity {
+    let h = crate::host::sample();
+    Capacity { cores: h.cores, mem_total: h.mem_total, disk_free: h.disk_free, sessions: 0 }
+}
+
+pub fn hello(node_id: Id, token: &str, name: &str, version: &str) -> Wire {
+    Wire::Hello {
+        node_id,
+        token: token.to_string(),
+        name: name.to_string(),
+        version: version.to_string(),
+        api_version: agentbench_core::API_VERSION,
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        capacity: capacity(),
+    }
+}
+
+pub type Tls = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
+
+pub async fn dial(url: &str, fp: &str) -> Result<Link<Tls>, String> {
+    let rest = url.trim().strip_prefix("https://").ok_or_else(|| format!("{url} is not an https address; a node needs the primary's pinned TLS"))?;
+    let authority = rest.split('/').next().unwrap_or_default().to_string();
+    let host = authority.rsplit_once(':').map_or(authority.as_str(), |(h, _)| h).trim_matches(['[', ']']).to_string();
+    let addr = if authority.contains(':') { authority.clone() } else { format!("{authority}:443") };
+    let tcp = tokio::net::TcpStream::connect(&addr).await.map_err(|e| format!("{addr}: {e}"))?;
+    tcp.set_nodelay(true).map_err(|e| e.to_string())?;
+    let config = agentbench_core::pin::client_config(Some(fp));
+    let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|e| format!("{host}: {e}"))?;
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(name, tcp)
+        .await
+        .map_err(|e| describe_tls(&e.to_string()))?;
+    let request = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(format!("wss://{authority}{}", agentbench_core::nodes::LINK_PATH))
+        .map_err(|e| e.to_string())?;
+    let (ws, _) = tokio_tungstenite::client_async(request, tls).await.map_err(|e| e.to_string())?;
+    Ok(ws)
+}
+
+pub fn describe_tls(error: &str) -> String {
+    match agentbench_core::pin::mismatch(error) {
+        Some((pinned, got)) => format!("certificate mismatch: the link pins {pinned} but the primary presented {got}"),
+        None => error.to_string(),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Welcomed {
+    pub node_id: Id,
+    pub secret: String,
+    pub primary_version: String,
+}
+
+pub async fn greet<S>(ws: &mut Link<S>, hello: Wire) -> Result<Welcomed, String>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    send(ws, &hello, &[]).await?;
+    match recv(ws).await {
+        Some(Ok(Frame { head: Wire::Welcome { node_id, secret, primary_version }, .. })) => Ok(Welcomed { node_id, secret, primary_version }),
+        Some(Ok(Frame { head: Wire::Refused { reason }, .. })) => Err(reason),
+        Some(Ok(_)) => Err("the primary answered with something other than a welcome".into()),
+        Some(Err(e)) => Err(e),
+        None => Err("the primary closed the link".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    async fn pair() -> (Link<tokio::net::TcpStream>, Link<tokio::net::TcpStream>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        client.set_nodelay(true).unwrap();
+        server.set_nodelay(true).unwrap();
+        (
+            WebSocketStream::from_raw_socket(client, Role::Client, None).await,
+            WebSocketStream::from_raw_socket(server, Role::Server, None).await,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_silent_node_is_lost_after_three_missed_readings() {
+        let (mut client, server) = pair().await;
+        let store = crate::store::Store::memory().unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let links = Links::every(Duration::from_millis(100));
+        tokio::spawn(serve(server, store.clone(), links.clone()));
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        let at = std::time::Instant::now();
+        for _ in 0..100 {
+            if links.state(w.node_id).lost {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let s = links.state(w.node_id);
+        assert!(s.lost && !s.online, "{s:?}");
+        assert!(at.elapsed() >= Duration::from_millis(250), "{:?}", at.elapsed());
+    }
+
+    #[tokio::test]
+    async fn a_node_on_another_version_is_refused_with_the_line() {
+        let (mut client, server) = pair().await;
+        let store = crate::store::Store::memory().unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        tokio::spawn(serve(server, store, Links::default()));
+        let e = greet(&mut client, hello(0, &token, "box", "0.0.1-other")).await.unwrap_err();
+        assert_eq!(e, version_refusal("0.0.1-other", primary_version()));
+    }
+
+    #[test]
+    fn a_frame_is_a_header_and_a_byte_tail() {
+        let bytes = encode(&Wire::Ping { id: 7 }, b"tail");
+        let f = decode(&bytes).unwrap();
+        assert_eq!(f.head, Wire::Ping { id: 7 });
+        assert_eq!(f.tail, b"tail");
+        assert!(decode(&bytes[..2]).is_err());
+        assert!(decode(&[0, 0, 1, 0, 1]).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_frame_round_trip_on_loopback_takes_under_5_ms() {
+        let (mut client, mut server) = pair().await;
+        tokio::spawn(async move {
+            while let Some(Ok(f)) = recv(&mut server).await {
+                if let Wire::Ping { id } = f.head {
+                    send(&mut server, &Wire::Pong { id }, &f.tail).await.unwrap();
+                }
+            }
+        });
+        let body = vec![7u8; 1024];
+        let mut times = Vec::new();
+        for i in 0..200 {
+            let at = std::time::Instant::now();
+            send(&mut client, &Wire::Ping { id: i }, &body).await.unwrap();
+            let f = recv(&mut client).await.unwrap().unwrap();
+            assert_eq!(f.head, Wire::Pong { id: i });
+            assert_eq!(f.tail.len(), 1024);
+            times.push(at.elapsed());
+        }
+        times.sort();
+        let median = times[times.len() / 2];
+        assert!(median < Duration::from_millis(5), "median round trip {median:?}");
+    }
+}

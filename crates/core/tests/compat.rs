@@ -130,11 +130,13 @@ fn reserialised(name: &str, json: &Value) -> Result<Value, String> {
         "web_search_test" => via::<WebSearchTestResult>(name, json),
         "issue_work" => via::<work::IssueWork>(name, json),
         "work_summary" => via::<work::WorkSummary>(name, json),
+        "nodes" => via::<Vec<nodes::Node>>(name, json),
+        "node_link" => via::<nodes::NodeLinkMade>(name, json),
         other => Err(format!("{other} is not a response type")),
     }
 }
 
-const RESPONSES: [&str; 16] = ["overview", "sessions", "issues", "messages", "changes", "pulls", "outbox", "github_settings", "restart_settings", "restarted", "supervisor_log", "supervisor_log_settings", "web_search", "web_search_test", "issue_work", "work_summary"];
+const RESPONSES: [&str; 18] = ["overview", "sessions", "issues", "messages", "changes", "pulls", "outbox", "github_settings", "restart_settings", "restarted", "supervisor_log", "supervisor_log_settings", "web_search", "web_search_test", "issue_work", "work_summary", "nodes", "node_link"];
 
 fn fixture_dir(version: u32) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/api/v{version}"))
@@ -252,6 +254,9 @@ fn check(name: &str, json: &Value) -> Result<(), String> {
         "web_search_test" => response_still_holds::<WebSearchTestResult>(name, json),
         "issue_work" => response_still_holds::<work::IssueWork>(name, json),
         "work_summary" => response_still_holds::<work::WorkSummary>(name, json),
+        "nodes" => response_still_holds::<Vec<nodes::Node>>(name, json),
+        "node_link" => response_still_holds::<nodes::NodeLinkMade>(name, json),
+        "request_new_node_link" => decodes::<nodes::NewNodeLink>(name, json).map(|_| ()),
         "request_web_search_test" => decodes::<WebSearchTest>(name, json).map(|_| ()),
         "request_restart" => decodes::<RestartRequest>(name, json).map(|_| ()),
         "request_new_project" => decodes::<NewProject>(name, json).map(|_| ()),

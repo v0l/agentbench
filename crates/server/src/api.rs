@@ -74,10 +74,66 @@ async fn auth(State(api): State<Api>, headers: HeaderMap, req: Request, next: Ne
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or_default();
     if !constant_eq(given.trim().as_bytes(), api.token.as_bytes()) {
-        return Failure(StatusCode::UNAUTHORIZED, "missing or wrong token".into()).into_response();
+        let Some(session) = crate::scope::verify(&api.token, given) else {
+            return Failure(StatusCode::UNAUTHORIZED, "missing or wrong token".into()).into_response();
+        };
+        if let Err(why) = scoped(&api, session, req.method().as_str(), req.uri().path()) {
+            return Failure(StatusCode::FORBIDDEN, why).into_response();
+        }
     }
     note_client(&headers);
     next.run(req).await
+}
+
+fn scoped(api: &Api, session: SessionId, method: &str, path: &str) -> Result<(), String> {
+    let store = api.runner.store();
+    let me = store.session(session).map_err(|_| "this session has ended, so its token no longer works".to_string())?;
+    if !agentbench_core::nodes::session_may(method, path) {
+        return Err(format!("a session token cannot {method} {path}"));
+    }
+    if let Some(issue) = crate::scope::issue_id_in(path) {
+        let i = store.issue(issue).map_err(|e| e.0)?;
+        if i.project_id != me.project_id {
+            return Err(format!("issue #{issue} belongs to another project"));
+        }
+    }
+    if let Some(project) = crate::scope::project_id_in(path)
+        && project != me.project_id
+    {
+        return Err("that project is not this session's project".into());
+    }
+    Ok(())
+}
+
+async fn scoped_body(State(api): State<Api>, req: Request, next: Next) -> Response {
+    let given = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let Some(session) = crate::scope::verify(&api.token, &given) else {
+        return next.run(req).await;
+    };
+    let (parts, body) = req.into_parts();
+    let method = parts.method.clone();
+    let path = parts.uri.path().to_string();
+    if method != axum::http::Method::POST || path != "/api/issues" {
+        return next.run(Request::from_parts(parts, body)).await;
+    }
+    let Ok(me) = api.runner.store().session(session) else {
+        return next.run(Request::from_parts(parts, body)).await;
+    };
+    let Ok(bytes) = axum::body::to_bytes(body, BODY_MAX).await else {
+        return Failure(StatusCode::PAYLOAD_TOO_LARGE, "body too large".into()).into_response();
+    };
+    let project = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v.get("project_id").and_then(|p| p.as_i64()));
+    if project != Some(me.project_id) {
+        return Failure(StatusCode::FORBIDDEN, "a session token can only file issues in its own project".into()).into_response();
+    }
+    next.run(Request::from_parts(parts, axum::body::Body::from(bytes))).await
 }
 
 fn note_client(headers: &HeaderMap) {
@@ -181,6 +237,10 @@ pub fn router(api: Api) -> Router {
         .route("/api/issues/{id}/comments", get(comments).post(add_comment))
         .route("/api/issues/{id}/deps", get(issue_deps).put(set_issue_deps))
         .route("/api/issues/{id}/work", get(issue_work))
+        .route("/api/nodes", get(list_nodes))
+        .route("/api/nodes/link", post(make_node_link))
+        .route("/api/nodes/{id}", delete(revoke_node))
+        .route("/api/nodes/{id}/drain", post(drain_node))
         .route("/api/work/summary", get(work_summary))
         .route("/api/work/estimate", post(work_estimate))
         .route("/api/issues/{id}/start", post(start_issue))
@@ -210,6 +270,7 @@ pub fn router(api: Api) -> Router {
         .route("/api/sessions/{id}/attachments/{file}", get(attachment))
         .layer(axum::extract::DefaultBodyLimit::max(BODY_MAX))
         .layer(compression())
+        .layer(middleware::from_fn_with_state(api.clone(), scoped_body))
         .layer(middleware::from_fn_with_state(api.clone(), auth));
     Router::new()
         .route("/health", get({
@@ -220,6 +281,7 @@ pub fn router(api: Api) -> Router {
                 Json(json!({ "ok": true, "tls_warnings": warnings }))
             }
         }))
+        .route("/api/nodes/link", get(node_link))
         .route(
             "/api/github/webhook/{id}",
             post(github_webhook).layer(axum::extract::DefaultBodyLimit::max(crate::github::webhook::BODY_MAX)),
@@ -1270,6 +1332,70 @@ async fn add_issue(
     crate::work::note_estimate(api.runner.store(), &issue);
     changed(&api);
     Ok(Json(issue))
+}
+
+async fn list_nodes(State(api): State<Api>) -> Reply<Vec<agentbench_core::nodes::Node>> {
+    let mut nodes = api.runner.store().nodes()?;
+    for n in nodes.iter_mut() {
+        let s = api.runner.links.state(n.id);
+        n.online = s.online;
+        n.lost = s.lost;
+        n.readings = s.readings;
+    }
+    Ok(Json(nodes))
+}
+
+async fn make_node_link(
+    State(api): State<Api>,
+    body: Option<Json<agentbench_core::nodes::NewNodeLink>>,
+) -> Reply<agentbench_core::nodes::NodeLinkMade> {
+    let ask = body.map(|b| b.0).unwrap_or_default();
+    let url = ask.url.filter(|u| !u.trim().is_empty()).or_else(|| api.runner.store().setting("node_link_url").ok().flatten());
+    let url = url.unwrap_or_else(|| api.runner.base.lock().unwrap_or_else(|e| e.into_inner()).url.clone());
+    let name = ask.name.unwrap_or_default();
+    Ok(Json(crate::nodes::make_link(api.runner.store(), &url, name.trim())?))
+}
+
+async fn revoke_node(State(api): State<Api>, Path(id): Path<Id>) -> Result<StatusCode, Failure> {
+    api.runner.store().revoke_node(id)?;
+    api.runner.links.command(id, agentbench_core::nodes::Wire::Bye { reason: "revoked".into() });
+    changed(&api);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn drain_node(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::nodes::Node> {
+    api.runner.store().drain_node(id)?;
+    api.runner.links.command(id, agentbench_core::nodes::Wire::Drain {});
+    changed(&api);
+    Ok(Json(api.runner.store().node(id)?))
+}
+
+async fn node_link(State(api): State<Api>, mut req: Request) -> Response {
+    use hyper_util::rt::TokioIo;
+    let key = match req.headers().get(header::SEC_WEBSOCKET_KEY).and_then(|v| v.to_str().ok()) {
+        Some(k) if req.headers().get(header::UPGRADE).is_some_and(|u| u.as_bytes().eq_ignore_ascii_case(b"websocket")) => k.to_string(),
+        _ => return Failure(StatusCode::BAD_REQUEST, "this endpoint upgrades to a websocket".into()).into_response(),
+    };
+    let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
+    let upgrade = hyper::upgrade::on(&mut req);
+    let (store, links) = (api.runner.store().clone(), api.runner.links.clone());
+    tokio::spawn(async move {
+        let Ok(io) = upgrade.await else { return };
+        let ws = tokio_tungstenite::WebSocketStream::from_raw_socket(
+            TokioIo::new(io),
+            tokio_tungstenite::tungstenite::protocol::Role::Server,
+            None,
+        )
+        .await;
+        crate::link::serve(ws, store, links).await;
+    });
+    Response::builder()
+        .status(StatusCode::SWITCHING_PROTOCOLS)
+        .header(header::CONNECTION, "upgrade")
+        .header(header::UPGRADE, "websocket")
+        .header(header::SEC_WEBSOCKET_ACCEPT, accept)
+        .body(axum::body::Body::empty())
+        .unwrap_or_default()
 }
 
 async fn issue_work(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::work::IssueWork> {
@@ -3703,6 +3829,35 @@ mod tests {
         keep("supervisor_log", &log);
         let _: agentbench_core::SupervisorLog = serde_json::from_value(log).unwrap();
         keep("supervisor_log_settings", &json!(agentbench_core::LogSettings { days: 90 }));
+        keep("request_new_node_link", &json!(agentbench_core::nodes::NewNodeLink { name: Some("builder".into()), url: None }));
+        keep("node_link", &json!(agentbench_core::nodes::NodeLinkMade { link: "agentbench://pair?url=https%3A%2F%2Fa&token=t".into(), name: "builder".into(), expires_at: 1_764_158_400_000 }));
+        keep("nodes", &json!([agentbench_core::nodes::Node { id: 1, name: "builder".into(), created_at: 1, last_seen: 2, version: "0.1.0".into(), api_version: 24, os: "linux".into(), arch: "x86_64".into(), ..Default::default() }]));
+    }
+
+    #[tokio::test]
+    async fn a_session_token_files_in_its_own_project_and_nothing_else() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let store = f.api.runner.store();
+        let tree = store.main_worktree(pid).unwrap();
+        let me = store.add_session(tree.id, "echo", "w", None, None).unwrap();
+        let other_dir = f._dir.path().join("other");
+        repo(&other_dir);
+        let (_, o) = call(&f.app, "POST", "/api/projects", Some(json!({"path": other_dir.to_string_lossy()})), T).await;
+        let other = o["id"].as_i64().unwrap();
+        let (_, foreign) = call(&f.app, "POST", "/api/issues", Some(json!({"project_id": other, "title": "theirs"})), T).await;
+        let t = crate::scope::mint("secret", me.id);
+        let tok = Some(t.as_str());
+        let (s, i) = call(&f.app, "POST", "/api/issues", Some(json!({"project_id": pid, "title": "mine"})), tok).await;
+        assert_eq!(s, StatusCode::OK, "{i}");
+        assert_eq!(call(&f.app, "POST", "/api/issues", Some(json!({"project_id": other, "title": "x"})), tok).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&f.app, "PATCH", &format!("/api/issues/{}", foreign["id"]), Some(json!({"title": "x"})), tok).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&f.app, "PATCH", "/api/autopilot", Some(json!({})), tok).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&f.app, "PUT", "/api/settings/autorun", Some(json!({})), tok).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&f.app, "GET", "/api/nodes", None, tok).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&f.app, "GET", "/api/issues", None, Some("abs.junk")).await.0, StatusCode::UNAUTHORIZED);
+        store.delete_session(me.id).unwrap();
+        assert_eq!(call(&f.app, "GET", "/api/issues", None, tok).await.0, StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
