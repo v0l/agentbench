@@ -1034,6 +1034,7 @@ impl Store {
 
     pub fn open_with_memory(path: &Path, memory: std::path::PathBuf) -> Result<Store> {
         if let Some(dir) = path.parent() {
+            #[cfg(unix)]
             let existed = dir.is_dir();
             std::fs::create_dir_all(dir).map_err(|e| StoreError(e.to_string()))?;
             #[cfg(unix)]
