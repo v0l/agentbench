@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use agentbench_server::engine::Settings;
 use axum::extract::{Multipart, State};
 use axum::http::{HeaderMap, StatusCode, header};
