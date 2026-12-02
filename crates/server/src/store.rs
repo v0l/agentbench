@@ -318,6 +318,41 @@ CREATE TABLE supervisor_log (
 CREATE INDEX supervisor_log_arrived ON supervisor_log(arrived_at);
 CREATE INDEX supervisor_log_session ON supervisor_log(session, id);
 "#,
+    r#"
+CREATE TABLE issue_work (
+    issue_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    model TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    turns INTEGER NOT NULL DEFAULT 0,
+    quota_units REAL,
+    outcome TEXT NOT NULL DEFAULT 'open',
+    active_ms INTEGER NOT NULL DEFAULT 0,
+    running_since INTEGER,
+    PRIMARY KEY (issue_id, session_id)
+);
+CREATE INDEX issue_work_session ON issue_work(session_id);
+CREATE TABLE issue_record (
+    issue_id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL,
+    completed_at INTEGER NOT NULL,
+    judge_rounds INTEGER NOT NULL DEFAULT 0,
+    facts TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE issue_diff (
+    issue_id INTEGER PRIMARY KEY,
+    lines_added INTEGER NOT NULL,
+    lines_removed INTEGER NOT NULL,
+    files_touched INTEGER NOT NULL,
+    tests_added INTEGER NOT NULL
+);
+"#,
 ];
 
 const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
@@ -1122,6 +1157,15 @@ impl Store {
         if store.setting(WIRE_TRANSCRIPTS)?.is_none() {
             store.convert_native_transcripts()?;
         }
+        if store.setting(crate::work::BACKFILL_SETTING)?.is_none() {
+            match store.work_backfill() {
+                Ok(r) => tracing::info!(
+                    "issue work backfill covered {} issues and {} sessions, {} without usage",
+                    r.issues, r.sessions, r.lacked_usage
+                ),
+                Err(e) => tracing::warn!("issue work backfill failed: {}", e.0),
+            }
+        }
         Ok(store)
     }
 
@@ -1154,7 +1198,7 @@ impl Store {
         self.db()
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -1771,7 +1815,11 @@ impl Store {
             Store::changed(&db, "issue", id)?;
         }
         if issue.state == IssueState::Done && !was_done {
+            let _ = self.work_complete_at(id, now());
             self.unblock_dependents(id)?;
+        }
+        if was_done && issue.state != IssueState::Done {
+            let _ = self.work_reopen(id);
         }
         let waiting = |i: &Issue| matches!(i.state, IssueState::Backlog | IssueState::Todo) && i.goal.is_none() && !i.off_vision;
         if waiting(&issue) && !waiting(&before) || issue.project_id != before.project_id {
@@ -2282,6 +2330,7 @@ impl Store {
             )?;
             Store::changed(&db, "session", id)?;
         }
+        self.work_sync(id);
         self.session(id)
     }
 
@@ -2291,7 +2340,10 @@ impl Store {
             "UPDATE sessions SET status = ?1, updated_at = ?2 WHERE id = ?3",
             params![status.as_str(), now(), id],
         )?;
-        Store::changed(&db, "session", id)
+        Store::changed(&db, "session", id)?;
+        drop(db);
+        self.work_sync(id);
+        Ok(())
     }
 
     pub fn touch_session(&self, id: SessionId) -> Result<()> {
@@ -2455,10 +2507,14 @@ impl Store {
             "UPDATE sessions SET usage = ?1, updated_at = ?2 WHERE id = ?3",
             params![serde_json::to_string(&usage).unwrap_or_default(), now(), id],
         )?;
-        Store::changed(&db, "session", id)
+        Store::changed(&db, "session", id)?;
+        drop(db);
+        self.work_sync(id);
+        Ok(())
     }
 
     pub fn delete_session(&self, id: SessionId) -> Result<()> {
+        self.work_end(id, "closed");
         let db = self.db();
         let tree: Option<(Id, Id)> = db
             .query_row(

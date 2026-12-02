@@ -11,6 +11,7 @@ impl App {
         self.worktree_modal(ctx);
         self.tags_modal(ctx);
         self.notes_modal(ctx);
+        self.work_modal(ctx);
         self.vision_modal(ctx);
         self.confirm_modal(ctx);
         self.terminal_modal(ctx);

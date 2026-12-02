@@ -70,6 +70,8 @@ pub enum Reply {
     Jobs(SessionId, Vec<agentbench_core::Job>),
     Screen(SessionId, agentbench_core::Screen),
     Comments(Id, Vec<Comment>),
+    IssueWork(Id, agentbench_core::work::IssueWork),
+    WorkSummary(Id, agentbench_core::work::WorkSummary),
     Notes(Id, Vec<agentbench_core::NoteHistory>),
     Prompts(Id, Vec<agentbench_core::prompts::Template>),
     VisionVersions(Id, Vec<agentbench_core::Vision>),
@@ -329,6 +331,16 @@ impl Client {
     pub fn comments(&mut self, issue: Id) {
         let req = self.request(Method::GET, &format!("/api/issues/{issue}/comments"), None);
         self.send(req, move |c| Reply::Comments(issue, c));
+    }
+
+    pub fn issue_work(&mut self, issue: Id) {
+        let req = self.request(Method::GET, &format!("/api/issues/{issue}/work"), None);
+        self.send(req, move |w| Reply::IssueWork(issue, w));
+    }
+
+    pub fn work_summary(&mut self, project: Id) {
+        let req = self.request(Method::GET, &format!("/api/work/summary?project={project}&by=label"), None);
+        self.send(req, move |s| Reply::WorkSummary(project, s));
     }
 
     fn act<B: Serialize>(&mut self, method: Method, path: &str, body: Option<&B>, said: &str) {

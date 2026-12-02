@@ -1,0 +1,66 @@
+{
+  "estimate": {
+    "active_ms": null,
+    "cost_usd": null,
+    "elapsed_ms": null,
+    "issues": [],
+    "judge_rounds": null,
+    "note": "no estimate: 0 comparable completed issues, and a figure needs at least 3",
+    "sample": 0,
+    "status": "none"
+  },
+  "facts": {
+    "body_len": 6,
+    "completed_at": 1796215553506,
+    "files_touched": 0,
+    "goal": null,
+    "has_diff": false,
+    "kind": "bug",
+    "labels": [
+      "bug"
+    ],
+    "lines_added": 0,
+    "lines_removed": 0,
+    "model_level": null,
+    "priority": 0,
+    "project_id": 1,
+    "steps": 1,
+    "tests_added": 0
+  },
+  "issue_id": 1,
+  "rows": [
+    {
+      "active_ms": 600000,
+      "cache_read_tokens": 9000,
+      "cache_write_tokens": 100,
+      "cost_usd": 1.25,
+      "ended_at": 1764162000000,
+      "input_tokens": 4000,
+      "model": "code",
+      "outcome": "merged",
+      "output_tokens": 300,
+      "quota_units": null,
+      "session_id": "00000000-0000-0000-0000-000000000001",
+      "started_at": 1764158400000,
+      "turns": 3
+    }
+  ],
+  "times": {
+    "active_ms": 600000,
+    "elapsed_ms": 3600000,
+    "finished": true,
+    "judge_rounds": 0,
+    "restarts": 0,
+    "takeovers": 0,
+    "waiting_ms": 3000000
+  },
+  "totals": {
+    "cache_read_tokens": 9000,
+    "cache_write_tokens": 100,
+    "cost_usd": 1.25,
+    "input_tokens": 4000,
+    "output_tokens": 300,
+    "sessions": 1,
+    "turns": 3
+  }
+}

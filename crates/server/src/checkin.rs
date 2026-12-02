@@ -247,6 +247,7 @@ pub fn escalate(runner: &Runner, session: &Session, brief: &str) -> Result<Sessi
         store.remove_worker(session.id)?;
     }
     runner.interrupt(session.id);
+    store.work_end(session.id, "takeover");
     let parent = session.parent.or_else(|| runner.supervisor_session().map(|s| s.id));
     let prompt = format!(
         "You take over from session {id} in this worktree on the top model; it was stopped because it was stuck. Run git log and git status first, keep what works, and finish the job. Do not repeat what failed.\n\n{brief}",

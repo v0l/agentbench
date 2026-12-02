@@ -86,6 +86,27 @@ pub enum GithubAction {
 }
 
 #[derive(Subcommand)]
+pub enum WorkAction {
+    /// Median, quartiles and max of what completed issues took, per group.
+    Summary {
+        #[arg(long, help = "Only this project, by name or id.")]
+        project: Option<String>,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long, help = "Only issues completed since a span (30m, 2h, 1d, 1w) or a time in ms.")]
+        since: Option<String>,
+        #[arg(long)]
+        goal: Option<String>,
+        #[arg(long, default_value = "label", help = "Group by label, model, goal, project or all.")]
+        by: String,
+        #[arg(long, help = "Print CSV.")]
+        csv: bool,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum IssueAction {
     New {
         title: String,
@@ -100,6 +121,10 @@ pub enum IssueAction {
         id: i64,
         #[arg(long)]
         model: String,
+    },
+    /// What an issue took: sessions, tokens, cost, active and elapsed time.
+    Work {
+        id: i64,
     },
     Levels {
         project: String,
@@ -198,6 +223,105 @@ pub async fn supervisor_remote(server: &crate::tui::Server, action: SupervisorAc
     Ok(log_text(&log, now))
 }
 
+pub async fn work_command(
+    home: &std::path::Path,
+    url: Option<String>,
+    token: Option<String>,
+    action: WorkAction,
+) -> Result<String, String> {
+    let WorkAction::Summary { project, label, model, since, goal, by, csv } = action;
+    match resolve_target(home, url, token)? {
+        Target::Remote(server) => {
+            let mut q: Vec<String> = Vec::new();
+            let mut add = |k: &str, v: Option<String>| {
+                if let Some(v) = v {
+                    q.push(format!("{k}={}", v.replace(' ', "%20")));
+                }
+            };
+            let project_id = match project {
+                Some(p) => Some(project_id_remote(&server, &p).await?),
+                None => None,
+            };
+            add("project", project_id.map(|p| p.to_string()));
+            add("label", label);
+            add("model", model);
+            add("since", since);
+            add("goal", goal);
+            add("by", Some(by));
+            if csv {
+                add("format", Some("csv".into()));
+                let r = server
+                    .http()
+                    .get(format!("{}/api/work/summary?{}", server.base(), q.join("&")))
+                    .bearer_auth(&server.token)
+                    .send()
+                    .await
+                    .map_err(|e| format!("{}: {e}", server.base()))?;
+                if !r.status().is_success() {
+                    return Err(format!("{}: {}", server.base(), r.text().await.unwrap_or_default()));
+                }
+                return r.text().await.map(|t| t.trim_end().to_string()).map_err(|e| e.to_string());
+            }
+            let v = remote_call(&server, reqwest::Method::GET, &format!("/api/work/summary?{}", q.join("&")), None).await?;
+            let s: agentbench_core::work::WorkSummary = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            Ok(crate::work::summary_text(&s))
+        }
+        Target::Local(home) => {
+            let store = Store::open_with_memory(&home.join("agentbench.db"), crate::memory::default_root()).map_err(|e| e.0)?;
+            let now = crate::store::now();
+            let project_id = match project {
+                Some(p) => Some(project_id_local(&store, &p)?),
+                None => None,
+            };
+            let since = match since {
+                Some(s) => Some(crate::work::parse_since(&s, now).ok_or("--since is 30m, 2h, 1d, 1w or a time in ms")?),
+                None => None,
+            };
+            let filter = crate::work::SummaryFilter { project: project_id, label, model, since, goal };
+            let s = store.work_summary(&filter, &by).map_err(|e| e.0)?;
+            Ok(if csv { agentbench_core::work::summary_csv(&s).trim_end().to_string() } else { crate::work::summary_text(&s) })
+        }
+    }
+}
+
+fn project_id_local(store: &Store, name: &str) -> Result<i64, String> {
+    let projects = store.projects().map_err(|e| e.0)?;
+    projects
+        .iter()
+        .find(|p| p.name == name || p.id.to_string() == name)
+        .map(|p| p.id)
+        .ok_or_else(|| format!("no project named {name}"))
+}
+
+async fn project_id_remote(server: &crate::tui::Server, name: &str) -> Result<i64, String> {
+    let v = remote_call(server, reqwest::Method::GET, "/api/projects", None).await?;
+    let projects: Vec<agentbench_core::Project> = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    projects
+        .iter()
+        .find(|p| p.name == name || p.id.to_string() == name)
+        .map(|p| p.id)
+        .ok_or_else(|| format!("no project named {name}"))
+}
+
+pub async fn issue_work_command(
+    home: &std::path::Path,
+    url: Option<String>,
+    token: Option<String>,
+    id: i64,
+) -> Result<String, String> {
+    match resolve_target(home, url, token)? {
+        Target::Remote(server) => {
+            let v = remote_call(&server, reqwest::Method::GET, &format!("/api/issues/{id}/work"), None).await?;
+            let w: agentbench_core::work::IssueWork = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            Ok(crate::work::issue_text(&w))
+        }
+        Target::Local(home) => {
+            let store = Store::open_with_memory(&home.join("agentbench.db"), crate::memory::default_root()).map_err(|e| e.0)?;
+            Ok(crate::work::issue_text(&store.issue_work(id).map_err(|e| e.0)?))
+        }
+    }
+}
+
 pub async fn supervisor_command(
     home: &std::path::Path,
     url: Option<String>,
@@ -238,6 +362,11 @@ pub enum Command {
     Issue {
         #[command(subcommand)]
         action: IssueAction,
+    },
+    /// What completed issues took: time, tokens and cost.
+    Work {
+        #[command(subcommand)]
+        action: WorkAction,
     },
     Token {
         #[arg(long)]
@@ -786,6 +915,17 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
+    if let Some(Command::Work { .. }) = &cli.command {
+        let Some(Command::Work { action }) = cli.command else { unreachable!() };
+        let out = work_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), action).await?;
+        println!("{out}");
+        return Ok(());
+    }
+    if let Some(Command::Issue { action: IssueAction::Work { id } }) = &cli.command {
+        let out = issue_work_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), *id).await?;
+        println!("{out}");
+        return Ok(());
+    }
     if let Some(Command::Autopilot) = &cli.command
         && let Some(out) = autopilot_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok()).await?
     {
@@ -923,6 +1063,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Supervisor { .. } => unreachable!("handled before the store opens"),
         Command::Chat { .. } => unreachable!("handled before the store opens"),
         Command::Restart { .. } => unreachable!("handled before the store opens"),
+        Command::Work { .. } => unreachable!("handled before the store opens"),
         Command::Autopilot => {
             println!("{}", autopilot_text(&crate::autopilot::state(&store)));
             Ok(())
@@ -951,6 +1092,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                     println!("#{} {} model {}", i.id, i.title, i.model_level.map_or("default", |l| l.as_str()));
                     Ok(())
                 }
+                IssueAction::Work { .. } => unreachable!("handled before the store opens"),
                 IssueAction::Set { id, model } => {
                     let patch = agentbench_core::IssuePatch { model_level: Some(level_flag(&model)?), ..Default::default() };
                     let i = store.update_issue(id, &patch).map_err(|e| e.0)?;

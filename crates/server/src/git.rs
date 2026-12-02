@@ -521,6 +521,11 @@ pub fn free_bytes(dir: &Path) -> Option<u64> {
     Some(kb * 1024)
 }
 
+pub fn diff_patch(dir: &Path, base: &str, tip: &str) -> Result<String, String> {
+    let mb = git(dir, &["merge-base", base, tip])?;
+    git(dir, &["diff", "--no-color", "--no-ext-diff", "-U0", &format!("{}..{tip}", mb.trim())])
+}
+
 pub fn diff_stat(dir: &Path, base: &str) -> Result<String, String> {
     git(dir, &["diff", "--stat", &format!("{base}...HEAD")])
 }

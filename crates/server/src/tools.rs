@@ -886,6 +886,7 @@ impl Api for StoreApi {
                         model_level: model_arg(args)?.flatten(),
                     })
                     .map_err(|e| e.0)?;
+                crate::work::note_estimate(s, &i);
                 if s.project(target).is_ok_and(|p| p.tracker.is_github()) {
                     let label_ok = i.labels.clone();
                     let params = json!({"title": i.title, "issue_id": i.id, "labels": label_ok});
@@ -901,6 +902,26 @@ impl Api for StoreApi {
                     let _ = crate::github::outbox::propose(s, ask);
                 }
                 json!({ "filed": i.id, "title": i.title })
+            }
+            "estimate_issue" => {
+                let mut q = match args.get("id").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().trim_start_matches('#').parse().ok()))) {
+                    Some(id) => s.work_query_for(&s.issue(id).map_err(|e| e.0)?),
+                    None => {
+                        let draft = text(args, "draft").ok_or("give `id` or `draft`")?;
+                        agentbench_core::work::EstimateQuery { project_id: project, body_len: draft.chars().count(), ..Default::default() }
+                    }
+                };
+                if let Some(p) = args.get("project").filter(|v| !v.is_null()) {
+                    q.project_id = self.reachable_project(p, project)?;
+                }
+                if let Some(l) = labels(args)? {
+                    q.labels = l;
+                }
+                if let Some(m) = text(args, "model") {
+                    q.model = Some(m);
+                }
+                let e = s.work_estimate(&q).map_err(|e| e.0)?;
+                json!({ "estimate": e, "text": agentbench_core::work::estimate_text(&e) })
             }
             "update_issue" => {
                 let issue = id(args)?;
@@ -2237,6 +2258,26 @@ mod tests {
         assert_eq!(filed.project_id, other.id);
         let own = b.api.call("file_issue", &json!({"project": b.project, "title": "home"}), b.worker).unwrap();
         assert_eq!(b.s.issue(own["filed"].as_i64().unwrap()).unwrap().project_id, b.project);
+    }
+
+    #[test]
+    fn estimate_issue_refuses_a_figure_from_the_record_when_it_is_too_thin() {
+        let b = boss();
+        let out = b.api.call("estimate_issue", &json!({"draft": "add a thing", "labels": ["bug"]}), b.boss).unwrap();
+        assert_eq!(out["estimate"]["status"], "none");
+        assert!(out["estimate"]["cost_usd"].is_null());
+        assert!(out["text"].as_str().unwrap().contains("no estimate"), "{out}");
+        let tree = b.s.main_worktree(b.project).unwrap();
+        for k in 0..4 {
+            let i = b.s.add_issue(&agentbench_core::NewIssue { project_id: b.project, title: format!("d{k}"), labels: vec!["bug".into()], ..Default::default() }).unwrap();
+            let w = b.s.add_session(tree.id, "echo", "w", None, Some(i.id)).unwrap();
+            b.s.add_usage(w.id, &agentbench_core::Usage { cost_usd: 1.0 + k as f64, turns: 1, ..Default::default() }).unwrap();
+            b.s.update_issue(i.id, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+        }
+        let out = b.api.call("estimate_issue", &json!({"id": b.issue, "labels": ["bug"]}), b.boss).unwrap();
+        assert_eq!((out["estimate"]["status"].as_str(), out["estimate"]["sample"].as_u64()), (Some("too_few"), Some(4)));
+        assert!(out["text"].as_str().unwrap().contains("too few to say"), "{out}");
+        assert_eq!(out["estimate"]["cost_usd"]["median"], 2.5);
     }
 
     #[test]

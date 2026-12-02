@@ -180,6 +180,9 @@ pub fn router(api: Api) -> Router {
         .route("/api/issues/{id}", get(issue).patch(update_issue).delete(delete_issue))
         .route("/api/issues/{id}/comments", get(comments).post(add_comment))
         .route("/api/issues/{id}/deps", get(issue_deps).put(set_issue_deps))
+        .route("/api/issues/{id}/work", get(issue_work))
+        .route("/api/work/summary", get(work_summary))
+        .route("/api/work/estimate", post(work_estimate))
         .route("/api/issues/{id}/start", post(start_issue))
         .route("/api/sessions", get(sessions).post(add_session))
         .route("/api/supervisor", post(open_supervisor))
@@ -1264,8 +1267,49 @@ async fn add_issue(
 ) -> Reply<agentbench_core::Issue> {
     crate::parking::refuse(&new.labels).map_err(bad)?;
     let issue = api.runner.store().add_issue(&new)?;
+    crate::work::note_estimate(api.runner.store(), &issue);
     changed(&api);
     Ok(Json(issue))
+}
+
+async fn issue_work(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::work::IssueWork> {
+    Ok(Json(api.runner.store().issue_work(id)?))
+}
+
+#[derive(serde::Deserialize, Default)]
+struct WorkParams {
+    project: Option<Id>,
+    label: Option<String>,
+    model: Option<String>,
+    since: Option<String>,
+    goal: Option<String>,
+    by: Option<String>,
+    format: Option<String>,
+}
+
+async fn work_summary(State(api): State<Api>, Query(p): Query<WorkParams>) -> Result<Response, Failure> {
+    let now = crate::store::now();
+    let since = match p.since.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(s) => Some(crate::work::parse_since(s, now).ok_or_else(|| bad(format!("cannot read since={s}; use 30m, 2h, 1d, 1w or a time in ms")))?),
+        None => None,
+    };
+    let by = p.by.as_deref().unwrap_or("label");
+    if !matches!(by, "label" | "model" | "goal" | "project" | "all") {
+        return Err(bad(format!("by is label, model, goal, project or all, not {by}")));
+    }
+    let filter = crate::work::SummaryFilter { project: p.project, label: p.label, model: p.model, since, goal: p.goal };
+    let summary = api.runner.store().work_summary(&filter, by)?;
+    if p.format.as_deref() == Some("csv") {
+        return Ok(([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], agentbench_core::work::summary_csv(&summary)).into_response());
+    }
+    Ok(Json(summary).into_response())
+}
+
+async fn work_estimate(
+    State(api): State<Api>,
+    Json(q): Json<agentbench_core::work::EstimateQuery>,
+) -> Reply<agentbench_core::work::Estimate> {
+    Ok(Json(api.runner.store().work_estimate(&q)?))
 }
 
 async fn update_issue(
@@ -3659,5 +3703,82 @@ mod tests {
         keep("supervisor_log", &log);
         let _: agentbench_core::SupervisorLog = serde_json::from_value(log).unwrap();
         keep("supervisor_log_settings", &json!(agentbench_core::LogSettings { days: 90 }));
+    }
+
+    #[tokio::test]
+    async fn the_work_endpoints_report_an_issue_and_summarise_completed_ones_as_json_and_csv() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let store = f.api.runner.store();
+        let tree = store.main_worktree(pid).unwrap();
+        let mut ids = Vec::new();
+        for k in 0..3u64 {
+            let (_, i) = call(&f.app, "POST", "/api/issues", Some(json!({"project_id": pid, "title": format!("Done {k}"), "labels": ["bug"]})), T).await;
+            let id = i["id"].as_i64().unwrap();
+            let w = store.add_session(tree.id, "echo", "w", Some("code"), Some(id)).unwrap();
+            store.add_usage(w.id, &agentbench_core::Usage { input_tokens: 1000 * (k + 1), output_tokens: 10, cost_usd: 1.0 + k as f64, turns: 1, ..Default::default() }).unwrap();
+            call(&f.app, "PATCH", &format!("/api/issues/{id}"), Some(json!({"state": "done"})), T).await;
+            ids.push(id);
+        }
+        let (s, work) = call(&f.app, "GET", &format!("/api/issues/{}/work", ids[0]), None, T).await;
+        assert_eq!(s, StatusCode::OK, "{work}");
+        let parsed: agentbench_core::work::IssueWork = serde_json::from_value(work.clone()).unwrap();
+        assert_eq!((parsed.totals.sessions, parsed.totals.input_tokens, parsed.times.finished), (1, 1000, true));
+        assert_eq!(parsed.estimate.unwrap().status, "none");
+        let (s, _) = call(&f.app, "GET", "/api/issues/99999/work", None, T).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, sum) = call(&f.app, "GET", &format!("/api/work/summary?project={pid}&label=bug&by=label"), None, T).await;
+        assert_eq!(s, StatusCode::OK, "{sum}");
+        assert_eq!(sum["groups"][0]["count"], 3);
+        assert_eq!(sum["groups"][0]["cost_usd"]["median"], 2.0);
+        let (s, bad) = call(&f.app, "GET", "/api/work/summary?since=soon", None, T).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+        let req = axum::http::Request::builder()
+            .uri("/api/work/summary?format=csv&by=all")
+            .header("authorization", "Bearer secret")
+            .body(Body::empty())
+            .unwrap();
+        let res = f.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.headers()["content-type"], "text/csv; charset=utf-8");
+        let csv = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(csv.starts_with(agentbench_core::work::CSV_HEADER) && csv.contains("\nall,3,"), "{csv}");
+        let (s, est) = call(&f.app, "POST", "/api/work/estimate", Some(json!({"project_id": pid, "labels": ["bug"]})), T).await;
+        assert_eq!(s, StatusCode::OK, "{est}");
+        assert_eq!((est["status"].as_str(), est["sample"].as_u64()), (Some("too_few"), Some(3)));
+    }
+
+    #[tokio::test]
+    async fn the_work_shapes_are_recorded_for_the_compat_test() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let record = std::env::var("RECORD_API_FIXTURES").is_ok();
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../core/tests/fixtures/api")
+            .join(format!("v{}", agentbench_core::API_VERSION));
+        let store = f.api.runner.store();
+        let tree = store.main_worktree(pid).unwrap();
+        let (_, i) = call(&f.app, "POST", "/api/issues", Some(json!({"project_id": pid, "title": "Fix the thing", "labels": ["bug"], "body": "1. one"})), T).await;
+        let id = i["id"].as_i64().unwrap();
+        let w = store.add_session(tree.id, "echo", "w", Some("code"), Some(id)).unwrap();
+        store.add_usage(w.id, &agentbench_core::Usage { input_tokens: 4000, output_tokens: 300, cache_read_tokens: 9000, cache_write_tokens: 100, cost_usd: 1.25, turns: 3, ..Default::default() }).unwrap();
+        call(&f.app, "PATCH", &format!("/api/issues/{id}"), Some(json!({"state": "done"})), T).await;
+        let t0 = 1_764_158_400_000i64;
+        {
+            let db = store.db_for_test();
+            db.execute("UPDATE issue_work SET started_at = ?1, ended_at = ?2, active_ms = 600000", rusqlite::params![t0, t0 + 3_600_000]).unwrap();
+            db.execute("UPDATE issue_record SET completed_at = ?1", [t0 + 3_600_000]).unwrap();
+        }
+        let (s, mut work) = call(&f.app, "GET", &format!("/api/issues/{id}/work"), None, T).await;
+        assert_eq!(s, StatusCode::OK, "{work}");
+        work["rows"][0]["session_id"] = json!("00000000-0000-0000-0000-000000000001");
+        let _: agentbench_core::work::IssueWork = serde_json::from_value(work.clone()).unwrap();
+        let (_, summary) = call(&f.app, "GET", "/api/work/summary?by=label", None, T).await;
+        let _: agentbench_core::work::WorkSummary = serde_json::from_value(summary.clone()).unwrap();
+        if record {
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, v) in [("issue_work", &work), ("work_summary", &summary)] {
+                std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string_pretty(v).unwrap() + "\n").unwrap();
+            }
+        }
     }
 }

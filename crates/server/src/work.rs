@@ -1,0 +1,541 @@
+use crate::store::{Result, Store, now};
+use agentbench_core::work::{
+    self, BackfillReport, DiffFacts, Estimate, EstimateQuery, IssueFacts, IssueWork, Sample, WorkRow, WorkSummary,
+};
+use agentbench_core::{Entry, Id, Issue, IssueState, Session, SessionId, SessionStatus};
+use rusqlite::{OptionalExtension, params};
+
+pub const BACKFILL_SETTING: &str = "issue_work_backfill";
+
+#[derive(Clone, Debug, Default)]
+pub struct SummaryFilter {
+    pub project: Option<Id>,
+    pub label: Option<String>,
+    pub model: Option<String>,
+    pub since: Option<i64>,
+    pub goal: Option<String>,
+}
+
+fn row_of(r: &rusqlite::Row) -> rusqlite::Result<WorkRow> {
+    Ok(WorkRow {
+        session_id: r.get("session_id")?,
+        started_at: r.get("started_at")?,
+        ended_at: r.get("ended_at")?,
+        model: r.get("model")?,
+        input_tokens: r.get::<_, i64>("input_tokens")? as u64,
+        output_tokens: r.get::<_, i64>("output_tokens")? as u64,
+        cache_read_tokens: r.get::<_, i64>("cache_read_tokens")? as u64,
+        cache_write_tokens: r.get::<_, i64>("cache_write_tokens")? as u64,
+        cost_usd: r.get("cost_usd")?,
+        turns: r.get::<_, i64>("turns")? as u64,
+        quota_units: r.get("quota_units")?,
+        outcome: r.get("outcome")?,
+        active_ms: r.get("active_ms")?,
+    })
+}
+
+fn dominant_model(rows: &[WorkRow]) -> String {
+    rows.iter()
+        .filter(|r| !r.model.is_empty())
+        .fold(None::<&WorkRow>, |best, r| match best {
+            Some(b) if b.cost_usd >= r.cost_usd => Some(b),
+            _ => Some(r),
+        })
+        .map(|r| r.model.clone())
+        .unwrap_or_default()
+}
+
+impl Store {
+    pub fn work_sync_at(&self, id: SessionId, now: i64) -> Result<()> {
+        let Ok(session) = self.session(id) else { return Ok(()) };
+        let Some(issue) = session.issue_id else { return Ok(()) };
+        let db = self.db();
+        db.execute(
+            "INSERT OR IGNORE INTO issue_work (issue_id, session_id, started_at) VALUES (?1, ?2, ?3)",
+            params![issue, id, session.created_at],
+        )?;
+        let (since, active, outcome): (Option<i64>, i64, String) = db.query_row(
+            "SELECT running_since, active_ms, outcome FROM issue_work WHERE issue_id = ?1 AND session_id = ?2",
+            params![issue, id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let running = session.status == SessionStatus::Running;
+        let (since, active) = match since {
+            Some(s) if !running => (None, active + (now - s).max(0)),
+            None if running => (Some(now), active),
+            other => (other, active),
+        };
+        let reopened = matches!(outcome.as_str(), "stopped" | "failed");
+        let (outcome, ended) = match session.status {
+            SessionStatus::Stopped if outcome == work::OUTCOME_OPEN => ("stopped".to_string(), Some(now)),
+            SessionStatus::Failed if outcome == work::OUTCOME_OPEN => ("failed".to_string(), Some(now)),
+            SessionStatus::Running | SessionStatus::Idle | SessionStatus::Waiting if reopened => (work::OUTCOME_OPEN.to_string(), None),
+            _ => (outcome, db.query_row(
+                "SELECT ended_at FROM issue_work WHERE issue_id = ?1 AND session_id = ?2",
+                params![issue, id],
+                |r| r.get::<_, Option<i64>>(0),
+            )?),
+        };
+        let u = &session.usage;
+        let model = if u.model.is_empty() { session.model.clone().unwrap_or_default() } else { u.model.clone() };
+        db.execute(
+            "UPDATE issue_work SET model = ?3, input_tokens = ?4, output_tokens = ?5, cache_read_tokens = ?6,
+             cache_write_tokens = ?7, cost_usd = ?8, turns = ?9, active_ms = ?10, running_since = ?11,
+             outcome = ?12, ended_at = ?13 WHERE issue_id = ?1 AND session_id = ?2",
+            params![
+                issue,
+                id,
+                model,
+                u.input_tokens as i64,
+                u.output_tokens as i64,
+                u.cache_read_tokens as i64,
+                u.cache_write_tokens as i64,
+                u.cost_usd,
+                u.turns as i64,
+                active,
+                since,
+                outcome,
+                ended
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn work_sync(&self, id: SessionId) {
+        let _ = self.work_sync_at(id, now());
+    }
+
+    pub fn work_end_at(&self, id: SessionId, outcome: &str, now: i64) -> Result<()> {
+        self.work_sync_at(id, now)?;
+        let db = self.db();
+        db.execute(
+            "UPDATE issue_work SET outcome = ?2, ended_at = COALESCE(ended_at, ?3),
+             active_ms = active_ms + CASE WHEN running_since IS NULL THEN 0 ELSE MAX(?3 - running_since, 0) END,
+             running_since = NULL
+             WHERE session_id = ?1 AND outcome IN ('open', 'stopped', 'failed')",
+            params![id, outcome, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn work_end(&self, id: SessionId, outcome: &str) {
+        let _ = self.work_end_at(id, outcome, now());
+    }
+
+    pub fn work_close(&self, id: SessionId, now: i64) -> Result<()> {
+        self.work_end_at(id, "closed", now)
+    }
+
+    pub fn work_rows(&self, issue: Id) -> Result<Vec<WorkRow>> {
+        let db = self.db();
+        let mut stmt = db.prepare("SELECT * FROM issue_work WHERE issue_id = ?1 ORDER BY started_at, rowid")?;
+        let rows = stmt.query_map([issue], row_of)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn judge_rounds(&self, issue: Id) -> Result<usize> {
+        let n: i64 = self.db().query_row(
+            "SELECT COUNT(*) FROM verdicts WHERE verdict = 'needs_followup'
+             AND (issue = ?1 OR session IN (SELECT session_id FROM issue_work WHERE issue_id = ?1))",
+            [issue],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
+    }
+
+    pub fn work_record_diff(&self, issue: Id, facts: &DiffFacts) -> Result<()> {
+        self.db().execute(
+            "INSERT INTO issue_diff (issue_id, lines_added, lines_removed, files_touched, tests_added)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(issue_id) DO UPDATE SET lines_added = excluded.lines_added,
+             lines_removed = excluded.lines_removed, files_touched = excluded.files_touched,
+             tests_added = excluded.tests_added",
+            params![issue, facts.lines_added as i64, facts.lines_removed as i64, facts.files_touched as i64, facts.tests_added as i64],
+        )?;
+        Ok(())
+    }
+
+    fn diff_of(&self, issue: Id) -> Result<Option<DiffFacts>> {
+        Ok(self
+            .db()
+            .query_row(
+                "SELECT lines_added, lines_removed, files_touched, tests_added FROM issue_diff WHERE issue_id = ?1",
+                [issue],
+                |r| {
+                    Ok(DiffFacts {
+                        lines_added: r.get::<_, i64>(0)? as u64,
+                        lines_removed: r.get::<_, i64>(1)? as u64,
+                        files_touched: r.get::<_, i64>(2)? as u64,
+                        tests_added: r.get::<_, i64>(3)? as u64,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    fn facts_of(&self, issue: &Issue, completed_at: i64) -> IssueFacts {
+        let level = issue.model_level.map(|l| l.as_str().to_string());
+        IssueFacts {
+            project_id: issue.project_id,
+            labels: issue.labels.clone(),
+            priority: issue.priority,
+            goal: issue.goal.clone(),
+            model_level: level,
+            body_len: issue.body.chars().count(),
+            steps: work::acceptance_steps(&issue.body),
+            kind: work::kind_of(&issue.labels, &issue.title).into(),
+            completed_at,
+            ..Default::default()
+        }
+    }
+
+    pub fn work_complete_at(&self, issue: Id, now: i64) -> Result<()> {
+        let it = self.issue(issue)?;
+        let sessions: Vec<SessionId> = {
+            let db = self.db();
+            let mut stmt = db.prepare("SELECT session_id FROM issue_work WHERE issue_id = ?1 ORDER BY started_at, rowid")?;
+            let rows = stmt.query_map([issue], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for s in &sessions {
+            self.work_end_at(*s, "closed", now)?;
+        }
+        if let Some(last) = sessions.last() {
+            self.db().execute(
+                "UPDATE issue_work SET outcome = 'merged' WHERE issue_id = ?1 AND session_id = ?2 AND outcome IN ('open', 'stopped', 'failed', 'closed')",
+                params![issue, last],
+            )?;
+        }
+        let facts = serde_json::to_string(&self.facts_of(&it, now)).unwrap_or_else(|_| "{}".into());
+        let rounds = self.judge_rounds(issue)? as i64;
+        self.db().execute(
+            "INSERT INTO issue_record (issue_id, project_id, completed_at, judge_rounds, facts) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(issue_id) DO UPDATE SET project_id = excluded.project_id, completed_at = excluded.completed_at,
+             judge_rounds = excluded.judge_rounds, facts = excluded.facts",
+            params![issue, it.project_id, now, rounds, facts],
+        )?;
+        Ok(())
+    }
+
+    pub fn work_reopen(&self, issue: Id) -> Result<()> {
+        self.db().execute("DELETE FROM issue_record WHERE issue_id = ?1", [issue])?;
+        Ok(())
+    }
+
+    fn record_of(&self, issue: Id) -> Result<Option<(i64, i64, IssueFacts)>> {
+        let found: Option<(i64, i64, String)> = self
+            .db()
+            .query_row(
+                "SELECT completed_at, judge_rounds, facts FROM issue_record WHERE issue_id = ?1",
+                [issue],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((at, rounds, facts)) = found else { return Ok(None) };
+        let mut facts: IssueFacts = serde_json::from_str(&facts).unwrap_or_default();
+        if let Some(d) = self.diff_of(issue)? {
+            facts.lines_added = d.lines_added;
+            facts.lines_removed = d.lines_removed;
+            facts.files_touched = d.files_touched;
+            facts.tests_added = d.tests_added;
+            facts.has_diff = true;
+        }
+        Ok(Some((at, rounds, facts)))
+    }
+
+    pub fn work_samples(&self) -> Result<Vec<Sample>> {
+        let ids: Vec<Id> = {
+            let db = self.db();
+            let mut stmt = db.prepare("SELECT issue_id FROM issue_record ORDER BY issue_id")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut out = Vec::new();
+        for id in ids {
+            let Some((at, rounds, facts)) = self.record_of(id)? else { continue };
+            let rows = self.work_rows(id)?;
+            let t = work::totals(&rows);
+            let times = work::times(&rows, rounds as usize, Some(at), at);
+            out.push(Sample {
+                issue_id: id,
+                project_id: facts.project_id,
+                labels: facts.labels.clone(),
+                goal: facts.goal.clone(),
+                model: dominant_model(&rows),
+                body_len: facts.body_len,
+                diff_size: facts.has_diff.then_some(facts.lines_added + facts.lines_removed),
+                active_ms: times.active_ms,
+                elapsed_ms: times.elapsed_ms,
+                input_tokens: t.input_tokens,
+                output_tokens: t.output_tokens,
+                cost_usd: t.cost_usd,
+                judge_rounds: rounds as usize,
+                completed_at: at,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn work_summary(&self, filter: &SummaryFilter, by: &str) -> Result<WorkSummary> {
+        let label = filter.label.as_deref().map(str::to_ascii_lowercase);
+        let samples: Vec<Sample> = self
+            .work_samples()?
+            .into_iter()
+            .filter(|s| filter.project.is_none_or(|p| s.project_id == p))
+            .filter(|s| label.as_ref().is_none_or(|l| s.labels.iter().any(|x| x.eq_ignore_ascii_case(l))))
+            .filter(|s| filter.model.as_ref().is_none_or(|m| s.model.eq_ignore_ascii_case(m)))
+            .filter(|s| filter.since.is_none_or(|t| s.completed_at >= t))
+            .filter(|s| filter.goal.as_ref().is_none_or(|g| s.goal.as_deref() == Some(g.as_str())))
+            .collect();
+        Ok(work::summarise(&samples, by))
+    }
+
+    pub fn work_estimate(&self, query: &EstimateQuery) -> Result<Estimate> {
+        Ok(work::estimate(&self.work_samples()?, query))
+    }
+
+    pub fn work_query_for(&self, issue: &Issue) -> EstimateQuery {
+        EstimateQuery {
+            project_id: issue.project_id,
+            labels: issue.labels.clone(),
+            model: None,
+            body_len: issue.body.chars().count(),
+            diff_size: None,
+            exclude: Some(issue.id),
+        }
+    }
+
+    pub fn issue_work_at(&self, id: Id, now: i64) -> Result<IssueWork> {
+        let issue = self.issue(id)?;
+        let rows = self.work_rows(id)?;
+        let record = self.record_of(id)?;
+        let rounds = match &record {
+            Some((_, r, _)) => *r as usize,
+            None => self.judge_rounds(id)?,
+        };
+        let completed = record.as_ref().map(|(at, _, _)| *at);
+        let mut rows_now = rows.clone();
+        for r in rows_now.iter_mut() {
+            r.active_ms += self.running_extra(id, &r.session_id, now);
+        }
+        let estimate = self.work_estimate(&self.work_query_for(&issue))?;
+        Ok(IssueWork {
+            issue_id: id,
+            totals: work::totals(&rows),
+            times: work::times(&rows_now, rounds, completed, now),
+            facts: record.map(|(_, _, f)| f),
+            estimate: Some(estimate),
+            rows: rows_now,
+        })
+    }
+
+    fn running_extra(&self, issue: Id, session: &str, now: i64) -> i64 {
+        self.db()
+            .query_row(
+                "SELECT running_since FROM issue_work WHERE issue_id = ?1 AND session_id = ?2",
+                params![issue, session],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .ok()
+            .flatten()
+            .map(|s| (now - s).max(0))
+            .unwrap_or(0)
+    }
+
+    pub fn issue_work(&self, id: Id) -> Result<IssueWork> {
+        self.issue_work_at(id, now())
+    }
+
+    pub fn work_backfilled(&self) -> Result<Option<BackfillReport>> {
+        Ok(self.setting(BACKFILL_SETTING)?.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn work_backfill(&self) -> Result<BackfillReport> {
+        let issues: Vec<Issue> = self.issues()?.into_iter().filter(|i| i.state == IssueState::Done).collect();
+        let sessions = self.sessions()?;
+        let mut report = BackfillReport::default();
+        for issue in issues {
+            let mut mine: Vec<&Session> = sessions.iter().filter(|s| s.issue_id == Some(issue.id)).collect();
+            mine.sort_by_key(|s| (s.created_at, s.id));
+            if mine.is_empty() {
+                continue;
+            }
+            report.issues += 1;
+            let completed = issue.updated_at;
+            for (i, s) in mine.iter().enumerate() {
+                let outcome = match mine.get(i + 1) {
+                    None => "merged",
+                    Some(next) if next.title.starts_with("takeover") => "takeover",
+                    Some(_) => match s.status {
+                        SessionStatus::Failed => "failed",
+                        SessionStatus::Stopped => "stopped",
+                        _ => "closed",
+                    },
+                };
+                let u = &s.usage;
+                if u.turns == 0 && u.cost_usd == 0.0 && u.input_tokens == 0 && u.output_tokens == 0 {
+                    report.lacked_usage += 1;
+                }
+                report.sessions += 1;
+                let active = self.active_from_messages(s.id)?;
+                let model = if u.model.is_empty() { s.model.clone().unwrap_or_default() } else { u.model.clone() };
+                let ended = if i + 1 == mine.len() { completed.max(s.updated_at) } else { s.updated_at };
+                self.db().execute(
+                    "INSERT OR IGNORE INTO issue_work (issue_id, session_id, started_at, ended_at, model, input_tokens,
+                     output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, outcome, active_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    params![
+                        issue.id,
+                        s.id,
+                        s.created_at,
+                        ended,
+                        model,
+                        u.input_tokens as i64,
+                        u.output_tokens as i64,
+                        u.cache_read_tokens as i64,
+                        u.cache_write_tokens as i64,
+                        u.cost_usd,
+                        u.turns as i64,
+                        outcome,
+                        active
+                    ],
+                )?;
+            }
+            let facts = serde_json::to_string(&self.facts_of(&issue, completed)).unwrap_or_else(|_| "{}".into());
+            let rounds = self.judge_rounds(issue.id)? as i64;
+            self.db().execute(
+                "INSERT OR IGNORE INTO issue_record (issue_id, project_id, completed_at, judge_rounds, facts)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![issue.id, issue.project_id, completed, rounds, facts],
+            )?;
+        }
+        self.set_setting(BACKFILL_SETTING, &serde_json::to_string(&report).unwrap_or_default())?;
+        Ok(report)
+    }
+
+    fn active_from_messages(&self, session: SessionId) -> Result<i64> {
+        let rows: Vec<(String, i64)> = {
+            let db = self.db();
+            let mut stmt = db.prepare("SELECT entry, created_at FROM messages WHERE session_id = ?1 ORDER BY id")?;
+            let rows = stmt.query_map([session], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut total = 0;
+        let mut start: Option<i64> = None;
+        let mut last = 0;
+        for (entry, at) in rows {
+            let user = serde_json::from_str::<Entry>(&entry).is_ok_and(|e| matches!(e, Entry::User { .. }));
+            if user {
+                if let Some(s) = start {
+                    total += (last - s).max(0);
+                }
+                start = Some(at);
+            }
+            last = at;
+        }
+        if let Some(s) = start {
+            total += (last - s).max(0);
+        }
+        Ok(total)
+    }
+}
+
+pub fn diff_since_base(dir: &std::path::Path, base: &str, tip: &str) -> Option<DiffFacts> {
+    let patch = crate::git::diff_patch(dir, base, tip).ok()?;
+    Some(work::diff_facts(&patch))
+}
+
+pub fn note_estimate(store: &Store, issue: &Issue) {
+    if issue.body.trim().is_empty() || issue.goal.is_none() {
+        return;
+    }
+    let Ok(estimate) = store.work_estimate(&store.work_query_for(issue)) else { return };
+    let body = format!("Estimate from the record: {}", work::estimate_text(&estimate));
+    let _ = store.add_comment(issue.id, &agentbench_core::NewComment { author: Some("estimate".into()), body });
+}
+
+pub fn parse_since(text: &str, now: i64) -> Option<i64> {
+    agentbench_core::supervisor_log::parse_since(text, now)
+}
+
+fn cell(s: &work::Spread, f: fn(f64) -> String) -> String {
+    format!("{} ({} to {}, max {})", f(s.median), f(s.p25), f(s.p75), f(s.max))
+}
+
+fn tokens(n: f64) -> String {
+    if n >= 1_000_000.0 { format!("{:.1}M", n / 1_000_000.0) } else if n >= 1000.0 { format!("{:.0}k", n / 1000.0) } else { format!("{n:.0}") }
+}
+
+pub fn summary_text(s: &WorkSummary) -> String {
+    if s.groups.is_empty() {
+        return "no completed issues match".into();
+    }
+    let mut out = String::new();
+    for g in &s.groups {
+        out.push_str(&format!(
+            "{} ({} issues)\n  elapsed {}\n  active {}\n  tokens in {}\n  tokens out {}\n  cost {}\n  judge rounds {}\n",
+            g.key,
+            g.count,
+            cell(&g.elapsed_ms, work::fmt_ms),
+            cell(&g.active_ms, work::fmt_ms),
+            cell(&g.input_tokens, tokens),
+            cell(&g.output_tokens, tokens),
+            cell(&g.cost_usd, |c| format!("${c:.2}")),
+            cell(&g.judge_rounds, |r| format!("{r:.0}")),
+        ));
+    }
+    out.push_str("Each figure is the median, then the 25 to 75 percent range and the max.");
+    out
+}
+
+pub fn issue_text(w: &IssueWork) -> String {
+    let mut out = format!(
+        "#{}: {} sessions, tokens in {} out {}, cost ${:.2}\n",
+        w.issue_id,
+        w.totals.sessions,
+        tokens(w.totals.input_tokens as f64),
+        tokens(w.totals.output_tokens as f64),
+        w.totals.cost_usd
+    );
+    out.push_str(&format!(
+        "elapsed {}, active {}, waiting {}, restarts {}, takeovers {}, judge rounds {}{}\n",
+        work::fmt_ms(w.times.elapsed_ms as f64),
+        work::fmt_ms(w.times.active_ms as f64),
+        work::fmt_ms(w.times.waiting_ms as f64),
+        w.times.restarts,
+        w.times.takeovers,
+        w.times.judge_rounds,
+        if w.times.finished { "" } else { " (still open)" },
+    ));
+    for r in &w.rows {
+        out.push_str(&format!(
+            "  {} {} {} in {} out {} ${:.2} {}\n",
+            &r.session_id[..r.session_id.len().min(8)],
+            r.outcome,
+            if r.model.is_empty() { "unknown" } else { &r.model },
+            tokens(r.input_tokens as f64),
+            tokens(r.output_tokens as f64),
+            r.cost_usd,
+            work::fmt_ms(r.active_ms as f64)
+        ));
+    }
+    if let Some(e) = &w.estimate {
+        out.push_str(&format!("estimate: {}\n", work::estimate_text(e)));
+    }
+    out.trim_end().to_string()
+}
+
+pub fn estimate_for_draft(store: &Store, project: Id, labels: &[String], body: &str, model: Option<String>) -> Result<Estimate> {
+    store.work_estimate(&EstimateQuery {
+        project_id: project,
+        labels: labels.to_vec(),
+        model,
+        body_len: body.chars().count(),
+        diff_size: None,
+        exclude: None,
+    })
+}
+
+#[cfg(test)]
+#[path = "work_tests.rs"]
+mod tests;

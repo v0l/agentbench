@@ -421,6 +421,8 @@ impl Hub {
                         }
                         out.push(Reply::Comments(tag(slot, id), list));
                     }
+                    Reply::IssueWork(id, w) => out.push(Reply::IssueWork(tag(slot, id), w)),
+                    Reply::WorkSummary(id, s) => out.push(Reply::WorkSummary(tag(slot, id), s)),
                     Reply::Notes(id, n) => out.push(Reply::Notes(tag(slot, id), n)),
                     Reply::Prompts(id, p) => out.push(Reply::Prompts(tag(slot, id), p)),
                     Reply::VisionVersions(id, mut list) => {
@@ -541,6 +543,16 @@ impl Hub {
     pub fn comments(&mut self, issue: Id) {
         let (c, id) = self.by_id(issue);
         c.comments(id);
+    }
+
+    pub fn issue_work(&mut self, issue: Id) {
+        let (c, id) = self.by_id(issue);
+        c.issue_work(id);
+    }
+
+    pub fn work_summary(&mut self, project: Id) {
+        let (c, id) = self.by_id(project);
+        c.work_summary(id);
     }
 
     pub fn add_project_on(&mut self, slot: u32, new: &NewProject) {
