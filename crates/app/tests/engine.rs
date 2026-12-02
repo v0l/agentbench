@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 mod common;
 
 use agentbench::voice::engine::{Gpu, INSTALL};
