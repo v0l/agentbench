@@ -117,7 +117,7 @@ pub struct Recovered {
 
 pub struct RemoteHost {
     name: String,
-    tx: Mutex<UnboundedSender<Frame>>,
+    tx: Arc<Mutex<UnboundedSender<Frame>>>,
     routes: Routes,
     jobs: Cache,
     orphans: Orphans,
@@ -130,7 +130,7 @@ impl RemoteHost {
         let (dead, _) = unbounded_channel();
         let host = RemoteHost {
             name: name.to_string(),
-            tx: Mutex::new(dead),
+            tx: Arc::new(Mutex::new(dead)),
             routes: Arc::default(),
             jobs: Arc::default(),
             orphans: Arc::default(),
@@ -148,10 +148,24 @@ impl RemoteHost {
     pub fn attach(&self, way: Way) {
         let Way { tx, mut rx } = way;
         *lock(&self.tx) = tx;
-        let (route, cache, orphans) = (self.routes.clone(), self.jobs.clone(), self.orphans.clone());
+        let (route, cache, orphans, out) = (self.routes.clone(), self.jobs.clone(), self.orphans.clone(), self.tx.clone());
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
                 match &frame.head {
+                    Wire::Inventory { calls, .. } => {
+                        let mut o = lock(&orphans);
+                        let ids: Vec<u64> = o.iter().filter(|(_, x)| x.done.is_none() && !x.reattached).map(|(i, _)| *i).collect();
+                        for id in ids {
+                            let Some(x) = o.get_mut(&id) else { continue };
+                            if calls.iter().any(|c| c.id == id) {
+                                x.reattached = true;
+                                let _ = lock(&out).send(Frame::new(Wire::Reattach { id, seen: 0 }));
+                            } else {
+                                x.text.push_str("\nnode lost: the node no longer has this call");
+                                x.done = Some(false);
+                            }
+                        }
+                    }
                     Wire::JobEvent { session, handle, exit, running, command, seconds, dropped, text } => {
                         lock(&cache).entry(session.clone()).or_default().insert(
                             handle.clone(),
@@ -193,6 +207,12 @@ impl RemoteHost {
                 }
             }
         });
+    }
+
+    pub fn drop_link(&self) {
+        let (dead, _) = unbounded_channel();
+        *lock(&self.tx) = dead;
+        self.link_down();
     }
 
     pub fn link_down(&self) {
@@ -947,7 +967,8 @@ impl Node {
     }
 
     pub fn kept(&self) -> usize {
-        lock(&self.hub.kept).len() + self.host.jobs.owners().len()
+        let running: usize = self.host.jobs.owners().iter().map(|o| self.host.jobs.snapshot(o).iter().filter(|j| j.running).count()).sum();
+        lock(&self.hub.kept).len() + running
     }
 
     fn held_root(root: &str) -> bool {
@@ -984,7 +1005,7 @@ impl Node {
 
     pub async fn link(self: &Arc<Self>, mut way: Way) {
         let node = self.clone();
-        node.epoch.fetch_add(1, Ordering::SeqCst);
+        let epoch = node.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         node.hub.attach(way.tx.clone());
         node.hub.live(Frame::new(node.inventory()));
         node.resend_jobs();
@@ -1043,8 +1064,10 @@ impl Node {
                 _ => {}
             }
         }
+        if node.epoch.load(Ordering::SeqCst) != epoch {
+            return;
+        }
         node.hub.detach();
-        let epoch = node.epoch.load(Ordering::SeqCst);
         let limit = *lock(&node.hold);
         let later = node.clone();
         tokio::spawn(async move {
