@@ -213,6 +213,61 @@ container. Keep port 7420 on a LAN or a VPN, or put it behind a TLS reverse prox
 the window its `https://` address. Never expose 7420 to the internet without one.
 `agentbench-server token --rotate` inside the container makes a new token.
 
+## Worker nodes
+
+A node is another machine that runs agent commands for a primary. The primary keeps the
+database, the supervisor, autopilot, notes, model keys and transcripts. A node runs the same
+binary as `agentbench-server worker`, dials out to the primary over its pinned TLS
+certificate, and runs bash calls, builds and git in its own worktrees. It starts no
+supervisor, autopilot, speech or listener, so it needs no open port.
+
+**Pairing.** On the primary (TLS on), make a one time link and give the node its address:
+
+```sh
+agentbench-server worker-link --name build-box --url https://10.0.0.2:7420
+```
+
+Put the printed `agentbench://pair?...` link where the node reads it, then start the node.
+The link works once. The node stores the primary address, the pinned fingerprint and its
+own secret in `worker.json` under its home, and later starts need no link. Keep the link
+out of argv and shell history: use `AGENTBENCH_PRIMARY_LINK` or a file named by
+`AGENTBENCH_PRIMARY_LINK_FILE` (or `--primary-file`).
+
+**Docker.** The image has a `worker` target. `/data` holds the node home, clones and
+worktrees.
+
+```sh
+docker build --target worker -t agentbench-worker .
+printf '%s' 'agentbench://pair?...' > primary-link
+docker compose -f packaging/docker/worker-compose.yml up -d
+```
+
+**Linux.** Copy `packaging/linux/agentbench-worker.service` to `~/.config/systemd/user/`,
+save the link to `~/.config/agentbench/primary-link`, then
+`systemctl --user enable --now agentbench-worker`. Once paired the link file is not read
+again and can be deleted.
+
+**macOS.** Save the link to `~/Library/Application Support/agentbench/primary-link`, copy
+`packaging/macos/io.v0l.agentbench-worker.plist` to `~/Library/LaunchAgents/` and run
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.v0l.agentbench-worker.plist`.
+Stop it with `launchctl bootout gui/$(id -u)/io.v0l.agentbench-worker`.
+
+**Windows.** Save the link to `%APPDATA%\agentbench\primary-link` and run
+`packaging/windows/agentbench-worker.ps1`. It registers a scheduled task that starts the
+node at logon and restarts it on failure. `-Remove` deletes it.
+
+**Drain and revoke.** On the primary, `POST /api/nodes/{id}/drain` stops new sessions
+landing on a node and lets running ones finish. `DELETE /api/nodes/{id}` revokes it: its
+secret stops working, the link closes and its sessions show `node revoked`. A node on a
+different version than the primary is refused with a line in its log; update it.
+
+**Security.** Pair a node only with a primary you control: the primary can do anything
+the node's user can. A compromised node can run commands as its own user in its own
+worktrees, read the secrets filled into calls placed on it, and use the scoped session
+tokens of its own live sessions. It cannot read the primary's database, keys, other
+projects or other nodes. The server token never reaches a node. Design and limits are in
+[docs/cluster.md](docs/cluster.md).
+
 ## Chatting in a terminal
 
 ```sh

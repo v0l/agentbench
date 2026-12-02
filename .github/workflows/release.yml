@@ -249,6 +249,18 @@ jobs:
           context: .
           push: false
           tags: agentbench-server:${{ github.event.inputs.tag || github.ref_name }}
+          target: server
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          push: false
+          target: worker
+          tags: agentbench-worker:${{ github.event.inputs.tag || github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

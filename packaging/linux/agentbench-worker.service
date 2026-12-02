@@ -1,0 +1,14 @@
+[Unit]
+Description=agentbench worker node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.cargo/bin/agentbench-server worker --primary-file %h/.config/agentbench/primary-link
+Restart=always
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
