@@ -2059,6 +2059,12 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     {
         return Err(Unshipped::MissingBranch(format!("the tip of {branch} moved after the verdict was given")));
     }
+    if let Some(issue) = session.issue_id
+        && let Some(facts) = crate::work::diff_since_base(main, &main_name, &tip)
+        && facts.files_touched > 0
+    {
+        let _ = store.work_record_diff(issue, &facts);
+    }
     let already = |at: String| {
         if on_default
             && crate::git::blocking_dirt(main, None).tracked.is_empty()

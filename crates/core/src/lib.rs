@@ -1148,6 +1148,8 @@ pub struct Usage {
     pub cache_read_tokens: u64,
     pub cost_usd: f64,
     pub turns: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
     /// Tokens the conversation takes up as of the agent's latest request. Unlike the
     /// counts above this is not a total: a newer reading replaces it. 0 when unknown.
     #[serde(default)]
@@ -1221,6 +1223,7 @@ impl Usage {
         self.input_tokens += other.input_tokens;
         self.output_tokens += other.output_tokens;
         self.cache_read_tokens += other.cache_read_tokens;
+        self.cache_write_tokens += other.cache_write_tokens;
         self.cost_usd += other.cost_usd;
         self.turns += other.turns;
         self.bash_edits += other.bash_edits;

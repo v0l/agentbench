@@ -2178,6 +2178,7 @@ impl Agent for Native {
                 // The prompt just sent is what the conversation weighs now.
                 u.context = u.input_tokens + u.cache_read_tokens;
                 crowded.context = u.context;
+                u.cache_write_tokens = reply.cache_write;
                 io.emit(Event::Usage(Usage { model: String::new(), ..u }));
             }
             if reply.finish.as_deref() == Some("length") {

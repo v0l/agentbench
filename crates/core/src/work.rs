@@ -378,6 +378,39 @@ pub fn estimate(samples: &[Sample], q: &EstimateQuery) -> Estimate {
     }
 }
 
+pub fn fmt_ms(ms: f64) -> String {
+    let secs = (ms / 1000.0).round() as i64;
+    let (h, m) = (secs / 3600, secs % 3600 / 60);
+    match (h, m) {
+        (0, 0) => format!("{secs}s"),
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
+    }
+}
+
+fn span(r: &Range, f: impl Fn(f64) -> String) -> String {
+    format!("{} (range {} to {})", f(r.median), f(r.p25), f(r.p75))
+}
+
+pub fn estimate_text(e: &Estimate) -> String {
+    let (Some(active), Some(elapsed), Some(cost), Some(rounds)) = (&e.active_ms, &e.elapsed_ms, &e.cost_usd, &e.judge_rounds) else {
+        return e.note.clone();
+    };
+    let ids: Vec<String> = e.issues.iter().take(ESTIMATE_ENOUGH).map(|i| format!("#{i}")).collect();
+    format!(
+        "Median with the 25 to 75 percent range, from {} comparable completed issues ({}{}): active {}, elapsed {}, cost {}, judge rounds {}.{}",
+        e.sample,
+        ids.join(", "),
+        if e.issues.len() > ids.len() { ", and more" } else { "" },
+        span(active, fmt_ms),
+        span(elapsed, fmt_ms),
+        span(cost, |c| format!("${c:.2}")),
+        span(rounds, |r| format!("{r:.0}")),
+        if e.status == "ok" { String::new() } else { format!(" {}.", e.note) },
+    )
+}
+
 pub fn group_key(s: &Sample, by: &str) -> Vec<String> {
     match by {
         "label" => {
