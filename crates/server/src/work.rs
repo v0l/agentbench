@@ -353,10 +353,16 @@ impl Store {
     pub fn work_backfill(&self) -> Result<BackfillReport> {
         let issues: Vec<Issue> = self.issues()?.into_iter().filter(|i| i.state == IssueState::Done).collect();
         let sessions = self.sessions()?;
+        let order: std::collections::HashMap<SessionId, usize> = {
+            let db = self.db();
+            let mut stmt = db.prepare("SELECT id FROM sessions ORDER BY created_at, rowid")?;
+            let ids: Vec<SessionId> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            ids.into_iter().enumerate().map(|(n, id)| (id, n)).collect()
+        };
         let mut report = BackfillReport::default();
         for issue in issues {
             let mut mine: Vec<&Session> = sessions.iter().filter(|s| s.issue_id == Some(issue.id)).collect();
-            mine.sort_by_key(|s| (s.created_at, s.id));
+            mine.sort_by_key(|s| order.get(&s.id).copied());
             if mine.is_empty() {
                 continue;
             }
