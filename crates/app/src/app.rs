@@ -32,6 +32,7 @@ mod transcript;
 mod trust;
 mod viewer;
 mod widgets;
+mod work;
 
 use self::settings::{model_input, pairing_of};
 pub use self::github::{GhTab, GithubView};
@@ -764,6 +765,9 @@ pub struct App {
     tag_filter: String,
     edit_tags: Option<(Id, String)>,
     notes_view: Option<(Id, Vec<agentbench_core::NoteHistory>)>,
+    work: HashMap<Id, agentbench_core::work::IssueWork>,
+    work_summaries: HashMap<Id, agentbench_core::work::WorkSummary>,
+    work_view: Option<work::WorkView>,
     vision_edit: Option<VisionEdit>,
     group: Group,
     rename_chat: Option<(SessionId, String)>,
@@ -1003,6 +1007,9 @@ impl App {
             tag_filter: String::new(),
             edit_tags: None,
             notes_view: None,
+            work: HashMap::new(),
+            work_summaries: HashMap::new(),
+            work_view: None,
             vision_edit: None,
             group: Group::State,
             rename_chat: None,
@@ -1257,6 +1264,8 @@ impl App {
         self.onboard_checked = false;
         self.transcripts.clear();
         self.comments.clear();
+        self.work.clear();
+        self.work_summaries.clear();
     }
 
     fn keep_pairing(&self, server: &Server) {
@@ -1404,6 +1413,15 @@ impl App {
     pub fn open_settings_page(&mut self, page: &str) {
         self.open_settings();
         self.settings_page(page);
+    }
+
+    pub fn show_issue_work(&mut self, issue: Id) {
+        self.tab = Tab::Issues;
+        self.issue = Some(issue);
+        if let Some(c) = &mut self.client {
+            c.comments(issue);
+        }
+        self.ask_work(issue);
     }
 
     pub fn open_help(&mut self) {
@@ -3057,6 +3075,9 @@ impl App {
                 {
                     c.comments(iid);
                 }
+                if let Some(iid) = self.issue {
+                    self.ask_work(iid);
+                }
             }
             Reply::Changed(cursor) => {
                 self.watching = false;
@@ -3124,6 +3145,12 @@ impl App {
             }
             Reply::Comments(iid, c) => {
                 self.comments.insert(iid, c);
+            }
+            Reply::IssueWork(iid, w) => {
+                self.work.insert(iid, w);
+            }
+            Reply::WorkSummary(pid, s) => {
+                self.work_summaries.insert(pid, s);
             }
             Reply::Interrupted(sid, queued) => {
                 self.notice = Some((true, "stopping".into()));
@@ -4331,6 +4358,7 @@ impl App {
                             if let Some(c) = &mut self.client {
                                 c.comments(issue.id);
                             }
+                            self.ask_work(issue.id);
                             if let Some(sid) = self.detail_session() {
                                 self.fetch_messages(sid);
                             }
@@ -4342,6 +4370,7 @@ impl App {
                             if let Some(c) = &mut self.client {
                                 c.comments(issue.id);
                             }
+                            self.ask_work(issue.id);
                         }
                     }
                 });
@@ -4550,6 +4579,7 @@ impl App {
         }
         let comments = self.comments.get(&issue.id).cloned().unwrap_or_default();
         self.dependency_list(ui, issue);
+        self.work_section(ui, issue);
         for c in &comments {
             ui.add_space(4.0);
             Line::new().legend(&c.author).gap(8.0).note(ago(c.created_at)).size(10.5).show(ui);

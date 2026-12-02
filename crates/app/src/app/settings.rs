@@ -157,6 +157,7 @@ impl App {
             .autopilot()
             .filter(|_| self.client.as_ref().is_some_and(|h| h.server_has(h.focus().unwrap_or(0), agentbench_core::API_JUDGE_GOALS)))
             .map(|a| a.judge_unset_goals);
+        let server_work = self.client.as_ref().is_some_and(|h| h.server_has(h.focus().unwrap_or(0), agentbench_core::API_ISSUE_WORK));
         let m = egui::Modal::new(egui::Id::unique("settings"))
             .backdrop_color(egui::Color32::from_black_alpha(150))
             .show(ctx, |ui| {
@@ -275,6 +276,7 @@ impl App {
                         &mut st.deploying,
                         default_level,
                         judge_default,
+                        server_work,
                     );
                 } else if !can_close && st.place == Where::Remote {
                     hint(ui, "Connect to a server to set up its agents.");
@@ -532,6 +534,7 @@ impl App {
                 }
             }
             Some(ProjectAction::Vision(id)) => self.open_vision(id),
+            Some(ProjectAction::Work(id)) => self.open_work(id),
             Some(ProjectAction::Notes(id)) => {
                 self.notes_view = Some((id, Vec::new()));
                 if let Some(c) = &mut self.client {
@@ -1671,6 +1674,7 @@ enum ProjectAction {
     Remove(Id, String),
     Rescan(Id),
     Notes(Id),
+    Work(Id),
     Vision(Id),
     NewWorktree(Id),
     RemoveWorktree(Worktree),
@@ -1802,6 +1806,7 @@ fn projects_section(
     deploying: &mut Option<(Id, String)>,
     default: Automation,
     judge_default: Option<bool>,
+    server_work: bool,
 ) -> Option<ProjectAction> {
     let mut action = None;
     let phone = ui.ctx().content_rect().width() < 720.0;
@@ -1918,6 +1923,9 @@ fn projects_section(
                 }
                 if ui.add(Key::new("notes").outline(VALUE)).clicked() {
                     action = Some(ProjectAction::Notes(p.id));
+                }
+                if server_work && ui.add(Key::new("work").outline(VALUE)).clicked() {
+                    action = Some(ProjectAction::Work(p.id));
                 }
                 if ui.add(Key::new("rescan").outline(VALUE)).clicked() {
                     action = Some(ProjectAction::Rescan(p.id));

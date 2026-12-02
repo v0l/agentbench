@@ -605,6 +605,83 @@ fn the_buttons_on_an_issue_card_work() {
     assert!(h.state().issue_open().is_some(), "more opens the issue");
 }
 
+fn work_record(rig: &Rig) -> (agentbench_core::Id, agentbench_core::Id) {
+    use agentbench_core::{IssuePatch, IssueState, Usage};
+    let project = rig.store.issues().unwrap().into_iter().find(|i| i.title == "Write a README").unwrap().project_id;
+    let tree = rig.store.worktrees(None).unwrap().into_iter().find(|w| w.main && w.project_id == project).unwrap();
+    let mut done = 0;
+    for k in 0..9u64 {
+        let i = rig
+            .store
+            .add_issue(&NewIssue { project_id: project, title: format!("Earlier fix {k}"), body: "x".repeat(120), labels: vec!["bug".into()], state: Some(IssueState::Doing), ..Default::default() })
+            .unwrap();
+        let w = rig.store.add_session(tree.id, "echo", "w", Some("code"), Some(i.id)).unwrap();
+        rig.store
+            .add_usage(w.id, &Usage { input_tokens: 20_000 * (k + 1), output_tokens: 1_000 * (k + 1), cost_usd: 0.5 + k as f64 * 0.25, turns: 4, ..Default::default() })
+            .unwrap();
+        rig.store.update_issue(i.id, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+        done = i.id;
+    }
+    let open = rig
+        .store
+        .add_issue(&NewIssue { project_id: project, title: "Fix the next thing".into(), body: "x".repeat(120), labels: vec!["bug".into()], state: Some(IssueState::Todo), ..Default::default() })
+        .unwrap();
+    (open.id, done)
+}
+
+fn work_section_reads_at(size: [f32; 2], name: &str) {
+    let rig = rig();
+    let (open, done) = work_record(&rig);
+    let mut h = harness_at(rig.url.clone(), size);
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    h.state_mut().show_issue_work(open);
+    until(&mut h, "the estimate", |h| h.state().work_report(open).is_some());
+    h.run_steps(4);
+    if size[0] < 720.0 {
+        click_label(&mut h, "todo 2");
+    }
+    shot(&mut h, &format!("{name}-open"));
+    h.get_by_label_contains("estimate: 9 comparable completed issues");
+    h.state_mut().show_issue_work(done);
+    until(&mut h, "the finished report", |h| h.state().work_report(done).is_some_and(|w| w.times.finished));
+    h.run_steps(4);
+    shot(&mut h, &format!("{name}-done"));
+    assert_eq!(h.state().work_report(done).unwrap().estimate.as_ref().unwrap().sample, 8);
+}
+
+#[test]
+fn the_work_section_shows_the_estimate_and_actual_at_desktop_size() {
+    work_section_reads_at([1280.0, 800.0], "work-desktop");
+}
+
+#[test]
+fn the_work_section_shows_the_estimate_and_actual_at_phone_size() {
+    work_section_reads_at([390.0, 844.0], "work-phone");
+}
+
+fn work_table_reads_at(size: [f32; 2], name: &str) {
+    let rig = rig();
+    work_record(&rig);
+    let mut h = harness_at(rig.url.clone(), size);
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    let project = h.state().overview().unwrap().issues.iter().find(|i| i.title == "Write a README").unwrap().project_id;
+    h.state_mut().open_work(project);
+    until(&mut h, "the table", |h| h.state().work_summary(project).is_some());
+    h.run_steps(4);
+    shot(&mut h, name);
+    h.get_by_label("copy csv");
+}
+
+#[test]
+fn the_work_table_reads_at_desktop_size() {
+    work_table_reads_at([1280.0, 800.0], "work-table-desktop");
+}
+
+#[test]
+fn the_work_table_reads_at_phone_size() {
+    work_table_reads_at([390.0, 844.0], "work-table-phone");
+}
+
 #[test]
 fn a_busy_transcript_reads_cleanly() {
     let rig = rig();
