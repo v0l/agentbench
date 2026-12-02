@@ -462,6 +462,9 @@ fn shell_of(args: &Value) -> Shell {
 }
 
 impl Node {
+    pub fn with_host(host: LocalHost) -> Node {
+        Node { host }
+    }
     pub fn jobs(&self) -> &agent_core::jobs::Jobs {
         &self.host.jobs
     }

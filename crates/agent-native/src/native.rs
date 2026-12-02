@@ -5099,7 +5099,11 @@ mod tests {
             vec![say("a board")],
         ]);
         let (primary, far) = crate::remote::loopback();
-        tokio::spawn(crate::remote::Node::default().serve(far));
+        let host = crate::host::LocalHost {
+            mcp: Arc::new(Mcp::new(agent_core::mcp::Settings { files: Vec::new(), ..mcp_settings() })),
+            ..crate::host::LocalHost::default()
+        };
+        tokio::spawn(crate::remote::Node::with_host(host).serve(far));
         let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
         native.host = Some(Arc::new(crate::remote::RemoteHost::new("loopback", primary)));
         let io = TestIo::new(Arc::new(FakeApi));
