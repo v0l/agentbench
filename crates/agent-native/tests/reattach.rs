@@ -96,6 +96,14 @@ async fn a_call_for_a_root_the_node_does_not_hold_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_node_holds_for_the_restart_drain_default_until_the_primary_says_otherwise() {
+    let node = Node::default();
+    assert_eq!(node.hold(), Duration::from_secs(agentbench_core::RESTART_DRAIN_DEFAULT));
+    node.set_hold(Duration::from_secs(5));
+    assert_eq!(node.hold(), Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_node_kills_what_it_kept_when_nobody_comes_back_within_the_hold() {
     let dir = tempfile::tempdir().unwrap();
     let node = Arc::new(Node::default());

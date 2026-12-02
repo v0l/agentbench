@@ -468,7 +468,7 @@ pub(crate) mod tests {
         )
     }
 
-    fn test_worker(home: &std::path::Path, secret: &str, node_id: Id) -> Arc<crate::worker::Worker> {
+    pub(crate) fn test_worker(home: &std::path::Path, secret: &str, node_id: Id) -> Arc<crate::worker::Worker> {
         Arc::new(crate::worker::Worker {
             home: home.to_path_buf(),
             saved: crate::nodes::Saved { node_id, secret: secret.to_string(), ..Default::default() },
@@ -480,7 +480,7 @@ pub(crate) mod tests {
         })
     }
 
-    async fn until<F: FnMut() -> bool>(mut f: F) -> bool {
+    pub(crate) async fn until<F: FnMut() -> bool>(mut f: F) -> bool {
         for _ in 0..300 {
             if f() {
                 return true;
@@ -618,14 +618,16 @@ pub(crate) mod tests {
     async fn a_job_the_node_killed_after_the_drain_limit_is_reported_lost() {
         use agent_native::ToolHost;
         let store = crate::store::Store::memory().unwrap();
+        store.set_setting(crate::restart::DRAIN_SETTING, "1").unwrap();
         let (token, _) = store.new_node_link("box").unwrap();
         let links = Links::every(Duration::from_millis(100));
         let (mut client, server) = pair().await;
         let first = tokio::spawn(serve(server, store.clone(), links.clone()));
         let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        assert_eq!(w.drain_secs, 1);
         let dir = tempfile::tempdir().unwrap();
         let worker = test_worker(dir.path(), &w.secret, w.node_id);
-        worker.node().set_hold(Duration::from_millis(300));
+        worker.node().set_hold(Duration::from_secs(w.drain_secs));
         let beating = tokio::spawn({
             let worker = worker.clone();
             async move { worker.beat(&mut client).await }
@@ -637,7 +639,7 @@ pub(crate) mod tests {
         assert!(until(|| futures_util::FutureExt::now_or_never(remote.jobs(at.session)).is_some_and(|j| j.iter().any(|j| j.running))).await);
         first.abort();
         let _ = tokio::time::timeout(Duration::from_secs(5), beating).await;
-        tokio::time::sleep(Duration::from_millis(900)).await;
+        tokio::time::sleep(Duration::from_millis(1600)).await;
 
         let restarted = Links::every(Duration::from_millis(100));
         let (mut client2, server2) = pair().await;

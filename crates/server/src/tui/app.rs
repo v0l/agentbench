@@ -810,6 +810,7 @@ pub mod tests {
             stuck: false,
             verdict: None,
             node: String::new(),
+            node_lost: false,
             no_plan_reads: None,
             parent: None,
         }

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub const API_NODES: u32 = 24;
 pub const API_NODE_PLACEMENT: u32 = 25;
 pub const API_NODE_CONTROL: u32 = 26;
+pub const API_NODE_LOST: u32 = 27;
 
 pub const MISSED_READINGS: u32 = 3;
 

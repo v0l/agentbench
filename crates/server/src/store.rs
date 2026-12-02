@@ -859,6 +859,7 @@ fn session_row(row: &Row) -> rusqlite::Result<Session> {
             stuck: false,
             verdict: None,
             node: row.get::<_, Option<String>>("node")?.unwrap_or_default(),
+            node_lost: false,
             released: row.get::<_, i64>("released")? != 0,
     })
 }

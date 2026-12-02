@@ -60,9 +60,13 @@ impl Runner {
             if self.node_lost_for(id) || self.is_running(id) {
                 continue;
             }
+            let host = self.node_of_session(id).and_then(|n| self.links.host(n));
+            if host.as_ref().is_some_and(|h| h.waiting_on(&id.to_string())) {
+                continue;
+            }
             self.node_parked().retain(|s| *s != id);
             let Ok(session) = self.store.session(id) else { continue };
-            if let Some(host) = self.node_of_session(id).and_then(|n| self.links.host(n)) {
+            if let Some(host) = host {
                 for r in host.take_recovered_for(&id.to_string()) {
                     let text = format!("{} finished while the node was away ({}):\n{}", r.tool, if r.ok { "ok" } else { "failed" }, r.text);
                     let _ = self.store.add_message(id, &Entry::Notice { text });
@@ -124,9 +128,17 @@ impl Runner {
     }
 
     pub fn refuse_busy_worktree(&self, worktree_id: Id) -> Result<(), StoreError> {
-        let busy = self.store.sessions()?.into_iter().any(|s| s.worktree_id == worktree_id && self.is_running(s.id));
+        let busy = self.store.sessions()?.into_iter().any(|s| s.worktree_id == worktree_id && (self.is_running(s.id) || self.node_parked().contains(&s.id)));
         if busy {
             return Err(StoreError("that worktree already has a running session".into()));
+        }
+        Ok(())
+    }
+
+    pub fn refuse_lost_node(&self, worktree_id: Id) -> Result<(), StoreError> {
+        let w = self.store.worktree(worktree_id)?;
+        if w.node != 0 && !self.links.state(w.node).online {
+            return Err(StoreError(format!("node {} is lost, so nothing new is placed on it", w.node)));
         }
         Ok(())
     }
@@ -199,6 +211,103 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("never started");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turn_parks_when_its_node_is_lost_mid_build_and_resumes_with_the_output_when_it_is_back() {
+        use crate::agent::native::{Model, Native};
+        use crate::link::tests::{pair, test_worker, until};
+        use crate::link::{greet, hello, primary_version, serve};
+        use serde_json::json;
+        let build = json!({"command": "echo one; sleep 2; echo two"}).to_string();
+        let call = format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "bash", "arguments": build}}]}}]})
+        );
+        let said = format!("data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"delta": {"content": "build done"}}]}));
+        let (url, asked) = crate::titles::fake::server(vec![(200, call), (200, said)]);
+        let store = Store::memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("proj");
+        crate::git::testing::repo(&main);
+        let project = crate::projects::add(&store, &main, None, false).unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let runner = Runner::new(store.clone(), vec![Box::new(native)]).with_links(crate::link::Links::every(Duration::from_millis(100)));
+        let links = runner.links.clone();
+        let (mut client, server) = pair().await;
+        let first = tokio::spawn(serve(server, store.clone(), links.clone()));
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let worker = test_worker(home.path(), &w.secret, w.node_id);
+        let beating = tokio::spawn({
+            let worker = worker.clone();
+            async move { worker.beat(&mut client).await }
+        });
+        let tree_path = home.path().join("tree");
+        std::fs::create_dir_all(&tree_path).unwrap();
+        let tree = store
+            .add_node_worktree(project.id, &tree_path.to_string_lossy(), Some("feat"), None, w.node_id)
+            .unwrap();
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let runner = Runner::new(store.clone(), vec![Box::new(native)]);
+        let runner = Runner { links: links.clone(), ..runner };
+        runner.install_router();
+        let watcher = runner.watch_nodes();
+        assert!(until(|| links.remote(w.node_id).is_some()).await);
+        let session = store.add_session(tree.id, "native", "w", None, None).unwrap();
+        runner.send(&session, "build it").unwrap();
+        let started = |r: &Runner| {
+            r.store().messages(session.id, 0).unwrap().iter().any(|m| matches!(&m.entry, Entry::Tool { name, .. } if name == "bash"))
+        };
+        assert!(until(|| started(&runner)).await, "the build never started");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        beating.abort();
+        let _ = beating.await;
+        let _ = first.await;
+        assert!(until(|| !links.state(w.node_id).online).await);
+        assert!(until(|| runner.node_parked().contains(&session.id)).await, "the turn did not park");
+        assert_eq!(store.session(session.id).unwrap().status, SessionStatus::Running);
+        let listed = runner.with_queued(vec![store.session(session.id).unwrap()]);
+        assert!(listed[0].node_lost, "the session reads node_lost as data");
+        let texts = || -> Vec<String> {
+            store
+                .messages(session.id, 0)
+                .unwrap()
+                .into_iter()
+                .filter_map(|m| match m.entry {
+                    Entry::Notice { text } => Some(text),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(texts().iter().any(|t| t.starts_with("node lost")), "{:?}", texts());
+        let again = NewSession {
+            project_id: project.id,
+            agent: "native".into(),
+            place: Place::Existing { worktree_id: tree.id },
+            ..Default::default()
+        };
+        let refused = runner.start_session(again).unwrap_err();
+        assert!(refused.0.contains("already has a running session") || refused.0.contains("lost"), "{}", refused.0);
+
+        let (mut client2, server2) = pair().await;
+        tokio::spawn(serve(server2, store.clone(), links.clone()));
+        greet(&mut client2, hello(w.node_id, &w.secret, "box", primary_version())).await.unwrap();
+        tokio::spawn({
+            let worker = worker.clone();
+            async move { worker.beat(&mut client2).await }
+        });
+        let done = wait_idle(&runner, session.id).await;
+        assert_eq!(done.status, SessionStatus::Idle);
+        let all = texts();
+        assert!(all.iter().any(|t| t.contains("one\ntwo")), "{all:?}");
+        assert!(all.iter().any(|t| t.starts_with("node back")), "{all:?}");
+        assert!(!runner.node_parked().contains(&session.id));
+        let last = asked.lock().unwrap().last().cloned().unwrap();
+        assert!(last.to_string().contains("one"), "the model saw the recovered output");
+        watcher.abort();
     }
 
     #[tokio::test(flavor = "multi_thread")]

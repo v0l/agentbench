@@ -247,6 +247,13 @@ impl Runner {
         }
     }
 
+    pub fn with_links(mut self, links: crate::link::Links) -> Runner {
+        self.links = links;
+        self.me.set(self.clone());
+        self.install_router();
+        self
+    }
+
     /// Name chats with a small model once the agent has answered.
     pub fn with_titles(mut self, titles: Titles) -> Runner {
         self.titles = Some(titles);
@@ -395,6 +402,7 @@ impl Runner {
                 }
                 if w.node != 0 {
                     self.refuse_busy_worktree(w.id)?;
+                    self.refuse_lost_node(w.id)?;
                 }
                 w
             }
@@ -669,6 +677,7 @@ impl Runner {
             s.deferred = self.store.deferred_count(s.id).unwrap_or_default();
             s.paused_until = crate::quota::paused_until(&self.store, s.id);
             s.stuck = crate::checkin::is_stuck(&self.store, s.id);
+            s.node_lost = !s.node.is_empty() && self.node_lost_for(s.id);
             s.verdict = self
                 .store
                 .latest_verdict(s.id)
@@ -1785,6 +1794,10 @@ impl Runner {
             if self.draining() {
                 self.parked_turns().push(session.id);
             } else {
+                let _ = self.store.add_message(
+                    session.id,
+                    &Entry::Notice { text: "node lost: this turn is parked until its node is back".into() },
+                );
                 self.node_parked().push(session.id);
             }
             return SessionStatus::Running;

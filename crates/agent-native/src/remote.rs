@@ -752,7 +752,7 @@ struct Remembered {
 
 const BUFFER: usize = 256 * 1024;
 const KEPT_DONE: usize = 32;
-const HOLD_DEFAULT: Duration = Duration::from_secs(600);
+const HOLD_DEFAULT: Duration = Duration::from_secs(agentbench_core::RESTART_DRAIN_DEFAULT);
 
 struct Kept {
     session: String,
@@ -888,6 +888,10 @@ impl Node {
     pub fn listing(mut self, home: PathBuf) -> Node {
         self.tree_home = Some(home);
         self
+    }
+
+    pub fn hold(&self) -> Duration {
+        *lock(&self.hold)
     }
 
     pub fn set_hold(&self, limit: Duration) {
