@@ -876,14 +876,39 @@ mod tests {
         assert_eq!(scores, Some(Scores { no_speech: 0.9, avg_logprob: -1.8 }));
     }
 
+    fn read_whole_request(s: &mut std::net::TcpStream) {
+        let mut got = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = s.read(&mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&got).to_string();
+            if let Some((head, _)) = text.split_once("\r\n\r\n") {
+                let want = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                if got.len() >= head.len() + 4 + want {
+                    break;
+                }
+            }
+            if n == 0 {
+                break;
+            }
+        }
+    }
+
     #[test]
     fn a_server_error_is_reported_with_its_words() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 65536];
-            let _ = s.read(&mut buf);
+            read_whole_request(&mut s);
             let body = "no such model";
             let _ = s.write_all(
                 format!("HTTP/1.1 404 Not Found\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
