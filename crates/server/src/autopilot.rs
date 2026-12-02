@@ -215,6 +215,7 @@ pub fn state(store: &Store) -> AutopilotState {
         activity: store.autopilot_log(30).unwrap_or_default(),
         pressure: None,
         kept_worktrees: crate::worktree_sweep::load_kept(store),
+        nodes: Vec::new(),
     }
 }
 
@@ -224,6 +225,7 @@ pub fn state_for(runner: &Runner) -> AutopilotState {
     let limits = crate::pressure::limits(store);
     let monitor = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
     let lsp = runner.lsp.total();
+    st.nodes = crate::placing::node_hosts(runner);
     st.pressure = Some(monitor.current(st.cap, &limits)).map(|mut p| {
         p.enabled &= crate::pressure::enabled(store);
         p.lsp_servers = lsp.servers as u32;
@@ -1102,6 +1104,32 @@ impl Autopilot {
         }
         crate::worktree_sweep::save_kept(store, &done.kept);
         self.sweep_target_dirs(now);
+        self.sweep_node_builds();
+    }
+
+    fn sweep_node_builds(&self) {
+        let store = self.store();
+        let names = crate::target_dirs::done_names(store);
+        if names.is_empty() {
+            return;
+        }
+        for n in store.nodes().unwrap_or_default().into_iter().filter(|n| !n.revoked) {
+            let Some(host) = self.runner.links.remote(n.id) else { continue };
+            let Ok(home) = crate::node_git::run_text(&host, Path::new(""), &["@home"]) else { continue };
+            let root = Path::new(&home).join("cargo-target");
+            let stale = crate::target_dirs::STALE_MS.to_string();
+            let mut args = vec!["@sweep", stale.as_str()];
+            args.extend(names.iter().map(String::as_str));
+            let Ok(out) = crate::node_git::run_text(&host, &root, &args) else { continue };
+            let freed: Vec<(&str, u64)> = out.lines().filter_map(|l| l.split_once('\t')).filter_map(|(name, b)| Some((name, b.parse().ok()?))).collect();
+            for (name, bytes) in &freed {
+                self.log(None, None, &format!("node {}: deleted build dir {name} of a done issue, freed {}", n.name, crate::pressure::gb_text(*bytes)));
+            }
+            if freed.len() > 1 {
+                let total: u64 = freed.iter().map(|f| f.1).sum();
+                self.log(None, None, &format!("node {}: build dir sweep freed {} in {} dirs", n.name, crate::pressure::gb_text(total), freed.len()));
+            }
+        }
     }
 
     fn low_disk(&self) -> bool {
@@ -1746,6 +1774,45 @@ impl Autopilot {
         self.rework(w, session, &tell, &line);
     }
 
+    fn place_issue(&self, issue: &Issue, primary_cap: u32, started_on: &HashMap<Id, u32>) -> Option<(Place, Id)> {
+        let store = self.store();
+        let needs = crate::placing::needs_for(store, issue);
+        let here = (Place::New { branch: String::new() }, 0);
+        if needs.is_empty() && !crate::placing::has_nodes(store) {
+            return Some(here);
+        }
+        let mut candidates = crate::placing::candidates(&self.runner, issue.project_id, primary_cap);
+        for c in candidates.iter_mut() {
+            c.running += started_on.get(&c.node.unwrap_or(0)).copied().unwrap_or(0);
+        }
+        match crate::placing::decide(&candidates, &needs) {
+            crate::placement::Outcome::Primary => Some(here),
+            crate::placement::Outcome::Node(node) => {
+                let placed = (|| {
+                    let host = self.runner.links.remote(node).ok_or_else(|| format!("node {node} is offline"))?;
+                    let project = store.project(issue.project_id).map_err(|e| e.0)?;
+                    crate::node_git::add_worktree(store, &host, node, &project, &crate::runner::issue_branch(issue), None)
+                })();
+                match placed {
+                    Ok(tree) => Some((Place::Existing { worktree_id: tree.id }, node)),
+                    Err(e) => {
+                        self.log_once(Some(issue.project_id), Some(issue.id), &format!("could not place #{} on node {node}: {}", issue.id, clip(&e, 160)));
+                        None
+                    }
+                }
+            }
+            crate::placement::Outcome::Pinned(note) => {
+                self.comment_once(issue.id, &format!("autopilot: {note}."));
+                self.log_once(Some(issue.project_id), Some(issue.id), &format!("skipped #{}: {note}", issue.id));
+                None
+            }
+            crate::placement::Outcome::Nowhere(why) => {
+                self.log_once(Some(issue.project_id), Some(issue.id), &format!("skipped #{}: {why}", issue.id));
+                None
+            }
+        }
+    }
+
     fn start_more(&self) {
         let store = self.store();
         let now = crate::quota::now();
@@ -1827,6 +1894,7 @@ impl Autopilot {
             return;
         }
         let mut started = 0;
+        let mut started_on: HashMap<Id, u32> = HashMap::new();
         for issue in &picked.issues {
             let level = issue.wanted_level();
             if let Some(level) = level {
@@ -1856,11 +1924,15 @@ impl Autopilot {
                 }
             }
             let comments = store.comments(issue.id).unwrap_or_default();
+            let place = match self.place_issue(issue, cap, &started_on) {
+                Some(p) => p,
+                None => continue,
+            };
             let new = NewSession {
                 parent: self.runner.supervisor_session().map(|s| s.id),
                 project_id: issue.project_id,
                 agent: agent.clone(),
-                place: Place::New { branch: String::new() },
+                place: place.0,
                 issue_id: Some(issue.id),
                 prompt: Some(worker_prompt(store, issue, &comments)),
                 ..Default::default()
@@ -1875,6 +1947,7 @@ impl Autopilot {
                 }
                 Ok(crate::runner::Claim::Started(_)) => {
                     started += 1;
+                    *started_on.entry(place.1).or_default() += 1;
                     self.set_state(issue.id, IssueState::Doing);
                     if issue.source == agentbench_core::IssueSource::Github
                         && let Some(n) = issue.external_number

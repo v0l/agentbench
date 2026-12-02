@@ -2,6 +2,7 @@ use crate::{Id, PressureReadings};
 use serde::{Deserialize, Serialize};
 
 pub const API_NODES: u32 = 24;
+pub const API_NODE_PLACEMENT: u32 = 25;
 
 pub const MISSED_READINGS: u32 = 3;
 
@@ -39,6 +40,28 @@ pub struct Node {
     pub gpus: Vec<String>,
     #[serde(default)]
     pub held: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NodeHost {
+    #[serde(default)]
+    pub id: Id,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub state: crate::PressureState,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub mem_available: Option<u64>,
+    #[serde(default)]
+    pub largest_worker: Option<u64>,
+    #[serde(default)]
+    pub workers: u32,
+    #[serde(default)]
+    pub cap: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

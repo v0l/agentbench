@@ -1,5 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+pub mod builds;
 pub mod cap;
 pub mod code;
 pub mod config;

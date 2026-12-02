@@ -78,7 +78,7 @@ pub fn sweep(store: &Store, s: &Sweep) -> Swept {
             .worktrees(Some(project.id))
             .unwrap_or_default()
             .into_iter()
-            .filter(|w| !w.main && !Path::new(&w.path).exists())
+            .filter(|w| !w.main && w.node == 0 && !Path::new(&w.path).exists())
             .collect();
         let listed_gone: Vec<String> = git::worktrees(main)
             .unwrap_or_default()

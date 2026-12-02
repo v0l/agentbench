@@ -1,0 +1,120 @@
+use crate::placement::{Candidate, Need, Outcome};
+use crate::runner::Runner;
+use crate::store::Store;
+use agentbench_core::nodes::NodeHost;
+use agentbench_core::{Id, PressureState};
+use std::collections::HashMap;
+
+pub const NODE_CAP: &str = "autopilot_node_cap";
+
+pub fn node_cap(store: &Store) -> u32 {
+    let global = crate::autopilot::number(store, "autopilot_cap", crate::autopilot::DEFAULT_CAP);
+    crate::autopilot::number(store, NODE_CAP, global)
+}
+
+fn running_by_node(runner: &Runner) -> HashMap<Id, u32> {
+    let store = runner.store();
+    let mut out: HashMap<Id, u32> = HashMap::new();
+    for w in store.workers().unwrap_or_default() {
+        if !crate::autopilot::is_active(&w.state) || !runner.is_running(w.session) {
+            continue;
+        }
+        let node = store.session(w.session).and_then(|s| store.worktree(s.worktree_id)).map(|t| t.node).unwrap_or(0);
+        *out.entry(node).or_default() += 1;
+    }
+    out
+}
+
+pub fn node_hosts(runner: &Runner) -> Vec<NodeHost> {
+    let store = runner.store();
+    let running = running_by_node(runner);
+    store
+        .nodes()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| !n.revoked)
+        .map(|n| {
+            let s = runner.links.state(n.id);
+            let online = s.online && !s.lost;
+            let (state, reason) = if !online {
+                (PressureState::Unknown, if s.lost { "node lost".to_string() } else { "offline".to_string() })
+            } else if n.drained {
+                (s.pressure, "drained, takes no new workers".to_string())
+            } else {
+                (s.pressure, s.reason.clone())
+            };
+            NodeHost {
+                id: n.id,
+                name: n.name,
+                online,
+                state,
+                reason,
+                mem_available: s.readings.as_ref().and_then(|r| r.mem_available),
+                largest_worker: s.largest_worker,
+                workers: running.get(&n.id).copied().unwrap_or(0),
+                cap: if online { s.cap } else { 0 },
+            }
+        })
+        .collect()
+}
+
+pub fn has_nodes(store: &Store) -> bool {
+    store.nodes().is_ok_and(|n| n.iter().any(|n| !n.revoked))
+}
+
+pub fn candidates(runner: &Runner, project: Id, primary_cap: u32) -> Vec<Candidate> {
+    let store = runner.store();
+    let running = running_by_node(runner);
+    let (primary_state, primary_reason, primary_mem, primary_largest) = {
+        let m = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
+        let enabled = crate::pressure::enabled(store);
+        let state = if enabled { m.state() } else { PressureState::Ok };
+        (state, m.reason().to_string(), m.readings().mem_available, m.largest_worker())
+    };
+    let mut out = vec![Candidate {
+        node: None,
+        name: "primary".into(),
+        os: std::env::consts::OS.into(),
+        gpu: !crate::link::gpus().is_empty(),
+        online: true,
+        barred: false,
+        state: primary_state,
+        reason: primary_reason,
+        mem_available: primary_mem,
+        largest_worker: primary_largest,
+        running: running.get(&0).copied().unwrap_or(0),
+        cap: primary_cap,
+        has_clone: true,
+    }];
+    let cloned: Vec<Id> = store.worktrees(Some(project)).unwrap_or_default().into_iter().filter(|w| w.node != 0).map(|w| w.node).collect();
+    let hosts = node_hosts(runner);
+    for n in store.nodes().unwrap_or_default().into_iter().filter(|n| !n.revoked) {
+        let s = runner.links.state(n.id);
+        let cap = hosts.iter().find(|h| h.id == n.id).map(|h| h.cap).unwrap_or(0);
+        out.push(Candidate {
+            node: Some(n.id),
+            name: n.name.clone(),
+            os: if s.os.is_empty() { n.os.clone() } else { s.os.clone() },
+            gpu: !s.gpus.is_empty(),
+            online: s.online && !s.lost,
+            barred: n.drained || crate::link::excluded(store, &n.name),
+            state: s.pressure,
+            reason: s.reason.clone(),
+            mem_available: s.readings.as_ref().and_then(|r| r.mem_available),
+            largest_worker: s.largest_worker,
+            running: running.get(&n.id).copied().unwrap_or(0),
+            cap,
+            has_clone: cloned.contains(&n.id),
+        });
+    }
+    out
+}
+
+pub fn needs_for(store: &Store, issue: &agentbench_core::Issue) -> Vec<Need> {
+    let project_tags = store.project(issue.project_id).map(|p| p.tags).unwrap_or_default();
+    crate::placement::needs_of(issue.labels.iter().chain(project_tags.iter()))
+}
+
+pub fn decide(candidates: &[Candidate], needs: &[Need]) -> Outcome {
+    crate::placement::place(candidates, needs)
+}
