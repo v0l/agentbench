@@ -172,6 +172,7 @@ impl Chat {
             paused_until: None,
             released: false,
             stuck: false,
+            verdict: None,
         }
     }
 }

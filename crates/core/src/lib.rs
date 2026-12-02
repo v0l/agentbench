@@ -1132,6 +1132,8 @@ pub struct Session {
     pub released: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stuck: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool {

@@ -268,6 +268,25 @@ pub(super) fn level_picker(
     picked
 }
 
+pub(super) fn chip_fits(ui: &Ui, text: &str) -> bool {
+    let job = egui_bench::text::caps(text, egui_bench::theme::legend_font(10.5), egui::Color32::WHITE, 1.4);
+    let width = ui.fonts_mut(|f| f.layout_job(job)).size().x;
+    width + 14.0 <= ui.available_width()
+}
+
+pub(super) fn blocked_word(sessions: &[&agentbench_core::Session]) -> Option<&'static str> {
+    let verdicts = sessions.iter().filter_map(|s| s.verdict.as_deref());
+    let mut word = None;
+    for v in verdicts {
+        match v {
+            "blocked" => return Some("blocked"),
+            "waiting_on_user" => word = Some("needs you"),
+            _ => {}
+        }
+    }
+    word
+}
+
 pub(super) fn tab_chip(ui: &mut Ui, text: &str, tint: egui::Color32, on: bool) -> egui::Response {
     let font = egui::FontId::proportional(11.5);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, tint);

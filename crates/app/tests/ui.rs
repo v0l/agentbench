@@ -4823,6 +4823,68 @@ fn sideways(h: &Harness<'_, App>, size: [f32; 2]) -> Vec<String> {
         .collect()
 }
 
+fn crowded_board() -> serde_json::Value {
+    let mut o = recorded_overview();
+    let template = o["issues"][0].clone();
+    let states = [("backlog", 100), ("todo", 10), ("doing", 8), ("review", 7), ("done", 5)];
+    let mut issues = Vec::new();
+    let mut id = 1;
+    for (state, count) in states {
+        for _ in 0..count {
+            let mut i = template.clone();
+            i["id"] = id.into();
+            i["state"] = state.into();
+            i["priority"] = (id % 7).into();
+            i["title"] = format!("Card {id} with a title long enough to need two lines in a narrow column and more").into();
+            if state != "backlog" && state != "done" && id % 2 == 0 {
+                let deps: Vec<i64> = (0..14).map(|d| 1000 + id * 20 + d).collect();
+                i["waiting_on"] = deps.into();
+            }
+            issues.push(i);
+            id += 1;
+        }
+    }
+    o["issues"] = issues.into();
+    o
+}
+
+#[test]
+fn a_crowded_board_keeps_badges_on_one_line_and_cards_inside_their_columns() {
+    for size in [[390.0, 844.0], [412.0, 900.0], [1280.0, 800.0], [1568.0, 800.0]] {
+        let o = crowded_board();
+        let waiting = o["issues"].as_array().unwrap().iter().filter(|i| !i["waiting_on"].as_array().unwrap().is_empty()).count();
+        assert!(waiting >= 8, "long waiting on lists: {waiting}");
+        let mut h = harness_at(canned_server(o.to_string()), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().show_board();
+        h.run_steps(4);
+        let tag = size[0] as u32;
+        shot(&mut h, &format!("crowded-board-{tag}"));
+        let phone = size[0] < 600.0;
+        if phone {
+            h.query_all_by_label_contains("backlog 100").next().unwrap().click();
+            h.run_steps(4);
+            shot(&mut h, &format!("crowded-board-backlog-{tag}"));
+        }
+        let bad = sideways(&h, size);
+        assert!(bad.is_empty(), "off the side at {size:?}: {bad:?}");
+        let heights: Vec<f32> =
+            h.query_all_by_label_contains("waiting on #").map(|n| n.rect().height()).collect();
+        if !phone {
+            assert!(!heights.is_empty(), "badges drawn at {size:?}");
+        }
+        assert!(heights.iter().all(|h| *h < 30.0), "a badge wrapped at {size:?}: {heights:?}");
+        assert!(
+            heights.windows(2).all(|w| (w[0] - w[1]).abs() < 0.5),
+            "badges differ in height at {size:?}: {heights:?}"
+        );
+        if !phone {
+            assert_eq!(h.query_all_by_label_contains("show all").count(), 1, "backlog collapsed at {size:?}");
+            assert!(h.query_all_by_label_contains("backlog 100").count() >= 1, "the count at {size:?}");
+        }
+    }
+}
+
 #[test]
 fn the_whole_project_view_renders_tall() {
     for size in [[1280.0, 2000.0], [412.0, 2400.0], [390.0, 2400.0]] {

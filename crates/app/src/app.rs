@@ -224,6 +224,8 @@ pub fn issue_matches(
     query.split_whitespace().all(|word| hay.contains(word))
 }
 
+const BACKLOG_SHOWN: usize = 12;
+
 fn goal_columns<'a>(
     shown: &[&'a Issue],
     visions: &[agentbench_core::Vision],
@@ -3769,6 +3771,10 @@ impl App {
         self.scope = Scope::Everything;
     }
 
+    pub fn show_board(&mut self) {
+        self.tab = Tab::Issues;
+    }
+
     pub fn open_issue_pane(&mut self, id: Id) {
         self.detail = Some(id);
         self.tab = Tab::Issues;
@@ -3955,7 +3961,7 @@ impl App {
         let height = ui.available_height();
         let width = ((ui.available_width() - gap * (columns.len().max(1) - 1) as f32)
             / columns.len().max(1) as f32)
-            .max(230.0);
+            .max(170.0);
         egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -4090,6 +4096,22 @@ impl App {
             hint(ui, &format!("{working} agent{} working", if working == 1 { "" } else { "s" }));
         }
         ui.add_space(4.0);
+        let mut group: Vec<&Issue> = group.to_vec();
+        if label == "todo" {
+            group.sort_by_key(|i| {
+                let mine: Vec<&Session> = sessions.iter().filter(|s| s.issue_id == Some(i.id)).collect();
+                blocked_word(&mine).is_some()
+            });
+        }
+        let expand_key = egui::Id::new(("column_all", label));
+        let collapsed = label == "backlog"
+            && group.len() > BACKLOG_SHOWN
+            && !ui.ctx().data(|d| d.get_temp::<bool>(expand_key)).unwrap_or(false);
+        let total = group.len();
+        if collapsed {
+            group.truncate(BACKLOG_SHOWN);
+        }
+        let mut expand = false;
         egui::ScrollArea::vertical()
             .id_salt(("column", label))
             .auto_shrink([false, false])
@@ -4100,7 +4122,14 @@ impl App {
                     self.issue_card(ui, issue, sessions, project.map(String::as_str));
                     ui.add_space(6.0);
                 }
+                if collapsed {
+                    let text = format!("show all {total}");
+                    expand = ui.add(Key::new(&text).outline(READOUT).id_salt(("show_all", label))).clicked();
+                }
             });
+        if expand {
+            ui.ctx().data_mut(|d| d.insert_temp(expand_key, true));
+        }
     }
 
     fn session_data(ui: &mut Ui, s: &Session) {
@@ -4197,25 +4226,36 @@ impl App {
                     .value(format!("#{}", crate::hub::untag(issue.id)))
                     .tint(LEGEND)
                     .size(11.0)
-                    .gap(8.0)
-                    .value(&issue.title)
-                    .size(12.5)
                     .elided(ui);
+                if let Some(word) = blocked_word(&mine) {
+                    let c = chip(ui, word, FAULT, true);
+                    c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, word));
+                }
+            },
+            |ui| {
+                let mut title = Line::new().value(&issue.title).size(12.5).job();
+                title.wrap.max_rows = 2;
+                title.wrap.overflow_character = Some('…');
+                title.wrap.max_width = ui.available_width();
+                ui.add(egui::Label::new(title).wrap()).on_hover_text(&issue.title);
                 if issue.wanted_level().is_some() && level_known {
                     let text = format!("model {}", issue.wanted_level().map_or("", |l| l.as_str()));
                     let c = chip(ui, &text, TRACE, false);
                     c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
                 }
                 if !issue.waiting_on.is_empty() && deps_known {
-                    let text = format!(
+                    let full = format!(
                         "waiting on {}",
                         issue.waiting_on.iter().map(|d| format!("#{}", crate::hub::untag(*d))).collect::<Vec<_>>().join(", ")
                     );
-                    let c = chip(ui, &text, FAULT, false);
-                    c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+                    let shown = if chip_fits(ui, &full) {
+                        full.clone()
+                    } else {
+                        format!("waits on {}", issue.waiting_on.len())
+                    };
+                    let c = chip(ui, &shown, FAULT, false).on_hover_text(&full);
+                    c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &full));
                 }
-            },
-            |ui| {
                 let on_server = self.server_note(issue.project_id);
                 if let Some(name) = project {
                     Line::new().note(format!("{name}{on_server}")).size(10.5).elided(ui);
@@ -4975,6 +5015,7 @@ mod tests {
             paused_until: None,
             released: false,
             stuck: false,
+            verdict: None,
             no_plan_reads: None,
             parent: None,
         };

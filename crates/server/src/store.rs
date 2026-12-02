@@ -799,7 +799,8 @@ fn session_row(row: &Row) -> rusqlite::Result<Session> {
         queue_system: row.get::<_, i64>("queue_system")? != 0,
         paused_until: None,
             stuck: false,
-        released: row.get::<_, i64>("released")? != 0,
+            verdict: None,
+            released: row.get::<_, i64>("released")? != 0,
     })
 }
 

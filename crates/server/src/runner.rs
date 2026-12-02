@@ -631,6 +631,13 @@ impl Runner {
             s.deferred = self.store.deferred_count(s.id).unwrap_or_default();
             s.paused_until = crate::quota::paused_until(&self.store, s.id);
             s.stuck = crate::checkin::is_stuck(&self.store, s.id);
+            s.verdict = self
+                .store
+                .latest_verdict(s.id)
+                .ok()
+                .flatten()
+                .filter(|j| !j.acted && matches!(j.verdict.as_str(), "blocked" | "waiting_on_user"))
+                .map(|j| j.verdict);
         }
         sessions
     }
