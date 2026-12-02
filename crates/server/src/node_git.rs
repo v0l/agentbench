@@ -125,7 +125,7 @@ fn remote_has_default(main: &Path, default: &str) -> bool {
 pub fn onboard(host: &Arc<RemoteHost>, project: &Project) -> Result<(PathBuf, Onboarded), String> {
     let dest = clone_dir(host, project)?;
     route(&dest, host.clone());
-    if run_text(host, &dest, &["rev-parse", "--git-dir"]).is_ok() {
+    if run_text(host, &dest, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
         return Ok((dest, Onboarded::Present));
     }
     let main = Path::new(&project.path);
