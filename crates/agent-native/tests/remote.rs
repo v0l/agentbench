@@ -423,6 +423,7 @@ async fn the_git_frame_refuses_what_could_run_a_command_or_leave_the_home() {
     let mark = home.path().join("ran");
     let touch = format!("touch {}", mark.display());
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let up = repo.join("..").join("..");
     let refused = [
         (repo.as_path(), s(&["-c", &format!("core.sshCommand={touch}"), "status"])),
         (repo.as_path(), s(&["fetch", &format!("--upload-pack={touch}"), "/nowhere"])),
@@ -433,7 +434,7 @@ async fn the_git_frame_refuses_what_could_run_a_command_or_leave_the_home() {
         (repo.as_path(), s(&["clone", &format!("ext::sh -c {touch}"), "x"])),
         (repo.as_path(), s(&["daemon"])),
         (outside.path(), s(&["status"])),
-        (repo.join("..").join("..").as_path(), s(&["status"])),
+        (up.as_path(), s(&["status"])),
     ];
     for (root, args) in refused {
         let r = host.git(root, &args).await;
