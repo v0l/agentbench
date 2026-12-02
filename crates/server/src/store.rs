@@ -3835,7 +3835,7 @@ mod tests {
         let sess = s.add_session(main.id, "pi", "t", None, None).unwrap();
         let other = s.add_session(main.id, "pi", "t", None, None).unwrap();
         for i in 0..50 {
-            s.add_message(sess.id, &Entry::user(&format!("old {i}"))).unwrap();
+            s.add_message(sess.id, &Entry::user(format!("old {i}"))).unwrap();
         }
         assert_eq!(s.messages_since_summary(sess.id).unwrap().len(), 50);
         s.add_message(sess.id, &Entry::Summary { text: "first".into() }).unwrap();
