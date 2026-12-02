@@ -1,0 +1,27 @@
+:root{--chassis:#15171a;--well:#0e1012;--panel:#1d2024;--etch:#33383e;--value:#e6e6e0;--legend:#8a9097;--readout:#f0a830;--trace:#46c8e6;--ok:#5cc46c;--fault:#e5534b;--warn:#e0b040}
+*{box-sizing:border-box}
+body{margin:0;background:var(--chassis);color:var(--value);font:12px/1.4 "IBM Plex Sans Condensed","Helvetica Neue",Arial,sans-serif;overflow-x:hidden}
+.legend{text-transform:uppercase;letter-spacing:.08em;color:var(--legend);font-size:10px}
+.fig{font-family:"IBM Plex Mono",monospace;color:var(--trace)}
+.hdr{display:flex;gap:14px;align-items:center;padding:8px 12px 6px;border-bottom:1px solid var(--etch)}
+.hdr b{letter-spacing:.2em;font-size:16px}
+.tabs{display:flex;gap:2px}.tabs span{padding:3px 10px;background:var(--well);text-transform:uppercase;letter-spacing:.08em;font-size:11px;color:var(--legend)}
+.tabs .on{color:var(--readout);border-bottom:2px solid var(--readout)}
+.key{border:1px solid var(--etch);padding:3px 10px;text-transform:uppercase;letter-spacing:.08em;font-size:11px;color:var(--value);background:transparent;white-space:nowrap}
+.key.amber{background:var(--readout);color:#111;border-color:var(--readout)}
+.key.red{color:var(--fault);border-color:var(--fault)}
+.chip{padding:1px 7px;border:1px solid var(--etch);font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--legend);white-space:nowrap}
+.chip.ok{color:var(--ok);border-color:var(--ok)}.chip.warn{color:var(--warn);border-color:var(--warn)}.chip.fault{color:var(--fault);border-color:var(--fault)}.chip.node{color:var(--trace);border-color:var(--trace)}
+.card{background:var(--panel);border:1px solid var(--etch);border-left:3px solid var(--ok);padding:8px 10px;margin-bottom:8px}
+.card.warn{border-left-color:var(--warn)}.card.lost{border-left-color:var(--fault)}
+.bar{height:6px;background:var(--well);position:relative;border:1px solid var(--etch)}
+.bar i{position:absolute;left:0;top:0;bottom:0;background:var(--trace)}
+.bar i.w{background:var(--warn)}.bar i.f{background:var(--fault)}
+.row{display:flex;gap:8px;align-items:center}
+.sp{flex:1}
+.mut{color:var(--legend)}
+.body{padding:10px}
+.sess{display:flex;gap:6px;align-items:center;padding:3px 0;border-top:1px solid var(--etch)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
+.dot.r{background:var(--readout)}.dot.x{background:var(--fault)}
+.el{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}

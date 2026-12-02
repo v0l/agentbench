@@ -1,0 +1,20 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><link rel=stylesheet href=base.css>
+<style>
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-weight:400;padding:4px 6px;background:var(--well)}
+td{padding:6px;border-top:1px solid var(--etch);vertical-align:middle}
+tr.lost td{color:var(--legend)}
+.scroll{overflow-x:auto}
+@media(max-width:600px){.hide-p{display:none}}
+</style>
+<div class=hdr><b>AGENTBENCH</b><div class=tabs><span>agents</span><span>issues 4</span><span>projects</span><span class=on>nodes</span></div><span class=sp></span><span class=key>pair a node</span></div>
+<div class=body>
+<div class="legend" style="margin-bottom:6px">nodes 3</div>
+<table>
+<tr class=legend><th>node<th>state<th>ram free<th class=hide-p>swap<th class=hide-p>disk free<th>load<th class=hide-p>gpu<th>sessions<th></tr>
+<tr><td>build-1<td><span class="chip ok">ok</span><td class=fig>41 GB<td class="fig hide-p">0 / 8 GB<td class="fig hide-p">312 GB<td class=fig>0.4<td class="hide-p mut">none<td class=fig>3<td><span class="key red">drain</span></tr>
+<tr><td>gpu-box<td><span class="chip warn">pressure</span><td class=fig>6 GB<td class="fig hide-p">2.1 / 8 GB<td class="fig hide-p">88 GB<td class=fig>1.3<td class="hide-p fig">22 / 24 GB<td class=fig>5<td><span class="key red">drain</span></tr>
+<tr class=lost><td>laptop<td><span class="chip fault">node lost</span><td>-<td class=hide-p>-<td class=hide-p>-<td>-<td class=hide-p>-<td class=fig>2<td><span class=key>revoke</span></tr>
+</table>
+<div class=mut style="margin-top:8px">gpu-box: memory pressure 31% over 60 s, no new workers placed</div>
+</div>
