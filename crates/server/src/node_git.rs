@@ -312,6 +312,6 @@ mod tests {
         crate::projects::remove_worktree(&r.store, wt.id, false).unwrap();
         assert!(!Path::new(&wt.path).exists());
         assert_eq!(r.store.node_of_path(&wt.path).unwrap(), None);
-        assert!(r.store.worktree(wt.id).is_err());
+        assert!(r.store.worktrees(Some(r.project.id)).unwrap().iter().all(|w| w.path != wt.path));
     }
 }
