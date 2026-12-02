@@ -127,7 +127,7 @@ impl RemoteHost {
                             },
                         );
                     }
-                    Wire::Chunk { id, .. } | Wire::Pong { id } => {
+                    Wire::Chunk { id, .. } | Wire::Pong { id } | Wire::Synced { id, .. } => {
                         if let Some(to) = lock(&route).get(id) {
                             let _ = to.send(frame);
                         }
@@ -144,6 +144,24 @@ impl RemoteHost {
             lock(&route).clear();
         });
         RemoteHost { name: name.to_string(), tx, routes, jobs, next: AtomicU64::new(1) }
+    }
+
+    pub async fn sync(&self, kind: &str, version: &str, bytes: Vec<u8>) -> Result<(), String> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let (to, mut from) = unbounded_channel();
+        lock(&self.routes).insert(id, to);
+        let head = Wire::Sync { id, kind: kind.to_string(), version: version.to_string() };
+        if self.tx.send(Frame::with_tail(head, bytes)).is_err() {
+            lock(&self.routes).remove(&id);
+            return Err(format!("node {} lost", self.name));
+        }
+        let got = from.recv().await;
+        lock(&self.routes).remove(&id);
+        match got.map(|f| f.head) {
+            Some(Wire::Synced { ok: true, .. }) => Ok(()),
+            Some(Wire::Synced { reason, .. }) => Err(reason),
+            _ => Err(format!("node {} lost", self.name)),
+        }
     }
 
     pub async fn ping(&self) -> Result<Duration, String> {
@@ -429,12 +447,23 @@ struct Remembered {
 
 pub struct Node {
     host: LocalHost,
+    agents: Option<PathBuf>,
 }
 
 impl Default for Node {
     fn default() -> Self {
-        Node { host: LocalHost::default() }
+        Node { host: LocalHost::default(), agents: None }
     }
+}
+
+fn path_env(agents: &Path, mut env: Vec<(String, String)>) -> Vec<(String, String)> {
+    let bin = agents.join("bin");
+    if bin.is_dir() {
+        let path = agent_core::mirror::path_with(&bin, std::env::var_os("PATH"));
+        env.retain(|(k, _)| k != "PATH");
+        env.push(("PATH".into(), path.to_string_lossy().into_owned()));
+    }
+    env
 }
 
 struct Served {
@@ -463,10 +492,37 @@ fn shell_of(args: &Value) -> Shell {
 
 impl Node {
     pub fn with_host(host: LocalHost) -> Node {
-        Node { host }
+        Node { host, agents: None }
     }
+
+    pub fn mirrored(agents: PathBuf) -> Node {
+        agent_core::mirror::use_skills(Some(agents.join("skills")));
+        Node { host: LocalHost::default(), agents: Some(agents) }
+    }
+
+    pub fn held(agents: &Path) -> std::collections::BTreeMap<String, String> {
+        agent_core::mirror::KINDS
+            .iter()
+            .filter_map(|k| agent_core::mirror::held(&agents.join(k)).map(|v| (k.to_string(), v)))
+            .collect()
+    }
+
     pub fn jobs(&self) -> &agent_core::jobs::Jobs {
         &self.host.jobs
+    }
+
+    async fn mirror(&self, id: u64, kind: String, version: String, tail: Vec<u8>) -> Wire {
+        let failed = |reason: String| Wire::Synced { id, kind: kind.clone(), version: version.clone(), ok: false, reason };
+        let Some(agents) = self.agents.clone() else { return failed("this node keeps no mirror".into()) };
+        if !agent_core::mirror::KINDS.contains(&kind.as_str()) {
+            return failed(format!("{kind} is not a mirrored kind"));
+        }
+        let (to, v) = (agents.join(&kind), version.clone());
+        match tokio::task::spawn_blocking(move || agent_core::mirror::unpack(&to, &v, &tail)).await {
+            Ok(Ok(())) => Wire::Synced { id, kind, version, ok: true, reason: String::new() },
+            Ok(Err(e)) => failed(e),
+            Err(e) => failed(e.to_string()),
+        }
     }
 
     pub async fn serve(self, mut way: Way) {
@@ -481,6 +537,12 @@ impl Node {
                     if let Some(t) = lock(&running).get(&id) {
                         t.cancel();
                     }
+                }
+                Wire::Sync { id, kind, version } => {
+                    let (node, tx, tail) = (node.clone(), way.tx.clone(), frame.tail);
+                    tokio::spawn(async move {
+                        let _ = tx.send(Frame::new(node.mirror(id, kind, version, tail).await));
+                    });
                 }
                 Wire::Call { id, session, root, tool, args, env, .. } => {
                     let stop = CancellationToken::new();
@@ -520,6 +582,10 @@ impl Node {
     ) -> Served {
         let Ok(sid) = session.parse::<SessionId>() else {
             return Served::of(Err(format!("bad session {session}")));
+        };
+        let env = match &self.agents {
+            Some(agents) => path_env(agents, env),
+            None => env,
         };
         let at = Place { session: sid, root: PathBuf::from(root), env };
         match tool {

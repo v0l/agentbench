@@ -1374,6 +1374,8 @@ async fn list_nodes(State(api): State<Api>) -> Reply<Vec<agentbench_core::nodes:
         n.online = s.online;
         n.lost = s.lost;
         n.readings = s.readings;
+        n.gpus = s.gpus;
+        n.held = s.held;
     }
     Ok(Json(nodes))
 }

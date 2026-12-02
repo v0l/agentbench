@@ -11,6 +11,7 @@ pub mod local;
 pub mod lsp;
 #[cfg(feature = "mcp")]
 pub mod mcp;
+pub mod mirror;
 pub mod pool;
 pub mod sandbox;
 pub mod shell;

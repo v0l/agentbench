@@ -35,6 +35,10 @@ pub struct Node {
     pub lost: bool,
     #[serde(default)]
     pub readings: Option<PressureReadings>,
+    #[serde(default)]
+    pub gpus: Vec<String>,
+    #[serde(default)]
+    pub held: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -65,6 +69,10 @@ pub struct Capacity {
     pub disk_free: u64,
     #[serde(default)]
     pub sessions: u32,
+    #[serde(default)]
+    pub gpus: Vec<String>,
+    #[serde(default)]
+    pub held: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -152,6 +160,26 @@ pub enum Wire {
     Cancel {
         #[serde(default)]
         id: u64,
+    },
+    Sync {
+        #[serde(default)]
+        id: u64,
+        #[serde(default)]
+        kind: String,
+        #[serde(default)]
+        version: String,
+    },
+    Synced {
+        #[serde(default)]
+        id: u64,
+        #[serde(default)]
+        kind: String,
+        #[serde(default)]
+        version: String,
+        #[serde(default)]
+        ok: bool,
+        #[serde(default)]
+        reason: String,
     },
     JobEvent {
         #[serde(default)]

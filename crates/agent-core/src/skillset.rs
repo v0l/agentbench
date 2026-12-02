@@ -14,7 +14,9 @@ pub struct Skill {
 
 pub fn roots(workspace: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    if let Some(home) = dirs::home_dir() {
+    if let Some(mirrored) = crate::mirror::skills() {
+        roots.push(mirrored);
+    } else if let Some(home) = dirs::home_dir() {
         roots.push(home.join(".agents").join("skills"));
     }
     roots.push(workspace.join(".agents").join("skills"));

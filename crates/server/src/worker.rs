@@ -66,7 +66,9 @@ impl Worker {
     pub async fn session_once(&mut self) -> Result<(), String> {
         let mut ws = link::dial(&self.saved.url, &self.saved.fp).await?;
         let credential = if self.saved.node_id == 0 { self.token.clone() } else { self.saved.secret.clone() };
-        let hello = link::hello(self.saved.node_id, &credential, &self.name, &self.version);
+        let mut capacity = link::capacity();
+        capacity.held = agent_native::remote::Node::held(&self.home.join("agents"));
+        let hello = link::hello_with(self.saved.node_id, &credential, &self.name, &self.version, capacity);
         let welcome = link::greet(&mut ws, hello).await?;
         if self.saved.node_id == 0 {
             self.saved.node_id = welcome.node_id;
@@ -86,7 +88,7 @@ impl Worker {
         let mut tick = tokio::time::interval(self.every);
         let (mine, theirs) = agent_native::remote::loopback();
         let agent_native::remote::Way { tx: to_node, rx: mut from_node } = mine;
-        let serving = tokio::spawn(agent_native::remote::Node::default().serve(theirs));
+        let serving = tokio::spawn(agent_native::remote::Node::mirrored(self.home.join("agents")).serve(theirs));
         let result: Result<(), String> = async {
             loop {
                 tokio::select! {
@@ -103,7 +105,7 @@ impl Worker {
                         Some(Err(e)) => return Err(e),
                         Some(Ok(Frame { head: Wire::Bye { reason }, .. })) => return Err(format!("the primary ended the link: {reason}")),
                         Some(Ok(Frame { head: Wire::Ping { id }, .. })) => link::send(ws, &Wire::Pong { id }, &[]).await?,
-                        Some(Ok(frame @ Frame { head: Wire::Call { .. } | Wire::Cancel { .. }, .. })) => {
+                        Some(Ok(frame @ Frame { head: Wire::Call { .. } | Wire::Cancel { .. } | Wire::Sync { .. }, .. })) => {
                             let _ = to_node.send(frame);
                         }
                         Some(Ok(_)) => {}

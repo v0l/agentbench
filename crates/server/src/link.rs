@@ -42,17 +42,68 @@ struct Live {
     commands: tokio::sync::mpsc::UnboundedSender<Frame>,
     inbound: tokio::sync::mpsc::UnboundedSender<Frame>,
     remote: Option<Arc<agent_native::remote::RemoteHost>>,
+    gpus: Vec<String>,
+    held: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, Default)]
+pub struct Sources {
+    pub skills: Option<std::path::PathBuf>,
+    pub bin: Option<std::path::PathBuf>,
+}
+
+impl Sources {
+    pub fn home() -> Sources {
+        Sources { skills: agent_core::mirror::source("skills"), bin: agent_core::mirror::source("bin") }
+    }
+
+    fn of(&self, kind: &str) -> Option<std::path::PathBuf> {
+        match kind {
+            "skills" => self.skills.clone(),
+            "bin" => self.bin.clone(),
+            _ => None,
+        }
+    }
+}
+
+pub const MIRROR_EVERY: Duration = Duration::from_secs(30);
+pub const EXCLUDED_SETTING: &str = "node_exclude";
+
+pub fn excluded(store: &crate::store::Store, name: &str) -> bool {
+    let list = store.setting(EXCLUDED_SETTING).ok().flatten().unwrap_or_default();
+    list.split([',', '\n']).map(str::trim).any(|n| !n.is_empty() && n.eq_ignore_ascii_case(name.trim()))
+}
+
+pub async fn mirror_once(remote: &agent_native::remote::RemoteHost, sources: &Sources, held: &std::collections::BTreeMap<String, String>) -> Vec<(String, String)> {
+    let mut sent = Vec::new();
+    for kind in agent_core::mirror::KINDS {
+        let Some(dir) = sources.of(kind) else { continue };
+        let packed = tokio::task::spawn_blocking(move || agent_core::mirror::pack(&dir)).await;
+        let Ok(packed) = packed else { continue };
+        if held.get(kind) == Some(&packed.version) {
+            continue;
+        }
+        match remote.sync(kind, &packed.version, packed.bytes).await {
+            Ok(()) => sent.push((kind.to_string(), packed.version)),
+            Err(e) => tracing::warn!("mirror of {kind} failed: {e}"),
+        }
+    }
+    sent
 }
 
 #[derive(Clone)]
 pub struct Links {
     pub every: Duration,
+    pub sources: Sources,
+    pub mirror_every: Duration,
     inner: Arc<Mutex<(u64, HashMap<Id, Live>)>>,
 }
 
 impl Default for Links {
     fn default() -> Self {
-        Links::every(crate::pressure::SAMPLE_EVERY)
+        let mut links = Links::every(crate::pressure::SAMPLE_EVERY);
+        links.sources = Sources::home();
+        links
     }
 }
 
@@ -62,26 +113,40 @@ pub struct State {
     pub lost: bool,
     pub readings: Option<PressureReadings>,
     pub sessions: u32,
+    pub gpus: Vec<String>,
+    pub held: std::collections::BTreeMap<String, String>,
 }
 
 impl Links {
     pub fn every(every: Duration) -> Links {
-        Links { every, inner: Default::default() }
+        Links { every, sources: Sources::default(), mirror_every: MIRROR_EVERY, inner: Default::default() }
     }
 
-    fn begin(&self, id: Id, name: &str) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Frame>) {
+    fn begin(&self, id: Id, name: &str, gpus: Vec<String>, held: std::collections::BTreeMap<String, String>) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Frame>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let (inbound, from_node) = tokio::sync::mpsc::unbounded_channel();
         let remote = Arc::new(agent_native::remote::RemoteHost::new(name, agent_native::remote::Way { tx: tx.clone(), rx: from_node }));
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.0 += 1;
         let conn = g.0;
-        let live = Live { conn, online: true, lost: false, readings: None, sessions: 0, commands: tx, inbound, remote: Some(remote) };
+        let live = Live { conn, online: true, lost: false, readings: None, sessions: 0, commands: tx, inbound, remote: Some(remote), gpus, held };
         if let Some(old) = g.1.insert(id, live) {
             let _ = old.commands.send(Frame::new(Wire::Bye { reason: "replaced by a newer connection".into() }));
         }
         (conn, rx)
     }
+    fn mirrored(&self, id: Id, conn: u64, sent: Vec<(String, String)>) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
+            l.held.extend(sent);
+        }
+    }
+
+    fn held(&self, id: Id) -> std::collections::BTreeMap<String, String> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.1.get(&id).map(|l| l.held.clone()).unwrap_or_default()
+    }
+
     fn note(&self, id: Id, conn: u64, readings: PressureReadings, sessions: u32) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
@@ -118,7 +183,7 @@ impl Links {
 
     pub fn state(&self, id: Id) -> State {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.1.get(&id).map(|l| State { online: l.online, lost: l.lost, readings: l.readings.clone(), sessions: l.sessions }).unwrap_or_default()
+        g.1.get(&id).map(|l| State { online: l.online, lost: l.lost, readings: l.readings.clone(), sessions: l.sessions, gpus: l.gpus.clone(), held: l.held.clone() }).unwrap_or_default()
     }
 }
 
@@ -140,7 +205,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let first = tokio::time::timeout(Duration::from_secs(10), recv(&mut ws)).await;
-    let Ok(Some(Ok(Frame { head: Wire::Hello { node_id, token, name, version, api_version, os, arch, .. }, .. }))) = first else {
+    let Ok(Some(Ok(Frame { head: Wire::Hello { node_id, token, name, version, api_version, os, arch, capacity }, .. }))) = first else {
         refuse(&mut ws, "the first frame must be a hello").await;
         return;
     };
@@ -167,7 +232,11 @@ where
         return;
     }
     tracing::info!("node {id} linked");
-    let (conn, mut commands) = links.begin(id, &name);
+    let (conn, mut commands) = links.begin(id, &name, capacity.gpus, capacity.held);
+    let barred = excluded(&store, &name);
+    let mut mirror = tokio::time::interval(links.mirror_every);
+    let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<(String, String)>>();
+    let mut mirroring = false;
     if store.node(id).is_ok_and(|n| n.drained) {
         let _ = send(&mut ws, &Wire::Drain {}, &[]).await;
     }
@@ -175,6 +244,19 @@ where
     let mut lost = false;
     loop {
         tokio::select! {
+            _ = mirror.tick(), if !mirroring && !barred => {
+                if let Some(remote) = links.remote(id) {
+                    mirroring = true;
+                    let (sources, held, done) = (links.sources.clone(), links.held(id), done_tx.clone());
+                    tokio::spawn(async move {
+                        let _ = done.send(mirror_once(&remote, &sources, &held).await);
+                    });
+                }
+            }
+            Some(sent) = done_rx.recv() => {
+                mirroring = false;
+                links.mirrored(id, conn, sent);
+            }
             got = tokio::time::timeout(deadline, recv(&mut ws)) => match got {
                 Err(_) => {
                     tracing::warn!("node {id} missed {MISSED_READINGS} readings, lost");
@@ -183,7 +265,7 @@ where
                 }
                 Ok(None) | Ok(Some(Err(_))) => break,
                 Ok(Some(Ok(frame))) => match frame.head {
-                    Wire::Chunk { .. } | Wire::Done { .. } | Wire::Pong { .. } | Wire::JobEvent { .. } => links.deliver(id, conn, frame),
+                    Wire::Chunk { .. } | Wire::Done { .. } | Wire::Synced { .. } | Wire::Pong { .. } | Wire::JobEvent { .. } => links.deliver(id, conn, frame),
                     Wire::Readings { readings, sessions } => {
                         links.note(id, conn, readings, sessions);
                         let _ = store.touch_node(id);
@@ -216,10 +298,28 @@ where
 
 pub fn capacity() -> Capacity {
     let h = crate::host::sample();
-    Capacity { cores: h.cores, mem_total: h.mem_total, disk_free: h.disk_free, sessions: 0 }
+    Capacity { cores: h.cores, mem_total: h.mem_total, disk_free: h.disk_free, sessions: 0, gpus: gpus(), held: Default::default() }
+}
+
+pub fn gpus() -> Vec<String> {
+    let Ok(read) = std::fs::read_dir("/proc/driver/nvidia/gpus") else { return Vec::new() };
+    let mut names: Vec<String> = read
+        .flatten()
+        .map(|e| {
+            let info = std::fs::read_to_string(e.path().join("information")).unwrap_or_default();
+            let model = info.lines().find_map(|l| l.strip_prefix("Model:")).map(|m| m.trim().to_string());
+            model.unwrap_or_else(|| e.file_name().to_string_lossy().into_owned())
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 pub fn hello(node_id: Id, token: &str, name: &str, version: &str) -> Wire {
+    hello_with(node_id, token, name, version, capacity())
+}
+
+pub fn hello_with(node_id: Id, token: &str, name: &str, version: &str, capacity: Capacity) -> Wire {
     Wire::Hello {
         node_id,
         token: token.to_string(),
@@ -228,7 +328,7 @@ pub fn hello(node_id: Id, token: &str, name: &str, version: &str) -> Wire {
         api_version: agentbench_core::API_VERSION,
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
-        capacity: capacity(),
+        capacity,
     }
 }
 
@@ -381,6 +481,82 @@ mod tests {
         let wrote = remote.file(&place, "write_file", &serde_json::json!({"path": "a.txt", "content": "hi"})).await;
         assert!(wrote.is_ok(), "{wrote:?}");
         assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "hi");
+    }
+
+    #[tokio::test]
+    async fn the_primary_mirrors_skills_and_bin_to_a_node_and_never_secrets() {
+        let src = tempfile::tempdir().unwrap();
+        let (skills, bin) = (src.path().join("skills"), src.path().join("bin"));
+        std::fs::create_dir_all(skills.join("demo")).unwrap();
+        std::fs::create_dir_all(skills.join("secrets")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(skills.join("demo/SKILL.md"), "one").unwrap();
+        std::fs::write(skills.join("secrets/token"), "hunter2").unwrap();
+        std::fs::write(bin.join("hsway"), "#!/bin/sh\n").unwrap();
+        let (mut client, server) = pair().await;
+        let store = crate::store::Store::memory().unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let mut links = Links::every(Duration::from_millis(500));
+        links.mirror_every = Duration::from_millis(100);
+        links.sources = Sources { skills: Some(skills.clone()), bin: Some(bin.clone()) };
+        tokio::spawn(serve(server, store.clone(), links.clone()));
+        let home = tempfile::tempdir().unwrap();
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        let worker = crate::worker::Worker {
+            home: home.path().to_path_buf(),
+            saved: crate::nodes::Saved::default(),
+            token: String::new(),
+            name: "box".into(),
+            version: primary_version().into(),
+            every: Duration::from_millis(500),
+        };
+        tokio::spawn(async move { worker.beat(&mut client).await });
+        let want = agent_core::mirror::pack(&skills).version;
+        let mut held = Default::default();
+        for _ in 0..100 {
+            held = links.state(w.node_id).held;
+            if held.get("skills") == Some(&want) && held.contains_key("bin") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(held.get("skills"), Some(&want), "{held:?}");
+        let agents = home.path().join("agents");
+        assert_eq!(agent_core::mirror::held(&agents.join("skills")).as_deref(), Some(want.as_str()));
+        assert_eq!(std::fs::read_to_string(agents.join("skills/demo/SKILL.md")).unwrap(), "one");
+        assert!(agents.join("bin/hsway").exists());
+        assert!(!agents.join("skills/secrets").exists());
+        std::fs::write(skills.join("demo/SKILL.md"), "two").unwrap();
+        let next = agent_core::mirror::pack(&skills).version;
+        for _ in 0..100 {
+            if links.state(w.node_id).held.get("skills") == Some(&next) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(std::fs::read_to_string(agents.join("skills/demo/SKILL.md")).unwrap(), "two");
+        let mut again = agent_core::mirror::pack(&skills);
+        again.bytes.clear();
+        let remote = links.remote(w.node_id).unwrap();
+        let sent = mirror_once(&remote, &links.sources, &links.state(w.node_id).held).await;
+        assert!(sent.is_empty(), "a node with the current version gets nothing: {sent:?}");
+        let _ = std::fs::remove_dir_all(&agents);
+    }
+
+    #[test]
+    fn the_exclusion_list_names_nodes_that_get_no_mirror() {
+        let store = crate::store::Store::memory().unwrap();
+        assert!(!excluded(&store, "spark"));
+        store.set_setting(EXCLUDED_SETTING, "Spark, other\nthird").unwrap();
+        assert!(excluded(&store, "spark") && excluded(&store, "third") && !excluded(&store, "box"));
+    }
+
+    #[test]
+    fn a_node_with_no_gpu_reports_none() {
+        let c = Capacity::default();
+        assert!(c.gpus.is_empty());
+        let h = hello_with(0, "t", "n", "v", Capacity { gpus: vec![], ..Default::default() });
+        assert!(matches!(h, Wire::Hello { capacity, .. } if capacity.gpus.is_empty()));
     }
 
     #[test]
