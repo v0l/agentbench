@@ -443,7 +443,55 @@ pub fn node_home() -> String {
     std::env::var("HOME").unwrap_or_default()
 }
 
+const GIT_ALLOWED: &[&str] = &[
+    "status", "diff", "log", "rev-list", "rev-parse", "worktree", "branch", "bundle", "fetch", "clone", "add", "commit", "apply",
+    "config", "remote", "merge-base", "check-ref-format", "symbolic-ref", "ls-files", "merge", "reset", "clean", "rm", "restore",
+    "for-each-ref", "show-ref", "cat-file",
+];
+
+const GIT_OPTIONS_REFUSED: &[&str] = &[
+    "--config", "--upload-pack", "--receive-pack", "--exec-path", "--git-dir", "--work-tree", "--exec", "--template", "--output", "--namespace",
+];
+
+pub fn git_refusal(home: &str, root: &str, args: &[String]) -> Option<String> {
+    let sub = args.first()?.as_str();
+    if sub == "@home" || sub == "@mtime" {
+        return None;
+    }
+    if !GIT_ALLOWED.contains(&sub) {
+        return Some(format!("git {sub} is not allowed on a node"));
+    }
+    if !root.is_empty() && !Path::new(root).starts_with(home) {
+        return Some(format!("{root} is outside the node home"));
+    }
+    if Path::new(root).components().any(|c| c == std::path::Component::ParentDir) {
+        return Some("a path with .. is not allowed".into());
+    }
+    for a in &args[1..] {
+        let name = a.split('=').next().unwrap_or(a);
+        if a == "-c" || a == "-u" || GIT_OPTIONS_REFUSED.contains(&name) {
+            return Some(format!("{a} is not allowed on a node"));
+        }
+        if a.starts_with("ext::") || a.contains("::") && a.split("::").next().is_some_and(|p| !p.contains('/')) {
+            return Some(format!("{a} is not an allowed remote"));
+        }
+        if Path::new(a).components().any(|c| c == std::path::Component::ParentDir) {
+            return Some(format!("{a} has a .. component"));
+        }
+    }
+    if sub == "config" {
+        let key = args[1..].iter().find(|a| !a.starts_with('-'));
+        if !key.is_some_and(|k| k == "user.name" || k == "user.email") {
+            return Some("git config is only allowed for user.name and user.email".into());
+        }
+    }
+    None
+}
+
 async fn serve_git(home: &str, root: &str, args: Vec<String>, tail: Vec<u8>, raw: bool) -> Result<(String, Vec<u8>), String> {
+    if let Some(why) = git_refusal(home, root, &args) {
+        return Err(why);
+    }
     if args.first().map(String::as_str) == Some("@home") {
         return Ok((home.to_string(), Vec::new()));
     }
@@ -471,7 +519,7 @@ async fn serve_git(home: &str, root: &str, args: Vec<String>, tail: Vec<u8>, raw
     }
     cmd.args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]);
     cmd.args(args.iter().map(|a| a.replace("@TAIL", &spooled)));
-    cmd.env("GIT_TERMINAL_PROMPT", "0").env("GPG_TTY", "").stdin(std::process::Stdio::null());
+    cmd.env("GIT_TERMINAL_PROMPT", "0").env("GPG_TTY", "").env("GIT_ALLOW_PROTOCOL", "file:git:http:https:ssh").stdin(std::process::Stdio::null());
     let out = cmd.output().await.map_err(|e| format!("could not run git: {e}"))?;
     if out.status.success() {
         if raw {
