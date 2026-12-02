@@ -1,4 +1,5 @@
 pub mod pairing;
+pub mod pin;
 pub mod prompts;
 pub mod supervisor_log;
 pub use supervisor_log::{LogItem, LogQuery, LogSettings, SupervisorLog};

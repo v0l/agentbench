@@ -43,7 +43,7 @@ pub fn url_for(given: Option<&str>, listen: SocketAddr, route: impl FnOnce() -> 
 }
 
 pub fn text(name: &str, found: &Found, token: &str) -> String {
-    let link = agentbench_core::pairing::Pairing { url: found.url.clone(), token: token.to_string(), name: name.to_string() }.link();
+    let link = agentbench_core::pairing::Pairing { url: found.url.clone(), token: token.to_string(), name: name.to_string(), fp: fp.to_string() }.link();
     let mut out = format!("name   {name}\nurl    {}\ntoken  {token}\n", found.url);
     if found.guessed {
         out.push_str("\nThe url is this machine's own address. In a container or behind NAT or a proxy, pass --url with the address the window uses.\n");

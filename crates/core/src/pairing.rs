@@ -9,16 +9,20 @@ pub struct Pairing {
     pub url: String,
     pub token: String,
     pub name: String,
+    pub fp: String,
 }
 
 impl Pairing {
     /// The link, for a QR code or to paste.
     pub fn link(&self) -> String {
-        let link = format!("{SCHEME}?url={}&token={}", escape(self.url.trim()), escape(self.token.trim()));
-        match self.name.trim() {
-            "" => link,
-            name => format!("{link}&name={}", escape(name)),
+        let mut link = format!("{SCHEME}?url={}&token={}", escape(self.url.trim()), escape(self.token.trim()));
+        if !self.name.trim().is_empty() {
+            link.push_str(&format!("&name={}", escape(self.name.trim())));
         }
+        if !self.fp.trim().is_empty() {
+            link.push_str(&format!("&fp={}", escape(self.fp.trim())));
+        }
+        link
     }
 
     /// Reads a link made by [`Pairing::link`]. Anything else, or a link missing either part, is
@@ -27,18 +31,19 @@ impl Pairing {
         let text = text.trim();
         let query = text.strip_prefix(SCHEME)?;
         let query = query.strip_prefix('?')?;
-        let (mut url, mut token, mut name) = (None, None, String::new());
+        let (mut url, mut token, mut name, mut fp) = (None, None, String::new(), String::new());
         for pair in query.split('&') {
             let (k, v) = pair.split_once('=')?;
             match k {
                 "url" => url = Some(unescape(v)?),
                 "token" => token = Some(unescape(v)?),
                 "name" => name = unescape(v)?,
+                "fp" => fp = unescape(v)?,
                 _ => {}
             }
         }
         let (url, token) = (url?, token?);
-        (!url.trim().is_empty() && !token.trim().is_empty()).then_some(Pairing { url, token, name })
+        (!url.trim().is_empty() && !token.trim().is_empty()).then_some(Pairing { url, token, name, fp })
     }
 }
 
@@ -79,7 +84,7 @@ mod tests {
     #[test]
     fn a_link_carries_the_address_and_token_and_reads_back() {
         let p =
-            Pairing { url: "https://agentbench.harkin.network".into(), token: "a/b+c=d&e".into(), name: String::new() };
+            Pairing { url: "https://agentbench.harkin.network".into(), token: "a/b+c=d&e".into(), name: String::new(), fp: String::new() };
         let link = p.link();
         assert!(
             link.starts_with(
@@ -108,11 +113,21 @@ mod tests {
 
     #[test]
     fn a_named_link_carries_the_workspace_name() {
-        let p = Pairing { url: "http://10.0.0.2:7420".into(), token: "t".into(), name: "build box".into() };
+        let p = Pairing { url: "http://10.0.0.2:7420".into(), token: "t".into(), name: "build box".into(), fp: String::new() };
         let link = p.link();
         assert!(link.ends_with("&name=build%20box"), "{link}");
         assert_eq!(Pairing::parse(&link), Some(p));
         let old = Pairing::parse("agentbench://pair?url=http%3A%2F%2Fx&token=t").unwrap();
         assert_eq!(old.name, "");
+    }
+
+    #[test]
+    fn a_link_carries_the_certificate_fingerprint_and_an_old_link_has_none() {
+        let p = Pairing { url: "https://10.0.0.2:7420".into(), token: "t".into(), name: "box".into(), fp: "AB:CD:01:23".into() };
+        let link = p.link();
+        assert!(link.contains("&fp=AB%3ACD%3A01%3A23"), "{link}");
+        assert_eq!(Pairing::parse(&link), Some(p));
+        let old = Pairing::parse("agentbench://pair?url=https%3A%2F%2Fx&token=t&name=n").unwrap();
+        assert_eq!(old.fp, "");
     }
 }

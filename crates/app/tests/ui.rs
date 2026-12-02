@@ -4168,7 +4168,7 @@ fn pasting_a_connect_link_into_add_workspace_fills_the_form_in_one_go() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_add_workspace_form();
     h.run_steps(3);
-    let link = agentbench_core::pairing::Pairing { url: second.url.clone(), token: TOKEN.into(), name: "i9 box".into() }.link();
+    let link = agentbench_core::pairing::Pairing { url: second.url.clone(), token: TOKEN.into(), name: "i9 box".into(), ..Default::default() }.link();
     h.get_by_label("https://agentbench.example.com").click();
     h.run_steps(2);
     h.event(egui::Event::Paste(link));
