@@ -39,7 +39,9 @@ struct Live {
     lost: bool,
     readings: Option<PressureReadings>,
     sessions: u32,
-    commands: tokio::sync::mpsc::UnboundedSender<Wire>,
+    commands: tokio::sync::mpsc::UnboundedSender<Frame>,
+    inbound: tokio::sync::mpsc::UnboundedSender<Frame>,
+    remote: Option<Arc<agent::remote::RemoteHost>>,
 }
 
 #[derive(Clone)]
@@ -67,17 +69,19 @@ impl Links {
         Links { every, inner: Default::default() }
     }
 
-    fn begin(&self, id: Id) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Wire>) {
+    fn begin(&self, id: Id, name: &str) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Frame>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (inbound, from_node) = tokio::sync::mpsc::unbounded_channel();
+        let remote = Arc::new(agent::remote::RemoteHost::new(name, agent::remote::Way { tx: tx.clone(), rx: from_node }));
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.0 += 1;
         let conn = g.0;
-        if let Some(old) = g.1.insert(id, Live { conn, online: true, lost: false, readings: None, sessions: 0, commands: tx }) {
-            let _ = old.commands.send(Wire::Bye { reason: "replaced by a newer connection".into() });
+        let live = Live { conn, online: true, lost: false, readings: None, sessions: 0, commands: tx, inbound, remote: Some(remote) };
+        if let Some(old) = g.1.insert(id, live) {
+            let _ = old.commands.send(Frame::new(Wire::Bye { reason: "replaced by a newer connection".into() }));
         }
         (conn, rx)
     }
-
     fn note(&self, id: Id, conn: u64, readings: PressureReadings, sessions: u32) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
@@ -97,7 +101,19 @@ impl Links {
 
     pub fn command(&self, id: Id, frame: Wire) -> bool {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.1.get(&id).is_some_and(|l| l.online && l.commands.send(frame).is_ok())
+        g.1.get(&id).is_some_and(|l| l.online && l.commands.send(Frame::new(frame)).is_ok())
+    }
+
+    pub fn remote(&self, id: Id) -> Option<Arc<agent::remote::RemoteHost>> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.1.get(&id).filter(|l| l.online).and_then(|l| l.remote.clone())
+    }
+
+    fn deliver(&self, id: Id, conn: u64, frame: Frame) {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = g.1.get(&id).filter(|l| l.conn == conn) {
+            let _ = l.inbound.send(frame);
+        }
     }
 
     pub fn state(&self, id: Id) -> State {
@@ -151,7 +167,7 @@ where
         return;
     }
     tracing::info!("node {id} linked");
-    let (conn, mut commands) = links.begin(id);
+    let (conn, mut commands) = links.begin(id, &name);
     if store.node(id).is_ok_and(|n| n.drained) {
         let _ = send(&mut ws, &Wire::Drain {}, &[]).await;
     }
@@ -167,6 +183,7 @@ where
                 }
                 Ok(None) | Ok(Some(Err(_))) => break,
                 Ok(Some(Ok(frame))) => match frame.head {
+                    Wire::Chunk { .. } | Wire::Done { .. } | Wire::Pong { .. } | Wire::JobEvent { .. } => links.deliver(id, conn, frame),
                     Wire::Readings { readings, sessions } => {
                         links.note(id, conn, readings, sessions);
                         let _ = store.touch_node(id);
@@ -182,8 +199,8 @@ where
             },
             cmd = commands.recv() => match cmd {
                 Some(frame) => {
-                    let closing = matches!(frame, Wire::Bye { .. });
-                    let _ = send(&mut ws, &frame, &[]).await;
+                    let closing = matches!(frame.head, Wire::Bye { .. });
+                    let _ = send(&mut ws, &frame.head, &frame.tail).await;
                     if closing {
                         let _ = ws.close(None).await;
                         break;

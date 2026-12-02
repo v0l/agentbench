@@ -1994,6 +1994,10 @@ impl Agent for Native {
         "native"
     }
 
+    fn route(&self, router: crate::host::Router) {
+        let _ = self.router.set(router);
+    }
+
     fn end(&self, session: agentbench_core::SessionId) {
         settled(self.host_of(session).end(session));
         self.placed.lock().unwrap_or_else(|e| e.into_inner()).remove(&session);

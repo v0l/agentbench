@@ -209,6 +209,8 @@ pub trait Agent: Send + Sync {
 
     fn end(&self, _session: SessionId) {}
 
+    fn route(&self, _router: crate::host::Router) {}
+
     fn jobs(&self, _session: SessionId) -> Vec<agentbench_core::Job> {
         Vec::new()
     }

@@ -160,6 +160,24 @@ impl Store {
         Ok(())
     }
 
+    pub fn place_worktree(&self, path: &str, node: Option<Id>) -> Result<()> {
+        match node {
+            Some(n) => self.db().execute(
+                "INSERT INTO worktree_nodes (path, node_id) VALUES (?1, ?2) ON CONFLICT(path) DO UPDATE SET node_id = ?2",
+                params![path, n],
+            )?,
+            None => self.db().execute("DELETE FROM worktree_nodes WHERE path = ?1", [path])?,
+        };
+        Ok(())
+    }
+
+    pub fn node_of_path(&self, path: &str) -> Result<Option<Id>> {
+        Ok(self
+            .db()
+            .query_row("SELECT node_id FROM worktree_nodes WHERE path = ?1", [path], |r| r.get(0))
+            .optional()?)
+    }
+
     pub fn drain_node(&self, id: Id) -> Result<()> {
         let n = self.db().execute("UPDATE nodes SET drained = 1 WHERE id = ?1", [id])?;
         if n == 0 {
