@@ -475,6 +475,10 @@ CREATE TABLE IF NOT EXISTS nodes (
     revoked INTEGER NOT NULL DEFAULT 0,
     drained INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS worktree_nodes (
+    path TEXT PRIMARY KEY,
+    node_id INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS node_links (
     token_hash TEXT PRIMARY KEY,
     name TEXT NOT NULL DEFAULT '',

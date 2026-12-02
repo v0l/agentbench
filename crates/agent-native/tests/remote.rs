@@ -1,0 +1,322 @@
+use agent_core::limits::Limits;
+use agent_core::shell::Shell;
+use agent_native::remote::{Node, RemoteHost, loopback};
+use agent_native::{CancellationToken, Chunk, LocalHost, Place, ToolHost};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+fn session() -> agentbench_core::SessionId {
+    "00000000-0000-4000-8000-0000000000aa".parse().unwrap()
+}
+
+fn node() -> RemoteHost {
+    let (primary, far) = loopback();
+    tokio::spawn(Node::default().serve(far));
+    RemoteHost::new("loopback", primary)
+}
+
+fn at(root: &Path) -> Place {
+    Place { session: session(), root: root.to_path_buf(), env: vec![("AGENTBENCH_SESSION".into(), session().to_string())] }
+}
+
+fn plain(text: &str, root: &Path) -> String {
+    let shown = text.replace(&root.to_string_lossy().to_string(), "ROOT");
+    let mut out = String::new();
+    for line in shown.lines() {
+        if let Some(i) = line.rfind(" in ").filter(|_| line.starts_with("[exit")) {
+            out.push_str(&line[..i]);
+            out.push_str("]\n");
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+async fn file(host: &dyn ToolHost, root: &Path, tool: &str, args: Value) -> String {
+    match host.file(&at(root), tool, &args).await {
+        Ok(r) => format!("ok {}", plain(&r.text, root)),
+        Err(e) => format!("err {}", plain(&e, root)),
+    }
+}
+
+async fn bash(host: &dyn ToolHost, root: &Path, command: &str, timeout: Duration) -> String {
+    let r = host
+        .bash(&at(root), command, timeout, Limits::default(), Shell::Posix, &|_c: Chunk| {}, &CancellationToken::new())
+        .await;
+    match r {
+        Ok(t) => format!("ok {}", plain(&t, root)),
+        Err(e) => format!("err {}", plain(&e, root)),
+    }
+}
+
+fn tree(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut rows = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                rows.push((p.strip_prefix(root).unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+    rows.sort();
+    rows
+}
+
+#[tokio::test]
+async fn file_and_bash_tools_give_the_same_answers_and_files_through_a_node() {
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (local, remote) = (LocalHost::default(), node());
+    let source = "fn main() {\n    println!(\"hello\");\n}\n";
+    let long: String = (0..5000).map(|i| format!("line {i} of a long source file\n")).collect();
+    let steps: Vec<(&str, Value)> = vec![
+        ("write_file", json!({"path": "src/main.rs", "content": source})),
+        ("write_file", json!({"path": "long.txt", "content": long})),
+        ("edit_file", json!({"path": "src/main.rs", "old": "hello", "new": "hello, node"})),
+        ("edit_file", json!({"path": "src/main.rs", "old": "absent", "new": "x"})),
+        ("read_file", json!({"path": "src/main.rs"})),
+        ("read_file", json!({"path": "long.txt"})),
+        ("read_file", json!({"path": "missing.txt"})),
+        ("list_files", json!({})),
+        ("search_files", json!({"pattern": "hello"})),
+        ("replace_in_files", json!({"pattern": "node", "replacement": "worker", "literal": true})),
+        ("read_file", json!({"path": "src/main.rs"})),
+        ("save_file", json!({"from": "long.txt", "to": "copy.txt"})),
+    ];
+    for (tool, args) in steps {
+        let a = file(&local, here.path(), tool, args.clone()).await;
+        let b = file(&remote, there.path(), tool, args).await;
+        assert_eq!(a, b, "{tool}");
+    }
+    let commands = [
+        "pwd; echo $AGENTBENCH_SESSION",
+        "echo oops >&2; exit 3",
+        "printf 'a\\nb\\n' > made.txt; cat made.txt",
+        "yes line | head -c 200000",
+    ];
+    for c in commands {
+        let a = bash(&local, here.path(), c, Duration::from_secs(20)).await;
+        let b = bash(&remote, there.path(), c, Duration::from_secs(20)).await;
+        assert_eq!(a, b, "{c}");
+    }
+    let a = bash(&local, here.path(), "sleep 5", Duration::from_secs(1)).await;
+    let b = bash(&remote, there.path(), "sleep 5", Duration::from_secs(1)).await;
+    assert_eq!(a, b);
+    assert!(a.contains("killed after 1s"), "{a}");
+    assert_eq!(tree(here.path()), tree(there.path()));
+}
+
+#[tokio::test]
+async fn the_memory_cap_message_is_the_local_one() {
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (local, remote) = (LocalHost::default(), node());
+    let eat = "python3 -c \"x = bytearray(300 * 1024 * 1024); import time; time.sleep(30)\"";
+    let limits = Limits { memory_mb: Some(64) };
+    let a = local
+        .bash(&at(here.path()), eat, Duration::from_secs(20), limits, Shell::Posix, &|_c: Chunk| {}, &CancellationToken::new())
+        .await;
+    let b = remote
+        .bash(&at(there.path()), eat, Duration::from_secs(20), limits, Shell::Posix, &|_c: Chunk| {}, &CancellationToken::new())
+        .await;
+    let (a, b) = (a.unwrap_err(), b.unwrap_err());
+    assert_eq!(plain(&a, here.path()), plain(&b, there.path()));
+    assert!(a.contains("over memory_mb 64") || a.contains("worker memory cap"), "{a}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_streaming_command_arrives_in_order_and_a_ping_stays_fast() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote = Arc::new(node());
+    let lines = 100;
+    let command = format!("for i in $(seq {lines}); do echo row $i; sleep 0.1; done");
+    let seen = Arc::new(Mutex::new(String::new()));
+    let sink = seen.clone();
+    let pings = Arc::new(Mutex::new(Vec::new()));
+    let (p, stop) = (pings.clone(), CancellationToken::new());
+    let (side, halt) = (remote.clone(), stop.clone());
+    let pinger = tokio::spawn(async move {
+        while !halt.is_cancelled() {
+            let took = side.ping().await.unwrap();
+            p.lock().unwrap().push(took);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    let out = remote
+        .bash(
+            &at(dir.path()),
+            &command,
+            Duration::from_secs(60),
+            Limits::default(),
+            Shell::Posix,
+            &move |c: Chunk| {
+                if let Chunk::Out(s) = c {
+                    sink.lock().unwrap().push_str(&s);
+                }
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    stop.cancel();
+    pinger.await.unwrap();
+    let got = seen.lock().unwrap().clone();
+    let rows: Vec<String> = got.lines().map(str::to_string).collect();
+    let want: Vec<String> = (1..=lines).map(|i| format!("row {i}")).collect();
+    assert_eq!(rows, want);
+    assert!(out.contains("row 100") && out.contains("[exit 0 in"), "{out}");
+    let mut p = pings.lock().unwrap().clone();
+    p.sort();
+    let worst = p[p.len() - 1];
+    assert!(worst < Duration::from_millis(5), "slowest ping {worst:?}");
+}
+
+#[tokio::test]
+async fn cancel_leaves_no_process_in_the_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote = node();
+    let stop = CancellationToken::new();
+    let trip = stop.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        trip.cancel();
+    });
+    let seen = Arc::new(Mutex::new(String::new()));
+    let sink = seen.clone();
+    let started = Instant::now();
+    let r = remote
+        .bash(
+            &at(dir.path()),
+            "echo $$; sleep 1000 & sleep 1000 & sleep 1000",
+            Duration::from_secs(60),
+            Limits::default(),
+            Shell::Posix,
+            &move |c: Chunk| {
+                if let Chunk::Out(s) = c {
+                    sink.lock().unwrap().push_str(&s);
+                }
+            },
+            &stop,
+        )
+        .await;
+    assert!(r.is_err());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let pid = seen.lock().unwrap().trim().to_string();
+    assert!(!pid.is_empty());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let left = std::process::Command::new("pgrep").args(["-g", &pid]).output().unwrap();
+    assert!(String::from_utf8_lossy(&left.stdout).trim().is_empty(), "left: {}", String::from_utf8_lossy(&left.stdout));
+}
+
+#[tokio::test]
+async fn a_24_mb_file_crosses_in_one_call_and_back() {
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let remote = node();
+    let big: String = "abcdefghij".repeat(24 << 18);
+    assert!(big.len() >= 24 << 20);
+    let wrote = remote.file(&at(there.path()), "write_file", &json!({"path": "big.txt", "content": big})).await;
+    assert!(wrote.is_ok(), "{wrote:?}");
+    assert_eq!(std::fs::read(there.path().join("big.txt")).unwrap(), big.as_bytes());
+    let local = LocalHost::default();
+    let a = local.file(&at(here.path()), "write_file", &json!({"path": "big.txt", "content": big})).await.unwrap();
+    assert_eq!(a, wrote.unwrap());
+    let saved = remote.file(&at(there.path()), "save_file", &json!({"from": "big.txt", "to": "again.txt"})).await;
+    assert!(saved.is_ok());
+    assert_eq!(std::fs::metadata(there.path().join("again.txt")).unwrap().len() as usize, big.len());
+}
+
+#[tokio::test]
+async fn pictures_travel_as_raw_bytes_and_arrive_whole() {
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let png = png_bytes();
+    std::fs::write(here.path().join("p.png"), &png).unwrap();
+    std::fs::write(there.path().join("p.png"), &png).unwrap();
+    let local = LocalHost::default().file(&at(here.path()), "read_file", &json!({"path": "p.png"})).await.unwrap();
+    let remote = node().file(&at(there.path()), "read_file", &json!({"path": "p.png"})).await.unwrap();
+    assert_eq!(local, remote);
+    assert!(remote.parts.iter().any(|p| p["image_url"]["url"].as_str().is_some_and(|u| u.starts_with("data:image/png;base64,"))));
+}
+
+fn png_bytes() -> Vec<u8> {
+    let mut v = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    v.extend((0..4000u32).map(|i| (i * 7 % 251) as u8));
+    v
+}
+
+#[tokio::test]
+async fn sound_samples_reach_the_primary_for_transcription() {
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let rate = 16000u32;
+    let pcm: Vec<i16> = (0..rate).map(|i| ((i as f32 / 20.0).sin() * 8000.0) as i16).collect();
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + pcm.len() as u32 * 2).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(pcm.len() as u32 * 2).to_le_bytes());
+    for s in &pcm {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(here.path().join("s.wav"), &wav).unwrap();
+    std::fs::write(there.path().join("s.wav"), &wav).unwrap();
+    let args = json!({"path": "s.wav"});
+    let a = LocalHost::default().samples(&at(here.path()), &args).await.unwrap();
+    let b = node().samples(&at(there.path()), &args).await.unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a.1.len(), rate as usize);
+}
+
+#[tokio::test]
+async fn a_background_job_runs_reads_until_a_pattern_is_killed_and_is_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote = node();
+    let place = at(dir.path());
+    let stop = CancellationToken::new();
+    let handle = remote
+        .job_start(&place, "echo starting; sleep 1; echo serving; sleep 600", Limits::default(), Shell::Posix)
+        .await
+        .unwrap();
+    assert_eq!(handle, "job-1");
+    let out = remote.job_output(&place, Some(&handle), Duration::from_secs(10), Some("serving"), &stop).await.unwrap();
+    assert!(out.contains("serving") && out.contains("still running"), "{out}");
+    let mut listed = Vec::new();
+    for _ in 0..50 {
+        listed = remote.jobs(session()).await;
+        if listed.iter().any(|j| j.text.contains("serving")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].running && listed[0].command.contains("serving"), "{listed:?}");
+    let all = remote.job_output(&place, None, Duration::ZERO, None, &stop).await.unwrap();
+    assert!(all.contains("job-1"), "{all}");
+    let killed = remote.job_kill(&place, &handle).await.unwrap();
+    assert!(!killed.is_empty());
+    let mut after = Vec::new();
+    for _ in 0..50 {
+        after = remote.jobs(session()).await;
+        if after.iter().all(|j| !j.running) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(after.iter().all(|j| !j.running), "{after:?}");
+    let bad = remote.job_output(&place, Some("job-9"), Duration::ZERO, None, &stop).await.unwrap_err();
+    assert!(bad.contains("no background command"), "{bad}");
+    remote.end(session()).await;
+    assert!(remote.jobs(session()).await.is_empty());
+}

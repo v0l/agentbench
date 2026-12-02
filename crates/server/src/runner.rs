@@ -211,7 +211,24 @@ impl Runner {
             restart: Default::default(),
         };
         runner.me.set(runner.clone());
+        runner.install_router();
         runner
+    }
+
+    fn install_router(&self) {
+        let (store, links) = (self.store.clone(), self.links.clone());
+        let router: agent_native::Router = Arc::new(move |root: &std::path::Path| {
+            let Some(node) = store.node_of_path(&root.to_string_lossy()).map_err(|e| e.0)? else {
+                return Ok(None);
+            };
+            match links.remote(node) {
+                Some(remote) => Ok(Some(remote as Arc<dyn agent_native::ToolHost>)),
+                None => Err(format!("node {node} is offline")),
+            }
+        });
+        for agent in self.agents.values() {
+            agent.route(router.clone());
+        }
     }
 
     /// Name chats with a small model once the agent has answered.

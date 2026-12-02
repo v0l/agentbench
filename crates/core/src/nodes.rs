@@ -115,12 +115,109 @@ pub enum Wire {
         id: u64,
     },
     Drain {},
+    Call {
+        #[serde(default)]
+        id: u64,
+        #[serde(default)]
+        session: String,
+        #[serde(default)]
+        root: String,
+        #[serde(default)]
+        tool: String,
+        #[serde(default)]
+        args: serde_json::Value,
+        #[serde(default)]
+        env: Vec<(String, String)>,
+        #[serde(default)]
+        deadline_ms: u64,
+    },
+    Chunk {
+        #[serde(default)]
+        id: u64,
+        #[serde(default)]
+        kind: String,
+    },
+    Done {
+        #[serde(default)]
+        id: u64,
+        #[serde(default)]
+        ok: bool,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        parts: Vec<serde_json::Value>,
+        #[serde(default)]
+        spans: Vec<Span>,
+    },
+    Cancel {
+        #[serde(default)]
+        id: u64,
+    },
+    JobEvent {
+        #[serde(default)]
+        session: String,
+        #[serde(default)]
+        handle: String,
+        #[serde(default)]
+        exit: Option<i32>,
+        #[serde(default)]
+        running: bool,
+        #[serde(default)]
+        command: String,
+        #[serde(default)]
+        seconds: u64,
+        #[serde(default)]
+        dropped: usize,
+        #[serde(default)]
+        text: String,
+    },
     Bye {
         #[serde(default)]
         reason: String,
     },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Span {
+    #[serde(default)]
+    pub part: usize,
+    #[serde(default)]
+    pub len: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    pub head: Wire,
+    pub tail: Vec<u8>,
+}
+
+impl Frame {
+    pub fn new(head: Wire) -> Frame {
+        Frame { head, tail: Vec::new() }
+    }
+
+    pub fn with_tail(head: Wire, tail: Vec<u8>) -> Frame {
+        Frame { head, tail }
+    }
+}
+
+pub fn encode(head: &Wire, tail: &[u8]) -> Vec<u8> {
+    let json = serde_json::to_vec(head).unwrap_or_default();
+    let mut out = Vec::with_capacity(4 + json.len() + tail.len());
+    out.extend_from_slice(&(json.len() as u32).to_be_bytes());
+    out.extend_from_slice(&json);
+    out.extend_from_slice(tail);
+    out
+}
+
+pub fn decode(bytes: &[u8]) -> Result<Frame, String> {
+    let len = bytes.get(..4).ok_or("a frame shorter than its length prefix")?;
+    let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
+    let json = bytes.get(4..4 + len).ok_or("a frame shorter than its header")?;
+    let head = serde_json::from_slice(json).map_err(|e| format!("bad frame header: {e}"))?;
+    Ok(Frame { head, tail: bytes[4 + len..].to_vec() })
 }
 
 pub fn version_refusal(node: &str, primary: &str) -> String {

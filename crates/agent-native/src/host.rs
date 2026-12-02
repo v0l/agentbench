@@ -1,6 +1,6 @@
 use crate::browser::Browsers;
 use crate::code::Code;
-use crate::native::{bash_run, file_tool, mcp_settings, open_workspace, prompt_files_in};
+use crate::native::{file_tool, mcp_settings, open_workspace, prompt_files_in};
 use crate::{CancellationToken, async_trait, media};
 use agent_core::jobs::{Jobs, Until};
 use agent_core::limits::Limits;
@@ -56,9 +56,14 @@ pub struct PromptFiles {
     pub mcp: Option<String>,
 }
 
+pub type Router =
+    Arc<dyn Fn(&Path) -> Result<Option<Arc<dyn ToolHost>>, String> + Send + Sync>;
+
 #[async_trait]
 pub trait ToolHost: Send + Sync {
     fn node(&self) -> Option<&str>;
+
+    async fn samples(&self, at: &Place, args: &Value) -> Result<(String, Vec<f32>), String>;
 
     async fn file(&self, at: &Place, tool: &str, args: &Value) -> Result<Ran, String>;
 
@@ -197,6 +202,18 @@ impl ToolHost for LocalHost {
         None
     }
 
+    async fn samples(&self, at: &Place, args: &Value) -> Result<(String, Vec<f32>), String> {
+        let ws = open_workspace(&at.root)?;
+        let path = crate::files::text(args, &crate::files::PATH).ok_or("missing `path`")?.to_string();
+        let file = ws.resolve_for(&path, agent_core::grants::Access::Read)?;
+        let shown = ws.shown(&file);
+        let named = shown.clone();
+        let pcm = tokio::task::spawn_blocking(move || media::samples(&file, &named))
+            .await
+            .map_err(|e| e.to_string())??;
+        Ok((shown, pcm))
+    }
+
     async fn file(&self, at: &Place, tool: &str, args: &Value) -> Result<Ran, String> {
         let ws = open_workspace(&at.root)?;
         let (tool, args) = (tool.to_string(), args.clone());
@@ -219,10 +236,25 @@ impl ToolHost for LocalHost {
         timeout: Duration,
         limits: Limits,
         shell: Shell,
-        _out: &(dyn Fn(Chunk) + Send + Sync),
+        out: &(dyn Fn(Chunk) + Send + Sync),
         stop: &CancellationToken,
     ) -> Result<String, String> {
-        bash_run(&at.root, command, timeout, limits, shell, at.session, &at.env, stop).await
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let work = crate::native::bash_stream(
+            &at.root, command, timeout, limits, shell, at.session, &at.env, stop, Some(tx),
+        );
+        let mut work = std::pin::pin!(work);
+        loop {
+            tokio::select! {
+                done = &mut work => {
+                    while let Ok(bytes) = rx.try_recv() {
+                        out(Chunk::Out(String::from_utf8_lossy(&bytes).into_owned()));
+                    }
+                    return done;
+                }
+                Some(bytes) = rx.recv() => out(Chunk::Out(String::from_utf8_lossy(&bytes).into_owned())),
+            }
+        }
     }
 
     async fn job_start(

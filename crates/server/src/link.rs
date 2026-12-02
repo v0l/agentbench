@@ -10,27 +10,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 pub type Link<S> = WebSocketStream<S>;
 
-pub struct Frame {
-    pub head: Wire,
-    pub tail: Vec<u8>,
-}
-
-pub fn encode(head: &Wire, tail: &[u8]) -> Vec<u8> {
-    let json = serde_json::to_vec(head).unwrap_or_default();
-    let mut out = Vec::with_capacity(4 + json.len() + tail.len());
-    out.extend_from_slice(&(json.len() as u32).to_be_bytes());
-    out.extend_from_slice(&json);
-    out.extend_from_slice(tail);
-    out
-}
-
-pub fn decode(bytes: &[u8]) -> Result<Frame, String> {
-    let len = bytes.get(..4).ok_or("a frame shorter than its length prefix")?;
-    let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
-    let json = bytes.get(4..4 + len).ok_or("a frame shorter than its header")?;
-    let head = serde_json::from_slice(json).map_err(|e| format!("bad frame header: {e}"))?;
-    Ok(Frame { head, tail: bytes[4 + len..].to_vec() })
-}
+pub use agentbench_core::nodes::{Frame, decode, encode};
 
 pub async fn send<S>(ws: &mut Link<S>, head: &Wire, tail: &[u8]) -> Result<(), String>
 where
@@ -59,7 +39,9 @@ struct Live {
     lost: bool,
     readings: Option<PressureReadings>,
     sessions: u32,
-    commands: tokio::sync::mpsc::UnboundedSender<Wire>,
+    commands: tokio::sync::mpsc::UnboundedSender<Frame>,
+    inbound: tokio::sync::mpsc::UnboundedSender<Frame>,
+    remote: Option<Arc<agent_native::remote::RemoteHost>>,
 }
 
 #[derive(Clone)]
@@ -87,17 +69,19 @@ impl Links {
         Links { every, inner: Default::default() }
     }
 
-    fn begin(&self, id: Id) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Wire>) {
+    fn begin(&self, id: Id, name: &str) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Frame>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (inbound, from_node) = tokio::sync::mpsc::unbounded_channel();
+        let remote = Arc::new(agent_native::remote::RemoteHost::new(name, agent_native::remote::Way { tx: tx.clone(), rx: from_node }));
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.0 += 1;
         let conn = g.0;
-        if let Some(old) = g.1.insert(id, Live { conn, online: true, lost: false, readings: None, sessions: 0, commands: tx }) {
-            let _ = old.commands.send(Wire::Bye { reason: "replaced by a newer connection".into() });
+        let live = Live { conn, online: true, lost: false, readings: None, sessions: 0, commands: tx, inbound, remote: Some(remote) };
+        if let Some(old) = g.1.insert(id, live) {
+            let _ = old.commands.send(Frame::new(Wire::Bye { reason: "replaced by a newer connection".into() }));
         }
         (conn, rx)
     }
-
     fn note(&self, id: Id, conn: u64, readings: PressureReadings, sessions: u32) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
@@ -117,7 +101,19 @@ impl Links {
 
     pub fn command(&self, id: Id, frame: Wire) -> bool {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.1.get(&id).is_some_and(|l| l.online && l.commands.send(frame).is_ok())
+        g.1.get(&id).is_some_and(|l| l.online && l.commands.send(Frame::new(frame)).is_ok())
+    }
+
+    pub fn remote(&self, id: Id) -> Option<Arc<agent_native::remote::RemoteHost>> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.1.get(&id).filter(|l| l.online).and_then(|l| l.remote.clone())
+    }
+
+    fn deliver(&self, id: Id, conn: u64, frame: Frame) {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = g.1.get(&id).filter(|l| l.conn == conn) {
+            let _ = l.inbound.send(frame);
+        }
     }
 
     pub fn state(&self, id: Id) -> State {
@@ -171,7 +167,7 @@ where
         return;
     }
     tracing::info!("node {id} linked");
-    let (conn, mut commands) = links.begin(id);
+    let (conn, mut commands) = links.begin(id, &name);
     if store.node(id).is_ok_and(|n| n.drained) {
         let _ = send(&mut ws, &Wire::Drain {}, &[]).await;
     }
@@ -187,6 +183,7 @@ where
                 }
                 Ok(None) | Ok(Some(Err(_))) => break,
                 Ok(Some(Ok(frame))) => match frame.head {
+                    Wire::Chunk { .. } | Wire::Done { .. } | Wire::Pong { .. } | Wire::JobEvent { .. } => links.deliver(id, conn, frame),
                     Wire::Readings { readings, sessions } => {
                         links.note(id, conn, readings, sessions);
                         let _ = store.touch_node(id);
@@ -202,8 +199,8 @@ where
             },
             cmd = commands.recv() => match cmd {
                 Some(frame) => {
-                    let closing = matches!(frame, Wire::Bye { .. });
-                    let _ = send(&mut ws, &frame, &[]).await;
+                    let closing = matches!(frame.head, Wire::Bye { .. });
+                    let _ = send(&mut ws, &frame.head, &frame.tail).await;
                     if closing {
                         let _ = ws.close(None).await;
                         break;
@@ -330,6 +327,70 @@ mod tests {
         tokio::spawn(serve(server, store, Links::default()));
         let e = greet(&mut client, hello(0, &token, "box", "0.0.1-other")).await.unwrap_err();
         assert_eq!(e, version_refusal("0.0.1-other", primary_version()));
+    }
+
+    #[tokio::test]
+    async fn the_primary_runs_bash_on_a_linked_node_and_streams_its_output() {
+        use agent_native::ToolHost;
+        let (mut client, server) = pair().await;
+        let store = crate::store::Store::memory().unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let links = Links::every(Duration::from_millis(500));
+        tokio::spawn(serve(server, store.clone(), links.clone()));
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let worker = crate::worker::Worker {
+            home: dir.path().to_path_buf(),
+            saved: crate::nodes::Saved::default(),
+            token: String::new(),
+            name: "box".into(),
+            version: primary_version().into(),
+            every: Duration::from_millis(500),
+        };
+        tokio::spawn(async move { worker.beat(&mut client).await });
+        let mut remote = None;
+        for _ in 0..100 {
+            remote = links.remote(w.node_id);
+            if remote.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let remote = remote.expect("the node is linked");
+        assert_eq!(remote.node(), Some("box"));
+        let seen = std::sync::Mutex::new(String::new());
+        let place = agent_native::Place { session: Default::default(), root: dir.path().to_path_buf(), env: Vec::new() };
+        let out = remote
+            .bash(
+                &place,
+                "echo one; sleep 0.2; echo two",
+                Duration::from_secs(20),
+                Default::default(),
+                agent_core::shell::Shell::Posix,
+                &|c| {
+                    if let agent_native::Chunk::Out(s) = c {
+                        seen.lock().unwrap().push_str(&s);
+                    }
+                },
+                &agent_native::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("one\ntwo") && out.contains("[exit 0 in"), "{out}");
+        assert_eq!(seen.lock().unwrap().as_str(), "one\ntwo\n");
+        let wrote = remote.file(&place, "write_file", &serde_json::json!({"path": "a.txt", "content": "hi"})).await;
+        assert!(wrote.is_ok(), "{wrote:?}");
+        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "hi");
+    }
+
+    #[test]
+    fn a_worktree_belongs_to_the_node_it_is_placed_on() {
+        let store = crate::store::Store::memory().unwrap();
+        assert_eq!(store.node_of_path("/w/a").unwrap(), None);
+        store.place_worktree("/w/a", Some(3)).unwrap();
+        assert_eq!(store.node_of_path("/w/a").unwrap(), Some(3));
+        store.place_worktree("/w/a", None).unwrap();
+        assert_eq!(store.node_of_path("/w/a").unwrap(), None);
     }
 
     #[test]

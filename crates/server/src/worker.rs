@@ -77,28 +77,44 @@ impl Worker {
         self.beat(&mut ws).await
     }
 
-    async fn beat<S>(&self, ws: &mut link::Link<S>) -> Result<(), String>
+    pub(crate) async fn beat<S>(&self, ws: &mut link::Link<S>) -> Result<(), String>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
         let mut reader = crate::host::Reader::system();
         let devices = crate::host::default_devices();
         let mut tick = tokio::time::interval(self.every);
-        loop {
-            tokio::select! {
-                _ = tick.tick() => {
-                    let readings = reader.sample(&devices);
-                    link::send(ws, &Wire::Readings { readings, sessions: 0 }, &[]).await?;
+        let (mine, theirs) = agent_native::remote::loopback();
+        let agent_native::remote::Way { tx: to_node, rx: mut from_node } = mine;
+        let serving = tokio::spawn(agent_native::remote::Node::default().serve(theirs));
+        let result: Result<(), String> = async {
+            loop {
+                tokio::select! {
+                    out = from_node.recv() => match out {
+                        Some(frame) => link::send(ws, &frame.head, &frame.tail).await?,
+                        None => return Err("the node service ended".to_string()),
+                    },
+                    _ = tick.tick() => {
+                        let readings = reader.sample(&devices);
+                        link::send(ws, &Wire::Readings { readings, sessions: 0 }, &[]).await?;
+                    }
+                    got = link::recv(ws) => match got {
+                        None => return Err("the primary closed the link".into()),
+                        Some(Err(e)) => return Err(e),
+                        Some(Ok(Frame { head: Wire::Bye { reason }, .. })) => return Err(format!("the primary ended the link: {reason}")),
+                        Some(Ok(Frame { head: Wire::Ping { id }, .. })) => link::send(ws, &Wire::Pong { id }, &[]).await?,
+                        Some(Ok(frame @ Frame { head: Wire::Call { .. } | Wire::Cancel { .. }, .. })) => {
+                            let _ = to_node.send(frame);
+                        }
+                        Some(Ok(_)) => {}
+                    },
                 }
-                got = link::recv(ws) => match got {
-                    None => return Err("the primary closed the link".into()),
-                    Some(Err(e)) => return Err(e),
-                    Some(Ok(Frame { head: Wire::Bye { reason }, .. })) => return Err(format!("the primary ended the link: {reason}")),
-                    Some(Ok(Frame { head: Wire::Ping { id }, .. })) => link::send(ws, &Wire::Pong { id }, &[]).await?,
-                    Some(Ok(_)) => {}
-                },
             }
         }
+        .await;
+        drop(to_node);
+        let _ = serving.await;
+        result
     }
 
     pub async fn run(mut self, stop: impl std::future::Future<Output = ()>) {
