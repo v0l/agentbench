@@ -94,6 +94,13 @@ const URGENT_AFTER_DEFAULT: u64 = 600;
 const DIGEST_MAX: usize = 12;
 const MAX_FOLDS: usize = 6;
 
+pub fn issue_branch(i: &agentbench_core::Issue) -> String {
+    match (i.source, i.external_number) {
+        (agentbench_core::IssueSource::Github, Some(n)) => format!("issue-{n}-{}", branch_slug(&i.title)),
+        _ => format!("issue-{}-{}", i.id, branch_slug(&i.title)),
+    }
+}
+
 #[derive(Clone)]
 pub struct Runner {
     store: Store,
@@ -393,17 +400,14 @@ impl Runner {
                 let branch = match branch.trim() {
                     "" => issue
                         .as_ref()
-                        .map(|i| match (i.source, i.external_number) {
-                            (agentbench_core::IssueSource::Github, Some(n)) => format!("issue-{n}-{}", branch_slug(&i.title)),
-                            _ => format!("issue-{}-{}", i.id, branch_slug(&i.title)),
-                        })
+                        .map(issue_branch)
                         .ok_or_else(|| bad("name the branch for the new worktree".into()))?,
                     b => b.to_string(),
                 };
                 crate::projects::add_worktree(store, project.id, &branch, None)?
             }
         };
-        if worktree.missing || !std::path::Path::new(&worktree.path).is_dir() {
+        if worktree.missing || (worktree.node == 0 && !std::path::Path::new(&worktree.path).is_dir()) {
             return Err(bad(format!("{} no longer exists", worktree.path)));
         }
         let chosen = new

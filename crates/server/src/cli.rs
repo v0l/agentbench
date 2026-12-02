@@ -857,6 +857,19 @@ pub fn autopilot_text(a: &agentbench_core::AutopilotState) -> String {
     } else if let Some(p) = &a.pressure {
         out.push_str(&format!("\nhost pressure: off{}", lsp_text(p)));
     }
+    if !a.nodes.is_empty() {
+        out.push_str("\nnodes:");
+        for n in &a.nodes {
+            out.push_str(&format!("\n{}: {}", n.name, if n.online { n.state.as_str() } else { "offline" }));
+            if !n.reason.is_empty() {
+                out.push_str(&format!(" ({})", n.reason));
+            }
+            out.push_str(&format!(", workers {} of {}", n.workers, n.cap));
+            if let Some(m) = n.mem_available {
+                out.push_str(&format!(", available {:.1} GB", m as f64 / 1073741824.0));
+            }
+        }
+    }
     if !a.kept_worktrees.is_empty() {
         out.push('\n');
         out.push_str(crate::worktree_sweep::kept_text(&a.kept_worktrees, 50).trim_end());

@@ -455,7 +455,7 @@ const GIT_OPTIONS_REFUSED: &[&str] = &[
 
 pub fn git_refusal(home: &str, root: &str, args: &[String]) -> Option<String> {
     let sub = args.first()?.as_str();
-    if sub == "@home" || sub == "@mtime" {
+    if sub == "@home" || sub == "@mtime" || sub == "@sweep" {
         return None;
     }
     if !GIT_ALLOWED.contains(&sub) {
@@ -488,12 +488,25 @@ pub fn git_refusal(home: &str, root: &str, args: &[String]) -> Option<String> {
     None
 }
 
+fn sweep_builds(home: &str, root: &str, args: &[String]) -> Result<(String, Vec<u8>), String> {
+    if root.is_empty() || !Path::new(root).starts_with(home) || Path::new(root).components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(format!("{root} is not a build root inside the node home"));
+    }
+    let stale_ms: i64 = args.first().and_then(|s| s.parse().ok()).ok_or("the stale time is missing")?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or_default();
+    let freed = agent_core::builds::sweep_named(Path::new(root), Path::new("/proc"), now, stale_ms, &args[1..]);
+    Ok((freed.iter().map(|(n, b)| format!("{n}\t{b}")).collect::<Vec<_>>().join("\n"), Vec::new()))
+}
+
 async fn serve_git(home: &str, root: &str, args: Vec<String>, tail: Vec<u8>, raw: bool) -> Result<(String, Vec<u8>), String> {
     if let Some(why) = git_refusal(home, root, &args) {
         return Err(why);
     }
     if args.first().map(String::as_str) == Some("@home") {
         return Ok((home.to_string(), Vec::new()));
+    }
+    if args.first().map(String::as_str) == Some("@sweep") {
+        return sweep_builds(home, root, &args[1..]);
     }
     if args.first().map(String::as_str) == Some("@mtime") {
         let newest = args[1..]

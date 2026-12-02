@@ -194,6 +194,8 @@ The mirror, as built in slice 6: while a node is linked and not excluded, the pr
 - `needs` labels on an issue or project (`gpu`, `mac`, `windows`, `node:<name>`) restrict candidates. A pinned node that is offline is an error on the issue, never a silent fallback.
 - The disk sweep and target dir cleanup run on each node over `call` frames, and report freed bytes to the primary's feed.
 
+As built in slice 7: `Links` keeps one `pressure::Monitor` per node, fed by its `readings` frames with the primary's `Limits`, and `placement.rs` holds the pure choice (`place`) over `Candidate` rows built in `placing.rs`. The per node cap is the setting `autopilot_node_cap`, default the global cap, scaled by the node's monitor like the primary's. `needs:gpu`, `needs:mac`, `needs:windows` and `node:<name>` (with or without the `needs:` prefix) on an issue label or a project tag restrict candidates; mac and windows follow the node's reported OS, gpu follows its reported GPU names. An unlinked, offline or drained pinned node leaves the issue in todo with a comment and a feed line. The sweep runs on a node as a `git` frame with `@sweep <stale ms> <dir names>` rooted at `<node home>/cargo-target`; the node deletes only stale, unused, named directories inside its home and the primary logs each as `node <name>: deleted build dir ...`. `GET /api/overview` carries `host.nodes` and `autopilot.nodes` (name, online, state, reason, available memory, largest worker, workers, cap), and `agentbench autopilot` prints them. Capability constant `API_NODE_PLACEMENT` is 25.
+
 ## 5. Failure
 
 | Event | What happens |

@@ -114,82 +114,7 @@ fn resolve(store: &Store, project: Id, number: i64) -> Option<Issue> {
         .cloned()
 }
 
-fn under(value: &str, path: &str) -> bool {
-    value == path || value.strip_prefix(path).is_some_and(|r| r.starts_with('/'))
-}
-
-fn link_under(link: &Path, path: &str) -> bool {
-    std::fs::read_link(link).is_ok_and(|t| under(&t.to_string_lossy(), path))
-}
-
-pub fn used_by(proc: &Path, path: &Path) -> Option<u32> {
-    let path = path.to_string_lossy().trim_end_matches('/').to_string();
-    for entry in std::fs::read_dir(proc).ok()?.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-        let dir = entry.path();
-        if let Ok(env) = std::fs::read(dir.join("environ")) {
-            let named = env
-                .split(|b| *b == 0)
-                .filter_map(|kv| std::str::from_utf8(kv).ok())
-                .filter_map(|kv| kv.split_once('=').map(|(_, v)| v))
-                .any(|v| v.split(':').any(|part| under(part.trim_end_matches('/'), &path)));
-            if named {
-                return Some(pid);
-            }
-        }
-        if link_under(&dir.join("cwd"), &path) {
-            return Some(pid);
-        }
-        if let Ok(fds) = std::fs::read_dir(dir.join("fd"))
-            && fds.flatten().any(|fd| link_under(&fd.path(), &path))
-        {
-            return Some(pid);
-        }
-    }
-    None
-}
-
-fn modified(path: &Path) -> i64 {
-    std::fs::symlink_metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-pub fn last_touched(path: &Path) -> i64 {
-    let mut latest = modified(path);
-    for child in std::fs::read_dir(path).into_iter().flatten().flatten() {
-        let p = child.path();
-        latest = latest.max(modified(&p));
-        if p.is_dir() && !p.is_symlink() {
-            for grand in std::fs::read_dir(&p).into_iter().flatten().flatten() {
-                latest = latest.max(modified(&grand.path()));
-            }
-        }
-    }
-    latest
-}
-
-pub fn size(path: &Path) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
-    let own = {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            meta.blocks() * 512
-        }
-        #[cfg(not(unix))]
-        {
-            meta.len()
-        }
-    };
-    if !meta.is_dir() {
-        return own;
-    }
-    own + std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| size(&e.path())).sum::<u64>()
-}
+pub use agent_core::builds::{last_touched, size, used_by};
 
 fn delete(store: &Store, project: Id, issue: i64, path: &Path) -> Option<Freed> {
     let bytes = size(path);
@@ -269,6 +194,25 @@ pub fn sweep(store: &Store, ctx: &Ctx) -> Vec<Freed> {
     for t in store.target_dirs().unwrap_or_default() {
         if !Path::new(&t.path).exists() {
             let _ = store.forget_target_dir(&t.path);
+        }
+    }
+    out
+}
+
+pub fn done_names(store: &Store) -> Vec<String> {
+    let sessions = store.sessions().unwrap_or_default();
+    let projects: Vec<Project> = store.projects().unwrap_or_default().into_iter().filter(|p| p.has_worktrees()).collect();
+    let mut out = Vec::new();
+    for issue in store.issues().unwrap_or_default() {
+        if issue.state != IssueState::Done || sessions.iter().any(|s| s.issue_id == Some(issue.id)) {
+            continue;
+        }
+        let Some(project) = projects.iter().find(|p| p.id == issue.project_id) else { continue };
+        for n in numbers_of(&issue) {
+            let name = format!("{}-{n}", project.name);
+            if !out.contains(&name) {
+                out.push(name);
+            }
         }
     }
     out

@@ -33,6 +33,8 @@ pub mod worker;
 pub mod scope;
 pub mod link;
 pub mod parking;
+pub mod placement;
+pub mod placing;
 pub mod process;
 pub mod projects;
 pub mod quota;

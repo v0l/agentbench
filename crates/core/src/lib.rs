@@ -2554,6 +2554,8 @@ pub struct Host {
     pub disk_free: u64,
     pub load: f32,
     pub cores: u32,
+    #[serde(default)]
+    pub nodes: Vec<nodes::NodeHost>,
 }
 
 impl Host {
@@ -2632,6 +2634,8 @@ pub struct AutopilotState {
     pub pressure: Option<HostPressure>,
     #[serde(default)]
     pub kept_worktrees: Vec<KeptWorktree>,
+    #[serde(default)]
+    pub nodes: Vec<nodes::NodeHost>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2967,8 +2971,9 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 24;
+pub const API_VERSION: u32 = 25;
 pub const API_NODES: u32 = nodes::API_NODES;
+pub const API_NODE_PLACEMENT: u32 = nodes::API_NODE_PLACEMENT;
 pub const API_ISSUE_WORK: u32 = work::API_ISSUE_WORK;
 pub const API_SHELL_SETTING: u32 = 22;
 pub const API_FOLDER_PROJECT: u32 = 21;

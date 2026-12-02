@@ -449,7 +449,10 @@ async fn overview(State(api): State<Api>) -> Reply<Overview> {
         triage: Some(crate::triage::state(store)),
         visions: store.visions()?,
         usage: Some(usage_report(&api)?),
-        host: Some(crate::host::sample()),
+        host: Some(crate::host::sample()).map(|mut h| {
+            h.nodes = crate::placing::node_hosts(&api.runner);
+            h
+        }),
         cursor,
     }))
 }

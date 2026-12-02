@@ -241,6 +241,14 @@ impl Monitor {
         self.state
     }
 
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+
+    pub fn readings(&self) -> &PressureReadings {
+        &self.readings
+    }
+
     pub fn disable(&mut self) {
         *self = Monitor::default();
     }
@@ -297,7 +305,7 @@ impl Monitor {
             .collect()
     }
 
-    fn largest_worker(&self) -> Option<u64> {
+    pub fn largest_worker(&self) -> Option<u64> {
         self.resident.iter().map(|(_, v)| *v).max().filter(|v| *v > 0)
     }
 

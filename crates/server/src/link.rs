@@ -38,12 +38,15 @@ struct Live {
     online: bool,
     lost: bool,
     readings: Option<PressureReadings>,
+    monitor: crate::pressure::Monitor,
+    cap: u32,
     sessions: u32,
     commands: tokio::sync::mpsc::UnboundedSender<Frame>,
     inbound: tokio::sync::mpsc::UnboundedSender<Frame>,
     remote: Option<Arc<agent_native::remote::RemoteHost>>,
     gpus: Vec<String>,
     held: std::collections::BTreeMap<String, String>,
+    os: String,
 }
 
 #[derive(Clone, Default)]
@@ -118,6 +121,11 @@ pub struct State {
     pub sessions: u32,
     pub gpus: Vec<String>,
     pub held: std::collections::BTreeMap<String, String>,
+    pub pressure: agentbench_core::PressureState,
+    pub reason: String,
+    pub largest_worker: Option<u64>,
+    pub cap: u32,
+    pub os: String,
 }
 
 impl Links {
@@ -125,14 +133,14 @@ impl Links {
         Links { every, sources: Sources::default(), mirror_every: MIRROR_EVERY, inner: Default::default() }
     }
 
-    fn begin(&self, id: Id, name: &str, gpus: Vec<String>, held: std::collections::BTreeMap<String, String>) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Frame>) {
+    fn begin(&self, id: Id, name: &str, os: &str, gpus: Vec<String>, held: std::collections::BTreeMap<String, String>) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Frame>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let (inbound, from_node) = tokio::sync::mpsc::unbounded_channel();
         let remote = Arc::new(agent_native::remote::RemoteHost::new(name, agent_native::remote::Way { tx: tx.clone(), rx: from_node }));
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.0 += 1;
         let conn = g.0;
-        let live = Live { conn, online: true, lost: false, readings: None, sessions: 0, commands: tx, inbound, remote: Some(remote), gpus, held };
+        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote: Some(remote), gpus, held, os: os.to_string() };
         if let Some(old) = g.1.insert(id, live) {
             let _ = old.commands.send(Frame::new(Wire::Bye { reason: "replaced by a newer connection".into() }));
         }
@@ -150,9 +158,11 @@ impl Links {
         g.1.get(&id).map(|l| l.held.clone()).unwrap_or_default()
     }
 
-    fn note(&self, id: Id, conn: u64, readings: PressureReadings, sessions: u32) {
+    pub(crate) fn note(&self, id: Id, conn: u64, readings: PressureReadings, sessions: u32, limits: &crate::pressure::Limits, configured: u32, now: i64) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
+            l.monitor.observe(readings.clone(), limits, configured, now);
+            l.cap = l.monitor.cap(configured, limits);
             l.readings = Some(readings);
             l.sessions = sessions;
             l.lost = false;
@@ -186,7 +196,21 @@ impl Links {
 
     pub fn state(&self, id: Id) -> State {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.1.get(&id).map(|l| State { online: l.online, lost: l.lost, readings: l.readings.clone(), sessions: l.sessions, gpus: l.gpus.clone(), held: l.held.clone() }).unwrap_or_default()
+        g.1.get(&id)
+            .map(|l| State {
+                online: l.online,
+                lost: l.lost,
+                readings: l.readings.clone(),
+                sessions: l.sessions,
+                gpus: l.gpus.clone(),
+                held: l.held.clone(),
+                pressure: l.monitor.state(),
+                reason: l.monitor.reason().to_string(),
+                largest_worker: l.monitor.largest_worker(),
+                cap: l.cap,
+                os: l.os.clone(),
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -235,7 +259,7 @@ where
         return;
     }
     tracing::info!("node {id} linked");
-    let (conn, mut commands) = links.begin(id, &name, capacity.gpus, capacity.held);
+    let (conn, mut commands) = links.begin(id, &name, &seen.os, capacity.gpus, capacity.held);
     let barred = excluded(&store, &name);
     let mut mirror = tokio::time::interval(links.mirror_every);
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<(String, String)>>();
@@ -270,7 +294,9 @@ where
                 Ok(Some(Ok(frame))) => match frame.head {
                     Wire::Chunk { .. } | Wire::Done { .. } | Wire::Synced { .. } | Wire::Pong { .. } | Wire::JobEvent { .. } => links.deliver(id, conn, frame),
                     Wire::Readings { readings, sessions } => {
-                        links.note(id, conn, readings, sessions);
+                        let limits = crate::pressure::limits(&store);
+                        let configured = crate::placing::node_cap(&store);
+                        links.note(id, conn, readings, sessions, &limits, configured, crate::store::now());
                         let _ = store.touch_node(id);
                     }
                     Wire::Ping { id: n } => {
@@ -400,6 +426,56 @@ mod tests {
             WebSocketStream::from_raw_socket(client, Role::Client, None).await,
             WebSocketStream::from_raw_socket(server, Role::Server, None).await,
         )
+    }
+
+    #[tokio::test]
+    async fn a_nodes_readings_drive_its_own_monitor_from_ok_to_pressure_and_back() {
+        use crate::pressure::tests::{busy, calm, heavy};
+        let (mut client, server) = pair().await;
+        let store = crate::store::Store::memory().unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let links = Links::every(Duration::from_secs(10));
+        tokio::spawn(serve(server, store.clone(), links.clone()));
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        let id = w.node_id;
+        let conn = 1;
+        let limits = crate::pressure::Limits::default();
+        let feed = |r: PressureReadings, from: i64, to: i64| {
+            let mut t = from;
+            while t <= to {
+                links.note(id, conn, r.clone(), 0, &limits, 4, t);
+                t += 10_000;
+            }
+        };
+        feed(calm(), 0, 20_000);
+        assert_eq!(links.state(id).pressure, agentbench_core::PressureState::Ok);
+        feed(busy(), 30_000, 100_000);
+        let s = links.state(id);
+        assert_eq!((s.pressure, s.cap), (agentbench_core::PressureState::Pressure, 2), "{s:?}");
+        assert!(s.reason.contains("io stall"), "{}", s.reason);
+        feed(calm(), 110_000, 420_000);
+        assert_eq!(links.state(id).pressure, agentbench_core::PressureState::Ok);
+        feed(heavy(), 430_000, 500_000);
+        let s = links.state(id);
+        assert_eq!(s.pressure, agentbench_core::PressureState::Critical, "{s:?}");
+        assert_eq!(s.largest_worker, Some(6 << 30));
+        assert_eq!(s.cap, 0);
+    }
+
+    #[tokio::test]
+    async fn a_node_with_no_worker_resident_size_has_no_largest_worker_yet() {
+        use crate::pressure::tests::calm;
+        let links = Links::every(Duration::from_secs(10));
+        let (mut client, server) = pair().await;
+        let store = crate::store::Store::memory().unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        tokio::spawn(serve(server, store, links.clone()));
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        links.note(w.node_id, 1, calm(), 0, &crate::pressure::Limits::default(), 4, 0);
+        assert_eq!(links.state(w.node_id).largest_worker, None);
+        let measured = PressureReadings { worker_resident: Some(6 << 30), ..calm() };
+        links.note(w.node_id, 1, measured, 0, &crate::pressure::Limits::default(), 4, 10_000);
+        assert_eq!(links.state(w.node_id).largest_worker, Some(6 << 30));
     }
 
     #[tokio::test]
