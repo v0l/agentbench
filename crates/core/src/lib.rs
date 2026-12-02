@@ -2,6 +2,7 @@ pub mod pairing;
 pub mod pin;
 pub mod prompts;
 pub mod supervisor_log;
+pub mod work;
 pub use supervisor_log::{LogItem, LogQuery, LogSettings, SupervisorLog};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -2960,7 +2961,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 22;
+pub const API_VERSION: u32 = 23;
+pub const API_ISSUE_WORK: u32 = work::API_ISSUE_WORK;
 pub const API_SHELL_SETTING: u32 = 22;
 pub const API_FOLDER_PROJECT: u32 = 21;
 pub const API_WEB_SEARCH: u32 = 20;
