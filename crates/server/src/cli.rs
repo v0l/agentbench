@@ -358,7 +358,11 @@ pub fn resolve_primary_link(arg: Option<&str>, file: Option<&std::path::Path>) -
         return Ok(link.to_string());
     }
     if let Some(path) = file {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
         let link = text.trim();
         if !link.is_empty() {
             return Ok(link.to_string());
@@ -1201,7 +1205,7 @@ mod tests {
         assert_eq!(super::resolve_primary_link(Some("a"), Some(&file)).unwrap(), "a");
         assert_eq!(super::resolve_primary_link(None, Some(&file)).unwrap(), "agentbench://pair?url=x");
         assert_eq!(super::resolve_primary_link(Some(" "), None).unwrap(), "");
-        assert!(super::resolve_primary_link(None, Some(&dir.path().join("none"))).is_err());
+        assert_eq!(super::resolve_primary_link(None, Some(&dir.path().join("none"))).unwrap(), "");
     }
     use super::*;
     use crate::github::outbox::{Ask, propose};
