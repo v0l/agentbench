@@ -1,0 +1,17 @@
+[
+  {
+    "api_version": 24,
+    "arch": "x86_64",
+    "created_at": 1,
+    "drained": false,
+    "id": 1,
+    "last_seen": 2,
+    "lost": false,
+    "name": "builder",
+    "online": false,
+    "os": "linux",
+    "readings": null,
+    "revoked": false,
+    "version": "0.1.0"
+  }
+]

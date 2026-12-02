@@ -1,0 +1,149 @@
+use crate::link::{self, Frame};
+use crate::nodes::Saved;
+use agentbench_core::nodes::Wire;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const BACKOFF_FIRST: Duration = Duration::from_secs(1);
+pub const BACKOFF_MAX: Duration = Duration::from_secs(60);
+
+pub fn next_backoff(last: Duration) -> Duration {
+    (last * 2).min(BACKOFF_MAX)
+}
+
+fn file(home: &Path) -> PathBuf {
+    home.join("worker.json")
+}
+
+pub fn load(home: &Path) -> Option<Saved> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(file(home)).ok()?).ok()?;
+    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    Some(Saved { url: text("url"), fp: text("fp"), node_id: v.get("node_id").and_then(|x| x.as_i64()).unwrap_or_default(), secret: text("secret") })
+}
+
+pub fn save(home: &Path, s: &Saved) -> Result<(), String> {
+    std::fs::create_dir_all(home).map_err(|e| e.to_string())?;
+    let body = serde_json::json!({ "url": s.url, "fp": s.fp, "node_id": s.node_id, "secret": s.secret });
+    let path = file(home);
+    std::fs::write(&path, body.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+pub struct Worker {
+    pub home: PathBuf,
+    pub saved: Saved,
+    pub token: String,
+    pub name: String,
+    pub version: String,
+    pub every: Duration,
+}
+
+impl Worker {
+    pub fn from_link(home: &Path, link: &str, name: Option<String>) -> Result<Worker, String> {
+        if let Some(saved) = load(home).filter(|s| s.node_id != 0 && !s.secret.is_empty()) {
+            return Ok(Worker { home: home.to_path_buf(), saved, token: String::new(), name: name.unwrap_or_default(), version: link::primary_version().into(), every: crate::pressure::SAMPLE_EVERY });
+        }
+        let p = agentbench_core::pairing::Pairing::parse(link).ok_or("that is not an agentbench pairing link")?;
+        if p.fp.trim().is_empty() {
+            return Err("the pairing link has no certificate fingerprint (fp); make it with `agentbench-server worker-link` on a primary with TLS on".into());
+        }
+        let name = name.filter(|n| !n.trim().is_empty()).unwrap_or(p.name);
+        Ok(Worker {
+            home: home.to_path_buf(),
+            saved: Saved { url: p.url, fp: p.fp, node_id: 0, secret: String::new() },
+            token: p.token,
+            name,
+            version: link::primary_version().into(),
+            every: crate::pressure::SAMPLE_EVERY,
+        })
+    }
+
+    pub async fn session_once(&mut self) -> Result<(), String> {
+        let mut ws = link::dial(&self.saved.url, &self.saved.fp).await?;
+        let credential = if self.saved.node_id == 0 { self.token.clone() } else { self.saved.secret.clone() };
+        let hello = link::hello(self.saved.node_id, &credential, &self.name, &self.version);
+        let welcome = link::greet(&mut ws, hello).await?;
+        if self.saved.node_id == 0 {
+            self.saved.node_id = welcome.node_id;
+            self.saved.secret = welcome.secret;
+            save(&self.home, &self.saved)?;
+        }
+        tracing::info!("linked to the primary {} as node {}", welcome.primary_version, welcome.node_id);
+        self.beat(&mut ws).await
+    }
+
+    async fn beat<S>(&self, ws: &mut link::Link<S>) -> Result<(), String>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        let mut reader = crate::host::Reader::system();
+        let devices = crate::host::default_devices();
+        let mut tick = tokio::time::interval(self.every);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    let readings = reader.sample(&devices);
+                    link::send(ws, &Wire::Readings { readings, sessions: 0 }, &[]).await?;
+                }
+                got = link::recv(ws) => match got {
+                    None => return Err("the primary closed the link".into()),
+                    Some(Err(e)) => return Err(e),
+                    Some(Ok(Frame { head: Wire::Bye { reason }, .. })) => return Err(format!("the primary ended the link: {reason}")),
+                    Some(Ok(Frame { head: Wire::Ping { id }, .. })) => link::send(ws, &Wire::Pong { id }, &[]).await?,
+                    Some(Ok(_)) => {}
+                },
+            }
+        }
+    }
+
+    pub async fn run(mut self, stop: impl std::future::Future<Output = ()>) {
+        tokio::pin!(stop);
+        let mut wait = BACKOFF_FIRST;
+        loop {
+            let started = std::time::Instant::now();
+            let outcome = tokio::select! {
+                _ = &mut stop => return,
+                r = self.session_once() => r,
+            };
+            if started.elapsed() > BACKOFF_MAX {
+                wait = BACKOFF_FIRST;
+            }
+            match outcome {
+                Ok(()) => {}
+                Err(e) => tracing::warn!("node link down: {e}; trying again in {}s", wait.as_secs()),
+            }
+            tokio::select! {
+                _ = &mut stop => return,
+                _ = tokio::time::sleep(wait) => {}
+            }
+            wait = next_backoff(wait);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_backoff_doubles_to_a_ceiling() {
+        let mut w = BACKOFF_FIRST;
+        for _ in 0..10 {
+            w = next_backoff(w);
+        }
+        assert_eq!(w, BACKOFF_MAX);
+        assert_eq!(next_backoff(BACKOFF_FIRST), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_link_without_a_fingerprint_is_refused_before_any_connect() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = agentbench_core::pairing::Pairing { url: "https://x:1".into(), token: "t".into(), ..Default::default() }.link();
+        assert!(Worker::from_link(dir.path(), &link, None).err().unwrap().contains("fingerprint"));
+    }
+}

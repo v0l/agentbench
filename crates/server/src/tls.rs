@@ -221,6 +221,7 @@ impl TlsListener {
                     continue;
                 };
                 let (tx, acceptor, told) = (tx.clone(), acceptor.clone(), told.clone());
+                let _ = tcp.set_nodelay(true);
                 tokio::spawn(async move {
                     let mut first = [0u8; 1];
                     let peeked = tokio::time::timeout(std::time::Duration::from_secs(10), tcp.peek(&mut first)).await;

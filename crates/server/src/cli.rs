@@ -356,6 +356,22 @@ pub enum TlsAction {
 #[derive(Subcommand)]
 pub enum Command {
     Serve,
+    /// Run as a worker node of a primary: dials out, hosts no supervisor, autopilot or listener.
+    Worker {
+        /// The pairing link made by `worker-link` on the primary.
+        #[arg(long, env = "AGENTBENCH_PRIMARY")]
+        primary: String,
+        #[arg(long, env = "AGENTBENCH_NAME")]
+        name: Option<String>,
+    },
+    /// Print a one time pairing link for a worker node.
+    WorkerLink {
+        #[arg(long)]
+        name: Option<String>,
+        /// The address the node reaches this primary at, like https://10.0.0.2:7420.
+        #[arg(long)]
+        url: Option<String>,
+    },
     #[command(about = "Show the autopilot loop state, with host pressure and the scaled worker cap.")]
     Autopilot,
     /// Create issues, set their model level, or show and set a project's level table.
@@ -937,6 +953,12 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
+    if let Some(Command::Worker { primary, name }) = &cli.command {
+        let worker = crate::worker::Worker::from_link(&home, primary, name.clone())?;
+        tracing::info!("agentbench worker {} in {}", env!("CARGO_PKG_VERSION"), home.display());
+        worker.run(crate::restart::terminated()).await;
+        return Ok(());
+    }
     let config = Config::load(&home.join("agentbench.toml"))?;
     if let Some(Command::Tls { action }) = &cli.command {
         let listen = cli.listen.or(config.listen).unwrap_or_else(|| DEFAULT_LISTEN.parse().expect("default listen address"));
@@ -1059,6 +1081,19 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             }
         }
         Command::Github { .. } => unreachable!("handled before the store opens"),
+        Command::Worker { .. } => unreachable!("handled before the store opens"),
+        Command::WorkerLink { name, url } => {
+            let listen = cli.listen.or(config.listen).unwrap_or_else(|| DEFAULT_LISTEN.parse().expect("default listen address"));
+            let found = crate::connect::url_for(url.as_deref(), listen, crate::connect::route_address, config.tls.enabled)?;
+            if !found.url.starts_with("https://") {
+                return Err("a node link needs the primary's TLS on, so the node can pin its certificate".into());
+            }
+            let id = crate::tls::ensure(&home, listen)?;
+            store.set_setting("tls_fingerprint", &id.fingerprint()).map_err(|e| e.0)?;
+            let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_default();
+            println!("{}", crate::nodes::make_link(&store, &found.url, &name).map_err(|e| e.0)?.link);
+            Ok(())
+        }
         Command::Tls { .. } => unreachable!("handled before the store opens"),
         Command::Supervisor { .. } => unreachable!("handled before the store opens"),
         Command::Chat { .. } => unreachable!("handled before the store opens"),
