@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use agent_core::mirror;
 use agent_native::remote::{Node, RemoteHost, loopback};
 use agent_native::{CancellationToken, Chunk, Place, ToolHost};

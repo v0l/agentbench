@@ -245,6 +245,7 @@ mod tests {
         fs::write(root.join("tool"), "#!/bin/sh\n").unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_into_secrets_is_skipped_but_a_link_to_a_skill_elsewhere_is_packed() {
         let d = tempfile::tempdir().unwrap();
