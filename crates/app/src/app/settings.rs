@@ -611,7 +611,9 @@ impl App {
             self.speech = st.speech.clone();
             let named = st.server_name.trim();
             let named = if named.is_empty() { "this server" } else { named };
-            st.servers.iter_mut().for_each(|r| crate::app::bar::keep_icon(&mut r.icon));
+            st.servers.iter_mut().for_each(|r| {
+                crate::app::bar::keep_icon(&mut r.icon);
+            });
             if st.servers != self.servers || named != self.server_name {
                 self.servers = st.servers.clone();
                 self.server_name = named.to_string();
@@ -889,6 +891,9 @@ pub(super) fn servers_section(ui: &mut Ui, st: &mut Settings) {
             row_help(ui, "icon", "Optional. Path to a small image file.", |ui| {
                 field(ui, &mut r.icon, "/path/to/icon.png");
             });
+            if let Some(e) = crate::app::bar::icon_problem(&r.icon) {
+                note(ui, e, FAULT);
+            }
             if let Some((_, up, text)) = line(r.slot) {
                 crate::app::widgets::server_status(ui, up, &text);
                 if let Some((_, got)) = agentbench_core::pin::mismatch(&text) {

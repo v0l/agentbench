@@ -19,35 +19,156 @@ pub(super) fn colour_of(name: &str) -> egui::Color32 {
     egui::Color32::from(egui::ecolor::Hsva::new(hue as f32 / 360.0, 0.45, 0.55, 1.0))
 }
 
-pub(super) fn icon_from_file(path: &str) -> Option<String> {
+pub(super) fn icon_path(text: &str) -> std::path::PathBuf {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from);
+    icon_path_in(text, home)
+}
+
+fn icon_path_in(text: &str, home: Option<std::path::PathBuf>) -> std::path::PathBuf {
+    let mut t = text.trim();
+    loop {
+        let unquoted = t.trim_matches(|c| c == '"' || c == '\'').trim();
+        if unquoted == t {
+            break;
+        }
+        t = unquoted;
+    }
+    let t = t.strip_prefix("file://").unwrap_or(t);
+    for prefix in ["~/", "~\\", "$HOME/", "${HOME}/"] {
+        if let (Some(rest), Some(h)) = (t.strip_prefix(prefix), &home) {
+            return h.join(rest);
+        }
+    }
+    if t == "~"
+        && let Some(h) = home
+    {
+        return h;
+    }
+    std::path::PathBuf::from(t)
+}
+
+pub(super) fn icon_from_file(path: &str) -> Result<String, String> {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = path;
-        None
+        Err("icon files cannot be read here".to_string())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let meta = std::fs::metadata(path.trim()).ok()?;
-        if !meta.is_file() || meta.len() > ICON_BYTES {
-            return None;
+        let p = icon_path(path);
+        let meta = std::fs::metadata(&p).map_err(|_| "file not found".to_string())?;
+        if !meta.is_file() {
+            return Err("not a file".to_string());
         }
-        let bytes = std::fs::read(path.trim()).ok()?;
-        crate::attach::decode(&bytes)?;
-        Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+        if meta.len() > ICON_BYTES {
+            return Err(format!("over {} KB: resize it", ICON_BYTES / 1024));
+        }
+        let bytes = std::fs::read(&p).map_err(|_| "file could not be read".to_string())?;
+        if crate::attach::decode(&bytes).is_none() {
+            return Err("not an image".to_string());
+        }
+        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
     }
 }
 
-pub(super) fn keep_icon(icon: &mut String) {
-    if let Some(encoded) = icon_from_file(icon) {
-        *icon = encoded;
-    } else if !icon.is_empty() && decode_icon(icon).is_none() {
+pub(super) fn icon_problem(icon: &str) -> Option<String> {
+    let t = icon.trim();
+    if t.is_empty() || t.len() > 2048 || decode_icon(t).is_some() {
+        return None;
+    }
+    icon_from_file(t).err()
+}
+
+pub(super) fn keep_icon(icon: &mut String) -> Option<String> {
+    if icon.trim().is_empty() {
         icon.clear();
+        return None;
+    }
+    if decode_icon(icon).is_some() {
+        return None;
+    }
+    match icon_from_file(icon) {
+        Ok(encoded) => {
+            *icon = encoded;
+            None
+        }
+        Err(e) => Some(e),
     }
 }
 
 fn decode_icon(icon: &str) -> Option<egui::ColorImage> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(icon.trim()).ok()?;
     crate::attach::decode(&bytes)
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    fn png_bytes() -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 200, 30, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    fn home_with(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("icon-home-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), bytes).unwrap();
+        dir
+    }
+
+    #[test]
+    fn tilde_expands_to_home() {
+        let home = home_with("logo.png", &png_bytes());
+        let got = icon_path_in("~/logo.png", Some(home.clone()));
+        assert_eq!(got, home.join("logo.png"));
+        assert!(icon_from_file(got.to_str().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn quotes_file_urls_and_home_vars_are_stripped() {
+        let home = std::path::PathBuf::from("/h");
+        let want = home.join("a b.png");
+        for text in ["\"~/a b.png\"", "  '~/a b.png' ", "$HOME/a b.png", "${HOME}/a b.png", "~\\a b.png"] {
+            assert_eq!(icon_path_in(text, Some(home.clone())), want, "{text}");
+        }
+        assert_eq!(icon_path_in("file:///x/y.png", Some(home)), std::path::PathBuf::from("/x/y.png"));
+    }
+
+    #[test]
+    fn unreadable_icon_keeps_the_text_and_says_why() {
+        let mut icon = "/definitely/missing.png".to_string();
+        assert_eq!(keep_icon(&mut icon).as_deref(), Some("file not found"));
+        assert_eq!(icon, "/definitely/missing.png");
+
+        let home = home_with("notes.txt", b"hello");
+        let path = home.join("notes.txt").to_string_lossy().to_string();
+        assert_eq!(icon_from_file(&path), Err("not an image".to_string()));
+
+        let big = home_with("big.png", &vec![0u8; ICON_BYTES as usize + 1]);
+        let path = big.join("big.png").to_string_lossy().to_string();
+        assert!(icon_from_file(&path).unwrap_err().contains("256 KB"));
+    }
+
+    #[test]
+    fn a_saved_icon_is_encoded_and_survives_a_second_save() {
+        let home = home_with("ok.png", &png_bytes());
+        let mut icon = home.join("ok.png").to_string_lossy().to_string();
+        assert_eq!(keep_icon(&mut icon), None);
+        assert!(decode_icon(&icon).is_some());
+        let first = icon.clone();
+        assert_eq!(keep_icon(&mut icon), None);
+        assert_eq!(icon, first);
+    }
+
+    #[test]
+    fn empty_icon_stays_empty() {
+        let mut icon = "  ".to_string();
+        assert_eq!(keep_icon(&mut icon), None);
+        assert!(icon.is_empty());
+    }
 }
 
 impl App {
@@ -283,6 +404,9 @@ impl App {
                     row_help(ui, "icon", "Optional. Path to a small image file.", |ui| {
                         field(ui, &mut w.icon, "/path/to/icon.png");
                     });
+                    if let Some(e) = icon_problem(&w.icon) {
+                        note(ui, e, FAULT);
+                    }
                 });
                 footer(ui, |ui| {
                     let ready = !w.url.trim().is_empty() && !w.token.trim().is_empty();
@@ -317,8 +441,10 @@ impl App {
         if close {
             self.add_trust = None;
         }
+        if go && keep_icon(&mut w.icon).is_some() {
+            go = false;
+        }
         if go {
-            keep_icon(&mut w.icon);
             let name = if w.name.trim().is_empty() { crate::hub::host_name(&w.url) } else { w.name.trim().to_string() };
             let slot = self.add_server(&name, w.url.trim(), w.token.trim());
             if let Some(r) = self.servers.iter_mut().find(|r| r.slot == slot) {
