@@ -50,7 +50,7 @@ pub fn local_server(home: Option<std::path::PathBuf>) -> LocalServer {
             let local = agentbench_server::local::Local::open(home.clone())?;
             let me = std::env::current_exe().map_err(|e| e.to_string())?;
             local.ensure(&me, &["serve"])?;
-            Ok(client::Server { url: local.url(), token: local.token.clone() })
+            Ok(client::Server::new(local.url(), local.token.clone()))
         }),
     }
 }

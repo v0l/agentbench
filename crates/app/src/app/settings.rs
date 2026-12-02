@@ -5,11 +5,11 @@ use agentbench_core::{Automation, Risky};
 
 impl App {
     pub(super) fn open_settings(&mut self) {
-        let (url, token) = self
+        let (url, token, pin) = self
             .client
             .as_ref()
             .filter(|_| self.remote)
-            .map(|c| (c.server.url.clone(), c.server.token.clone()))
+            .map(|c| (c.server.url.clone(), c.server.token.clone(), c.server.pin.clone()))
             .unwrap_or_default();
         let asking_agent = self.client.is_some() && !cfg!(target_os = "android");
         self.settings = Some(Settings {
@@ -21,6 +21,7 @@ impl App {
             place: if self.remote || self.local.is_none() { Where::Remote } else { Where::Local },
             url,
             token,
+            pin,
             servers: self.servers.clone(),
             server_name: self.server_name.clone(),
             server_status: self.server_statuses(),
@@ -110,6 +111,7 @@ impl App {
                     || self.client.as_ref().is_none_or(|c| {
                         c.server.url.trim() != st.url.trim()
                             || c.server.token.trim() != st.token.trim()
+                            || c.server.pin.trim() != st.pin.trim()
                     })
             }
         }
@@ -622,8 +624,7 @@ impl App {
                 c.set_model(&st.model);
             }
             if self.server_changed(&st) {
-                let server =
-                    Server { url: st.url.trim().to_string(), token: st.token.trim().to_string() };
+                let server = Server::new(st.url.trim(), st.token.trim()).pinned(st.pin.trim());
                 match st.place {
                     Where::Local => {
                         self.remote = false;
@@ -807,6 +808,7 @@ pub(super) fn server_section(ui: &mut Ui, st: &mut Settings, has_local: bool) {
                         {
                             st.url = p.url;
                             st.token = p.token;
+                            st.pin = p.fp;
                         }
                     },
                 );
@@ -847,6 +849,13 @@ pub(super) fn servers_section(ui: &mut Ui, st: &mut Settings) {
             row(ui, "token", |ui| {
                 secret(ui, &mut r.token);
             });
+            let state = agentbench_core::pin::trust_of(&r.url, &r.pin);
+            note(ui, state.label(), if state.warns() { FAULT } else { LEGEND });
+            if !r.pin.is_empty() {
+                row_help(ui, "pinned", "The certificate fingerprint this workspace must present. Clear it to use system roots.", |ui| {
+                    field(ui, &mut r.pin, "AB:CD:...");
+                });
+            }
             row_help(ui, "icon", "Optional. Path to a small image file.", |ui| {
                 field(ui, &mut r.icon, "/path/to/icon.png");
             });
@@ -871,6 +880,7 @@ pub(super) fn servers_section(ui: &mut Ui, st: &mut Settings) {
                 url: String::new(),
                 token: String::new(),
                 icon: String::new(),
+                pin: String::new(),
             });
         }
     });

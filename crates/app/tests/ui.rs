@@ -89,7 +89,7 @@ fn the_client_reaches_the_server() {
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let mut c = agentbench::client::Client::new(
-        agentbench::client::Server { url: rig.url.clone(), token: TOKEN.into() },
+        agentbench::client::Server::new(rig.url.clone(), TOKEN),
         move || {
             let _ = tx.send(());
         },
@@ -118,7 +118,7 @@ fn a_server_that_never_answers_is_offline_not_a_hang() {
     });
     let (tx, rx) = std::sync::mpsc::channel();
     let mut c = agentbench::client::Client::new(
-        agentbench::client::Server { url, token: TOKEN.into() },
+        agentbench::client::Server::new(url, TOKEN),
         move || {
             let _ = tx.send(());
         },
@@ -172,7 +172,7 @@ fn a_network_switch_mid_poll_reconnects_on_a_fresh_connection() {
     });
     let (tx, rx) = std::sync::mpsc::channel();
     let mut c = agentbench::client::Client::new(
-        agentbench::client::Server { url, token: TOKEN.into() },
+        agentbench::client::Server::new(url, TOKEN),
         move || {
             let _ = tx.send(());
         },
@@ -277,7 +277,7 @@ fn the_window_starts_its_own_server_by_default() {
         let url = url.clone();
         let local = agentbench::LocalServer {
             start: Box::new(move || {
-                Ok(agentbench::client::Server { url: url.clone(), token: TOKEN.into() })
+                Ok(agentbench::client::Server::new(url.clone(), TOKEN))
             }),
         };
         App::with_local(&cc.egui_ctx, None, None, Some(local))
@@ -434,7 +434,7 @@ fn several_questions_are_answered_together_with_multiple_choice() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     let mut c = agentbench::client::Client::new(
-        agentbench::client::Server { url: rig.url.clone(), token: TOKEN.into() },
+        agentbench::client::Server::new(rig.url.clone(), TOKEN),
         || {},
     );
     c.add_session(&agentbench_core::NewSession {
@@ -507,7 +507,7 @@ fn a_question_is_answered_by_clicking_an_option() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     let mut c = agentbench::client::Client::new(
-        agentbench::client::Server { url: rig.url.clone(), token: TOKEN.into() },
+        agentbench::client::Server::new(rig.url.clone(), TOKEN),
         || {},
     );
     c.add_session(&agentbench_core::NewSession {
@@ -1415,7 +1415,7 @@ fn a_chat_can_start_in_the_home_folder_with_no_repo() {
     assert!(o.projects.iter().any(|p| p.home && p.id == home.id), "the tree lists it");
 
     let mut c = agentbench::client::Client::new(
-        agentbench::client::Server { url: rig.url.clone(), token: TOKEN.into() },
+        agentbench::client::Server::new(rig.url.clone(), TOKEN),
         || {},
     );
     c.add_session(&agentbench_core::NewSession {
@@ -1476,7 +1476,7 @@ fn new_chat_stays_blank_while_other_agents_work() {
     h.run_steps(3);
     assert_eq!(h.state().open(), None, "new chat starts blank");
     let mut other = agentbench::client::Client::new(
-        agentbench::client::Server { url: rig.url.clone(), token: TOKEN.into() },
+        agentbench::client::Server::new(rig.url.clone(), TOKEN),
         || {},
     );
     other.add_session(&agentbench_core::NewSession {
@@ -1555,7 +1555,7 @@ fn a_new_chat_after_a_deleted_one_shows_none_of_its_messages() {
     until(&mut h, "its transcript", |h| h.state().transcript_len(old.id) == 3);
 
     let mut other = agentbench::client::Client::new(
-        agentbench::client::Server { url: rig.url.clone(), token: TOKEN.into() },
+        agentbench::client::Server::new(rig.url.clone(), TOKEN),
         || {},
     );
     other.delete_session(old.id);
@@ -1869,7 +1869,7 @@ fn escape_stops_the_agent_working_in_the_open_chat() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     let mut other = agentbench::client::Client::new(
-        agentbench::client::Server { url: rig.url.clone(), token: TOKEN.into() },
+        agentbench::client::Server::new(rig.url.clone(), TOKEN),
         || {},
     );
     other.add_session(&agentbench_core::NewSession {
@@ -3218,7 +3218,7 @@ fn sessions_waiting_on_the_user_carry_a_marker_that_clears_when_answered() {
     assert_eq!(agentbench::window_title(0), "agentbench");
 
     let mut c = agentbench::client::Client::new(
-        agentbench::client::Server { url: rig.url.clone(), token: TOKEN.into() },
+        agentbench::client::Server::new(rig.url.clone(), TOKEN),
         || {},
     );
     for (agent, title) in [("waiter", "licence chat"), ("secretwaiter", "key chat")] {
@@ -3280,7 +3280,7 @@ fn a_waiting_session_on_the_issue_board_carries_the_marker() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     let mut c = agentbench::client::Client::new(
-        agentbench::client::Server { url: rig.url.clone(), token: TOKEN.into() },
+        agentbench::client::Server::new(rig.url.clone(), TOKEN),
         || {},
     );
     c.add_session(&agentbench_core::NewSession {
@@ -3635,7 +3635,7 @@ fn the_paste_menu_fills_a_question_answer_field() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     let mut c = agentbench::client::Client::new(
-        agentbench::client::Server { url: rig.url.clone(), token: TOKEN.into() },
+        agentbench::client::Server::new(rig.url.clone(), TOKEN),
         || {},
     );
     c.add_session(&agentbench_core::NewSession {
@@ -3958,7 +3958,7 @@ fn a_quota_paused_session_reads_paused_and_is_not_counted_as_needing_you() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     let mut c = agentbench::client::Client::new(
-        agentbench::client::Server { url: rig.url.clone(), token: TOKEN.into() },
+        agentbench::client::Server::new(rig.url.clone(), TOKEN),
         || {},
     );
     c.add_session(&agentbench_core::NewSession {
@@ -4251,7 +4251,7 @@ fn a_question_from_the_second_workspace_is_answered_in_the_all_view() {
     let mut h = two_servers(&first, &second);
     until(&mut h, "both overviews", both_loaded);
     let mut c = agentbench::client::Client::new(
-        agentbench::client::Server { url: second.url.clone(), token: TOKEN.into() },
+        agentbench::client::Server::new(second.url.clone(), TOKEN),
         || {},
     );
     c.add_session(&agentbench_core::NewSession {
@@ -4286,7 +4286,7 @@ fn the_needs_you_question_fits_a_phone() {
         let mut h = two_servers_at(&first, &second, size);
         until(&mut h, "both overviews", both_loaded);
         let mut c = agentbench::client::Client::new(
-            agentbench::client::Server { url: second.url.clone(), token: TOKEN.into() },
+            agentbench::client::Server::new(second.url.clone(), TOKEN),
             || {},
         );
         c.add_session(&agentbench_core::NewSession {
@@ -4512,7 +4512,7 @@ fn a_missing_endpoint_is_not_an_error() {
     let addr = canned_server(recorded_overview().to_string());
     let (tx, rx) = std::sync::mpsc::channel();
     let mut c = agentbench::client::Client::new(
-        agentbench::client::Server { url: addr, token: TOKEN.into() },
+        agentbench::client::Server::new(addr, TOKEN),
         move || {
             let _ = tx.send(());
         },

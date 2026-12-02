@@ -196,6 +196,7 @@ impl App {
                 url: String::new(),
                 token: String::new(),
                 icon: String::new(),
+                pin: String::new(),
             });
         }
     }
@@ -208,6 +209,12 @@ impl App {
             return vec!["All workspaces".to_string(), "projects and chats from every workspace together".to_string()];
         };
         let mut out = vec![name.to_string(), c.url(slot)];
+        out.push(agentbench_core::pin::trust_of(&c.url(slot), &c.pin(slot)).label().to_string());
+        if let Some(e) = c.offline(slot).filter(|_| down)
+            && let Some((pinned, got)) = agentbench_core::pin::mismatch(e)
+        {
+            out.push(format!("the certificate changed: pinned {pinned}, server presented {got}"));
+        }
         out.extend(c.compat(slot).notice());
         match (down, c.host(slot)) {
             (true, _) => out.push("server offline".to_string()),
@@ -227,6 +234,20 @@ impl App {
             return;
         };
         let (mut go, mut close) = (false, false);
+        let mut check = false;
+        let mut accept: Option<String> = None;
+        if let Some(trust::Trust::Checking(rx)) = &self.add_trust
+            && let Ok(done) = rx.try_recv()
+        {
+            match done {
+                Ok(None) => {
+                    self.add_trust = None;
+                    go = true;
+                }
+                Ok(Some(info)) => self.add_trust = Some(trust::Trust::Ask(info)),
+                Err(e) => self.add_trust = Some(trust::Trust::Failed(e)),
+            }
+        }
         let m = egui::Modal::new(egui::Id::unique("add-workspace"))
             .backdrop_color(egui::Color32::from_black_alpha(150))
             .show(ctx, |ui| {
@@ -244,14 +265,37 @@ impl App {
                     row_help(ui, "token", "Printed by `agentbench-server connect` on that machine.", |ui| {
                         secret(ui, &mut w.token);
                     });
+                    let state = agentbench_core::pin::trust_of(&w.url, &w.pin);
+                    if !w.url.trim().is_empty() && !w.url.trim().starts_with("agentbench://") && !matches!(self.add_trust, Some(trust::Trust::Ask(_))) {
+                        note(ui, state.label(), if state.warns() { FAULT } else { LEGEND });
+                    }
+                    match &self.add_trust {
+                        Some(trust::Trust::Checking(_)) => note(ui, "reading the certificate", LEGEND),
+                        Some(trust::Trust::Ask(info)) => {
+                            note(ui, "This server uses a certificate that is not signed by a known authority. Check the fingerprint against `agentbench-server tls fingerprint` on that machine, then trust it.", LEGEND);
+                            for line in trust::lines(info) {
+                                note(ui, line, VALUE);
+                            }
+                        }
+                        Some(trust::Trust::Failed(e)) => note(ui, format!("could not reach the server: {e}"), FAULT),
+                        None => {}
+                    }
                     row_help(ui, "icon", "Optional. Path to a small image file.", |ui| {
                         field(ui, &mut w.icon, "/path/to/icon.png");
                     });
                 });
                 footer(ui, |ui| {
                     let ready = !w.url.trim().is_empty() && !w.token.trim().is_empty();
-                    if ui.add(Key::new("add").solid(READOUT).enabled(ready).min_width(100.0)).clicked() {
-                        go = true;
+                    if let Some(trust::Trust::Ask(info)) = &self.add_trust {
+                        if ui.add(Key::new("trust certificate").solid(READOUT).min_width(100.0)).clicked() {
+                            accept = Some(info.fingerprint.clone());
+                        }
+                    } else if ui.add(Key::new("add").solid(READOUT).enabled(ready).min_width(100.0)).clicked() {
+                        if trust::needs_check(&w.url, &w.pin) {
+                            check = true;
+                        } else {
+                            go = true;
+                        }
                     }
                     if ui.add(Key::new("cancel").outline(VALUE).min_width(100.0)).clicked() {
                         close = true;
@@ -261,13 +305,27 @@ impl App {
         if m.should_close() {
             close = true;
         }
+        if check {
+            let ctx2 = ctx.clone();
+            self.add_trust = Some(trust::Trust::Checking(trust::probe(w.url.trim(), move || ctx2.request_repaint())));
+        }
+        if let Some(fp) = accept {
+            w.pin = fp;
+            self.add_trust = None;
+            go = true;
+        }
+        if close {
+            self.add_trust = None;
+        }
         if go {
             keep_icon(&mut w.icon);
             let name = if w.name.trim().is_empty() { crate::hub::host_name(&w.url) } else { w.name.trim().to_string() };
             let slot = self.add_server(&name, w.url.trim(), w.token.trim());
             if let Some(r) = self.servers.iter_mut().find(|r| r.slot == slot) {
                 r.icon = w.icon.clone();
+                r.pin = w.pin.trim().to_string();
             }
+            self.sync_servers();
             self.set_view(Some(slot));
         } else if !close {
             self.add_workspace = Some(w);

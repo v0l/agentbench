@@ -768,7 +768,7 @@ fn read_on_server(settings: &Settings, pcm: &[f32]) -> Result<(String, Option<Sc
         if !language.is_empty() {
             form = form.text("language", language);
         }
-        let mut req = crate::client::http().post(&url).multipart(form);
+        let mut req = crate::client::http("").post(&url).multipart(form);
         if !key.is_empty() {
             req = req.bearer_auth(key);
         }

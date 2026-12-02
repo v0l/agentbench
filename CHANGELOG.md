@@ -6,6 +6,9 @@ All notable changes to Agentbench are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- The server serves https with a self signed certificate it makes on first start. Windows pin it: the pairing link carries the fingerprint (`fp`), adding a workspace by hand asks to trust the certificate once, and a changed certificate is refused with both fingerprints. `agentbench-server tls fingerprint` and `tls rotate`, `--fingerprint` / `AGENTBENCH_FINGERPRINT`, `[tls]` settings, and `tls_warnings` in `/health`.
+
 ### Changed
 - A secret value of 8 or more characters is hidden from every later tool result, and a secret placeholder inside `systemd-run`, `logger` or `docker run` is refused so the value never reaches the journal or process list.
 - A worker's whole process tree (agent CLI turns, bash, background jobs and everything cargo spawns) runs in a transient systemd scope under `agentbench-workers.slice`, with MemoryMax set to MemTotal less what the rest of the desktop uses, so a runaway test is killed alone. The host pressure watch also reads the full memory stall and tells running workers to pause when memory stalls.

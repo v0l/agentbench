@@ -29,6 +29,7 @@ mod questions;
 mod settings;
 mod side;
 mod transcript;
+mod trust;
 mod viewer;
 mod widgets;
 
@@ -464,6 +465,7 @@ struct Settings {
     place: Where,
     url: String,
     token: String,
+    pin: String,
     servers: Vec<Remote>,
     server_name: String,
     server_status: Vec<(u32, bool, String)>,
@@ -721,6 +723,7 @@ pub struct App {
     home_supervisor: u32,
     server_icons: HashMap<u32, (String, Option<egui::TextureHandle>)>,
     add_workspace: Option<Remote>,
+    add_trust: Option<trust::Trust>,
     servers: Vec<Remote>,
     server_name: String,
     face: Typeface,
@@ -919,6 +922,12 @@ impl App {
             paste: crate::system::queue_paste,
         });
         let paired = pairing_file.as_deref().and_then(pairing::read);
+        let pin = paired
+            .as_ref()
+            .map(|s| s.pin.clone())
+            .filter(|p| !p.is_empty())
+            .or_else(|| storage.and_then(|s| s.get_string("pin")))
+            .unwrap_or_default();
         let url = paired
             .as_ref()
             .map(|s| s.url.clone())
@@ -948,6 +957,7 @@ impl App {
                 .unwrap_or(0),
             server_icons: HashMap::new(),
             add_workspace: None,
+            add_trust: None,
             server_name: storage
                 .and_then(|s| s.get_string("server_name"))
                 .filter(|n| !n.trim().is_empty())
@@ -1107,11 +1117,11 @@ impl App {
             log::info!("agentbench connect screen shown");
             app.open_settings();
             if let Some(st) = &mut app.settings {
-                (st.url, st.token) = (url, token);
+                (st.url, st.token, st.pin) = (url, token, pin);
             }
         } else {
             log::info!("agentbench connecting to the saved server");
-            app.connect_to(ctx, Server { url, token });
+            app.connect_to(ctx, Server::new(url, token).pinned(pin));
         }
         app
     }
@@ -1139,6 +1149,7 @@ impl App {
         if let Some(c) = self.client.as_ref().filter(|_| self.remote) {
             storage.set_string("url", c.server.url.clone());
             storage.set_string("token", c.server.token.clone());
+            storage.set_string("pin", c.server.pin.clone());
         }
     }
 
@@ -1291,7 +1302,7 @@ impl App {
         self.remote = true;
         self.connect_to(
             ctx,
-            Server { url: with.url.trim().to_string(), token: with.token.trim().to_string() },
+            Server::new(with.url.trim(), with.token.trim()).pinned(with.fp.trim()),
         );
         self.notice = Some((true, format!("paired with {}", agentbench_core::host_of(&with.url))));
     }
@@ -1367,6 +1378,7 @@ impl App {
             url: String::new(),
             token: String::new(),
             icon: String::new(),
+            pin: String::new(),
         });
     }
 
@@ -2675,6 +2687,7 @@ impl App {
             url: url.to_string(),
             token: token.to_string(),
             icon: String::new(),
+            pin: String::new(),
         });
         self.sync_servers();
         slot

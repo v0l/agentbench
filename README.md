@@ -53,8 +53,28 @@ The same binary is the server: `agentbench serve`, `agentbench add ~/git/snort`,
 without the window, for headless machines.
 
 The server listens on `127.0.0.1:7420`; set `listen` in `agentbench.toml` to
-change it. Reaching it from elsewhere (DNAT, a tunnel, a reverse proxy) is up
-to you. Every `/api` route needs `Authorization: Bearer <token>`;
+change it. It serves https with its own self signed certificate, made on first
+start under `$AGENTBENCH_HOME/tls/` (`server.crt`, `server.key`, mode 600) and
+kept until you run `agentbench-server tls rotate`. Plain http is answered only
+from this machine unless `[tls] allow_plain = true`; a non loopback `listen`
+with `[tls] enabled = false` and no `allow_plain` is refused at start.
+
+### Connecting to a server
+
+`agentbench-server connect` prints the address, the token, the certificate
+fingerprint and a pairing link, `agentbench://pair?url=...&token=...&name=...&fp=<sha256>`.
+Paste the link in Add a workspace (or scan it on a phone) and the address,
+token and fingerprint are stored together. Adding by hand with an https address
+that no known authority signed shows the certificate (fingerprint, subject,
+validity) and asks you to trust it once; the fingerprint is then pinned. A
+pinned workspace accepts exactly that certificate, ignoring names and expiry,
+and refuses any other, naming both fingerprints. After `tls rotate`, pair again.
+With no pin, https uses the normal web roots, so a server behind a real
+certificate works. `agentbench-server tls fingerprint` prints the fingerprint to
+compare. The CLI and agents take `--fingerprint` or `AGENTBENCH_FINGERPRINT`.
+`/health` lists `tls_warnings` when the certificate expires in under 30 days or
+does not name the listen address. Every `/api` route needs
+`Authorization: Bearer <token>`;
 `agentbench token --rotate` makes a new one. Its log is `server.log` beside the
 database.
 

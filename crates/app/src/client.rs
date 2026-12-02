@@ -13,9 +13,19 @@ use web_time::Duration;
 pub struct Server {
     pub url: String,
     pub token: String,
+    pub pin: String,
 }
 
 impl Server {
+    pub fn new(url: impl Into<String>, token: impl Into<String>) -> Server {
+        Server { url: url.into(), token: token.into(), pin: String::new() }
+    }
+
+    pub fn pinned(mut self, pin: impl Into<String>) -> Server {
+        self.pin = pin.into();
+        self
+    }
+
     pub fn base(&self) -> String {
         let url = self.url.trim().trim_end_matches('/');
         if url.starts_with("http://") || url.starts_with("https://") {
@@ -130,18 +140,12 @@ fn ordered_writes() -> tokio::sync::mpsc::UnboundedSender<std::pin::Pin<Box<dyn 
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn tls_config() -> rustls::ClientConfig {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("the ring provider supports the default TLS versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth()
+    agentbench_core::pin::client_config(None)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn http() -> reqwest::Client {
-    let tls = tls_config();
+pub(crate) fn http(pin: &str) -> reqwest::Client {
+    let tls = agentbench_core::pin::client_config(Some(pin));
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
         .connect_timeout(Duration::from_secs(5))
@@ -152,16 +156,17 @@ pub(crate) fn http() -> reqwest::Client {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn http() -> reqwest::Client {
+fn http(_pin: &str) -> reqwest::Client {
     reqwest::Client::new()
 }
 
 impl Client {
     pub fn new(server: Server, wake: impl Fn() + Send + Sync + 'static) -> Client {
         let (tx, rx) = channel();
+        let http = http(&server.pin);
         Client {
             server,
-            http: http(),
+            http,
             tx,
             rx,
             wake: Arc::new(wake),
@@ -194,7 +199,7 @@ impl Client {
     }
 
     pub fn reset(&mut self) {
-        self.http = http();
+        self.http = http(&self.server.pin);
     }
 
     fn request(
@@ -928,7 +933,7 @@ mod tests {
 
     #[test]
     fn the_base_url_gets_a_scheme_and_loses_a_trailing_slash() {
-        let s = |u: &str| Server { url: u.into(), token: String::new() }.base();
+        let s = |u: &str| Server::new(u, "").base();
         assert_eq!(s("127.0.0.1:7420"), "http://127.0.0.1:7420");
         assert_eq!(s("https://fm.example.com/"), "https://fm.example.com");
         assert_eq!(s(" http://h:1 "), "http://h:1");

@@ -31,6 +31,8 @@ pub struct Remote {
     pub token: String,
     #[serde(default)]
     pub icon: String,
+    #[serde(default)]
+    pub pin: String,
 }
 
 struct Link {
@@ -202,7 +204,7 @@ impl Hub {
             Link::new(
                 e.slot,
                 e.name.clone(),
-                Server { url: e.url.clone(), token: e.token.clone() },
+                Server::new(e.url.clone(), e.token.clone()).pinned(e.pin.clone()),
                 &wake,
             )
         }));
@@ -213,7 +215,7 @@ impl Hub {
         self.links.retain(|l| l.slot == 0 || extras.iter().any(|e| e.slot == l.slot));
         self.links[0].name = primary_name.to_string();
         for e in extras {
-            let server = Server { url: e.url.clone(), token: e.token.clone() };
+            let server = Server::new(e.url.clone(), e.token.clone()).pinned(e.pin.clone());
             match self.links.iter_mut().find(|l| l.slot == e.slot) {
                 Some(l) if l.client.server == server => l.name = e.name.clone(),
                 Some(l) => *l = Link::new(e.slot, e.name.clone(), server, &self.wake),
@@ -245,6 +247,10 @@ impl Hub {
 
     pub fn supervisor_slot(&self) -> u32 {
         self.focus.unwrap_or(self.supervisor)
+    }
+
+    pub fn pin(&self, slot: u32) -> String {
+        self.links.iter().find(|l| l.slot == slot).map(|l| l.client.server.pin.clone()).unwrap_or_default()
     }
 
     pub fn url(&self, slot: u32) -> String {
@@ -812,6 +818,7 @@ impl Remote {
         };
         self.url = p.url;
         self.token = p.token;
+        self.pin = p.fp;
         if !p.name.trim().is_empty() {
             self.name = p.name.trim().to_string();
         }
@@ -825,7 +832,7 @@ mod tests {
 
     #[test]
     fn a_pasted_connect_link_fills_the_name_address_and_token() {
-        let mut w = Remote { slot: 1, name: String::new(), url: String::new(), token: String::new(), icon: String::new() };
+        let mut w = Remote { slot: 1, name: String::new(), url: String::new(), token: String::new(), icon: String::new(), pin: String::new() };
         w.url = " agentbench://pair?url=http%3A%2F%2F10.100.2.73%3A7420&token=abc123&name=i9 ".into();
         assert!(w.take_link());
         assert_eq!((w.name.as_str(), w.url.as_str(), w.token.as_str()), ("i9", "http://10.100.2.73:7420", "abc123"));
