@@ -431,7 +431,7 @@ pub fn drain(store: &Store, gh: &str, now: i64) -> usize {
     posted
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use agentbench_core::{ProjectPatch, Tracker};

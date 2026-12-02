@@ -3592,12 +3592,14 @@ mod tests {
         assert_eq!(back["post_mode"], "off");
     }
 
+    #[cfg(unix)]
     fn stub(dir: &std::path::Path, name: &str, script: &str) -> String {
         let path = dir.join(name);
         crate::testing_stub::write_script(&path, &format!("#!/bin/sh\n{script}\n"));
         path.to_string_lossy().into_owned()
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn the_github_status_names_a_missing_or_unauthenticated_gh() {

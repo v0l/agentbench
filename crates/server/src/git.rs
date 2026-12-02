@@ -850,6 +850,7 @@ mod tests {
         assert!(wt.join("scratch").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_worktree_with_files_that_cannot_be_deleted_is_not_left_looking_like_a_checkout() {
         use std::os::unix::fs::PermissionsExt;
@@ -899,6 +900,7 @@ mod tests {
         assert!(again.is_dir(), "an existing branch can be checked out again");
     }
 
+    #[cfg(unix)]
     fn signing_repo(dir: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         testing::repo(dir);
@@ -925,6 +927,7 @@ mod tests {
         dir.to_path_buf()
     }
 
+    #[cfg(unix)]
     fn git_unsigned(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")
             .arg("-C")
@@ -937,6 +940,7 @@ mod tests {
         assert!(ok, "{args:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_plain_git_merge_hangs_on_a_signing_program_that_waits() {
         let dir = tempfile::tempdir().unwrap();
@@ -961,6 +965,7 @@ mod tests {
         let _ = git(&repo, &["merge", "--abort"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn merge_branch_finishes_unsigned_when_the_signing_program_waits() {
         let dir = tempfile::tempdir().unwrap();
@@ -971,6 +976,7 @@ mod tests {
         assert!(is_merged(&repo, "feat"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn sign_commits_without_a_cached_key_commits_unsigned() {
         let dir = tempfile::tempdir().unwrap();
@@ -984,6 +990,7 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
+    #[cfg(unix)]
     #[test]
     fn commit_paths_finishes_unsigned_when_the_signing_program_waits() {
         let dir = tempfile::tempdir().unwrap();

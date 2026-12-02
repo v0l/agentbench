@@ -376,6 +376,7 @@ mod tests {
         assert!(r.file(json!({"path": outside.path().join("new"), "create": true})).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlink_out_of_home_is_refused() {
         let r = rig();

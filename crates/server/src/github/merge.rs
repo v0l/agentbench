@@ -146,7 +146,7 @@ pub fn automerge(store: &Store, gh: &str) -> Vec<String> {
     done
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::github::testing::Rig;

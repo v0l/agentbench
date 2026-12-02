@@ -55,7 +55,7 @@ pub fn resolve(store: &Store, gh: &str, repo: &str, user: &str, association: &st
     level
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

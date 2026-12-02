@@ -499,7 +499,7 @@ pub fn spawn(runner: crate::runner::Runner) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::github::testing::{DIFF, Rig};
