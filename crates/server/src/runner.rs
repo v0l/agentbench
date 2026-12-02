@@ -247,13 +247,6 @@ impl Runner {
         }
     }
 
-    pub fn with_links(mut self, links: crate::link::Links) -> Runner {
-        self.links = links;
-        self.me.set(self.clone());
-        self.install_router();
-        self
-    }
-
     /// Name chats with a small model once the agent has answered.
     pub fn with_titles(mut self, titles: Titles) -> Runner {
         self.titles = Some(titles);

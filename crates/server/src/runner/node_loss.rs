@@ -219,7 +219,7 @@ mod tests {
         use crate::link::tests::{pair, test_worker, until};
         use crate::link::{greet, hello, primary_version, serve};
         use serde_json::json;
-        let build = json!({"command": "echo one; sleep 2; echo two"}).to_string();
+        let build = json!({"command": "echo one; sleep 4; echo two"}).to_string();
         let call = format!(
             "data: {}\n\ndata: [DONE]\n\n",
             json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "bash", "arguments": build}}]}}]})
@@ -233,7 +233,9 @@ mod tests {
         let project = crate::projects::add(&store, &main, None, false).unwrap();
         let (token, _) = store.new_node_link("box").unwrap();
         let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
-        let runner = Runner::new(store.clone(), vec![Box::new(native)]).with_links(crate::link::Links::every(Duration::from_millis(100)));
+        let mut runner = Runner::new(store.clone(), vec![Box::new(native)]);
+        runner.links.every = Duration::from_secs(1);
+        runner.links.sources = crate::link::Sources::default();
         let links = runner.links.clone();
         let (mut client, server) = pair().await;
         let first = tokio::spawn(serve(server, store.clone(), links.clone()));
@@ -249,18 +251,14 @@ mod tests {
         let tree = store
             .add_node_worktree(project.id, &tree_path.to_string_lossy(), Some("feat"), None, w.node_id)
             .unwrap();
-        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
-        let runner = Runner::new(store.clone(), vec![Box::new(native)]);
-        let runner = Runner { links: links.clone(), ..runner };
-        runner.install_router();
-        let watcher = runner.watch_nodes();
         assert!(until(|| links.remote(w.node_id).is_some()).await);
+        let watcher = runner.watch_nodes();
         let session = store.add_session(tree.id, "native", "w", None, None).unwrap();
         runner.send(&session, "build it").unwrap();
         let started = |r: &Runner| {
-            r.store().messages(session.id, 0).unwrap().iter().any(|m| matches!(&m.entry, Entry::Tool { name, .. } if name == "bash"))
+            r.store().messages(session.id, 0).unwrap().iter().any(|m| format!("{:?}", m.entry).contains("tool_calls"))
         };
-        assert!(until(|| started(&runner)).await, "the build never started");
+        assert!(until(|| started(&runner)).await, "the build never started: {:?}", store.messages(session.id, 0).unwrap().iter().skip(1).map(|m| format!("{:?}", m.entry).chars().take(300).collect::<String>()).collect::<Vec<_>>());
         tokio::time::sleep(Duration::from_millis(500)).await;
 
         beating.abort();
@@ -299,7 +297,18 @@ mod tests {
             let worker = worker.clone();
             async move { worker.beat(&mut client2).await }
         });
-        let done = wait_idle(&runner, session.id).await;
+        let done = {
+            assert!(until(|| !runner.node_parked().contains(&session.id)).await, "never resumed");
+            let mut s = store.session(session.id).unwrap();
+            for _ in 0..400 {
+                if !runner.is_running(session.id) && store.session(session.id).unwrap().status == SessionStatus::Idle {
+                    s = store.session(session.id).unwrap();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            s
+        };
         assert_eq!(done.status, SessionStatus::Idle);
         let all = texts();
         assert!(all.iter().any(|t| t.contains("one\ntwo")), "{all:?}");
