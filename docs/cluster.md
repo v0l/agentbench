@@ -224,6 +224,8 @@ As built in slice 7: `Links` keeps one `pressure::Monitor` per node, fed by its 
 - `agentbench nodes` (list, link, drain, revoke), `GET /api/nodes`, `POST /api/nodes/link`, `POST /api/nodes/{id}/drain`, `DELETE /api/nodes/{id}`; `list_nodes` and a `node` argument on `start_session` and `file_issue` for the supervisor. All additive under `API_RULE`, with a capability constant.
 - The window gets a Nodes view and a node badge on every session and worktree, designed from 2 or 3 mockups at desktop and phone width (390x844) first.
 
+As built in slice 9: `agentbench nodes` prints a table (node, state, load per core, sessions, disk free, version, reason); `nodes link [--name]` prints a pairing link, `nodes drain <node>` and `nodes revoke <node>` take a name or id. `GET /api/nodes` adds `state`, `reason`, `sessions` and `disk_free` to each node. `Session.node` and `Worktree.node_name` carry the node name, empty on the primary. The supervisor tool `list_nodes` lists nodes, `start_session` takes `node` (places the worktree on that node, and fails with a clear message when it is unknown, offline, lost, drained or revoked), and `file_issue` takes `node` and stores it as a `node:<name>` label. A drained node takes no new sessions, including a new session in one of its existing worktrees, and its running sessions finish. The TUI has no workspace command list, so nothing was added there. Capability constant `API_NODE_CONTROL` is 26.
+
 ## 8. Out of scope
 
 Moving the supervisor or database off the primary, a model proxy, more than one primary, running the agent loop on a node, live migration of a running session between nodes.
