@@ -2688,6 +2688,20 @@ impl App {
         self.settings.as_ref()?.servers.iter().find(|r| r.slot == slot).map(|r| r.pin.clone())
     }
 
+    pub fn settings_set_server_icon(&mut self, slot: u32, icon: &str) {
+        if let Some(r) = self.settings.as_mut().and_then(|s| s.servers.iter_mut().find(|r| r.slot == slot)) {
+            r.icon = icon.into();
+        }
+    }
+
+    pub fn stored_server_icon(&self, slot: u32) -> Option<String> {
+        self.servers.iter().find(|r| r.slot == slot).map(|r| r.icon.clone())
+    }
+
+    pub fn bar_icon_loaded(&self, slot: u32) -> bool {
+        self.server_icons.get(&slot).is_some_and(|(_, t)| t.is_some())
+    }
+
     pub fn server_names(&self) -> Vec<(u32, String)> {
         self.client
             .as_ref()

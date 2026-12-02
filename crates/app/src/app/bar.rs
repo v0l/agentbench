@@ -19,6 +19,46 @@ pub(super) fn colour_of(name: &str) -> egui::Color32 {
     egui::Color32::from(egui::ecolor::Hsva::new(hue as f32 / 360.0, 0.45, 0.55, 1.0))
 }
 
+pub(super) const ICON_HINT: &str = "Optional. Path to a small image: PNG, JPEG, WebP, GIF, BMP or ICO. SVG is not supported.";
+
+const SVG_UNSUPPORTED: &str = "SVG is not supported: use PNG, JPEG, WebP, GIF, BMP or ICO";
+
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]).to_lowercase();
+    head.contains("<svg")
+}
+
+static PICKED: std::sync::Mutex<Vec<(u32, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub(super) fn take_picked_icon(slot: u32) -> Option<String> {
+    let mut got = PICKED.lock().ok()?;
+    let at = got.iter().position(|(s, _)| *s == slot)?;
+    Some(got.remove(at).1)
+}
+
+pub(super) fn pick_icon_button(ui: &mut Ui, slot: u32) {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    if ui.add(Key::new("choose icon file").outline(VALUE)).clicked() {
+        let ctx = ui.ctx().clone();
+        crate::spawn(async move {
+            let Some(file) = rfd::AsyncFileDialog::new()
+                .set_title("Workspace icon")
+                .add_filter("images", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "ico"])
+                .pick_file()
+                .await
+            else {
+                return;
+            };
+            if let Ok(mut got) = PICKED.lock() {
+                got.push((slot, file.path().to_string_lossy().to_string()));
+            }
+            ctx.request_repaint();
+        });
+    }
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    let _ = (ui, slot);
+}
+
 pub(super) fn icon_path(text: &str) -> std::path::PathBuf {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from);
     icon_path_in(text, home)
@@ -65,7 +105,7 @@ pub(super) fn icon_from_file(path: &str) -> Result<String, String> {
         }
         let bytes = std::fs::read(&p).map_err(|_| "file could not be read".to_string())?;
         if crate::attach::decode(&bytes).is_none() {
-            return Err("not an image".to_string());
+            return Err(if looks_like_svg(&bytes) { SVG_UNSUPPORTED } else { "not an image" }.to_string());
         }
         Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
     }
@@ -401,10 +441,13 @@ impl App {
                         Some(trust::Trust::Failed(e)) => note(ui, format!("could not reach the server: {e}"), FAULT),
                         None => {}
                     }
-                    row_help(ui, "icon", "Optional. Path to a small image file.", |ui| {
+                    row_help(ui, "icon", ICON_HINT, |ui| {
+                        if let Some(p) = take_picked_icon(w.slot) {
+                            w.icon = p;
+                        }
                         field(ui, &mut w.icon, "/path/to/icon.png");
                     });
-                    if let Some(e) = icon_problem(&w.icon) {
+                    pick_icon_button(ui, w.slot);                    if let Some(e) = icon_problem(&w.icon) {
                         note(ui, e, FAULT);
                     }
                 });

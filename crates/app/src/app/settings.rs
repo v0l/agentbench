@@ -611,9 +611,17 @@ impl App {
             self.speech = st.speech.clone();
             let named = st.server_name.trim();
             let named = if named.is_empty() { "this server" } else { named };
-            st.servers.iter_mut().for_each(|r| {
-                crate::app::bar::keep_icon(&mut r.icon);
-            });
+            let mut icon_error = None;
+            for r in st.servers.iter_mut() {
+                if let Some(e) = crate::app::bar::keep_icon(&mut r.icon) {
+                    icon_error.get_or_insert(format!("icon for {}: {e}", r.name));
+                }
+            }
+            if let Some(e) = icon_error {
+                self.notice = Some((false, e));
+                self.settings = Some(st);
+                return;
+            }
             if st.servers != self.servers || named != self.server_name {
                 self.servers = st.servers.clone();
                 self.server_name = named.to_string();
@@ -888,9 +896,13 @@ pub(super) fn servers_section(ui: &mut Ui, st: &mut Settings) {
                     field(ui, &mut r.pin, "AB:CD:...");
                 });
             }
-            row_help(ui, "icon", "Optional. Path to a small image file.", |ui| {
+            row_help(ui, "icon", crate::app::bar::ICON_HINT, |ui| {
+                if let Some(p) = crate::app::bar::take_picked_icon(r.slot) {
+                    r.icon = p;
+                }
                 field(ui, &mut r.icon, "/path/to/icon.png");
             });
+            crate::app::bar::pick_icon_button(ui, r.slot);
             if let Some(e) = crate::app::bar::icon_problem(&r.icon) {
                 note(ui, e, FAULT);
             }

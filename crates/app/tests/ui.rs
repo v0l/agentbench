@@ -4216,6 +4216,105 @@ fn clicking_a_workspace_narrows_the_view_and_all_shows_both() {
     assert_eq!(h.state().view(), None);
 }
 
+fn icon_file(dir: &Path, name: &str, format: image::ImageFormat, side: u32) -> String {
+    let img = image::RgbaImage::from_fn(side, side, |x, y| image::Rgba([(x * 255 / side) as u8, 90, (y * 255 / side) as u8, 255]));
+    let img = image::DynamicImage::ImageRgba8(img);
+    let img = if format == image::ImageFormat::Jpeg { image::DynamicImage::ImageRgb8(img.to_rgb8()) } else { img };
+    let path = dir.join(name);
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, format).unwrap();
+    std::fs::write(&path, out.into_inner()).unwrap();
+    path.to_string_lossy().to_string()
+}
+
+fn save_workspace_icon(h: &mut Harness<'static, App>, icon: &str) {
+    h.state_mut().open_settings_page("general");
+    h.run_steps(3);
+    h.state_mut().settings_set_server_icon(1, icon);
+    h.state_mut().settings_save();
+    h.run_steps(4);
+}
+
+fn icon_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("ws-icons-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_saved_workspace_icon_is_stored_encoded_and_drawn_in_the_bar_at_both_sizes() {
+    for (size, tag) in [([1280.0, 800.0], "desktop"), ([390.0, 844.0], "phone")] {
+        let (first, second) = (rig(), rig());
+        let mut h = two_servers_at(&first, &second, size);
+        until(&mut h, "both overviews", both_loaded);
+        assert!(!h.state().bar_icon_loaded(1));
+        shot(&mut h, &format!("workspace-icon-before-{tag}"));
+        let dir = icon_dir(tag);
+        let path = icon_file(&dir, "my logo.png", image::ImageFormat::Png, 64);
+        save_workspace_icon(&mut h, &path);
+        let stored = h.state().stored_server_icon(1).unwrap();
+        assert_ne!(stored, path, "the path is replaced by the image");
+        assert!(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &stored).is_ok());
+        h.run_steps(3);
+        assert!(h.state().bar_icon_loaded(1), "the bar holds a texture for the icon");
+        h.get_by_label("cancel").click();
+        h.run_steps(3);
+        shot(&mut h, &format!("workspace-icon-after-{tag}"));
+        let mut saved = Mem::default();
+        h.state().store(&mut saved);
+        let reloaded = saved.get_string("servers").unwrap();
+        assert!(reloaded.contains(&stored), "the stored icon is in the saved servers record");
+    }
+}
+
+#[test]
+fn jpeg_webp_and_ico_icons_save_and_a_changed_icon_replaces_the_texture() {
+    let (first, second) = (rig(), rig());
+    let mut h = two_servers(&first, &second);
+    until(&mut h, "both overviews", both_loaded);
+    let dir = icon_dir("formats");
+    let mut seen = Vec::new();
+    for (n, (name, format)) in [
+        ("a.jpg", image::ImageFormat::Jpeg),
+        ("b.webp", image::ImageFormat::WebP),
+        ("c.ico", image::ImageFormat::Ico),
+        ("d.png", image::ImageFormat::Png),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = icon_file(&dir, name, format, 32 + n as u32);
+        save_workspace_icon(&mut h, &path);
+        h.run_steps(3);
+        let stored = h.state().stored_server_icon(1).unwrap();
+        assert_ne!(stored, path, "{name} was encoded");
+        assert!(h.state().bar_icon_loaded(1), "{name} is drawn");
+        assert!(!seen.contains(&stored), "{name} replaced the previous icon {:?}", seen.iter().position(|s| *s == stored));
+        seen.push(stored);
+    }
+}
+
+#[test]
+fn an_icon_that_cannot_load_is_kept_in_the_field_with_a_message() {
+    let (first, second) = (rig(), rig());
+    let mut h = two_servers(&first, &second);
+    until(&mut h, "both overviews", both_loaded);
+    let dir = icon_dir("bad");
+    let svg = dir.join("logo.svg");
+    std::fs::write(&svg, "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'></svg>").unwrap();
+    let big = dir.join("big.png");
+    std::fs::write(&big, vec![0u8; 300 * 1024]).unwrap();
+    for (bad, message) in [
+        (svg.to_string_lossy().to_string(), "SVG is not supported"),
+        (big.to_string_lossy().to_string(), "256 KB"),
+        ("~/definitely/not/here.png".to_string(), "file not found"),
+    ] {
+        save_workspace_icon(&mut h, &bad);
+        assert_eq!(h.state().stored_server_icon(1).as_deref(), Some(""), "nothing stored for {bad}");
+        assert!(h.state().notice().is_some_and(|(_, n)| n.contains(message)), "{bad}: {:?}", h.state().notice());
+    }
+}
+
 #[test]
 fn an_offline_workspace_is_greyed_out_in_the_bar() {
     let first = rig();
