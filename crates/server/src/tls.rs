@@ -64,7 +64,35 @@ fn private_write(path: &Path, text: &str) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
+    #[cfg(windows)]
+    restrict_key(path)?;
     Ok(())
+}
+
+#[cfg(windows)]
+pub fn key_acl_args(path: &Path, account: &str) -> Vec<String> {
+    vec![
+        path.display().to_string(),
+        "/inheritance:r".into(),
+        "/grant:r".into(),
+        format!("{account}:F"),
+        "/grant:r".into(),
+        "*S-1-5-32-544:F".into(),
+    ]
+}
+
+#[cfg(windows)]
+fn restrict_key(path: &Path) -> Result<(), String> {
+    let account = std::env::var("USERNAME").map_err(|_| "USERNAME is not set".to_string())?;
+    let out = std::process::Command::new("icacls")
+        .args(key_acl_args(path, &account))
+        .output()
+        .map_err(|e| format!("icacls: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("icacls refused {}: {}", path.display(), String::from_utf8_lossy(&out.stdout).trim()))
+    }
 }
 
 pub fn write_new(home: &Path, listen: SocketAddr) -> Result<Identity, String> {
@@ -266,6 +294,15 @@ mod tests {
         ensure(dir.path(), at("127.0.0.1:7420")).unwrap();
         let mode = std::fs::metadata(super::dir(dir.path()).join("server.key")).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_key_acl_grants_only_the_account_and_administrators() {
+        let args = key_acl_args(Path::new("k"), "svc");
+        assert!(args.contains(&"/inheritance:r".to_string()));
+        assert_eq!(args.iter().filter(|a| a.ends_with(":F")).count(), 2);
+        assert!(args.contains(&"svc:F".to_string()) && args.contains(&"*S-1-5-32-544:F".to_string()));
     }
 
     #[test]
