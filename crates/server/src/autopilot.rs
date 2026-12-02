@@ -562,6 +562,15 @@ fn test_runs(store: &Store, session: agentbench_core::SessionId) -> Vec<String> 
     runs.into_iter().skip(skip).collect()
 }
 
+fn is_pressure_pause(reply: &str) -> bool {
+    let Some(last) = reply.lines().map(str::trim).rfind(|l| !l.is_empty()) else { return false };
+    if !last.starts_with("BLOCKED") {
+        return false;
+    }
+    let lower = reply.to_lowercase();
+    ["pressure", "paused as asked", "the host", "heavy io", "memory"].iter().any(|k| lower.contains(k))
+}
+
 pub fn judge_request(store: &Store, session: &Session) -> String {
     let issue = session.issue_id.and_then(|i| store.issue(i).ok());
     let about = match &issue {
@@ -988,15 +997,24 @@ impl Autopilot {
     }
 
     fn resume_after_pressure(&self) {
-        let told: Vec<SessionId> = std::mem::take(&mut self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).messaged).into_iter().collect();
+        let told: Vec<SessionId> = {
+            let mut m = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
+            m.swallowed.clear();
+            std::mem::take(&mut m.messaged).into_iter().collect()
+        };
         for id in told {
-            let Ok(s) = self.store().session(id) else { continue };
-            if s.released {
-                continue;
-            }
-            if self.runner.tell(&s, crate::pressure::RESUME_TEXT, Origin::new("autopilot", Some(s.id))).is_ok() {
-                self.log(Some(s.project_id), s.issue_id, &format!("host pressure: told session {} to resume", s.id));
-            }
+            self.resume_one_after_pressure(id);
+        }
+    }
+
+    fn resume_one_after_pressure(&self, id: SessionId) {
+        self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).messaged.remove(&id);
+        let Ok(s) = self.store().session(id) else { return };
+        if s.released {
+            return;
+        }
+        if self.runner.tell(&s, crate::pressure::RESUME_TEXT, Origin::new("autopilot", Some(s.id))).is_ok() {
+            self.log(Some(s.project_id), s.issue_id, &format!("host pressure: told session {} to resume", s.id));
         }
     }
 
@@ -1486,19 +1504,30 @@ impl Autopilot {
                 self.release(w);
             }
             SessionStatus::Unavailable => self.resume_when_provider_answers(w, session),
-            _ if self.paused_by_pressure(w.session) => {
+            _ if self.paused_by_pressure(w.session, now) => {
                 self.log_once(Some(w.project), Some(w.issue), &format!("#{}: paused for host pressure, it gets the resume message when the host recovers", w.issue));
             }
             _ => self.ask(w, session, now),
         }
     }
 
-    fn paused_by_pressure(&self, session: SessionId) -> bool {
+    fn paused_by_pressure(&self, session: SessionId, now: i64) -> bool {
+        let store = self.store();
         if !self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).messaged.contains(&session) {
             return false;
         }
-        let reply = last_reply(self.store(), session).to_lowercase();
-        reply.contains("blocked") || reply.contains("paus")
+        if !is_pressure_pause(&last_reply(store, session)) {
+            return false;
+        }
+        let limits = crate::pressure::limits(store);
+        let wait = limits.cooldown_ms + limits.step_ms;
+        let since = *self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).swallowed.entry(session).or_insert(now);
+        if now - since < wait {
+            return true;
+        }
+        self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).swallowed.remove(&session);
+        self.resume_one_after_pressure(session);
+        true
     }
 
     fn provider_answers(&self, session: &Session) -> bool {
@@ -3513,6 +3542,71 @@ mod tests {
         settle(&r).await;
         let resumes = told(&r, sid).iter().chain(r.ap.runner.queued(sid).iter()).filter(|t| t.contains(crate::pressure::RESUME_TEXT)).count();
         assert_eq!(resumes, 1, "exactly one resume");
+    }
+
+    #[tokio::test]
+    async fn a_done_reply_that_quotes_the_pause_note_still_reaches_the_judge() {
+        let r = rig(r#"echo '{"text":"I paused test runs as asked, host pressure eased.\nDONE #1 tests:pass ok"}'"#);
+        todo(&r, "a", 0, &[]);
+        on(&r);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        r.ap.tick();
+        let sid = r.store.workers().unwrap()[0].session;
+        r.ap.runner.pressure.lock().unwrap().messaged.insert(sid);
+        settle(&r).await;
+        for _ in 0..3 {
+            r.ap.tick();
+        }
+        assert_eq!(boss_told(&r).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_blocked_reply_about_credentials_reaches_the_judge() {
+        let r = rig(r#"echo '{"text":"BLOCKED #1 needs the API token from the user"}'"#);
+        todo(&r, "a", 0, &[]);
+        on(&r);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        r.ap.tick();
+        let sid = r.store.workers().unwrap()[0].session;
+        r.ap.runner.pressure.lock().unwrap().messaged.insert(sid);
+        settle(&r).await;
+        for _ in 0..3 {
+            r.ap.tick();
+        }
+        assert_eq!(boss_told(&r).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_swallowed_pause_is_resumed_anyway_when_pressure_never_recovers() {
+        let r = rig(PAUSED);
+        todo(&r, "a", 0, &[]);
+        on(&r);
+        r.ap.tick();
+        let sid = r.store.workers().unwrap()[0].session;
+        r.ap.runner.pressure.lock().unwrap().messaged.insert(sid);
+        settle(&r).await;
+        let limits = crate::pressure::limits(&r.store);
+        let wait = limits.cooldown_ms + limits.step_ms;
+        let now = crate::store::now();
+        r.ap.tick_at(now);
+        r.ap.tick_at(now + wait / 2);
+        settle(&r).await;
+        assert!(said_to_boss(&r).is_empty());
+        let count = |r: &Rig| told(r, sid).iter().chain(r.ap.runner.queued(sid).iter()).filter(|t| t.contains(crate::pressure::RESUME_TEXT)).count();
+        assert_eq!(count(&r), 0);
+        r.ap.tick_at(now + wait + 1);
+        settle(&r).await;
+        assert_eq!(count(&r), 1);
+        assert!(!r.ap.runner.pressure.lock().unwrap().messaged.contains(&sid));
+    }
+
+    #[test]
+    fn only_a_final_blocked_line_that_names_the_pressure_is_a_pause() {
+        assert!(is_pressure_pause("BLOCKED #1 paused as asked"));
+        assert!(is_pressure_pause("working\nBLOCKED #1 host memory pressure\n"));
+        assert!(!is_pressure_pause("BLOCKED #1 needs credentials"));
+        assert!(!is_pressure_pause("pressure paused\nDONE #1 tests:pass ok"));
+        assert!(!is_pressure_pause("unblocked, memory fine"));
     }
 
     #[tokio::test]

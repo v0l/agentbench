@@ -231,6 +231,7 @@ pub struct Monitor {
     last_at: i64,
     pub(crate) notified: bool,
     pub(crate) messaged: HashSet<SessionId>,
+    pub(crate) swallowed: HashMap<SessionId, i64>,
 }
 
 pub type Shared = Arc<Mutex<Monitor>>;
