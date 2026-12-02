@@ -49,6 +49,9 @@ pub fn signing_for(sign_commits: bool) -> bool {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    if let Some(host) = crate::node_git::remote(dir) {
+        return crate::node_git::run_text(&host, dir, args);
+    }
     let out = command(dir, false)
         .args(args)
         .output()
@@ -715,6 +718,10 @@ pub fn dirty_count(path: &Path) -> Result<usize, String> {
 
 pub fn newest_dirty_edit(path: &Path) -> i64 {
     let Ok(out) = git(path, &["status", "--porcelain", "-uall"]) else { return 0 };
+    if let Some(host) = crate::node_git::remote(path) {
+        let files = out.lines().take(5000).filter_map(|l| l.get(3..)).map(|p| p.rsplit(" -> ").next().unwrap_or(p).trim_matches('"').to_string()).collect();
+        return crate::node_git::newest_edit(&host, path, files);
+    }
     out.lines()
         .take(5000)
         .filter_map(|l| l.get(3..))

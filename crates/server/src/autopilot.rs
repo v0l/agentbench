@@ -572,6 +572,9 @@ fn is_pressure_pause(reply: &str) -> bool {
 }
 
 pub fn judge_request(store: &Store, session: &Session) -> String {
+    if let Ok(tree) = store.worktree(session.worktree_id) {
+        let _ = crate::node_git::fetch_back(store, &tree);
+    }
     let issue = session.issue_id.and_then(|i| store.issue(i).ok());
     let about = match &issue {
         Some(i) => format!(
@@ -2089,6 +2092,9 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         return Err(Unshipped::NoBranch);
     };
     let main = Path::new(&project.path);
+    if let Err(e) = crate::node_git::fetch_back(store, &tree) {
+        return Err(fail(format!("could not fetch {branch} from its node: {}", clip(&e, 200))));
+    }
     let main_name = crate::git::default_branch(main, project.branch.as_deref()).unwrap_or_default();
     let on_default = crate::git::current_branch(main).as_deref() == Some(main_name.as_str());
     let Some(tip) = crate::git::branch_tip(main, &branch) else {

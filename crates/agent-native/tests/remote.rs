@@ -410,3 +410,39 @@ async fn the_system_prompt_files_come_from_the_node_worktree() {
     assert!(files.skills.iter().any(|s| s.name == "probe"), "{:?}", files.skills);
     assert!(files.mcp.is_some_and(|m| m.contains("board")));
 }
+
+#[tokio::test]
+async fn the_git_frame_refuses_what_could_run_a_command_or_leave_the_home() {
+    let home = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let repo = home.path().join("r");
+    std::fs::create_dir_all(&repo).unwrap();
+    let (primary, far) = loopback();
+    tokio::spawn(Node::at_home(home.path().to_path_buf()).serve(far));
+    let host = RemoteHost::new("loopback", primary);
+    let mark = home.path().join("ran");
+    let touch = format!("touch {}", mark.display());
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let up = repo.join("..").join("..");
+    let refused = [
+        (repo.as_path(), s(&["-c", &format!("core.sshCommand={touch}"), "status"])),
+        (repo.as_path(), s(&["fetch", &format!("--upload-pack={touch}"), "/nowhere"])),
+        (repo.as_path(), s(&["config", "alias.x", &format!("!{touch}")])),
+        (repo.as_path(), s(&["status", "--exec-path=/tmp"])),
+        (repo.as_path(), s(&["status", "--git-dir=/etc"])),
+        (repo.as_path(), s(&["diff", "../../etc"])),
+        (repo.as_path(), s(&["clone", &format!("ext::sh -c {touch}"), "x"])),
+        (repo.as_path(), s(&["daemon"])),
+        (outside.path(), s(&["status"])),
+        (up.as_path(), s(&["status"])),
+    ];
+    for (root, args) in refused {
+        let r = host.git(root, &args).await;
+        assert!(r.is_err(), "{args:?} in {} was allowed: {r:?}", root.display());
+    }
+    assert!(!mark.exists());
+    assert!(host.git(&repo, &s(&["init", "-q"])).await.is_err());
+    let allowed = host.git(&repo, &s(&["rev-parse", "--is-inside-work-tree"])).await;
+    assert!(allowed.is_err(), "not a repo yet: {allowed:?}");
+    assert_eq!(host.git(Path::new(""), &s(&["@home"])).await.unwrap(), home.path().to_string_lossy());
+}

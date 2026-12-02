@@ -926,6 +926,8 @@ pub struct Worktree {
     pub main: bool,
     pub missing: bool,
     pub owned: bool,
+    #[serde(default)]
+    pub node: Id,
     pub created_at: i64,
 }
 
@@ -3315,6 +3317,7 @@ mod tests {
             main: false,
             missing: false,
             owned: false,
+            node: 0,
             created_at: 0,
         };
         assert_eq!(w.label(), "feat");

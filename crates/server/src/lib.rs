@@ -25,6 +25,7 @@ pub mod local;
 pub mod maindirty;
 pub mod memory;
 pub mod nodes;
+pub mod node_git;
 #[cfg(test)]
 mod cluster_tests;
 pub mod worker;

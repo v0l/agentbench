@@ -217,6 +217,11 @@ impl Runner {
 
     fn install_router(&self) {
         let (store, links) = (self.store.clone(), self.links.clone());
+        let (resolve_store, resolve_links) = (store.clone(), links.clone());
+        crate::node_git::install(Arc::new(move |dir: &std::path::Path| {
+            let node = resolve_store.node_of_path(&dir.to_string_lossy()).ok().flatten()?;
+            resolve_links.remote(node)
+        }));
         let router: agent_native::Router = Arc::new(move |root: &std::path::Path| {
             let Some(node) = store.node_of_path(&root.to_string_lossy()).map_err(|e| e.0)? else {
                 return Ok(None);

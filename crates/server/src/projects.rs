@@ -276,7 +276,7 @@ pub fn tidy_worktree(
         return Ok(Tidied { kept: Some(kept), ..Default::default() });
     }
     let path = Path::new(&w.path);
-    if !force && path.exists() && git::is_dirty(path).unwrap_or(false) {
+    if !force && (path.exists() || w.node != 0) && git::is_dirty(path).unwrap_or(false) {
         let kept = format!("uncommitted changes in {}", w.path);
         return Ok(Tidied { kept: Some(kept), ..Default::default() });
     }
@@ -304,7 +304,15 @@ pub fn remove_worktree(store: &Store, worktree_id: Id, force: bool) -> Result<()
     }
     let project = store.project(w.project_id)?;
     let path = Path::new(&w.path);
-    if path.exists() {
+    if w.node != 0 {
+        let host = crate::node_git::remote(path).ok_or_else(|| StoreError(format!("node {} is offline", w.node)))?;
+        if !force && git::is_dirty(path).unwrap_or(false) {
+            return Err(StoreError(format!("{} has uncommitted changes", w.label())));
+        }
+        crate::node_git::remove_worktree(&host, path, force).map_err(err)?;
+        crate::node_git::unroute(path);
+        store.place_worktree(&w.path, None)?;
+    } else if path.exists() {
         if !force && git::is_dirty(path).unwrap_or(false) {
             return Err(StoreError(format!("{} has uncommitted changes", w.label())));
         }
