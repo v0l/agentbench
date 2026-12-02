@@ -80,6 +80,9 @@ pub async fn mirror_once(remote: &agent_native::remote::RemoteHost, sources: &So
         let Some(dir) = sources.of(kind) else { continue };
         let packed = tokio::task::spawn_blocking(move || agent_core::mirror::pack(&dir)).await;
         let Ok(packed) = packed else { continue };
+        if !packed.skipped.is_empty() {
+            tracing::info!("mirror of {kind} skipped {} secret paths: {:?}", packed.skipped.len(), packed.skipped);
+        }
         if held.get(kind) == Some(&packed.version) {
             continue;
         }

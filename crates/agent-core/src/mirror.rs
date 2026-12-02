@@ -42,11 +42,21 @@ pub struct Packed {
     pub version: String,
     pub bytes: Vec<u8>,
     pub files: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+fn secret_target(real: &Path, vault: Option<&Path>) -> bool {
+    vault.is_some_and(|v| real.starts_with(v))
+        || real.components().any(|c| matches!(c, Component::Normal(n) if secret_name(&n.to_string_lossy())))
 }
 
 pub fn pack(dir: &Path) -> Packed {
     let mut bytes = Vec::new();
     let mut files = Vec::new();
+    let skipped: std::sync::Arc<Mutex<Vec<String>>> = Default::default();
+    let vault = dirs::home_dir().and_then(|h| h.join(".agents").join("secrets").canonicalize().ok());
+    let seen = skipped.clone();
+    let root = dir.to_path_buf();
     let walk = WalkBuilder::new(dir)
         .standard_filters(false)
         .git_ignore(true)
@@ -56,7 +66,18 @@ pub fn pack(dir: &Path) -> Packed {
         .hidden(false)
         .follow_links(true)
         .sort_by_file_path(|a, b| a.cmp(b))
-        .filter_entry(|e| !secret_name(&e.file_name().to_string_lossy()))
+        .filter_entry(move |e| {
+            if secret_name(&e.file_name().to_string_lossy()) {
+                return false;
+            }
+            let Ok(real) = e.path().canonicalize() else { return true };
+            if secret_target(&real, vault.as_deref()) {
+                let shown = e.path().strip_prefix(&root).unwrap_or(e.path()).display().to_string();
+                seen.lock().unwrap_or_else(|x| x.into_inner()).push(shown);
+                return false;
+            }
+            true
+        })
         .build();
     for entry in walk.flatten() {
         if !entry.file_type().is_some_and(|t| t.is_file()) {
@@ -73,7 +94,8 @@ pub fn pack(dir: &Path) -> Packed {
         bytes.extend_from_slice(&body);
         files.push(name);
     }
-    Packed { version: version_of(&bytes), bytes, files }
+    let skipped = skipped.lock().unwrap_or_else(|x| x.into_inner()).clone();
+    Packed { version: version_of(&bytes), bytes, files, skipped }
 }
 
 #[cfg(unix)]
@@ -218,6 +240,27 @@ mod tests {
         fs::create_dir_all(root.join("a")).unwrap();
         fs::write(root.join("a/SKILL.md"), "one").unwrap();
         fs::write(root.join("tool"), "#!/bin/sh\n").unwrap();
+    }
+
+    #[test]
+    fn a_link_into_secrets_is_skipped_but_a_link_to_a_skill_elsewhere_is_packed() {
+        let d = tempfile::tempdir().unwrap();
+        let skills = d.path().join("skills");
+        let secrets = d.path().join("secrets");
+        let repo = d.path().join("repo/skill");
+        fs::create_dir_all(&skills).unwrap();
+        fs::create_dir_all(&secrets).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(secrets.join("token"), "hunter2").unwrap();
+        fs::write(repo.join("SKILL.md"), "linked skill").unwrap();
+        std::os::unix::fs::symlink(secrets.join("token"), skills.join("notes")).unwrap();
+        std::os::unix::fs::symlink(&secrets, skills.join("docs")).unwrap();
+        std::os::unix::fs::symlink(&repo, skills.join("agentee")).unwrap();
+        let p = pack(&skills);
+        assert!(p.files.contains(&"agentee/SKILL.md".to_string()), "{:?}", p.files);
+        assert!(!p.files.iter().any(|f| f.starts_with("notes") || f.starts_with("docs")), "{:?}", p.files);
+        assert!(!String::from_utf8_lossy(&p.bytes).contains("hunter2"));
+        assert!(p.skipped.iter().any(|s| s.contains("notes")) && p.skipped.iter().any(|s| s.contains("docs")), "{:?}", p.skipped);
     }
 
     #[test]
