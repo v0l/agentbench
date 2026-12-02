@@ -155,7 +155,7 @@ impl Autopilot {
             .projects()
             .unwrap_or_default()
             .into_iter()
-            .filter(|p| !p.builtin() && autopilot::enabled_for(store, p.id) && on_for(store, p))
+            .filter(|p| p.has_worktrees() && autopilot::enabled_for(store, p.id) && on_for(store, p))
             .map(|p| (p.id, p))
             .collect();
         for i in &issues {

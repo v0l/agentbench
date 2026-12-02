@@ -157,15 +157,11 @@ pub fn builtin() -> Vec<Spec> {
         ),
         Spec::new(
             "bash",
-            "Run a shell command in the workspace and read what it prints: pipes, globs, \
-             redirects, python, git, make, anything installed. It runs in an OS sandbox: it can \
-             read the system and the installed tools, and write only inside the workspace and a \
-             scratch folder. The rest of the user's files, such as their home folder, are not \
-             readable. The network is open. Use the file tools for editing; use this for \
-             everything else.",
+            &bash_about(),
             object(
                 json!({
-                    "command": string("The command line, run by bash -c"),
+                    "command": string(&command_about()),
+                    "shell": string(&shell_about()),
                     "timeout_s": integer("Seconds before it is killed, default 120, at most 900"),
                     "background": boolean("Start it and answer at once with a handle, for a dev server, a watcher or a long build. Read it with bash_output and stop it with bash_kill. Needs no timeout"),
                 }),
@@ -301,11 +297,48 @@ no installed skill covers the job; ask the user before installing one.\n\
 pub const NEEDS_SANDBOX: [&str; 6] =
     ["bash", "bash_output", "bash_kill", "code_outline", "code_find", "code_diagnostics"];
 
+pub fn bash_about() -> String {
+    let shell = super::shell::Shell::current();
+    if cfg!(windows) {
+        return format!(
+            "Run a shell command in the workspace and read what it prints: git, cargo, scripts, anything installed. {} {} \
+             Use the file tools for editing; use this for everything else.",
+            shell.guide(),
+            super::shell::sandbox_note()
+        );
+    }
+    "Run a shell command in the workspace and read what it prints: pipes, globs, \
+     redirects, python, git, make, anything installed. It runs in an OS sandbox: it can \
+     read the system and the installed tools, and write only inside the workspace and a \
+     scratch folder. The rest of the user's files, such as their home folder, are not \
+     readable. The network is open. Use the file tools for editing; use this for \
+     everything else."
+        .to_string()
+}
+
+pub fn command_about() -> String {
+    let shell = super::shell::Shell::current();
+    if cfg!(windows) {
+        return format!("The command line, run by {}", shell.name());
+    }
+    "The command line, run by bash -c".to_string()
+}
+
+pub fn shell_about() -> String {
+    if cfg!(windows) {
+        return format!(
+            "Which shell runs the command: powershell, cmd or gitbash. Default {}",
+            super::shell::Shell::current().name()
+        );
+    }
+    "Leave out: commands run by bash -c".to_string()
+}
+
 pub fn offered(backend: &dyn super::Backend) -> Vec<Spec> {
     let mut specs = builtin();
     let left_out = backend.leave_out();
     specs.retain(|s| !left_out.contains(&s.name.as_str()));
-    if !super::sandbox::supported() {
+    if !super::sandbox::supported() && !cfg!(windows) {
         specs.retain(|s| !NEEDS_SANDBOX.contains(&s.name.as_str()));
     }
     specs.extend(backend.specs());

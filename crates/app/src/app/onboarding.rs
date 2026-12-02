@@ -468,6 +468,7 @@ impl App {
                             path: ob.project.trim().to_string(),
                             name: None,
                             create: false,
+                            folder: false,
                         });
                     }
                 }

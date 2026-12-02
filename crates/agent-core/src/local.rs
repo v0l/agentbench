@@ -75,12 +75,13 @@ impl Toolbox<'_> {
             "bash" if tools::flag(args, &["background"]).unwrap_or(false) => {
                 let command = need(args, "command")?;
                 let confine = self.confine().await;
-                let handle = services.jobs.start_limited(
+                let handle = services.jobs.start_shell(
                     &job_owner(cx),
                     cx.workspace.root(),
                     &command,
                     &confine,
                     super::limits::Limits::background_from_args(args),
+                    super::shell::Shell::from_args(args)?,
                 )?;
                 Ok(format!(
                     "started in the background as {handle}. bash_output {handle} reads what it prints; bash_kill {handle} stops it."
@@ -199,6 +200,9 @@ impl Toolbox<'_> {
             .into_iter()
             .map(|g| super::sandbox::Shared { path: g.path, write: g.write })
             .collect();
+        if cfg!(windows) {
+            return Confine::Open { env: Vec::new() };
+        }
         Confine::Sandbox { tool_dirs, shared, env: Vec::new() }
     }
 
@@ -210,8 +214,13 @@ impl Toolbox<'_> {
             .unwrap_or(DEFAULT_TIMEOUT)
             .clamp(1, MAX_TIMEOUT);
         let confine = self.confine().await;
-        let prepared = spawn::prepare(&command, self.cx.workspace.root(), &confine)
-            .map_err(|e| format!("bash is {e}"))?;
+        let prepared = spawn::prepare_with(
+            super::shell::Shell::from_args(args)?,
+            &command,
+            self.cx.workspace.root(),
+            &confine,
+        )
+        .map_err(|e| format!("bash is {e}"))?;
         let started = Instant::now();
         let out = spawn::run(prepared, None, Duration::from_secs(timeout), &self.cx.stop).await?;
         spawn::report(format!("$ {command}\n"), out, started.elapsed(), timeout)

@@ -1,4 +1,4 @@
-use super::grants::{Access, Grants};
+use super::grants::{Access, Grants, within};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -48,7 +48,10 @@ impl Workspace {
         if path.is_empty() {
             return Ok(self.root.clone());
         }
-        let given = Path::new(path);
+        if is_unc(path) {
+            return Err(format!("{path} is a network path; share a mapped drive letter instead"));
+        }
+        let given = Path::new(path.strip_prefix("\\\\?\\").filter(|_| cfg!(windows)).unwrap_or(path));
         let joined = if given.is_absolute() { given.to_path_buf() } else { self.root.join(given) };
         let mut out = PathBuf::new();
         for part in joined.components() {
@@ -64,7 +67,7 @@ impl Workspace {
         while !probe.exists() && probe.pop() {}
         let real = dunce::canonicalize(&probe).map_err(|e| format!("{path}: {e}"))?;
         let write = access == Access::Write;
-        let inside = out.starts_with(&self.root) && real.starts_with(&self.root);
+        let inside = within(&out, &self.root) && within(&real, &self.root);
         if inside || (granted && self.grants.covers(&real, write)) {
             return Ok(out);
         }
@@ -187,6 +190,13 @@ impl Workspace {
         }
         let file = self.resolve_for(path, Access::Write)?;
         let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", self.shown(&file)))?;
+        let crlf = text.contains("\r\n") && !old.contains('\r');
+        let (old, new) = if crlf {
+            (old.replace('\n', "\r\n"), new.replace('\n', "\r\n"))
+        } else {
+            (old.to_string(), new.to_string())
+        };
+        let (old, new) = (old.as_str(), new.as_str());
         let found = text.matches(old).count();
         if found == 0 {
             return Err(format!(
@@ -300,6 +310,17 @@ impl Workspace {
     }
 }
 
+fn is_unc(path: &str) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let slashed = path.replace('/', "\\");
+    if let Some(rest) = slashed.strip_prefix("\\\\?\\") {
+        return rest.to_ascii_uppercase().starts_with("UNC\\");
+    }
+    slashed.starts_with("\\\\")
+}
+
 fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
@@ -312,6 +333,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bench-ws-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         Workspace::open(&dir).unwrap()
+    }
+
+    #[test]
+    fn edit_matches_across_crlf_and_keeps_it() {
+        let ws = space("crlf");
+        fs::write(ws.root().join("a.txt"), b"one\r\ntwo\r\nthree\r\n").unwrap();
+        ws.edit("a.txt", "one\ntwo", "uno\ndos", false).unwrap();
+        assert_eq!(fs::read(ws.root().join("a.txt")).unwrap(), b"uno\r\ndos\r\nthree\r\n");
+        assert_eq!(ws.read("a.txt", None, None).unwrap(), "uno\ndos\nthree\n");
     }
 
     #[test]

@@ -143,11 +143,12 @@ dependencies = [
  "tracing",
  "url",
  "webpki-roots",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "agent-native"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agent-core",
  "agentbench-core",
@@ -208,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "agentbench"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agent-ui",
  "agent-voice",
@@ -255,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "agentbench-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "rusqlite",
  "rustls",
@@ -269,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "agentbench-server"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agent-core",
  "agent-native",
@@ -281,6 +282,7 @@ dependencies = [
  "clap",
  "crossterm",
  "dirs",
+ "dunce",
  "flate2",
  "futures-util",
  "getrandom 0.3.4",

@@ -320,13 +320,14 @@ impl Client {
         options: Option<Value>,
         limit: Duration,
     ) -> Result<Client, String> {
-        let Prepared { mut command, scratch } = prepared;
+        let Prepared { mut command, scratch, .. } = prepared;
         let mut child = command
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| format!("{name}: {e}"))?;
+        crate::spawn::track(&child, None);
         let stderr: Arc<Mutex<String>> = Default::default();
         if let Some(mut err) = child.stderr.take() {
             let kept = stderr.clone();

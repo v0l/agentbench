@@ -80,6 +80,7 @@ impl App {
                     path: String::new(),
                     name: String::new(),
                     create: false,
+                    folder: false,
                 });
         }
     }

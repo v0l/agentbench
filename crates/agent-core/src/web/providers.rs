@@ -832,11 +832,11 @@ mod tests {
             r#"{{"providers": [
                 {{"type": "searxng", "url": "https://searx.example/"}},
                 {{"type": "brave", "key_env": "MY_BRAVE"}},
-                {{"type": "kagi", "key_file": "{}"}},
+                {{"type": "kagi", "key_file": {:?}}},
                 {{"type": "exa", "disabled": true}},
                 {{"type": "nonsense"}}
             ]}}"#,
-            file.display()
+            file.display().to_string()
         ));
         let env = |k: &str| match k {
             "MY_BRAVE" => Some("brave-secret".to_string()),

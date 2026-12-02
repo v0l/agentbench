@@ -71,7 +71,7 @@ message = "A worker posts GitHub comments or reviews only when the supervisor's 
 id = "worker-gh-writes"
 tools = ["bash"]
 fields = ["command"]
-pattern = '''(?i)\bgh\s+(issue\s+(create|edit|close|reopen|comment|delete|transfer|lock|unlock|pin|unpin|develop)|pr\s+(create|merge|close|reopen|edit|ready|review|comment|lock|unlock|update-branch)|label\s+(create|edit|delete|clone))\b|\bgh\s+api\b[^\n]*(-X\s*|--method[ =]\s*)(POST|PATCH|PUT|DELETE)\b|\bgh\s+api\b[^\n]*\s(-f|-F|--field|--raw-field|--input)\s'''
+pattern = '''(?i)\bgh\s+(issue\s+(create|edit|close|reopen|comment|delete|transfer|lock|unlock|pin|unpin|develop)|pr\s+(create|merge|close|reopen|edit|ready|review|comment|lock|unlock|update-branch)|label\s+(create|edit|delete|clone)|release\s+(create|edit|delete|upload|download))\b|\bgh\s+api\b[^\n]*(-X\s*|--method[ =]\s*)(POST|PATCH|PUT|DELETE)\b|\bgh\s+api\b[^\n]*\s(-f|-F|--field|--raw-field|--input)\s'''
 require_field = "_brief"
 require = '(?i)^\(user chat\)$|\bapproved to post\b'
 action = "refuse"
@@ -337,6 +337,10 @@ mod tests {
             "gh api repos/o/r/issues/4 -X PATCH -f state=closed",
             "gh api repos/o/r/issues/4/labels -f labels[]=ready",
             "gh api --method DELETE repos/o/r/issues/4/labels/ready",
+            "gh release create v1.2.3 --generate-notes",
+            "gh release edit v1.2.3 --draft=false",
+            "gh release delete v1.2.3 -y",
+            "gh release upload v1.2.3 dist/app.tar.gz",
         ];
         for w in writes {
             assert!(bash(w, "Fix the bug", "no").is_some(), "{w}");
@@ -356,6 +360,22 @@ mod tests {
         for ok in ["gh issue view 4", "git commit -am x", "cargo test", "git status"] {
             assert!(bash(ok, approved, "yes").is_none(), "{ok}");
         }
+    }
+
+    #[test]
+    fn a_worker_never_pushes_to_main_or_master_but_the_supervisor_chat_may() {
+        for w in [
+            "git push origin main",
+            "git push origin master --force",
+            "git push -u origin main",
+            "git push --mirror origin",
+            "git push origin --all",
+            "git push origin :main",
+        ] {
+            assert_eq!(bash(w, "Fix the bug", "no").as_deref(), Some("worker-git-push-main"), "{w}");
+        }
+        assert!(bash("git push origin main", "(user chat)", "no").is_none());
+        assert!(bash("git push -u origin issue-12-fix", "Fix the bug", "no").is_none());
     }
 
     #[test]
@@ -388,6 +408,8 @@ mod tests {
             "git log --oneline | grep github approve",
             "cargo test github_merge",
             "gh api repos/a/b/issues",
+            "gh release view v1.2.3",
+            "gh release list",
         ] {
             assert!(bash(ok, "Fix the bug", "no").is_none(), "{ok}");
         }

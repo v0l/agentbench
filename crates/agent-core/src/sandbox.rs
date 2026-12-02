@@ -129,6 +129,9 @@ pub fn path_of(plan: &Plan) -> String {
 }
 
 pub fn shell() -> PathBuf {
+    if cfg!(windows) {
+        return crate::shell::git_bash_path().unwrap_or_else(|| PathBuf::from("bash"));
+    }
     for candidate in ["/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash", "/bin/sh"] {
         if Path::new(candidate).is_file() {
             return PathBuf::from(candidate);

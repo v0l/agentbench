@@ -182,11 +182,7 @@ pub fn search_path(extra: &[PathBuf]) -> std::ffi::OsString {
 }
 
 fn program(command: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
-    let cmd = Path::new(command);
-    if cmd.components().count() > 1 {
-        return cmd.is_file().then(|| cmd.to_path_buf());
-    }
-    std::env::split_paths(path).map(|d| d.join(cmd)).find(|p| p.is_file())
+    crate::spawn::resolve_in(Path::new(command), path, std::env::var_os("PATHEXT").as_deref())
 }
 
 fn spawn(server: &Server, root: &Path, tool_dirs: &[PathBuf]) -> Result<Child, String> {
@@ -213,7 +209,7 @@ fn spawn(server: &Server, root: &Path, tool_dirs: &[PathBuf]) -> Result<Child, S
     cmd.process_group(0);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
-    cmd.spawn().map_err(|e| format!("{command}: {e}"))
+    cmd.spawn().map_err(|e| format!("{command}: {e}")).inspect(|child| crate::spawn::track(child, None))
 }
 
 pub fn root_uri(root: &Path) -> Option<String> {
@@ -542,6 +538,8 @@ impl Drop for Client {
         match &self.link {
             Link::Stdio(s) =>
             {
+                #[cfg(windows)]
+                crate::spawn::untrack(lock(&s.child).id());
                 #[cfg(unix)]
                 if let Some(pid) = lock(&s.child).id() {
                     let _ = std::process::Command::new("kill")

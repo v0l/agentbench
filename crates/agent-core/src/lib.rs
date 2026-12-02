@@ -13,6 +13,7 @@ pub mod lsp;
 pub mod mcp;
 pub mod pool;
 pub mod sandbox;
+pub mod shell;
 pub mod skills;
 pub mod skillset;
 pub mod spawn;
@@ -22,6 +23,8 @@ pub mod tools;
 #[cfg(feature = "web")]
 pub mod web;
 pub mod workspace;
+#[cfg(windows)]
+pub mod winjob;
 
 pub use async_trait::async_trait;
 pub use tokio_util::sync::CancellationToken;

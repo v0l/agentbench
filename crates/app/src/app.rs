@@ -420,6 +420,7 @@ struct AddProject {
     path: String,
     name: String,
     create: bool,
+    folder: bool,
 }
 
 struct FileIssue {
@@ -497,6 +498,7 @@ struct Settings {
     supervisor_model: String,
     supervisor_loaded: bool,
     restart: Option<agentbench_core::RestartSettings>,
+    shell: Option<agentbench_core::ShellSettings>,
     restart_asked: bool,
     web_search: Option<agentbench_core::WebSearchStatus>,
     web_test: Option<Result<agentbench_core::WebSearchTestResult, String>>,
@@ -2707,7 +2709,7 @@ impl App {
     }
 
     pub fn add_project_on_server(&mut self, slot: u32, path: &str) {
-        let new = NewProject { path: path.to_string(), name: None, create: false };
+        let new = NewProject { path: path.to_string(), name: None, create: false, folder: false };
         if let Some(c) = &mut self.client {
             c.add_project_on(slot, &new);
         }
@@ -3159,6 +3161,11 @@ impl App {
             Reply::RestartSettings(r) => {
                 if let Some(st) = self.settings.as_mut() {
                     st.restart = Some(r);
+                }
+            }
+            Reply::ShellSettings(r) => {
+                if let Some(st) = self.settings.as_mut() {
+                    st.shell = Some(r);
                 }
             }
             Reply::WebSearch(s) => {
@@ -4731,6 +4738,7 @@ mod tests {
             created_at: id,
             home: false,
             supervisor: false,
+            folder: false,
             pinned: false,
             tags: vec![],
             automation: None,

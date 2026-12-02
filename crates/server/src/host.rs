@@ -169,7 +169,7 @@ impl Reader {
 }
 
 pub fn default_devices() -> Vec<String> {
-    let mut out = vec![std::env::var("TMPDIR").ok().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "/tmp".into())];
+    let mut out = vec![std::env::var("TMPDIR").ok().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| std::env::temp_dir().display().to_string())];
     if let Some(parent) = std::env::var("CARGO_TARGET_DIR")
         .ok()
         .filter(|t| !t.trim().is_empty())

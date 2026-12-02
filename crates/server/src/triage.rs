@@ -56,7 +56,7 @@ fn project_ids(store: &Store) -> Vec<(Id, String)> {
         .projects()
         .unwrap_or_default()
         .into_iter()
-        .filter(|p| !p.builtin())
+        .filter(|p| p.has_worktrees())
         .map(|p| (p.id, p.name))
         .collect()
 }

@@ -45,6 +45,7 @@ pub enum Reply {
     Title(agentbench_core::TitleSettings),
     SupervisorModel(String),
     RestartSettings(agentbench_core::RestartSettings),
+    ShellSettings(agentbench_core::ShellSettings),
     WebSearch(agentbench_core::WebSearchStatus),
     WebSearchTest(Result<agentbench_core::WebSearchTestResult, String>),
     /// Where the server runs its speech models. `None` when the server is too old to say.
@@ -679,6 +680,19 @@ impl Client {
     pub fn set_restart_settings(&mut self, s: &agentbench_core::RestartSettings) {
         let req = self.request(Method::PUT, "/api/settings/restart", Self::json(s));
         self.send(req, Reply::RestartSettings);
+    }
+
+    pub fn shell_settings(&mut self) {
+        let req = self.request(Method::GET, "/api/settings/shell", None);
+        self.dispatch(req, |res| match res.ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+            Some(r) => Reply::ShellSettings(r),
+            None => Reply::Done(String::new()),
+        });
+    }
+
+    pub fn set_shell_settings(&mut self, s: &agentbench_core::ShellSettings) {
+        let req = self.request(Method::PUT, "/api/settings/shell", Self::json(s));
+        self.send(req, Reply::ShellSettings);
     }
 
     pub fn web_search(&mut self) {

@@ -324,6 +324,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "title_auto", "INTEGER NOT NULL DEFAULT 0"),
     ("projects", "home", "INTEGER NOT NULL DEFAULT 0"),
     ("projects", "supervisor", "INTEGER NOT NULL DEFAULT 0"),
+    ("projects", "folder", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "effort", "TEXT"),
     ("projects", "pinned", "INTEGER NOT NULL DEFAULT 0"),
     ("projects", "tags", "TEXT NOT NULL DEFAULT '[]'"),
@@ -854,6 +855,7 @@ fn project_row(row: &Row) -> rusqlite::Result<Project> {
         created_at: row.get("created_at")?,
         home: row.get("home")?,
         supervisor: row.get("supervisor")?,
+        folder: row.get("folder")?,
         pinned: row.get("pinned")?,
         tags: serde_json::from_str(&row.get::<_, String>("tags")?).unwrap_or_default(),
         automation: row
@@ -1287,6 +1289,10 @@ impl Store {
 
     pub fn add_supervisor(&self, name: &str, path: &str) -> Result<Project> {
         self.add_builtin(name, path, "supervisor")
+    }
+
+    pub fn add_folder(&self, name: &str, path: &str) -> Result<Project> {
+        self.add_builtin(name, path, "folder")
     }
 
     fn add_builtin(&self, name: &str, path: &str, kind: &str) -> Result<Project> {
@@ -3829,7 +3835,7 @@ mod tests {
         let sess = s.add_session(main.id, "pi", "t", None, None).unwrap();
         let other = s.add_session(main.id, "pi", "t", None, None).unwrap();
         for i in 0..50 {
-            s.add_message(sess.id, &Entry::user(&format!("old {i}"))).unwrap();
+            s.add_message(sess.id, &Entry::user(format!("old {i}"))).unwrap();
         }
         assert_eq!(s.messages_since_summary(sess.id).unwrap().len(), 50);
         s.add_message(sess.id, &Entry::Summary { text: "first".into() }).unwrap();

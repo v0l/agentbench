@@ -132,6 +132,7 @@ pub fn router(api: Api) -> Router {
         .route("/api/settings/cross-project", get(get_cross).delete(clear_cross))
         .route("/api/settings/autorun", get(get_autorun).put(put_autorun))
         .route("/api/settings/restart", get(get_restart).put(put_restart))
+        .route("/api/settings/shell", get(get_shell).put(put_shell))
         .route("/api/web-search", get(get_web_search))
         .route("/api/web-search/test", post(test_web_search))
         .route("/api/server/restart", post(restart_server))
@@ -765,6 +766,9 @@ async fn add_project(
 ) -> Reply<agentbench_core::Project> {
     let store = api.runner.store().clone();
     let project = tokio::task::spawn_blocking(move || {
+        if new.folder {
+            return projects::add_folder(&store, std::path::Path::new(new.path.trim()), new.name.as_deref());
+        }
         projects::add(
             &store,
             std::path::Path::new(new.path.trim()),
@@ -1443,6 +1447,17 @@ async fn test_web_search(
 ) -> Reply<agentbench_core::WebSearchTestResult> {
     let ask = body.map(|b| b.0).unwrap_or_default();
     Ok(Json(crate::web_search::test(ask.queries).await))
+}
+
+async fn get_shell(State(api): State<Api>) -> Reply<agentbench_core::ShellSettings> {
+    Ok(Json(crate::shell_setting::settings(api.runner.store())))
+}
+
+async fn put_shell(
+    State(api): State<Api>,
+    Json(body): Json<agentbench_core::ShellSettings>,
+) -> Reply<agentbench_core::ShellSettings> {
+    crate::shell_setting::save(api.runner.store(), &body).map(Json).map_err(bad)
 }
 
 async fn get_restart(State(api): State<Api>) -> Reply<agentbench_core::RestartSettings> {

@@ -129,7 +129,7 @@ impl ServerSpec {
 }
 
 fn toolchain_dirs() -> Vec<PathBuf> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Vec::new() };
+    let Some(home) = dirs::home_dir() else { return Vec::new() };
     let mut dirs: Vec<PathBuf> = [
         ".cargo/bin",
         ".cargo/registry",
@@ -158,7 +158,7 @@ fn toolchain_dirs() -> Vec<PathBuf> {
 }
 
 fn toolchain_env() -> Vec<(String, String)> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = dirs::home_dir();
     let mut env = Vec::new();
     let mut put = |name: &str, fallback: Option<PathBuf>| {
         let value = std::env::var_os(name).map(PathBuf::from).or(fallback);
@@ -178,7 +178,7 @@ fn toolchain_env() -> Vec<(String, String)> {
 }
 
 fn tool_dirs() -> Vec<PathBuf> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Vec::new() };
+    let Some(home) = dirs::home_dir() else { return Vec::new() };
     let mut dirs = vec![
         home.join(".cargo/bin"),
         home.join("go/bin"),
@@ -466,9 +466,8 @@ impl Code {
         on_path.extend(tool_dirs().into_iter().filter(|d| d.is_dir()));
         let readable: Vec<PathBuf> = toolchain_dirs().into_iter().filter(|d| d.exists()).collect();
         let confine = self.settings.confine.widened(&on_path, &readable, &toolchain_env());
-        let line = spawn::line(program, &spec.args);
         self.started.fetch_add(1, Ordering::Relaxed);
-        spawn::prepare(&line, root, &confine)
+        spawn::prepare_program(program, &spec.args, root, &confine)
     }
 
     fn serves_any(&self, path: &Path) -> bool {
@@ -737,6 +736,7 @@ impl Code {
             Some(mb) if config.scope && scope::available() => spawn::Prepared {
                 command: scope::wrap(prepared.command, mb),
                 scratch: prepared.scratch,
+                input: prepared.input,
             },
             _ => prepared,
         };
@@ -1851,7 +1851,7 @@ mod tests {
         assert_eq!(c.lsp[0].ids["zon"], "zon");
         let d: Settings = serde_json::from_value(json!({})).unwrap();
         assert!(d.diagnostics && d.role == "user" && d.lsp.is_empty());
-        assert!(d.confine.sandboxed());
+        assert_eq!(d.confine.sandboxed(), cfg!(not(windows)));
     }
 
     fn project(files: &[&str]) -> tempfile::TempDir {
@@ -2098,6 +2098,7 @@ mod tests {
     }
 
     /// Needs rust-analyzer; skipped where it is not installed.
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn it_finds_units_and_their_users_through_rust_analyzer() {
         if spawn::resolve(Path::new("rust-analyzer")).is_none() {
@@ -2268,6 +2269,7 @@ done
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_session_with_no_code_call_starts_no_language_server() {
         let f = fake(quick());
@@ -2282,6 +2284,7 @@ done
         assert_eq!(f.code.status(dir.path())[0].health, Health::Idle);
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn the_first_code_call_starts_the_server_and_edits_then_use_it() {
         let f = fake(quick());
@@ -2297,6 +2300,7 @@ done
         assert_eq!(f.code.launches(), 1);
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn an_idle_server_stops_after_the_timeout_and_restarts_saying_so_once() {
         let f = fake(quick());
@@ -2317,6 +2321,7 @@ done
         assert!(!again.contains("restarted"), "said once: {again}");
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn the_third_session_queues_then_hears_who_holds_the_servers() {
         let f = fake(super::super::pool::Config { max: 2, ..quick() });
@@ -2339,6 +2344,7 @@ done
         assert!(out.contains("thing") && !out.contains("restarted"), "{out}");
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_answering_a_call_is_never_stopped() {
         let f = fake(quick());
@@ -2355,6 +2361,7 @@ done
         assert_eq!(f.pool.stop_idle_language_servers().servers, 1);
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn pressure_stops_idle_servers_and_keeps_one_used_in_the_last_minute() {
         let f = fake(quick());

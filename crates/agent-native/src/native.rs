@@ -12,7 +12,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 
 /// How long the server may take to send the response headers. Servers that queue
 /// requests or read a long prompt first can take a while, but not minutes.
@@ -1012,17 +1011,28 @@ fn question_of(v: &Value) -> Option<Question> {
 }
 
 fn bash_spec() -> Spec {
+    let windows = cfg!(windows);
+    let intro = if windows {
+        format!(
+            "Runs a shell command in the worktree and reads what it prints: git, cargo, tests, scripts, anything installed. {} {} ",
+            agent_core::shell::Shell::current().guide(),
+            agent_core::shell::sandbox_note()
+        )
+    } else {
+        "Runs a shell command in the worktree and reads what it prints: git, cargo, tests, scripts, anything installed. ".to_string()
+    };
     Spec::new(
         "bash",
-        "Use write_file to create files, edit_file to change them (it also takes `then` to run a test after) and replace_in_files for a regex change across files; \
-         bash is only for programs. Runs a shell command in the worktree and reads what it prints: git, cargo, tests, scripts, anything installed. \
+        &format!("Use write_file to create files, edit_file to change them (it also takes `then` to run a test after) and replace_in_files for a regex change across files; \
+         bash is only for programs. {intro}\
          It runs as the user with their environment, in the worktree. Do not use it to read, search, list, create or edit files \
          (cat, head, sed, grep, find, ls, tee, heredocs, python or perl one-liners): read_file, search_files, list_files, write_file, \
          edit_file, replace_in_files and the code_* tools do that, and a bash command that edits a file gets a note telling you so. \
-         To wait for a long job, run it with background:true and call bash_output with until; never sleep.",
+         To wait for a long job, run it with background:true and call bash_output with until; never sleep."),
         object(
             json!({
-                "command": string("The command line, run by bash -c"),
+                "command": string(&format!("The command line, run by {}", if windows { agent_core::shell::Shell::current().name() } else { "bash -c" })),
+                "shell": string("Windows only: powershell, cmd or gitbash; the default is the one named in this tool's description"),
                 "timeout_s": { "type": "integer", "description": "Seconds before it is killed, default 120, at most 600" },
                 "memory_mb": { "type": "integer", "description": "Memory cap in MB for the command and every process it starts, default 1024. The whole tree is killed when it goes over. Raise it for builds, tests and anything heavy (cargo, vLLM); 0 removes the cap. With background the default is 8192 and the job runs in its own systemd scope: cargo test of a big workspace needs 12000 to 16000" },
                 "background": { "type": "boolean", "description": "Start it and answer at once with a handle. Use it for anything that may take more than a few minutes (long builds, tests, GPU runs, remote work like `ssh host 'cd x && cmd'`, which ends when the remote command does), and for dev servers and watchers. Wait for it with bash_output `until`, which wakes the moment it finishes; read it with bash_output and stop it with bash_kill. Needs no timeout. Never sleep to wait: `sleep 30` or more is refused" },
@@ -3303,6 +3313,7 @@ impl Native {
                             then,
                             number(&["then_timeout_s", "timeout_s", "timeout"]).map(|n| n as u64),
                             super::limits::Limits::from_args(args),
+                            agent_core::shell::Shell::current(),
                             cx,
                             io,
                         )
@@ -3320,12 +3331,13 @@ impl Native {
             "bash" if args.get("background").and_then(Value::as_bool).unwrap_or(false) => {
                 let command = files::text(args, &["command", "cmd"]).ok_or("missing `command`")?;
                 let confine = agent_core::spawn::Confine::Open { env: cx.env() };
-                let handle = self.jobs.start_limited(
+                let handle = self.jobs.start_shell(
                     &cx.session.to_string(),
                     ws.root(),
                     command,
                     &confine,
                     super::limits::Limits::background_from_args(args),
+                    agent_core::shell::Shell::from_args(args)?,
                 )?;
                 Ok(format!(
                     "started in the background as {handle}. bash_output {handle} reads what it prints; bash_kill {handle} stops it.{}",
@@ -3369,6 +3381,7 @@ impl Native {
                     command,
                     number(&["timeout_s", "timeout"]).map(|n| n as u64),
                     super::limits::Limits::from_args(args),
+                    agent_core::shell::Shell::from_args(args)?,
                     cx,
                     io,
                 )
@@ -3398,7 +3411,7 @@ impl Native {
                 let out = gated("risky_action", args, cx, io).await?;
                 match (out["run"].as_str(), out["cwd"].as_str()) {
                     (Some(run), Some(cwd)) => {
-                        let ran = bash(Path::new(cwd), run, Some(BASH_MAX), Default::default(), cx, io).await?;
+                        let ran = bash(Path::new(cwd), run, Some(BASH_MAX), Default::default(), agent_core::shell::Shell::current(), cx, io).await?;
                         Ok(format!("{}\n\n{ran}", serde_json::to_string_pretty(&out).unwrap_or_default()))
                     }
                     _ => Ok(serde_json::to_string_pretty(&out).unwrap_or_default()),
@@ -3849,6 +3862,7 @@ async fn bash(
     command: &str,
     timeout: Option<u64>,
     limits: super::limits::Limits,
+    shell: agent_core::shell::Shell,
     cx: &Context,
     io: &dyn Io,
 ) -> Result<String, String> {
@@ -3856,15 +3870,11 @@ async fn bash(
         return Err("`command` is empty".into());
     }
     let limit = Duration::from_secs(timeout.unwrap_or(BASH_DEFAULT).clamp(1, BASH_MAX));
-    let mut cmd = Command::new("bash");
-    cmd.arg("-c")
-        .arg(command)
-        .current_dir(cwd)
-        .envs(cx.env())
-        .env("NO_COLOR", "1")
-        .env("GIT_PAGER", "cat")
-        .env("PAGER", "cat")
-        .stdin(std::process::Stdio::null())
+    let confine = agent_core::spawn::Confine::Open { env: cx.env() };
+    let prepared = agent_core::spawn::prepare_with(shell, command, cwd, &confine)?;
+    let input = prepared.input;
+    let mut cmd = prepared.command;
+    cmd.stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
@@ -3877,6 +3887,8 @@ async fn bash(
     }
     let started = Instant::now();
     let mut child = cmd.spawn().map_err(|e| format!("bash: {e}"))?;
+    agent_core::spawn::track(&child, if cfg!(windows) { limits.memory_mb } else { None });
+    agent_core::spawn::feed(&mut child, input);
     let read = |pipe: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
         let buf = Arc::new(std::sync::Mutex::new(Vec::new()));
         let shared = buf.clone();
@@ -3912,15 +3924,20 @@ async fn bash(
         if let Some(pid) = child.id() {
             crate::tree::signal_group(pid, "-KILL").await;
         }
+        #[cfg(windows)]
+        if let Some(pid) = child.id() {
+            agent_core::spawn::signal_group(pid, "-KILL").await;
+        }
         let _ = child.kill().await;
     }
+    agent_core::spawn::untrack(root_pid);
     let drained = |task: tokio::task::JoinHandle<()>, buf: Arc<std::sync::Mutex<Vec<u8>>>| async move {
         let mut task = task;
         if tokio::time::timeout(PIPE_GRACE, &mut task).await.is_err() {
             task.abort();
         }
         let bytes = buf.lock().map(|b| b.clone()).unwrap_or_default();
-        String::from_utf8_lossy(&bytes).into_owned()
+        agent_core::spawn::decode(&bytes)
     };
     let mut text = drained(out_task, out_buf).await;
     let stderr = drained(err_task, err_buf).await;
@@ -4234,6 +4251,7 @@ mod tests {
         assert_eq!(symbol_looked_up("read_file", &json!({"path": "x"})), None);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_first_symbol_search_points_at_code_find_and_only_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -4284,6 +4302,7 @@ mod tests {
     }
 
     /// Needs rust-analyzer; skipped where it is not installed.
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn errors_from_the_language_server_follow_an_edit_in_the_configured_role() {
         if crate::resolve(Path::new("rust-analyzer")).is_none() {
@@ -4336,6 +4355,7 @@ mod tests {
     }
 
     /// Needs rust-analyzer; skipped where it is not installed.
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn diagnostics_from_an_earlier_turn_are_replayed_and_a_fix_in_a_later_one_is_reported() {
         if crate::resolve(Path::new("rust-analyzer")).is_none() {
@@ -4632,6 +4652,7 @@ mod tests {
             "python3 -c 'b = bytearray(300 << 20); import time; time.sleep(30)'",
             Some(20),
             limits,
+            agent_core::shell::Shell::current(),
             &c,
             &io,
         )
@@ -5765,15 +5786,15 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let io = TestIo::new(Arc::new(FakeApi));
         let c = context();
-        let ok = bash(dir.path(), "pwd; echo $AGENTBENCH_SESSION", None, Default::default(), &c, &io).await.unwrap();
+        let ok = bash(dir.path(), "pwd; echo $AGENTBENCH_SESSION", None, Default::default(), agent_core::shell::Shell::current(), &c, &io).await.unwrap();
         assert!(
             ok.contains(&dunce::canonicalize(dir.path()).unwrap().display().to_string())
                 || ok.contains(&dir.path().display().to_string())
         );
         assert!(ok.contains(&format!("\n{}\n", crate::test_session())));
-        let bad = bash(dir.path(), "echo oops >&2; exit 3", None, Default::default(), &c, &io).await.unwrap_err();
+        let bad = bash(dir.path(), "echo oops >&2; exit 3", None, Default::default(), agent_core::shell::Shell::current(), &c, &io).await.unwrap_err();
         assert!(bad.contains("oops") && bad.contains("exit 3"), "{bad}");
-        let slow = bash(dir.path(), "sleep 5", Some(1), Default::default(), &c, &io).await.unwrap_err();
+        let slow = bash(dir.path(), "sleep 5", Some(1), Default::default(), agent_core::shell::Shell::current(), &c, &io).await.unwrap_err();
         assert!(slow.contains("killed after 1s"), "{slow}");
     }
 
@@ -5786,7 +5807,7 @@ for line in sys.stdin:
         let started = Instant::now();
         let ran = tokio::time::timeout(
             Duration::from_secs(10),
-            bash(dir.path(), "echo before; cd . && sleep 6 & echo after", None, Default::default(), &c, &io),
+            bash(dir.path(), "echo before; cd . && sleep 6 & echo after", None, Default::default(), agent_core::shell::Shell::current(), &c, &io),
         )
         .await
         .expect("bash waited for a background job that outlived it")

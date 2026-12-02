@@ -1,4 +1,5 @@
 use super::sandbox::{self, Plan, Shared};
+use super::shell::Shell;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +19,9 @@ pub enum Confine {
 
 impl Default for Confine {
     fn default() -> Self {
+        if cfg!(windows) {
+            return Confine::Open { env: Vec::new() };
+        }
         Confine::Sandbox { tool_dirs: Vec::new(), shared: Vec::new(), env: Vec::new() }
     }
 }
@@ -81,6 +85,7 @@ impl Drop for Scratch {
 pub struct Prepared {
     pub command: Command,
     pub scratch: Option<Scratch>,
+    pub input: Option<String>,
 }
 
 pub fn quote(word: &str) -> String {
@@ -99,6 +104,33 @@ pub fn line(program: &Path, args: &[String]) -> String {
 }
 
 pub fn prepare(shell_line: &str, cwd: &Path, confine: &Confine) -> Result<Prepared, String> {
+    prepare_with(Shell::current(), shell_line, cwd, confine)
+}
+
+pub fn prepare_program(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    confine: &Confine,
+) -> Result<Prepared, String> {
+    if cfg!(windows) {
+        let Confine::Open { env } = confine else {
+            return Err(format!("no sandbox on this machine ({})", sandbox::why_not()));
+        };
+        let mut command = Command::new(program);
+        command.args(args).envs(env.iter().cloned()).env("NO_COLOR", "1").current_dir(cwd).kill_on_drop(true);
+        no_console(&mut command);
+        return Ok(Prepared { command, scratch: None, input: None });
+    }
+    prepare_with(Shell::Posix, &line(program, args), cwd, confine)
+}
+
+pub fn prepare_with(
+    shell: Shell,
+    shell_line: &str,
+    cwd: &Path,
+    confine: &Confine,
+) -> Result<Prepared, String> {
     if shell_line.trim().is_empty() {
         return Err("`command` is empty".into());
     }
@@ -106,8 +138,13 @@ pub fn prepare(shell_line: &str, cwd: &Path, confine: &Confine) -> Result<Prepar
         Confine::Sandbox { tool_dirs, shared, env } => {
             if !sandbox::supported() {
                 return Err(format!(
-                    "unavailable: no sandbox on this machine ({})",
-                    sandbox::why_not()
+                    "unavailable: no sandbox on this machine ({}); {}",
+                    sandbox::why_not(),
+                    if cfg!(windows) {
+                        "Windows has no sandbox, so commands run open"
+                    } else {
+                        "commands cannot be confined here"
+                    }
                 ));
             }
             let scratch = Scratch::new()?;
@@ -122,18 +159,22 @@ pub fn prepare(shell_line: &str, cwd: &Path, confine: &Confine) -> Result<Prepar
             let me = std::env::current_exe().map_err(|e| e.to_string())?;
             let mut command = Command::new(me);
             command.args(sandbox::helper_args(&plan)?);
-            Prepared { command, scratch: Some(scratch) }
+            Prepared { command, scratch: Some(scratch), input: None }
         }
         Confine::Open { env } => {
-            let mut command = Command::new(sandbox::shell());
+            let invocation = shell.invocation(shell_line)?;
+            let mut command = Command::new(&invocation.program);
+            command.args(&invocation.args);
+            #[cfg(windows)]
+            if let Some(raw) = &invocation.raw {
+                command.raw_arg(raw);
+            }
             command
-                .arg("-c")
-                .arg(shell_line)
                 .envs(env.iter().cloned())
                 .env("NO_COLOR", "1")
                 .env("GIT_PAGER", "cat")
                 .env("PAGER", "cat");
-            Prepared { command, scratch: None }
+            Prepared { command, scratch: None, input: invocation.input }
         }
     };
     prepared.command.current_dir(cwd).kill_on_drop(true);
@@ -160,17 +201,14 @@ pub async fn run(
     timeout: Duration,
     stop: &CancellationToken,
 ) -> Result<Output, String> {
+    let input = prepared.input.clone().or_else(|| stdin.map(str::to_string));
     let cmd = &mut prepared.command;
-    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
-        let input = input.to_string();
-        tokio::spawn(async move {
-            let _ = pipe.write_all(input.as_bytes()).await;
-        });
-    }
+    track(&child, None);
+    feed(&mut child, input);
     let drain = |pipe: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
         tokio::spawn(async move {
             let mut buf = Vec::new();
@@ -201,7 +239,7 @@ pub async fn run(
         let Ok(Ok(bytes)) = tokio::time::timeout(Duration::from_millis(500), reader).await else {
             continue;
         };
-        text.push_str(&String::from_utf8_lossy(&bytes));
+        text.push_str(&decode(&bytes));
         if !text.ends_with('\n') && !text.is_empty() {
             text.push('\n');
         }
@@ -242,7 +280,49 @@ pub fn clip(text: String) -> String {
     format!("{}\n[... {} bytes left out ...]\n{}", &text[..head], tail - head, &text[tail..])
 }
 
+pub fn feed(child: &mut Child, input: Option<String>) {
+    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
+        tokio::spawn(async move {
+            let _ = pipe.write_all(input.as_bytes()).await;
+            let _ = pipe.shutdown().await;
+        });
+    }
+}
+
+pub fn track(child: &Child, memory_mb: Option<u64>) {
+    #[cfg(windows)]
+    if let (Some(pid), Some(handle)) = (child.id(), child.raw_handle()) {
+        super::winjob::adopt(pid, handle as _, memory_mb);
+    }
+    #[cfg(not(windows))]
+    let _ = (child, memory_mb);
+}
+
+pub fn untrack(pid: Option<u32>) {
+    #[cfg(windows)]
+    if let Some(pid) = pid {
+        super::winjob::release(pid);
+    }
+    #[cfg(not(windows))]
+    let _ = pid;
+}
+
+pub fn decode(bytes: &[u8]) -> String {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(t) => t.to_string(),
+        #[cfg(windows)]
+        Err(_) => super::winjob::oem_text(bytes),
+        #[cfg(not(windows))]
+        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+    };
+    if cfg!(windows) { text.replace("\r\n", "\n") } else { text }
+}
+
 pub async fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        signal_group(pid, "-KILL").await;
+    }
     #[cfg(unix)]
     if let Some(pid) = child.id() {
         signal_group(pid, "-TERM").await;
@@ -266,7 +346,14 @@ pub async fn signal_group(pid: u32, signal: &str) {
 
 #[cfg(not(unix))]
 pub async fn signal_group(pid: u32, _signal: &str) {
-    let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).status().await;
+    #[cfg(windows)]
+    if super::winjob::terminate(pid) {
+        return;
+    }
+    let mut taskkill = Command::new("taskkill");
+    taskkill.args(["/F", "/T", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null());
+    no_console(&mut taskkill);
+    let _ = taskkill.status().await;
 }
 
 #[cfg(unix)]
@@ -286,11 +373,36 @@ fn no_console(cmd: &mut Command) {
 fn no_console(_cmd: &mut Command) {}
 
 pub fn resolve(program: &Path) -> Option<PathBuf> {
+    resolve_in(program, std::env::var_os("PATH")?.as_os_str(), std::env::var_os("PATHEXT").as_deref())
+}
+
+pub fn resolve_in(
+    program: &Path,
+    path: &std::ffi::OsStr,
+    pathext: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let suffixes: Vec<String> = if cfg!(windows) {
+        let ext = pathext
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+        std::iter::once(String::new())
+            .chain(ext.split(';').filter(|e| !e.is_empty()).map(str::to_string))
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+    let with = |base: PathBuf| {
+        suffixes.iter().find_map(|s| {
+            let mut name = base.clone().into_os_string();
+            name.push(s);
+            let candidate = PathBuf::from(name);
+            candidate.is_file().then_some(candidate)
+        })
+    };
     if program.components().count() > 1 {
-        return program.is_file().then(|| program.to_path_buf());
+        return with(program.to_path_buf());
     }
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths).map(|dir| dir.join(program)).find(|p| p.is_file())
+    std::env::split_paths(path).find_map(|dir| with(dir.join(program)))
 }
 
 #[cfg(all(test, unix))]

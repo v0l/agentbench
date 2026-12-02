@@ -236,11 +236,7 @@ pub trait Agent: Send + Sync {
 }
 
 pub fn resolve(program: &Path) -> Option<PathBuf> {
-    if program.components().count() > 1 {
-        return program.is_file().then(|| program.to_path_buf());
-    }
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths).map(|dir| dir.join(program)).find(|p| p.is_file())
+    agent_core::spawn::resolve(program)
 }
 
 pub fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {

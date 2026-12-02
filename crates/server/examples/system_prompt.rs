@@ -33,8 +33,7 @@ fn main() -> Result<(), String> {
         project_path: cwd.to_string_lossy().into(),
         branch,
         home: false,
-        supervisor: false,
-        issue: None,
+        supervisor: false,        issue: None,
         api_url: format!(
             "http://127.0.0.1:{}",
             agentbench_server::DEFAULT_LISTEN.rsplit(':').next().unwrap_or("7420")

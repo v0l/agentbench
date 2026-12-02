@@ -9,11 +9,30 @@ All notable changes to Agentbench are listed here. The format follows
 ### Added
 - The server serves https with a self signed certificate it makes on first start. Windows pin it: the pairing link carries the fingerprint (`fp`), adding a workspace by hand asks to trust the certificate once, and a changed certificate is refused with both fingerprints. `agentbench-server tls fingerprint` and `tls rotate`, `--fingerprint` / `AGENTBENCH_FINGERPRINT`, `[tls]` settings, and `tls_warnings` in `/health`.
 
+## [0.11.0] - 2026-12-01
+
+### Added
+- Hands free voice: an open microphone with barge in, echo cancelling, and replies through a duplex model that stays quiet until you speak. Push to talk takes can be sent on their own after a countdown, with the quiet length, countdown and its notice configurable.
+- A questions log for the supervisor chat: every question, answer, judge verdict and file in one panel that filters and exports to markdown.
+- Projects on plain folders without git, with a single checkout and no worktrees.
+- A shell setting on Windows picks powershell, cmd, bash or git bash for every tool that runs a command.
+- `save_file` copies a file into the workspace and names itself in guard messages.
+- A workspace Docker image for the server.
+- `agentbench connect` prints a link and the add workspace dialog accepts a pasted one.
+- GitHub release writes (`gh release`) now need approval too, and a worker can never push to main or master; the supervisor chat still can.
+- API version 22.
+
 ### Changed
-- A secret value of 8 or more characters is hidden from every later tool result, and a secret placeholder inside `systemd-run`, `logger` or `docker run` is refused so the value never reaches the journal or process list.
-- A worker's whole process tree (agent CLI turns, bash, background jobs and everything cargo spawns) runs in a transient systemd scope under `agentbench-workers.slice`, with MemoryMax set to MemTotal less what the rest of the desktop uses, so a runaway test is killed alone. The host pressure watch also reads the full memory stall and tells running workers to pause when memory stalls.
-- A turn loads a chat only from its last summary, not the whole transcript.
 - Voice input and read aloud run in the inference-bench engine. The server starts `inference-bench-server` as a child process on a GPU (or the CPU) on the first speech request and passes `/v1/audio/*` to it; the window's "this device" voice input posts to the server on this machine. The routes take and answer what they did before, so phones, the web build and other clients change nothing. `[speech]` in `agentbench.toml` sets `gpu`, `cpu`, `program` and `idle_secs`.
+- A worker's whole process tree (agent CLI turns, bash, background jobs and everything cargo spawns) runs in a transient systemd scope under `agentbench-workers.slice`, with MemoryMax set to MemTotal less what the rest of the desktop uses, so a runaway test is killed alone. The host pressure watch also reads the full memory stall and tells running workers to pause when memory stalls.
+- A secret value of 8 or more characters is hidden from every later tool result, and a secret placeholder inside `systemd-run`, `logger` or `docker run` is refused so the value never reaches the journal or process list.
+- A turn loads a chat only from its last summary, not the whole transcript.
+- `web_search` scores providers per query and falls back when one returns junk, keeps sources only for code symbols and model names, and has a status page, a test search and provider settings.
+- Idle projects pause after an hour and come back with a Resume key; a project whose model provider is unavailable shows a paused state and the autopilot retries it with backoff.
+- Windows: the default shell is powershell, commands are sent as base64 so the code page cannot garble them, background jobs run in Windows job objects, paths with 8.3 short names and UNC paths are handled, and agent-core and agent-native build and pass their tests.
+- Language servers start lazily under a host cap and stop when the host is under pressure; MCP and LSP children are tracked in the job objects.
+- Merged and clean worktrees are swept, a worker's build dir is deleted with its worktree, and a project start holds when disk is low.
+- A tool call that fails the same way again and again is stopped by a loop guard.
 
 ### Removed
 - Candle, Kokoro and the in-process Whisper and Phonon, with the `cuda`, `metal` and `local-speech` features and the CUDA toolkit in the release builds. `speech.backend = "candle"` is refused with a message.

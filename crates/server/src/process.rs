@@ -196,10 +196,10 @@ pub fn queue_project(store: &Store, fallback: Option<Id>) -> Option<Id> {
     if let Some(p) = set.and_then(|id| projects.iter().find(|p| p.id == id)) {
         return Some(p.id);
     }
-    if let Some(p) = projects.iter().find(|p| !p.builtin() && p.name.eq_ignore_ascii_case("agentbench")) {
+    if let Some(p) = projects.iter().find(|p| p.has_worktrees() && p.name.eq_ignore_ascii_case("agentbench")) {
         return Some(p.id);
     }
-    fallback.and_then(|f| projects.iter().find(|p| p.id == f && !p.builtin())).map(|p| p.id)
+    fallback.and_then(|f| projects.iter().find(|p| p.id == f && p.has_worktrees())).map(|p| p.id)
 }
 
 pub fn open_reports(store: &Store, project: Id) -> Vec<Issue> {

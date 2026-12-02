@@ -297,6 +297,8 @@ pub enum Command {
         path: PathBuf,
         #[arg(long)]
         name: Option<String>,
+        #[arg(long)]
+        folder: bool,
     },
     /// Chat with an agent in the terminal. By default the chat runs in this process, in the
     /// current folder, and is kept nowhere; --server uses the tracked chats of the server.
@@ -840,8 +842,13 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             print!("{}", crate::connect::text(&name, &found, &token(&store).map_err(|e| e.0)?, &fp));
             Ok(())
         }
-        Command::Add { path, name } => {
-            let p = crate::projects::add(&store, &path, name.as_deref(), false).map_err(|e| e.0)?;
+        Command::Add { path, name, folder } => {
+            let p = if folder {
+                crate::projects::add_folder(&store, &path, name.as_deref())
+            } else {
+                crate::projects::add(&store, &path, name.as_deref(), false)
+            }
+            .map_err(|e| e.0)?;
             println!("{} {}", p.name, p.path);
             Ok(())
         }

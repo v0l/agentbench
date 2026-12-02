@@ -1,4 +1,5 @@
 use super::limits::Limits;
+use super::shell::Shell;
 use super::spawn::{self, Confine, Scratch};
 use std::collections::HashMap;
 use std::path::Path;
@@ -176,9 +177,22 @@ impl Jobs {
         confine: &Confine,
         limits: Limits,
     ) -> Result<String, String> {
-        self.start_with(session, cwd, command, confine, limits, scope::available())
+        self.start_shell(session, cwd, command, confine, limits, Shell::current())
     }
 
+    pub fn start_shell(
+        &self,
+        session: &str,
+        cwd: &Path,
+        command: &str,
+        confine: &Confine,
+        limits: Limits,
+        shell: Shell,
+    ) -> Result<String, String> {
+        self.start_with(session, cwd, command, confine, limits, scope::available(), shell)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn start_with(
         &self,
         session: &str,
@@ -187,6 +201,7 @@ impl Jobs {
         confine: &Confine,
         limits: Limits,
         use_scope: bool,
+        shell: Shell,
     ) -> Result<String, String> {
         if command.trim().is_empty() {
             return Err("`command` is empty".into());
@@ -200,8 +215,9 @@ impl Jobs {
                 "{running} background commands are already running; bash_kill some"
             ));
         }
-        let spawn::Prepared { command: mut cmd, scratch } = spawn::prepare(command, cwd, confine)?;
-        cmd.stdin(std::process::Stdio::null())
+        let spawn::Prepared { command: mut cmd, scratch, input } =
+            spawn::prepare_with(shell, command, cwd, confine)?;
+        cmd.stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         let limits = Limits { memory_mb: crate::cap::effective_mb(limits.memory_mb) };
@@ -211,6 +227,8 @@ impl Jobs {
             _ => cmd,
         };
         let mut child = cmd.spawn().map_err(|e| format!("bash: {e}"))?;
+        spawn::track(&child, if cfg!(windows) { limits.memory_mb } else { None });
+        spawn::feed(&mut child, input);
         let out = Arc::new(Mutex::new(Output::default()));
         let woke = Arc::new(Notify::new());
         let mut readers = Vec::new();
@@ -264,6 +282,7 @@ impl Jobs {
                     child.wait().await.ok()
                 }
             };
+            spawn::untrack(pid);
             let cap = limits.memory_mb.unwrap_or_default();
             let by_cap = over.or_else(|| scoped.then(|| scope::killed_by_signal(&status)).flatten().map(|_| cap));
             for r in readers {
@@ -352,7 +371,7 @@ impl Jobs {
                     exit: o.exit.flatten(),
                     seconds: j.started.elapsed().as_secs(),
                     dropped: o.dropped,
-                    text: String::from_utf8_lossy(&o.bytes).into_owned(),
+                    text: spawn::decode(&o.bytes),
                 }
             })
             .collect()
@@ -391,7 +410,7 @@ impl Jobs {
                     Some(Until::Exit) => false,
                     Some(Until::Pattern(re)) => {
                         let start = o.read.max(o.dropped) - o.dropped;
-                        String::from_utf8_lossy(&o.bytes[start..]).lines().any(|l| re.is_match(l))
+                        spawn::decode(&o.bytes[start..]).lines().any(|l| re.is_match(l))
                     }
                 };
                 if done {
@@ -407,7 +426,7 @@ impl Jobs {
         let mut o = lock(&job.out);
         let start = o.read.max(o.dropped);
         let skipped = start - o.read;
-        let full = String::from_utf8_lossy(&o.bytes[start - o.dropped..]).into_owned();
+        let full = spawn::decode(&o.bytes[start - o.dropped..]);
         let (text, counted) = tail_of(&full);
         o.read = o.dropped + o.bytes.len();
         let state = match o.exit {
@@ -477,7 +496,7 @@ mod tests {
             if scoped && !scope::available() {
                 continue;
             }
-            let h = jobs.start_with(SID, dir.path(), cmd, &open(), limits, scoped).unwrap();
+            let h = jobs.start_with(SID, dir.path(), cmd, &open(), limits, scoped, Shell::Posix).unwrap();
             let out = jobs
                 .output_until(SID, &h, Duration::from_secs(30), Some(&Until::Exit), &stop)
                 .await

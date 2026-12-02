@@ -292,6 +292,8 @@ pub struct Project {
     #[serde(default)]
     pub supervisor: bool,
     #[serde(default)]
+    pub folder: bool,
+    #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -778,6 +780,10 @@ impl Project {
 
     pub fn builtin(&self) -> bool {
         self.home || self.supervisor
+    }
+
+    pub fn has_worktrees(&self) -> bool {
+        !self.home && !self.supervisor && !self.folder
     }
 
     pub fn level(&self, default: Automation) -> Automation {
@@ -2066,6 +2072,8 @@ pub struct NewProject {
     /// Make the folder when it is missing, and `git init` it when it is not a repo yet.
     #[serde(default)]
     pub create: bool,
+    #[serde(default)]
+    pub folder: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2284,6 +2292,16 @@ pub struct RestartSettings {
 }
 
 pub const RESTART_DRAIN_DEFAULT: u64 = 600;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellSettings {
+    #[serde(default)]
+    pub shell: String,
+    #[serde(default)]
+    pub choices: Vec<String>,
+    #[serde(default)]
+    pub windows: bool,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WebSearchProvider {
@@ -2940,7 +2958,9 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 20;
+pub const API_VERSION: u32 = 22;
+pub const API_SHELL_SETTING: u32 = 22;
+pub const API_FOLDER_PROJECT: u32 = 21;
 pub const API_WEB_SEARCH: u32 = 20;
 pub const API_PROVIDER_UNAVAILABLE: u32 = 19;
 pub const API_PROJECT_PAUSE: u32 = 18;
