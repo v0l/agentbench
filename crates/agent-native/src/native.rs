@@ -1,5 +1,6 @@
 use super::{Agent, Context, Event, Io, Turn, async_trait, brief, files, media};
 use crate::audio::SPEECH_RATE;
+use crate::host::{Chunk, LocalHost, Place, PromptFiles, ToolHost};
 use agentbench_core::{Entry, Question, SUMMARY_PREAMBLE, Said, Sent, Usage};
 use agent_core::mcp::Mcp;
 use agent_core::skillset;
@@ -239,6 +240,7 @@ pub struct Native {
     pub mcp: Arc<Mcp>,
     pub pace: Pace,
     pub scope: Scope,
+    pub host: Option<Arc<dyn ToolHost>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,6 +316,7 @@ impl Default for Native {
             mcp: Arc::new(Mcp::new(mcp_settings())),
             pace: Pace::default(),
             scope: Scope::default(),
+            host: None,
         }
     }
 }
@@ -327,23 +330,21 @@ pub fn mcp_settings() -> agent_core::mcp::Settings {
 }
 
 impl Native {
+    #[cfg(test)]
     fn usable_languages(&self, root: &Path) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .code
-            .status(root)
-            .into_iter()
-            .filter(|l| {
-                !matches!(
-                    l.health,
-                    agent_core::code::Health::Missing
-                        | agent_core::code::Health::Failed
-                )
-            })
-            .map(|l| l.name)
-            .collect();
-        names.sort();
-        names.dedup();
-        names
+        crate::host::usable_languages(&self.code, root)
+    }
+
+    pub fn host(&self) -> Arc<dyn ToolHost> {
+        match &self.host {
+            Some(host) => host.clone(),
+            None => Arc::new(LocalHost {
+                jobs: self.jobs.clone(),
+                code: self.code.clone(),
+                browsers: self.browsers.clone(),
+                mcp: self.mcp.clone(),
+            }),
+        }
     }
 
     pub fn new(model: Model) -> Native {
@@ -1441,13 +1442,21 @@ pub fn system(turn: &Turn, base: &Model, mcp: &Mcp) -> String {
     system_in(turn, base, mcp, Scope::default())
 }
 
+pub fn prompt_files_in(root: &Path, mcp: &Mcp) -> PromptFiles {
+    PromptFiles {
+        instructions: instructions(root),
+        skills: skillset::discover(&skillset::roots(root), &[]),
+        mcp: mcp.section(root),
+    }
+}
+
 pub fn system_in(turn: &Turn, base: &Model, mcp: &Mcp, scope: Scope) -> String {
-    let servers = if scope.mcp { mcp.section(turn.cwd) } else { None };
-    let skills = if scope.skills {
-        skillset::discover(&skillset::roots(turn.cwd), &[])
-    } else {
-        Vec::new()
-    };
+    system_with(turn, base, prompt_files_in(turn.cwd, mcp), scope)
+}
+
+fn system_with(turn: &Turn, base: &Model, files: PromptFiles, scope: Scope) -> String {
+    let servers = if scope.mcp { files.mcp } else { None };
+    let skills = if scope.skills { files.skills } else { Vec::new() };
     let mut out = format!("Working directory: {}\n\n", turn.cwd.display());
     if scope.tracked {
         out.push_str(&brief(turn.context));
@@ -1480,7 +1489,7 @@ pub fn system_in(turn: &Turn, base: &Model, mcp: &Mcp, scope: Scope) -> String {
     {
         out.push_str(&section("user_instructions", &text));
     }
-    if let Some(text) = instructions(turn.cwd) {
+    if let Some(text) = files.instructions {
         out.push_str(&section("project_instructions", &text));
     }
     out.push_str(&tool_section(&offered_in(base, servers.is_some(), turn.context.supervisor, scope)));
@@ -1959,22 +1968,18 @@ impl Agent for Native {
     }
 
     fn end(&self, session: agentbench_core::SessionId) {
-        self.browsers.close(&session.to_string());
+        settled(self.host().end(session));
         self.secrets.forget(&session.to_string());
     }
 
     fn jobs(&self, session: agentbench_core::SessionId) -> Vec<agentbench_core::Job> {
-        self.jobs
-            .snapshot(&session.to_string())
+        let key = session.to_string();
+        settled(self.host().jobs(session))
             .into_iter()
             .map(|j| agentbench_core::Job {
-                handle: j.handle,
-                running: j.running,
-                exit: j.exit,
-                seconds: j.seconds,
-                dropped: j.dropped,
-                text: self.secrets.scrub(&session.to_string(), &j.text),
-                command: self.secrets.scrub(&session.to_string(), &j.command),
+                text: self.secrets.scrub(&key, &j.text),
+                command: self.secrets.scrub(&key, &j.command),
+                ..j
             })
             .collect()
     }
@@ -1984,7 +1989,7 @@ impl Agent for Native {
         session: agentbench_core::SessionId,
         handle: &str,
     ) -> Result<(), String> {
-        self.jobs.kill(&session.to_string(), handle).await.map(|_| ())
+        self.host().job_kill(&Place::bare(session), handle).await.map(|_| ())
     }
 
     fn label(&self) -> &str {
@@ -2082,11 +2087,15 @@ impl Agent for Native {
             return Err("pick a server and model for the native agent under settings".into());
         }
         let workspace = open_workspace(turn.cwd)?;
+        let host = self.host();
+        let at = Place::of(turn.context, workspace.root());
         let languages =
-            if turn.context.home { Vec::new() } else { self.usable_languages(workspace.root()) };
+            if turn.context.home { Vec::new() } else { host.languages(workspace.root()).await };
+        let prompt_files = host.prompt_files(workspace.root()).await;
+        let mcp_configured = prompt_files.mcp.is_some();
         let mut messages = Log::new(io, history(turn.history));
         if !messages.first().is_some_and(|m| m["role"] == "system") {
-            let mut prompt = system_in(turn, &base, &self.mcp, self.scope);
+            let mut prompt = system_with(turn, &base, prompt_files, self.scope);
             prompt.push_str(&code_section(&languages));
             if !turn.context.supervisor {
                 prompt.push_str(&model_levels_section(&base, &model));
@@ -2115,14 +2124,14 @@ impl Agent for Native {
         }
         let tools = tool_list(
             &base,
-            self.mcp.configured(workspace.root()),
+            mcp_configured,
             turn.context.supervisor,
             self.scope,
         );
         let mut broken = still_broken(turn.history);
         io.emit(Event::Usage(serving(&model, self.patience.probe).await));
         if !turn.context.home {
-            let lsp = super::code::status(&self.code, workspace.root());
+            let lsp = host.status(workspace.root()).await;
             if !lsp.is_empty() {
                 io.emit(Event::Usage(Usage { lsp, ..Usage::default() }));
             }
@@ -2299,47 +2308,24 @@ impl Agent for Native {
                             let ears = self.ears.clone().expect("checked above");
                             transcribe(&workspace, &args, ears.as_ref()).await
                         }
-                        "read_file" => {
-                            let found = {
-                                let (ws, args) = (workspace.clone(), args.clone());
-                                tokio::task::spawn_blocking(move || media::read(&ws, &args))
-                                    .await
-                                    .map_err(|e| e.to_string())?
-                            };
-                            match found {
-                                Some(found) => found.map(|m| {
-                                    attached.extend(m.parts);
-                                    m.note
-                                }),
-                                None => self.tool(name, &args, &workspace, turn.context, io).await,
-                            }
-                        }
+                        "read_file" => host.file(&at, name, &args).await.map(|ran| {
+                            attached.extend(ran.parts);
+                            ran.text
+                        }),
                         "set_browser_target" => {
                             let mut args = args.clone();
                             args["action"] = json!("connect");
-                            self.browsers
-                                .act(&turn.context.session.to_string(), &workspace, &args, io.stop())
-                                .await
+                            host.browser(&at, &args, io.stop()).await.map(|ran| ran.text)
                         }
-                        "browser" => {
-                            self.browsers
-                                .act(&turn.context.session.to_string(), &workspace, &args, io.stop())
-                                .await
-                        }
-                        agent_core::mcp::NAME => {
-                            self.mcp.run(&args, workspace.root(), io.stop()).await.map(|a| {
-                                attached.extend(
-                                    a.images.iter().map(|i| media::inline_picture(&i.mime, &i.data)),
-                                );
-                                a.text
-                            })
-                        }
-                        "screenshot" => {
-                            super::screenshot::take(&workspace, &args, io.stop()).await.map(|m| {
-                                attached.extend(m.parts);
-                                m.note
-                            })
-                        }
+                        "browser" => host.browser(&at, &args, io.stop()).await.map(|ran| ran.text),
+                        agent_core::mcp::NAME => host.mcp(&at, &args, io.stop()).await.map(|ran| {
+                            attached.extend(ran.parts);
+                            ran.text
+                        }),
+                        "screenshot" => host.screenshot(&at, &args, io.stop()).await.map(|ran| {
+                            attached.extend(ran.parts);
+                            ran.text
+                        }),
                         _ => self.tool(name, &args, &workspace, turn.context, io).await,
                     } })
                     .await
@@ -2432,19 +2418,16 @@ impl Agent for Native {
             // What the language server makes of the files just changed goes in as a message from
             // the harness, so the model sees its own errors without asking.
             if !edited.is_empty() {
-                let reports = self
-                    .watched(
-                        self.code.after_edit(&edited, workspace.root(), io.stop()),
-                        workspace.root(),
-                        io,
-                    )
+                let out = lsp_out(io);
+                let note = host
+                    .after_edit(&at, &edited, &mut broken, &out, io.stop())
                     .await;
-                if let Some(note) = super::code::render(&reports, workspace.root(), &mut broken) {
+                if let Some(note) = note {
                     let mut files: Vec<String> =
                         broken.iter().map(|p| p.to_string_lossy().into_owned()).collect();
                     files.sort();
                     messages.say(
-                        json!({ "role": self.code.role(), "content": note }),
+                        json!({ "role": host.role(), "content": note }),
                         Said::Diagnostics { broken: files.clone() },
                     );
                     io.emit(Event::Diagnostics { text: note, broken: files });
@@ -3272,34 +3255,20 @@ fn backoff(attempt: u32) -> Duration {
 }
 
 impl Native {
-    /// Wait for something that may start or wait on a language server, and while it does tell the
-    /// chat how the servers are getting on, so the status line shows "indexing" while it lasts.
-    async fn watched<T>(
+    async fn host_bash(
         &self,
-        work: impl std::future::Future<Output = T>,
-        root: &Path,
+        at: &Place,
+        command: &str,
+        timeout: Option<u64>,
+        args: &Value,
+        shell: agent_core::shell::Shell,
         io: &dyn Io,
-    ) -> T {
-        let mut last = super::code::status(&self.code, root);
-        let mut work = std::pin::pin!(work);
-        let mut tick = tokio::time::interval(Duration::from_millis(700));
-        tick.tick().await;
-        let out = loop {
-            tokio::select! {
-                out = &mut work => break out,
-                _ = tick.tick() => self.report_lsp(root, &mut last, io),
-            }
-        };
-        self.report_lsp(root, &mut last, io);
-        out
-    }
-
-    fn report_lsp(&self, root: &Path, last: &mut Vec<agentbench_core::Lsp>, io: &dyn Io) {
-        let now = super::code::status(&self.code, root);
-        if now != *last && !now.is_empty() {
-            io.emit(Event::Usage(Usage { lsp: now.clone(), ..Usage::default() }));
-            *last = now;
-        }
+    ) -> Result<String, String> {
+        let limit = Duration::from_secs(timeout.unwrap_or(BASH_DEFAULT).clamp(1, BASH_MAX));
+        let out = lsp_out(io);
+        self.host()
+            .bash(at, command, limit, super::limits::Limits::from_args(args), shell, &out, io.stop())
+            .await
     }
 
     async fn tool(
@@ -3311,29 +3280,28 @@ impl Native {
         io: &dyn Io,
     ) -> Result<String, String> {
         let number = |keys: &[&str]| files::number(args, keys);
+        let host = self.host();
+        let at = Place::of(cx, ws.root());
         match name {
             "list_files" | "read_file" | "write_file" | "save_file" | "edit_file"
             | "search_files" | "replace_in_files" | "load_skill" => {
-                let (tool, call, space) = (name.to_string(), args.clone(), ws.clone());
-                let done = tokio::task::spawn_blocking(move || file_tool(&tool, &call, &space))
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let done = host.file(&at, name, args).await.map(|ran| ran.text);
                 if matches!(name, "write_file" | "save_file" | "edit_file" | "replace_in_files") {
                     io.emit(Event::Usage(Usage { file_edits: 1, ..Usage::default() }));
                 }
                 let diff = done?;
                 match files::text(args, &["then"]).filter(|_| name == "edit_file") {
                     Some(then) if !then.trim().is_empty() => {
-                        let ran = bash(
-                            ws.root(),
-                            then,
-                            number(&["then_timeout_s", "timeout_s", "timeout"]).map(|n| n as u64),
-                            super::limits::Limits::from_args(args),
-                            agent_core::shell::Shell::current(),
-                            cx,
-                            io,
-                        )
-                        .await;
+                        let ran = self
+                            .host_bash(
+                                &at,
+                                then,
+                                number(&["then_timeout_s", "timeout_s", "timeout"]).map(|n| n as u64),
+                                args,
+                                agent_core::shell::Shell::current(),
+                                io,
+                            )
+                            .await;
                         let (ran, failed) = match ran {
                             Ok(o) => (o, false),
                             Err(e) => (e, true),
@@ -3346,38 +3314,35 @@ impl Native {
             }
             "bash" if args.get("background").and_then(Value::as_bool).unwrap_or(false) => {
                 let command = files::text(args, &["command", "cmd"]).ok_or("missing `command`")?;
-                let confine = agent_core::spawn::Confine::Open { env: cx.env() };
-                let handle = self.jobs.start_shell(
-                    &cx.session.to_string(),
-                    ws.root(),
-                    command,
-                    &confine,
-                    super::limits::Limits::background_from_args(args),
-                    agent_core::shell::Shell::from_args(args)?,
-                )?;
+                let handle = host
+                    .job_start(
+                        &at,
+                        command,
+                        super::limits::Limits::background_from_args(args),
+                        agent_core::shell::Shell::from_args(args)?,
+                    )
+                    .await?;
                 Ok(format!(
                     "started in the background as {handle}. bash_output {handle} reads what it prints; bash_kill {handle} stops it.{}",
                     steer_note(command, io)
                 ))
             }
             "bash_output" => match files::text(args, &["handle", "id"]) {
-                None => Ok(self.jobs.list(&cx.session.to_string())),
+                None => host.job_output(&at, None, Duration::ZERO, None, io.stop()).await,
                 Some(h) => {
-                    let until = match files::text(args, &["until"]).filter(|u| !u.trim().is_empty()) {
-                        Some(u) => Some(agent_core::jobs::Until::pattern(u)?),
-                        None => None,
-                    };
+                    let until = files::text(args, &["until"]).filter(|u| !u.trim().is_empty());
+                    if let Some(u) = until {
+                        agent_core::jobs::Until::pattern(u)?;
+                    }
                     let cap = if until.is_some() { OUTPUT_UNTIL_MAX } else { OUTPUT_WAIT_MAX };
                     let wait = number(&["wait_s", "wait"]).map_or(OUTPUT_WAIT, |n| n as u64);
                     let wait = Duration::from_secs(wait.min(cap));
-                    self.jobs
-                        .output_until(&cx.session.to_string(), h, wait, until.as_ref(), io.stop())
-                        .await
+                    host.job_output(&at, Some(h), wait, until, io.stop()).await
                 }
             },
             "bash_kill" => {
                 let h = files::text(args, &["handle", "id"]).ok_or("missing `handle`")?;
-                self.jobs.kill(&cx.session.to_string(), h).await
+                host.job_kill(&at, h).await
             }
             "wait_for_session" => {
                 let wait = number(&["timeout_s", "timeout"]).map_or(WAIT_DEFAULT, |n| n as u64);
@@ -3392,24 +3357,24 @@ impl Native {
                 }
                 guard_bash(args, cx, io).await?;
                 let note = steer_note(command, io);
-                let ran = bash(
-                    ws.root(),
-                    command,
-                    number(&["timeout_s", "timeout"]).map(|n| n as u64),
-                    super::limits::Limits::from_args(args),
-                    agent_core::shell::Shell::from_args(args)?,
-                    cx,
-                    io,
-                )
-                .await;
+                let ran = self
+                    .host_bash(
+                        &at,
+                        command,
+                        number(&["timeout_s", "timeout"]).map(|n| n as u64),
+                        args,
+                        agent_core::shell::Shell::from_args(args)?,
+                        io,
+                    )
+                    .await;
                 match ran {
                     Ok(o) => Ok(format!("{o}{note}")),
                     Err(e) => Err(format!("{e}{note}")),
                 }
             }
             n if super::code::TOOLS.contains(&n) => {
-                let holder = format!("session {}", cx.session);
-                self.watched(self.code.run_as(&holder, n, args, ws, io.stop()), ws.root(), io).await
+                let out = lsp_out(io);
+                host.code(&at, n, args, &out, io.stop()).await
             }
             "web_search" => agent_core::web::search(args, io.stop()).await,
             "web_fetch" => {
@@ -3427,7 +3392,8 @@ impl Native {
                 let out = gated("risky_action", args, cx, io).await?;
                 match (out["run"].as_str(), out["cwd"].as_str()) {
                     (Some(run), Some(cwd)) => {
-                        let ran = bash(Path::new(cwd), run, Some(BASH_MAX), Default::default(), agent_core::shell::Shell::current(), cx, io).await?;
+                        let at = Place { root: std::path::PathBuf::from(cwd), ..at };
+                        let ran = self.host_bash(&at, run, Some(BASH_MAX), &Value::Null, agent_core::shell::Shell::current(), io).await?;
                         Ok(format!("{}\n\n{ran}", serde_json::to_string_pretty(&out).unwrap_or_default()))
                     }
                     _ => Ok(serde_json::to_string_pretty(&out).unwrap_or_default()),
@@ -3498,6 +3464,17 @@ impl Native {
     }
 }
 
+fn settled<T: Default>(work: impl std::future::Future<Output = T>) -> T {
+    futures_util::FutureExt::now_or_never(work).unwrap_or_default()
+}
+
+fn lsp_out(io: &dyn Io) -> impl Fn(Chunk) + Send + Sync + '_ {
+    move |chunk| {
+        if let Chunk::Status(lsp) = chunk {
+            io.emit(Event::Usage(Usage { lsp, ..Usage::default() }));
+        }
+    }
+}
 async fn guard_bash(args: &Value, cx: &Context, io: &dyn Io) -> Result<(), String> {
     let Ok(found) = io.api().call("check_guard", &json!({ "tool": "bash", "args": args }), cx.session) else {
         return Ok(());
@@ -3648,7 +3625,7 @@ async fn wait_for_session(
 
 /// The worktree is only where an agent starts: the user often asks one to work on another app or
 /// on files elsewhere on the machine, so the whole filesystem is granted up front.
-fn open_workspace(cwd: &Path) -> Result<Workspace, String> {
+pub(crate) fn open_workspace(cwd: &Path) -> Result<Workspace, String> {
     let workspace = Workspace::open(cwd)?;
     let everywhere = workspace.root().ancestors().last().map(Path::to_path_buf).unwrap_or_default();
     workspace.grants().grant(everywhere, true);
@@ -3657,7 +3634,7 @@ fn open_workspace(cwd: &Path) -> Result<Workspace, String> {
 
 /// The tools that read and write files. Relative paths start in the worktree. They block on the disk, so they run off
 /// the async threads.
-fn file_tool(name: &str, args: &Value, ws: &Workspace) -> Result<String, String> {
+pub(crate) fn file_tool(name: &str, args: &Value, ws: &Workspace) -> Result<String, String> {
     let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
     let path = || files::text(args, &files::PATH).map(str::to_string);
     let need_path = || path().ok_or_else(|| "missing `path`".to_string());
@@ -3873,6 +3850,7 @@ fn take(v: &Value, reply: &mut Reply, io: &dyn Io) {
     }
 }
 
+#[cfg(test)]
 async fn bash(
     cwd: &Path,
     command: &str,
@@ -3882,11 +3860,25 @@ async fn bash(
     cx: &Context,
     io: &dyn Io,
 ) -> Result<String, String> {
+    let limit = Duration::from_secs(timeout.unwrap_or(BASH_DEFAULT).clamp(1, BASH_MAX));
+    bash_run(cwd, command, limit, limits, shell, cx.session, &cx.env(), io.stop()).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn bash_run(
+    cwd: &Path,
+    command: &str,
+    limit: Duration,
+    limits: super::limits::Limits,
+    shell: agent_core::shell::Shell,
+    session: agentbench_core::SessionId,
+    env: &[(String, String)],
+    stop: &tokio_util::sync::CancellationToken,
+) -> Result<String, String> {
     if command.trim().is_empty() {
         return Err("`command` is empty".into());
     }
-    let limit = Duration::from_secs(timeout.unwrap_or(BASH_DEFAULT).clamp(1, BASH_MAX));
-    let confine = agent_core::spawn::Confine::Open { env: cx.env() };
+    let confine = agent_core::spawn::Confine::Open { env: env.to_vec() };
     let prepared = agent_core::spawn::prepare_with(shell, command, cwd, &confine)?;
     let input = prepared.input;
     let mut cmd = prepared.command;
@@ -3898,7 +3890,7 @@ async fn bash(
     cmd.process_group(0);
     let capped = agent_core::cap::ceiling_mb().filter(|_| agent_core::jobs::scope::available());
     if let Some(mb) = capped {
-        let slice = agent_core::cap::slice_for(&cx.session.to_string());
+        let slice = agent_core::cap::slice_for(&session.to_string());
         cmd = agent_core::jobs::scope::wrap_in(cmd, mb, slice.as_deref());
     }
     let started = Instant::now();
@@ -3929,7 +3921,7 @@ async fn bash(
     let status = tokio::select! {
         s = child.wait() => s.ok(),
         _ = tokio::time::sleep(limit) => None,
-        _ = io.stop().cancelled() => None,
+        _ = stop.cancelled() => None,
         used = limits.exceeded(root_pid) => {
             over_memory = Some(used);
             None
@@ -3972,7 +3964,7 @@ async fn bash(
             capped.unwrap_or_default()
         )),
         Some(s) => Err(format!("{text}\n[exit {} in {took:.1}s]", s.code().unwrap_or(-1))),
-        None if io.stopped() => Err("stopped".into()),
+        None if stop.is_cancelled() => Err("stopped".into()),
         None if over_memory.is_some() => Err(format!(
             "{text}\n[killed: used {} MB, over memory_mb {}]",
             over_memory.unwrap_or_default(),
@@ -7282,6 +7274,200 @@ for line in sys.stdin:
         assert_eq!(last.len(), 6);
         assert!(last[4].contains("hello"), "{last:?}");
         assert!(last[5].contains("error") && !last[5].contains("exact"), "{last:?}");
+    }
+
+    struct Counting {
+        inner: LocalHost,
+        calls: std::sync::Mutex<Vec<&'static str>>,
+    }
+
+    impl Counting {
+        fn seen(&self, what: &'static str) {
+            self.calls.lock().unwrap().push(what);
+        }
+    }
+
+    #[async_trait]
+    impl ToolHost for Counting {
+        fn node(&self) -> Option<&str> {
+            self.inner.node()
+        }
+        async fn file(&self, at: &Place, tool: &str, args: &Value) -> Result<crate::host::Ran, String> {
+            self.seen("file");
+            self.inner.file(at, tool, args).await
+        }
+        async fn bash(
+            &self,
+            at: &Place,
+            command: &str,
+            timeout: Duration,
+            limits: super::super::limits::Limits,
+            shell: agent_core::shell::Shell,
+            out: &(dyn Fn(Chunk) + Send + Sync),
+            stop: &crate::CancellationToken,
+        ) -> Result<String, String> {
+            self.seen("bash");
+            self.inner.bash(at, command, timeout, limits, shell, out, stop).await
+        }
+        async fn job_start(
+            &self,
+            at: &Place,
+            command: &str,
+            limits: super::super::limits::Limits,
+            shell: agent_core::shell::Shell,
+        ) -> Result<String, String> {
+            self.seen("job_start");
+            self.inner.job_start(at, command, limits, shell).await
+        }
+        async fn job_output(
+            &self,
+            at: &Place,
+            handle: Option<&str>,
+            wait: Duration,
+            until: Option<&str>,
+            stop: &crate::CancellationToken,
+        ) -> Result<String, String> {
+            self.seen("job_output");
+            self.inner.job_output(at, handle, wait, until, stop).await
+        }
+        async fn job_kill(&self, at: &Place, handle: &str) -> Result<String, String> {
+            self.seen("job_kill");
+            self.inner.job_kill(at, handle).await
+        }
+        async fn jobs(&self, session: agentbench_core::SessionId) -> Vec<agentbench_core::Job> {
+            self.seen("jobs");
+            self.inner.jobs(session).await
+        }
+        async fn end(&self, session: agentbench_core::SessionId) {
+            self.seen("end");
+            self.inner.end(session).await
+        }
+        async fn code(
+            &self,
+            at: &Place,
+            tool: &str,
+            args: &Value,
+            out: &(dyn Fn(Chunk) + Send + Sync),
+            stop: &crate::CancellationToken,
+        ) -> Result<String, String> {
+            self.seen("code");
+            self.inner.code(at, tool, args, out, stop).await
+        }
+        async fn after_edit(
+            &self,
+            at: &Place,
+            edited: &[std::path::PathBuf],
+            broken: &mut std::collections::HashSet<std::path::PathBuf>,
+            out: &(dyn Fn(Chunk) + Send + Sync),
+            stop: &crate::CancellationToken,
+        ) -> Option<String> {
+            self.seen("after_edit");
+            self.inner.after_edit(at, edited, broken, out, stop).await
+        }
+        async fn languages(&self, root: &Path) -> Vec<String> {
+            self.seen("languages");
+            self.inner.languages(root).await
+        }
+        async fn status(&self, root: &Path) -> Vec<agentbench_core::Lsp> {
+            self.inner.status(root).await
+        }
+        fn role(&self) -> String {
+            self.inner.role()
+        }
+        async fn browser(&self, at: &Place, args: &Value, stop: &crate::CancellationToken) -> Result<crate::host::Ran, String> {
+            self.seen("browser");
+            self.inner.browser(at, args, stop).await
+        }
+        async fn screenshot(&self, at: &Place, args: &Value, stop: &crate::CancellationToken) -> Result<crate::host::Ran, String> {
+            self.seen("screenshot");
+            self.inner.screenshot(at, args, stop).await
+        }
+        async fn mcp(&self, at: &Place, args: &Value, stop: &crate::CancellationToken) -> Result<crate::host::Ran, String> {
+            self.seen("mcp");
+            self.inner.mcp(at, args, stop).await
+        }
+        async fn prompt_files(&self, root: &Path) -> PromptFiles {
+            self.seen("prompt_files");
+            self.inner.prompt_files(root).await
+        }
+        async fn git(&self, root: &Path, args: &[String]) -> Result<String, String> {
+            self.seen("git");
+            self.inner.git(root, args).await
+        }
+    }
+
+    fn transcript(io: &TestIo, dir: &Path) -> Vec<(String, String, bool)> {
+        let root = dir.to_string_lossy().to_string();
+        io.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::ToolEnd { name, output, error, .. } => Some((
+                    name,
+                    output.replace(&root, "DIR").chars().filter(|c| !c.is_ascii_digit()).collect(),
+                    error,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn through_host(
+        replies: Vec<Vec<Value>>,
+        setup: impl Fn(&Path),
+        counted: bool,
+    ) -> (Vec<(String, String, bool)>, Vec<&'static str>) {
+        let dir = tempfile::tempdir().unwrap();
+        setup(dir.path());
+        let (url, _asked) = stub(replies);
+        let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let counting = Arc::new(Counting {
+            inner: LocalHost {
+                jobs: native.jobs.clone(),
+                code: native.code.clone(),
+                browsers: native.browsers.clone(),
+                mcp: native.mcp.clone(),
+            },
+            calls: Default::default(),
+        });
+        if counted {
+            native.host = Some(counting.clone());
+        }
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let calls = counting.calls.lock().unwrap().clone();
+        (transcript(&io, dir.path()), calls)
+    }
+
+    #[tokio::test]
+    async fn a_counting_host_sees_every_tool_call_and_changes_no_transcript() {
+        let edits = || {
+            vec![
+                vec![call("c1", "edit_file", json!({"path": "a.txt", "old": "world", "new": "agentbench"}))],
+                vec![call("c2", "file_issue", json!({"title": "Follow up"}))],
+                vec![say("done")],
+            ]
+        };
+        let seed = |d: &Path| std::fs::write(d.join("a.txt"), "hello world\n").unwrap();
+        let (plain, _) = through_host(edits(), seed, false).await;
+        let (counted, calls) = through_host(edits(), seed, true).await;
+        assert_eq!(plain, counted);
+        assert_eq!(calls.iter().filter(|c| **c == "file").count(), 1, "{calls:?}");
+        assert!(calls.contains(&"after_edit") && calls.contains(&"prompt_files") && calls.contains(&"languages"), "{calls:?}");
+
+        let jobs = || {
+            vec![
+                vec![call("c1", "bash", json!({"command": "echo serving; sleep 60", "background": true}))],
+                vec![call("c2", "bash_output", json!({"handle": "job-1", "wait_s": 5}))],
+                vec![call("c3", "bash_kill", json!({"handle": "job-1"}))],
+                vec![call("c4", "bash_output", json!({}))],
+                vec![say("done")],
+            ]
+        };
+        let (plain, _) = through_host(jobs(), |_| {}, false).await;
+        let (counted, calls) = through_host(jobs(), |_| {}, true).await;
+        assert_eq!(plain, counted);
+        let count = |n: &str| calls.iter().filter(|c| **c == n).count();
+        assert_eq!((count("job_start"), count("job_output"), count("job_kill")), (1, 2, 1), "{calls:?}");
     }
 }
 
