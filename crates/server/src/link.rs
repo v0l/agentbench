@@ -41,7 +41,7 @@ struct Live {
     sessions: u32,
     commands: tokio::sync::mpsc::UnboundedSender<Frame>,
     inbound: tokio::sync::mpsc::UnboundedSender<Frame>,
-    remote: Option<Arc<agent::remote::RemoteHost>>,
+    remote: Option<Arc<agent_native::remote::RemoteHost>>,
 }
 
 #[derive(Clone)]
@@ -72,7 +72,7 @@ impl Links {
     fn begin(&self, id: Id, name: &str) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Frame>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let (inbound, from_node) = tokio::sync::mpsc::unbounded_channel();
-        let remote = Arc::new(agent::remote::RemoteHost::new(name, agent::remote::Way { tx: tx.clone(), rx: from_node }));
+        let remote = Arc::new(agent_native::remote::RemoteHost::new(name, agent_native::remote::Way { tx: tx.clone(), rx: from_node }));
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.0 += 1;
         let conn = g.0;
@@ -104,7 +104,7 @@ impl Links {
         g.1.get(&id).is_some_and(|l| l.online && l.commands.send(Frame::new(frame)).is_ok())
     }
 
-    pub fn remote(&self, id: Id) -> Option<Arc<agent::remote::RemoteHost>> {
+    pub fn remote(&self, id: Id) -> Option<Arc<agent_native::remote::RemoteHost>> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.1.get(&id).filter(|l| l.online).and_then(|l| l.remote.clone())
     }

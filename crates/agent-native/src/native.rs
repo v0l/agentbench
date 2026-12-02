@@ -3893,6 +3893,7 @@ async fn bash(
     bash_run(cwd, command, limit, limits, shell, cx.session, &cx.env(), io.stop()).await
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn bash_run(
     cwd: &Path,

@@ -84,9 +84,9 @@ impl Worker {
         let mut reader = crate::host::Reader::system();
         let devices = crate::host::default_devices();
         let mut tick = tokio::time::interval(self.every);
-        let (mine, theirs) = agent::remote::loopback();
-        let agent::remote::Way { tx: to_node, rx: mut from_node } = mine;
-        let serving = tokio::spawn(agent::remote::Node::default().serve(theirs));
+        let (mine, theirs) = agent_native::remote::loopback();
+        let agent_native::remote::Way { tx: to_node, rx: mut from_node } = mine;
+        let serving = tokio::spawn(agent_native::remote::Node::default().serve(theirs));
         let result: Result<(), String> = async {
             loop {
                 tokio::select! {
