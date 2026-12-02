@@ -152,7 +152,18 @@ impl RemoteHost {
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
                 match &frame.head {
-                    Wire::Inventory { calls, .. } => {
+                    Wire::Inventory { calls, jobs, .. } => {
+                        let mut cached = lock(&cache);
+                        for (session, rows) in cached.iter_mut() {
+                            for (handle, job) in rows.iter_mut() {
+                                let held = jobs.iter().any(|j| &j.session == session && &j.handle == handle);
+                                if job.running && !held {
+                                    job.running = false;
+                                    job.text.push_str("\n[node lost: the node killed this command after its hold ran out]");
+                                }
+                            }
+                        }
+                        drop(cached);
                         let mut o = lock(&orphans);
                         let ids: Vec<u64> = o.iter().filter(|(_, x)| x.done.is_none() && !x.reattached).map(|(i, _)| *i).collect();
                         for id in ids {
@@ -258,6 +269,15 @@ impl RemoteHost {
         lock(&self.orphans).values().any(|o| o.session == session && o.done.is_none())
     }
 
+    pub fn take_recovered_for(&self, session: &str) -> Vec<Recovered> {
+        let mut o = lock(&self.orphans);
+        let done: Vec<u64> = o.iter().filter(|(_, x)| x.done.is_some() && x.session == session).map(|(id, _)| *id).collect();
+        done.into_iter()
+            .filter_map(|id| o.remove(&id))
+            .map(|x| Recovered { session: x.session, tool: x.tool, ok: x.done.unwrap_or(false), text: x.text })
+            .collect()
+    }
+
     pub fn take_recovered(&self) -> Vec<Recovered> {
         let mut o = lock(&self.orphans);
         let done: Vec<u64> = o.iter().filter(|(_, x)| x.done.is_some()).map(|(id, _)| *id).collect();
@@ -310,7 +330,7 @@ impl RemoteHost {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (to, mut from) = unbounded_channel();
         lock(&self.routes).insert(id, to);
-        if tool != "job_output" && !tool.starts_with("host_") {
+        if matches!(tool, "bash" | "job_start") {
             lock(&self.pending).insert(id, (at.session.to_string(), tool.to_string()));
         }
         let head = Wire::Call {

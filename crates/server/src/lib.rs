@@ -418,6 +418,7 @@ async fn serve_inner(
         tracing::warn!("could not strip the parking labels: {}", e.0);
     }
     autopilot::spawn(api.runner.clone());
+    api.runner.watch_nodes();
     if let Some(m) = api.model.clone() {
         quota::spawn_poll(api.runner.clone(), m);
     }

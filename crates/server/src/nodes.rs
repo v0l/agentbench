@@ -178,6 +178,14 @@ impl Store {
             .optional()?)
     }
 
+    pub fn mark_node_worktrees_missing(&self, node: Id) -> Result<usize> {
+        let n = self.db().execute(
+            "UPDATE worktrees SET missing = 1 WHERE path IN (SELECT path FROM worktree_nodes WHERE node_id = ?1)",
+            [node],
+        )?;
+        Ok(n)
+    }
+
     pub fn note_head(&self, path: &str, head: &str) -> Result<()> {
         self.db().execute("UPDATE worktrees SET head = ?2 WHERE path = ?1 AND ?2 != ''", params![path, head])?;
         Ok(())
