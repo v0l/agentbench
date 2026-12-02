@@ -61,6 +61,8 @@ with `[tls] enabled = false` and no `allow_plain` is refused at start.
 
 ### Connecting to a server
 
+**Upgrading.** Workspaces that reach a server over plain `http://` from another machine (a phone, the Windows box) stop connecting after the server upgrade, because plain http is now answered only from this machine. The server logs one line per remote address: `plain http refused from <addr>; pair again or set [tls] allow_plain`. Fix it by running `agentbench-server connect` on the server and pairing again with the new https link, or keep the old behaviour with `allow_plain = true` under `[tls]` in `agentbench.toml`. The window and the CLI on the server's own machine keep working without any change.
+
 `agentbench-server connect` prints the address, the token, the certificate
 fingerprint and a pairing link, `agentbench://pair?url=...&token=...&name=...&fp=<sha256>`.
 Paste the link in Add a workspace (or scan it on a phone) and the address,

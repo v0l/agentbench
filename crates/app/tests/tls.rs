@@ -1,6 +1,8 @@
 mod common;
 
 use common::*;
+use agentbench::App;
+use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use std::time::Duration;
 
@@ -152,6 +154,23 @@ fn scroll_dialog(h: &mut egui_kittest::Harness<'_, agentbench::App>) {
         phase: egui::TouchPhase::Move,
     });
     h.run_steps(3);
+}
+
+#[test]
+fn pairing_from_a_link_keeps_its_fingerprint_and_an_old_link_without_one_still_connects() {
+    let s = secure();
+    let build = build_lock();
+    let mut h = Harness::builder().with_size([450.0, 900.0]).build_eframe(move |cc| App::with_pairing(&cc.egui_ctx, None, None, None, None));
+    drop(build);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut().pair(&ctx, agentbench_core::pairing::Pairing { url: s.url.clone(), token: TOKEN.into(), name: String::new(), fp: s.fp.clone() });
+    assert_eq!(h.state().connected_pin().as_deref(), Some(s.fp.as_str()));
+    until(&mut h, "the overview over tls", |h| h.state().overview().is_some());
+    let rig = rig();
+    h.state_mut().pair(&ctx, agentbench_core::pairing::Pairing { url: rig.url.clone(), token: TOKEN.into(), ..Default::default() });
+    assert_eq!(h.state().connected_pin().as_deref(), Some(""));
+    until(&mut h, "the overview over plain http", |h| h.state().overview().is_some_and(|o| o.projects.iter().any(|p| p.name == "demo")));
 }
 
 #[test]

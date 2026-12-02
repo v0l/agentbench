@@ -7,7 +7,10 @@ All notable changes to Agentbench are listed here. The format follows
 ## [Unreleased]
 
 ### Added
-- The server serves https with a self signed certificate it makes on first start. Windows pin it: the pairing link carries the fingerprint (`fp`), adding a workspace by hand asks to trust the certificate once, and a changed certificate is refused with both fingerprints. `agentbench-server tls fingerprint` and `tls rotate`, `--fingerprint` / `AGENTBENCH_FINGERPRINT`, `[tls]` settings, and `tls_warnings` in `/health`.
+- The server serves https with a self signed certificate it makes on first start. The window pins it: the pairing link carries the fingerprint (`fp`), adding a workspace by hand asks to trust the certificate once, and a changed certificate is refused with both fingerprints; settings offers "trust new certificate" after the token is typed again. `agentbench-server tls fingerprint` and `tls rotate`, `--fingerprint` / `AGENTBENCH_FINGERPRINT`, a pairing link accepted as `--url`, `[tls]` settings, `tls_warnings` in `/health`, and the key file restricted to the account and Administrators on Windows.
+
+### Upgrade
+- Workspaces that reach the server over plain http from another machine (the phone, the Windows box) stop connecting. Pair again with the https link from `agentbench-server connect`, or set `[tls] allow_plain = true`. The server logs `plain http refused from <addr>; pair again or set [tls] allow_plain` once per address.
 
 ## [0.11.0] - 2026-12-01
 

@@ -26,6 +26,17 @@ pub fn default_pin() -> String {
 }
 
 impl Server {
+    pub fn from_target(url: String, token: Option<String>) -> Result<Server, String> {
+        if let Some(link) = agentbench_core::pairing::Pairing::parse(&url) {
+            let pin = if link.fp.trim().is_empty() { default_pin() } else { link.fp.clone() };
+            return Ok(Server { url: link.url, token: link.token, pin });
+        }
+        match token.filter(|t| !t.trim().is_empty()) {
+            Some(token) => Ok(Server::new(url, token)),
+            None => Err(format!("{url} needs a token: pass --token or a pairing link")),
+        }
+    }
+
     pub fn new(url: String, token: String) -> Server {
         let pin = if url.trim().starts_with("https://") { default_pin() } else { String::new() };
         Server { url, token, pin }

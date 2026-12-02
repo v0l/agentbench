@@ -325,8 +325,20 @@ pub async fn serve_agents_secure(
     models: PathBuf,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
+    serve_agents_tls(store, agents, id, false, listener, models, shutdown).await
+}
+
+pub async fn serve_agents_tls(
+    store: store::Store,
+    agents: Vec<Box<dyn Agent>>,
+    id: &tls::Identity,
+    allow_plain: bool,
+    listener: tokio::net::TcpListener,
+    models: PathBuf,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), String> {
     let audio = Audio::new(engine::Settings::default(), models.clone(), &speech_model(&store), models.join("speech-engine"));
-    let secure = Some((tls::acceptor(id)?, false));
+    let secure = Some((tls::acceptor(id)?, allow_plain));
     serve_inner(store, agents, None, None, Some(audio), listener, secure, None, shutdown).await.map(|_| ())
 }
 

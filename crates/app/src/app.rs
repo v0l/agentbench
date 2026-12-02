@@ -2678,6 +2678,10 @@ impl App {
             .collect()
     }
 
+    pub fn connected_pin(&self) -> Option<String> {
+        self.client.as_ref().map(|c| c.pin(0))
+    }
+
     pub fn settings_server_pin(&self, slot: u32) -> Option<String> {
         self.settings.as_ref()?.servers.iter().find(|r| r.slot == slot).map(|r| r.pin.clone())
     }

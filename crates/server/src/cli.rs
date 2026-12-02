@@ -449,6 +449,7 @@ pub enum Target {
 
 pub fn resolve_target(home: &std::path::Path, url: Option<String>, token: Option<String>) -> Result<Target, String> {
     match (url.filter(|u| !u.trim().is_empty()), token.filter(|t| !t.trim().is_empty())) {
+        (Some(url), token) if agentbench_core::pairing::Pairing::parse(&url).is_some() => Ok(Target::Remote(crate::tui::Server::from_target(url, token)?)),
         (Some(url), Some(token)) => Ok(Target::Remote(crate::tui::Server::new(url, token))),
         (Some(url), None) => Err(format!("AGENTBENCH_URL is {url} but AGENTBENCH_TOKEN is not set")),
         (None, _) => {
@@ -766,6 +767,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             return crate::tui::run_standalone(home, flags, opts).await;
         }
         let server = match (url, token) {
+            (Some(url), token) if agentbench_core::pairing::Pairing::parse(&url).is_some() => crate::tui::Server::from_target(url, token)?,
             (Some(url), Some(token)) => crate::tui::Server::new(url, token),
             (Some(_), None) => return Err("--url needs --token".into()),
             _ => crate::tui::local(Some(home))?,
@@ -1252,6 +1254,18 @@ mod tests {
         assert_eq!(missing["poll_secs"], 60);
         r.store.update_project(r.project, &agentbench_core::ProjectPatch { tracker: Some(agentbench_core::Tracker::Internal), ..Default::default() }).unwrap();
         assert!(run(&r, &["sync", "demo"]).unwrap_err().contains("does not use GitHub"));
+    }
+
+    #[test]
+    fn the_cli_and_tui_take_the_fingerprint_from_a_pairing_link() {
+        let link = agentbench_core::pairing::Pairing { url: "https://10.0.0.2:7420".into(), token: "tok".into(), name: "n".into(), fp: "AB:CD".into() }.link();
+        let s = crate::tui::Server::from_target(link, None).unwrap();
+        assert_eq!((s.url.as_str(), s.token.as_str(), s.pin.as_str()), ("https://10.0.0.2:7420", "tok", "AB:CD"));
+        let old = agentbench_core::pairing::Pairing { url: "http://10.0.0.2:7420".into(), token: "tok".into(), name: String::new(), fp: String::new() }.link();
+        let s = crate::tui::Server::from_target(old, None).unwrap();
+        assert_eq!((s.url.as_str(), s.pin.as_str()), ("http://10.0.0.2:7420", ""));
+        assert!(matches!(resolve_target(std::path::Path::new("/nonexistent"), Some("agentbench://pair?url=https%3A%2F%2Fx&token=t&fp=AA".into()), None).unwrap(), Target::Remote(s) if s.pin == "AA"));
+        assert!(crate::tui::Server::from_target("https://x".into(), None).is_err());
     }
 
     #[test]

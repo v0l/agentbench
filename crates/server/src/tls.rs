@@ -200,6 +200,10 @@ impl AsyncWrite for Stream {
     }
 }
 
+pub fn plain_allowed(peer: SocketAddr, allow_plain: bool) -> bool {
+    allow_plain || peer.ip().is_loopback()
+}
+
 pub struct TlsListener {
     rx: tokio::sync::mpsc::Receiver<(Stream, SocketAddr)>,
     addr: SocketAddr,
@@ -210,19 +214,20 @@ impl TlsListener {
         let addr = listener.local_addr()?;
         let (tx, rx) = tokio::sync::mpsc::channel(64);
         tokio::spawn(async move {
+            let told = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
             loop {
                 let Ok((tcp, peer)) = listener.accept().await else {
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                     continue;
                 };
-                let (tx, acceptor) = (tx.clone(), acceptor.clone());
+                let (tx, acceptor, told) = (tx.clone(), acceptor.clone(), told.clone());
                 tokio::spawn(async move {
                     let mut first = [0u8; 1];
                     let peeked = tokio::time::timeout(std::time::Duration::from_secs(10), tcp.peek(&mut first)).await;
                     if !matches!(peeked, Ok(Ok(1))) {
                         return;
                     }
-                    let plain_ok = allow_plain || peer.ip().is_loopback() || tcp.local_addr().is_ok_and(|l| l.ip() == peer.ip());
+                    let plain_ok = plain_allowed(peer, allow_plain);
                     let stream = if first[0] == 0x16 {
                         match tokio::time::timeout(std::time::Duration::from_secs(10), acceptor.accept(tcp)).await {
                             Ok(Ok(s)) => Stream::Secure(Box::new(s)),
@@ -231,6 +236,10 @@ impl TlsListener {
                     } else if plain_ok {
                         Stream::Plain(tcp)
                     } else {
+                        let first_time = told.lock().unwrap_or_else(|e| e.into_inner()).insert(peer.ip());
+                        if first_time {
+                            tracing::warn!("plain http refused from {}; pair again or set [tls] allow_plain", peer.ip());
+                        }
                         return;
                     };
                     let _ = tx.send((stream, peer)).await;
@@ -381,6 +390,39 @@ mod tests {
         let (url, _) = serve_once(dir.path()).await;
         let r = crate::http::client().get(format!("{}/health", url.replace("https", "http"))).send().await.unwrap();
         assert!(r.status().is_success());
+    }
+
+    #[tokio::test]
+    async fn plain_http_from_another_address_needs_allow_plain() {
+        let Some(lan) = crate::connect::route_address() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let id = ensure(dir.path(), at("0.0.0.0:0")).unwrap();
+        let mut answers = Vec::new();
+        for allow in [true, false] {
+            let store = crate::store::Store::open(&dir.path().join(format!("p{allow}.db"))).unwrap();
+            store.set_setting("token", "secret").unwrap();
+            let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let id2 = Identity { cert_der: id.cert_der.clone(), key_der: id.key_der.clone() };
+            let models = dir.path().join("models");
+            tokio::spawn(async move {
+                let _ = crate::serve_agents_tls(store, vec![], &id2, allow, listener, models, std::future::pending()).await;
+            });
+            let r = crate::http::client().get(format!("http://{lan}:{port}/health")).timeout(std::time::Duration::from_secs(3)).send().await;
+            answers.push(r.is_ok_and(|r| r.status().is_success()));
+            let loopback = crate::http::client().get(format!("http://127.0.0.1:{port}/health")).send().await;
+            assert!(loopback.is_ok_and(|r| r.status().is_success()), "loopback plain http always works");
+        }
+        assert_eq!(answers, vec![true, false]);
+    }
+
+    #[test]
+    fn only_loopback_may_use_plain_http_unless_allowed() {
+        assert!(plain_allowed(at("127.0.0.1:5"), false));
+        assert!(!plain_allowed(at("10.0.0.5:5"), false));
+        assert!(plain_allowed(at("10.0.0.5:5"), true));
     }
 
     #[test]
