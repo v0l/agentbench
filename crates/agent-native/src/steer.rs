@@ -55,6 +55,10 @@ fn kept_out(text: &str) -> bool {
         || t.starts_with("$TMPDIR")
         || t.starts_with("${TMPDIR")
         || t.starts_with("~/.cache")
+        || t.starts_with("~/scratch")
+        || t.starts_with("$HOME/scratch")
+        || t.starts_with("${HOME}/scratch")
+        || t.contains("/scratch/")
         || KEPT_OUT.iter().any(|k| t.contains(k))
         || LOG_ENDINGS.iter().any(|e| t.ends_with(e))
 }
@@ -74,6 +78,11 @@ fn producer_before(before: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
     let segment = before.rsplit(['|', ';', '&']).next().unwrap_or(before);
     re(&R, r"\b(cat|printf|echo)\b").is_match(segment)
+}
+
+fn git_writes_itself(head: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"(?:^|[\s;&|(])git\s+(?:-C\s+\S+\s+)?(init|clone|worktree|submodule)\b").is_match(head)
 }
 
 fn downloads(before: &str) -> bool {
@@ -166,7 +175,7 @@ pub fn edit_shaped(command: &str) -> Option<Shape> {
     if works_in_kept_out_dir(&head) {
         return None;
     }
-    if feeds_a_program(&head) {
+    if feeds_a_program(&head) || git_writes_itself(&head) {
         return None;
     }
     if let Some(shape) = in_place(&head) {
@@ -398,6 +407,11 @@ mod tests {
             "git diff | head",
             "cat src/main.rs",
             "echo \"a -> b\"",
+            "cat script.ps1 | ssh win powershell -Command -",
+            "echo hi > ~/scratch/out.md",
+            "cargo test > $HOME/scratch/result.json",
+            "git init && echo x > .gitattributes",
+            "git init repo",
         ] {
             assert_eq!(edit_shaped(command), None, "{command}");
         }
