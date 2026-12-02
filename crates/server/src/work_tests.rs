@@ -203,6 +203,26 @@ fn the_summary_filters_and_groups_the_record() {
 }
 
 #[test]
+fn the_backfill_orders_sessions_created_in_the_same_millisecond_by_insertion() {
+    for _ in 0..8 {
+        let (s, p, tree) = rig();
+        let a = issue(&s, p, &[], "");
+        let first = worker(&s, tree, a, "first");
+        let second = worker(&s, tree, a, "takeover: first");
+        {
+            let db = s.db_for_test();
+            db.execute("UPDATE sessions SET created_at = 1000", []).unwrap();
+            db.execute("DELETE FROM issue_work", []).unwrap();
+        }
+        complete(&s, a);
+        s.work_backfill().unwrap();
+        let rows = s.work_rows(a).unwrap();
+        let order: Vec<String> = rows.iter().map(|r| r.session_id.clone()).collect();
+        assert_eq!(order, vec![first.to_string(), second.to_string()]);
+    }
+}
+
+#[test]
 fn the_backfill_builds_rows_from_done_issues_and_reports_what_it_covered() {
     let (s, p, tree) = rig();
     let a = issue(&s, p, &["bug"], "body");
