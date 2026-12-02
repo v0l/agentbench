@@ -165,7 +165,7 @@ impl RemoteHost {
         args: Value,
         tail: Vec<u8>,
         deadline: Duration,
-        on_chunk: &(dyn Fn(&[u8]) + Send + Sync),
+        on_chunk: &(dyn Fn(&str, &[u8]) + Send + Sync),
         stop: &CancellationToken,
     ) -> Result<Answer, String> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
@@ -190,7 +190,7 @@ impl RemoteHost {
                 got = from.recv() => {
                     let Some(frame) = got else { return Err(format!("node {} lost", self.name)) };
                     match frame.head {
-                        Wire::Chunk { .. } => on_chunk(&frame.tail),
+                        Wire::Chunk { ref kind, .. } => on_chunk(kind, &frame.tail),
                         Wire::Done { ok, text, mut parts, spans, .. } => {
                             restore_media(&mut parts, &spans, &frame.tail);
                             return Ok(Answer { ok, text, parts, tail: frame.tail });
@@ -207,11 +207,42 @@ impl RemoteHost {
     }
 
     async fn plain(&self, at: &Place, tool: &str, args: Value) -> Result<Answer, String> {
-        self.call(at, tool, args, Vec::new(), Duration::ZERO, &|_| {}, &CancellationToken::new()).await
+        self.call(at, tool, args, Vec::new(), Duration::ZERO, &|_, _| {}, &CancellationToken::new()).await
     }
 
-    fn unavailable<T>(&self, what: &str) -> Result<T, String> {
-        Err(format!("{what} is not available on node {} yet", self.name))
+    async fn json<T: serde::de::DeserializeOwned + Default>(&self, at: &Place, tool: &str, args: Value) -> T {
+        match self.plain(at, tool, args).await {
+            Ok(a) if a.ok => serde_json::from_str(&a.text).unwrap_or_default(),
+            _ => T::default(),
+        }
+    }
+}
+
+fn sink_of(out: &(dyn Fn(Chunk) + Send + Sync)) -> impl Fn(&str, &[u8]) + Send + Sync + '_ {
+    move |kind: &str, bytes: &[u8]| match kind {
+        "lsp" => {
+            if let Ok(rows) = serde_json::from_slice::<Vec<Lsp>>(bytes) {
+                out(Chunk::Status(rows));
+            }
+        }
+        _ => out(Chunk::Out(String::from_utf8_lossy(bytes).into_owned())),
+    }
+}
+
+fn ran_of(a: Answer) -> Result<Ran, String> {
+    if a.ok { Ok(Ran { text: a.text, parts: a.parts }) } else { Err(a.text) }
+}
+
+fn chunk_sender(id: u64, tx: UnboundedSender<Frame>) -> impl Fn(Chunk) + Send + Sync {
+    move |c: Chunk| {
+        let frame = match c {
+            Chunk::Out(s) => Frame::with_tail(Wire::Chunk { id, kind: "out".into() }, s.into_bytes()),
+            Chunk::Status(rows) => Frame::with_tail(
+                Wire::Chunk { id, kind: "lsp".into() },
+                serde_json::to_vec(&rows).unwrap_or_default(),
+            ),
+        };
+        let _ = tx.send(frame);
     }
 }
 
@@ -239,8 +270,8 @@ impl ToolHost for RemoteHost {
             args["content"] = Value::Null;
             args["content_in_tail"] = json!(true);
         }
-        let a = self.call(at, tool, args, tail, Duration::ZERO, &|_| {}, &CancellationToken::new()).await?;
-        if a.ok { Ok(Ran { text: a.text, parts: a.parts }) } else { Err(a.text) }
+        let a = self.call(at, tool, args, tail, Duration::ZERO, &|_, _| {}, &CancellationToken::new()).await?;
+        ran_of(a)
     }
 
     async fn bash(
@@ -259,8 +290,7 @@ impl ToolHost for RemoteHost {
             "memory_mb": limits.memory_mb,
             "shell": shell.name(),
         });
-        let show = |bytes: &[u8]| out(Chunk::Out(String::from_utf8_lossy(bytes).into_owned()));
-        self.call(at, "bash", args, Vec::new(), timeout, &show, stop).await?.result()
+        self.call(at, "bash", args, Vec::new(), timeout, &sink_of(out), stop).await?.result()
     }
 
     async fn job_start(&self, at: &Place, command: &str, limits: Limits, shell: Shell) -> Result<String, String> {
@@ -277,7 +307,7 @@ impl ToolHost for RemoteHost {
         stop: &CancellationToken,
     ) -> Result<String, String> {
         let args = json!({"handle": handle, "wait_ms": wait.as_millis() as u64, "until": until});
-        self.call(at, "job_output", args, Vec::new(), Duration::ZERO, &|_| {}, stop).await?.result()
+        self.call(at, "job_output", args, Vec::new(), Duration::ZERO, &|_, _| {}, stop).await?.result()
     }
 
     async fn job_kill(&self, at: &Place, handle: &str) -> Result<String, String> {
@@ -299,57 +329,102 @@ impl ToolHost for RemoteHost {
 
     async fn code(
         &self,
-        _at: &Place,
-        _tool: &str,
-        _args: &Value,
-        _out: &(dyn Fn(Chunk) + Send + Sync),
-        _stop: &CancellationToken,
+        at: &Place,
+        tool: &str,
+        args: &Value,
+        out: &(dyn Fn(Chunk) + Send + Sync),
+        stop: &CancellationToken,
     ) -> Result<String, String> {
-        self.unavailable("a language server")
+        let args = json!({"tool": tool, "args": args});
+        self.call(at, "host_code", args, Vec::new(), Duration::ZERO, &sink_of(out), stop).await?.result()
     }
 
     async fn after_edit(
         &self,
-        _at: &Place,
-        _edited: &[PathBuf],
-        _broken: &mut std::collections::HashSet<PathBuf>,
-        _out: &(dyn Fn(Chunk) + Send + Sync),
-        _stop: &CancellationToken,
+        at: &Place,
+        edited: &[PathBuf],
+        broken: &mut std::collections::HashSet<PathBuf>,
+        out: &(dyn Fn(Chunk) + Send + Sync),
+        stop: &CancellationToken,
     ) -> Option<String> {
-        None
+        let args = json!({"edited": edited, "broken": broken.iter().collect::<Vec<_>>()});
+        let a = self.call(at, "host_after_edit", args, Vec::new(), Duration::ZERO, &sink_of(out), stop).await.ok()?;
+        let back: Edited = serde_json::from_slice(&a.tail).ok()?;
+        *broken = back.broken.into_iter().collect();
+        back.text
     }
 
-    async fn languages(&self, _root: &Path) -> Vec<String> {
-        Vec::new()
+    async fn languages(&self, root: &Path) -> Vec<String> {
+        let at = Place { session: SessionId(uuid::Uuid::nil()), root: root.to_path_buf(), env: Vec::new() };
+        self.json(&at, "host_languages", json!({})).await
     }
 
-    async fn status(&self, _root: &Path) -> Vec<Lsp> {
-        Vec::new()
+    async fn status(&self, root: &Path) -> Vec<Lsp> {
+        let at = Place { session: SessionId(uuid::Uuid::nil()), root: root.to_path_buf(), env: Vec::new() };
+        self.json(&at, "host_status", json!({})).await
     }
 
     fn role(&self) -> String {
         "user".into()
     }
 
-    async fn browser(&self, _at: &Place, _args: &Value, _stop: &CancellationToken) -> Result<Ran, String> {
-        self.unavailable("the browser")
+    async fn browser(&self, at: &Place, args: &Value, stop: &CancellationToken) -> Result<Ran, String> {
+        let a = self.call(at, "host_browser", args.clone(), Vec::new(), Duration::ZERO, &|_, _| {}, stop).await?;
+        ran_of(a)
     }
 
-    async fn screenshot(&self, _at: &Place, _args: &Value, _stop: &CancellationToken) -> Result<Ran, String> {
-        self.unavailable("screenshot")
+    async fn screenshot(&self, at: &Place, args: &Value, stop: &CancellationToken) -> Result<Ran, String> {
+        let a = self.call(at, "host_screenshot", args.clone(), Vec::new(), Duration::ZERO, &|_, _| {}, stop).await?;
+        ran_of(a)
     }
 
-    async fn mcp(&self, _at: &Place, _args: &Value, _stop: &CancellationToken) -> Result<Ran, String> {
-        self.unavailable("mcp")
+    async fn mcp(&self, at: &Place, args: &Value, stop: &CancellationToken) -> Result<Ran, String> {
+        let a = self.call(at, "host_mcp", args.clone(), Vec::new(), Duration::ZERO, &|_, _| {}, stop).await?;
+        ran_of(a)
     }
 
-    async fn prompt_files(&self, _root: &Path) -> PromptFiles {
-        PromptFiles::default()
+    async fn prompt_files(&self, root: &Path) -> PromptFiles {
+        let at = Place { session: SessionId(uuid::Uuid::nil()), root: root.to_path_buf(), env: Vec::new() };
+        let found: Remembered = self.json(&at, "host_prompt_files", json!({})).await;
+        PromptFiles {
+            instructions: found.instructions,
+            skills: found
+                .skills
+                .into_iter()
+                .map(|s| agent_core::skillset::Skill { name: s.name, description: s.description, dir: s.dir })
+                .collect(),
+            mcp: found.mcp,
+        }
     }
 
     async fn git(&self, _root: &Path, _args: &[String]) -> Result<String, String> {
-        self.unavailable("git")
+        Err(format!("git is not available on node {} yet", self.name))
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Edited {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    broken: Vec<PathBuf>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct SkillRow {
+    name: String,
+    description: String,
+    dir: PathBuf,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Remembered {
+    #[serde(default)]
+    instructions: Option<String>,
+    #[serde(default)]
+    skills: Vec<SkillRow>,
+    #[serde(default)]
+    mcp: Option<String>,
 }
 
 pub struct Node {
@@ -446,12 +521,7 @@ impl Node {
         let at = Place { session: sid, root: PathBuf::from(root), env };
         match tool {
             "bash" => {
-                let out = tx.clone();
-                let sink = move |c: Chunk| {
-                    if let Chunk::Out(s) = c {
-                        let _ = out.send(Frame::with_tail(Wire::Chunk { id, kind: "out".into() }, s.into_bytes()));
-                    }
-                };
+                let sink = chunk_sender(id, tx.clone());
                 let timeout = Duration::from_millis(args["timeout_ms"].as_u64().unwrap_or(120_000));
                 let command = args["command"].as_str().unwrap_or_default().to_string();
                 Served::of(
@@ -480,6 +550,51 @@ impl Node {
                 self.host.jobs.kill_all(session).await;
                 self.host.end(sid).await;
                 Served::of(Ok(String::new()))
+            }
+            "host_code" => {
+                let sink = chunk_sender(id, tx.clone());
+                let name = args["tool"].as_str().unwrap_or_default().to_string();
+                Served::of(self.host.code(&at, &name, &args["args"], &sink, stop).await)
+            }
+            "host_after_edit" => {
+                let sink = chunk_sender(id, tx.clone());
+                let edited: Vec<PathBuf> = serde_json::from_value(args["edited"].clone()).unwrap_or_default();
+                let mut broken: std::collections::HashSet<PathBuf> =
+                    serde_json::from_value::<Vec<PathBuf>>(args["broken"].clone()).unwrap_or_default().into_iter().collect();
+                let text = self.host.after_edit(&at, &edited, &mut broken, &sink, stop).await;
+                let back = Edited { text, broken: broken.into_iter().collect() };
+                Served { ok: true, text: String::new(), parts: Vec::new(), tail: serde_json::to_vec(&back).unwrap_or_default() }
+            }
+            "host_languages" => {
+                Served::of(Ok(json!(self.host.languages(&at.root).await).to_string()))
+            }
+            "host_status" => {
+                Served::of(Ok(serde_json::to_string(&self.host.status(&at.root).await).unwrap_or_default()))
+            }
+            "host_browser" => match self.host.browser(&at, &args, stop).await {
+                Ok(r) => Served { ok: true, text: r.text, parts: r.parts, tail: Vec::new() },
+                Err(e) => Served::of(Err(e)),
+            },
+            "host_screenshot" => match self.host.screenshot(&at, &args, stop).await {
+                Ok(r) => Served { ok: true, text: r.text, parts: r.parts, tail: Vec::new() },
+                Err(e) => Served::of(Err(e)),
+            },
+            "host_mcp" => match self.host.mcp(&at, &args, stop).await {
+                Ok(r) => Served { ok: true, text: r.text, parts: r.parts, tail: Vec::new() },
+                Err(e) => Served::of(Err(e)),
+            },
+            "host_prompt_files" => {
+                let f = self.host.prompt_files(&at.root).await;
+                let found = Remembered {
+                    instructions: f.instructions,
+                    skills: f
+                        .skills
+                        .into_iter()
+                        .map(|s| SkillRow { name: s.name, description: s.description, dir: s.dir })
+                        .collect(),
+                    mcp: f.mcp,
+                };
+                Served::of(Ok(serde_json::to_string(&found).unwrap_or_default()))
             }
             "samples" => match self.host.samples(&at, &args).await {
                 Ok((shown, pcm)) => Served { ok: true, text: shown, parts: Vec::new(), tail: samples_to_bytes(&pcm) },

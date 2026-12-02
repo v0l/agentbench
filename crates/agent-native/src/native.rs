@@ -5082,6 +5082,39 @@ mod tests {
         assert_eq!(last["content"][1]["image_url"]["url"], "data:image/png;base64,iVBORw0KGgo=");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_fake_mcp_server_runs_on_a_node_and_its_picture_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("fake_mcp.py"), FAKE_MCP).unwrap();
+        std::fs::write(
+            dir.path().join(".mcp.json"),
+            r#"{"mcpServers": {"board": {"command": "python3", "args": ["fake_mcp.py"]}}}"#,
+        )
+        .unwrap();
+        let render = json!({"server": "board", "tool": "render", "args": {"layer": "F.Cu"}});
+        let (url, asked) = stub(vec![
+            vec![call("c1", "mcp", json!({"server": "board"}))],
+            vec![call("c2", "mcp", render)],
+            vec![say("a board")],
+        ]);
+        let (primary, far) = crate::remote::loopback();
+        tokio::spawn(crate::remote::Node::default().serve(far));
+        let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        native.host = Some(Arc::new(crate::remote::RemoteHost::new("loopback", primary)));
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "draw it", &io).await.unwrap();
+        let first = asked.recv().unwrap();
+        let prompt = first["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains("<mcp_servers>\nMCP servers are set up for you: board."), "{prompt}");
+        let listed = tool_results(&asked.recv().unwrap());
+        assert!(listed[0].contains("- render(layer?: string): Draw the board."), "{listed:?}");
+        let third = asked.recv().unwrap();
+        assert_eq!(tool_results(&third)[1], "layer F.Cu\n[a image/png picture, 1 KB, attached]");
+        let last = third["messages"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["content"][1]["image_url"]["url"], "data:image/png;base64,iVBORw0KGgo=");
+    }
+
     const FAKE_MCP: &str = r#"import json, sys
 for line in sys.stdin:
     m = json.loads(line)

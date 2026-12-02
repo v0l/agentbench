@@ -320,3 +320,93 @@ async fn a_background_job_runs_reads_until_a_pattern_is_killed_and_is_listed() {
     remote.end(session()).await;
     assert!(remote.jobs(session()).await.is_empty());
 }
+
+fn small_crate(root: &Path) {
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn answer() -> u32 {\n    42\n}\n\npub struct Thing;\n").unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_tools_through_a_node_match_local() {
+    if std::process::Command::new("rust-analyzer").arg("--version").output().is_err() {
+        eprintln!("skipped: rust-analyzer is not installed");
+        return;
+    }
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    small_crate(here.path());
+    small_crate(there.path());
+    let (local, remote) = (LocalHost::default(), node());
+    let stop = CancellationToken::new();
+    let seen = Mutex::new(Vec::new());
+    let sink = |c: Chunk| {
+        if let Chunk::Status(rows) = c {
+            seen.lock().unwrap().push(rows);
+        }
+    };
+    let outline = json!({"path": "src/lib.rs"});
+    let a = local.code(&at(here.path()), "code_outline", &outline, &|_c: Chunk| {}, &stop).await;
+    let b = remote.code(&at(there.path()), "code_outline", &outline, &sink, &stop).await;
+    assert!(a.is_ok(), "{a:?}");
+    assert_eq!(plain(&a.unwrap(), here.path()), plain(&b.unwrap(), there.path()));
+    let a = local.code(&at(here.path()), "code_diagnostics", &outline, &|_c: Chunk| {}, &stop).await;
+    let b = remote.code(&at(there.path()), "code_diagnostics", &outline, &sink, &stop).await;
+    assert_eq!(plain(&a.unwrap(), here.path()), plain(&b.unwrap(), there.path()));
+    assert!(!seen.lock().unwrap().is_empty(), "the node reported language server status");
+    assert_eq!(local.languages(here.path()).await, remote.languages(there.path()).await);
+    assert!(remote.languages(there.path()).await.contains(&"rust".to_string()));
+    assert!(!remote.status(there.path()).await.is_empty());
+
+    let broken = "pub fn answer() -> u32 {\n    \"no\"\n}\n";
+    std::fs::write(here.path().join("src/lib.rs"), broken).unwrap();
+    std::fs::write(there.path().join("src/lib.rs"), broken).unwrap();
+    let mut mine = std::collections::HashSet::new();
+    let mut theirs = std::collections::HashSet::new();
+    let edited_here = [here.path().join("src/lib.rs")];
+    let edited_there = [there.path().join("src/lib.rs")];
+    let a = local.after_edit(&at(here.path()), &edited_here, &mut mine, &|_c: Chunk| {}, &stop).await;
+    let b = remote.after_edit(&at(there.path()), &edited_there, &mut theirs, &sink, &stop).await;
+    assert!(a.is_some(), "the local server saw the type error");
+    assert_eq!(a.map(|t| plain(&t, here.path())), b.map(|t| plain(&t, there.path())));
+    assert_eq!(mine.len(), theirs.len());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_browser_and_screenshot_run_on_the_node() {
+    if std::process::Command::new("google-chrome").arg("--version").output().is_err() {
+        eprintln!("skipped: no Chrome on the path");
+        return;
+    }
+    let there = tempfile::tempdir().unwrap();
+    std::fs::write(
+        there.path().join("page.html"),
+        "<html><title>Node page</title><body><h1>Hello from the node</h1><button>Go</button></body></html>",
+    )
+    .unwrap();
+    let remote = node();
+    let stop = CancellationToken::new();
+    let grid = remote.browser(&at(there.path()), &json!({"action": "goto", "url": "page.html"}), &stop).await.unwrap();
+    assert!(grid.text.contains("Hello from the node"), "{}", grid.text);
+    remote.end(session()).await;
+    let shot = remote.screenshot(&at(there.path()), &json!({"url": "page.html"}), &stop).await.unwrap();
+    let part = shot
+        .parts
+        .iter()
+        .find(|p| p["image_url"]["url"].as_str().is_some_and(|u| u.starts_with("data:image/png;base64,")))
+        .unwrap_or_else(|| panic!("{:?}", shot.text));
+    assert!(part["image_url"]["url"].as_str().unwrap().len() > 200);
+}
+
+#[tokio::test]
+async fn the_system_prompt_files_come_from_the_node_worktree() {
+    let there = tempfile::tempdir().unwrap();
+    std::fs::write(there.path().join("AGENTS.md"), "\nUse the node rules.\n").unwrap();
+    let skill = there.path().join(".agents/skills/probe");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: probe\ndescription: Probe the node.\n---\nbody\n").unwrap();
+    std::fs::write(there.path().join(".mcp.json"), r#"{"mcpServers": {"board": {"command": "true"}}}"#).unwrap();
+    let files = node().prompt_files(there.path()).await;
+    assert_eq!(files.instructions.as_deref(), Some("Use the node rules."));
+    assert!(files.skills.iter().any(|s| s.name == "probe"), "{:?}", files.skills);
+    assert!(files.mcp.is_some_and(|m| m.contains("board")));
+}
