@@ -10,27 +10,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 pub type Link<S> = WebSocketStream<S>;
 
-pub struct Frame {
-    pub head: Wire,
-    pub tail: Vec<u8>,
-}
-
-pub fn encode(head: &Wire, tail: &[u8]) -> Vec<u8> {
-    let json = serde_json::to_vec(head).unwrap_or_default();
-    let mut out = Vec::with_capacity(4 + json.len() + tail.len());
-    out.extend_from_slice(&(json.len() as u32).to_be_bytes());
-    out.extend_from_slice(&json);
-    out.extend_from_slice(tail);
-    out
-}
-
-pub fn decode(bytes: &[u8]) -> Result<Frame, String> {
-    let len = bytes.get(..4).ok_or("a frame shorter than its length prefix")?;
-    let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
-    let json = bytes.get(4..4 + len).ok_or("a frame shorter than its header")?;
-    let head = serde_json::from_slice(json).map_err(|e| format!("bad frame header: {e}"))?;
-    Ok(Frame { head, tail: bytes[4 + len..].to_vec() })
-}
+pub use agentbench_core::nodes::{Frame, decode, encode};
 
 pub async fn send<S>(ws: &mut Link<S>, head: &Wire, tail: &[u8]) -> Result<(), String>
 where
