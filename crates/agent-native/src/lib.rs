@@ -13,6 +13,7 @@ pub mod native;
 mod process;
 pub mod progress;
 pub mod quota;
+pub mod remote;
 pub mod replace;
 pub mod screenshot;
 pub mod search;
@@ -23,7 +24,7 @@ pub mod tree;
 pub mod testing;
 
 pub use async_trait::async_trait;
-pub use host::{Chunk, LocalHost, Place, PromptFiles, Ran, ToolHost};
+pub use host::{Chunk, LocalHost, Place, PromptFiles, Ran, Router, ToolHost};
 pub use native::{Native, Scope};
 pub use process::{Cli, Launch};
 pub use tokio_util::sync::CancellationToken;

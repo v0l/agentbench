@@ -1,0 +1,530 @@
+use crate::host::{Chunk, LocalHost, Place, PromptFiles, Ran, ToolHost};
+use crate::{CancellationToken, async_trait};
+use agent_core::limits::Limits;
+use agent_core::shell::Shell;
+use agentbench_core::nodes::{Frame, Span, Wire};
+use agentbench_core::{Job, Lsp, SessionId};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+const JOB_POLL: Duration = Duration::from_millis(200);
+
+pub struct Way {
+    pub tx: UnboundedSender<Frame>,
+    pub rx: UnboundedReceiver<Frame>,
+}
+
+pub fn loopback() -> (Way, Way) {
+    let (a_tx, b_rx) = unbounded_channel();
+    let (b_tx, a_rx) = unbounded_channel();
+    (Way { tx: a_tx, rx: a_rx }, Way { tx: b_tx, rx: b_rx })
+}
+
+pub fn strip_media(parts: &mut [Value]) -> (Vec<Span>, Vec<u8>) {
+    let mut spans = Vec::new();
+    let mut tail = Vec::new();
+    for (i, part) in parts.iter_mut().enumerate() {
+        let url = part["image_url"]["url"].as_str().map(str::to_string);
+        if let Some(url) = url
+            && url.starts_with("data:")
+            && let Some(at) = url.find(";base64,")
+            && let Ok(bytes) = STANDARD.decode(&url[at + 8..])
+        {
+            part["image_url"]["url"] = json!(&url[..at + 8]);
+            spans.push(Span { part: i, len: bytes.len() });
+            tail.extend_from_slice(&bytes);
+            continue;
+        }
+        let data = part["input_audio"]["data"].as_str().map(str::to_string);
+        if let Some(data) = data
+            && let Ok(bytes) = STANDARD.decode(&data)
+        {
+            part["input_audio"]["data"] = json!("");
+            spans.push(Span { part: i, len: bytes.len() });
+            tail.extend_from_slice(&bytes);
+        }
+    }
+    (spans, tail)
+}
+
+pub fn restore_media(parts: &mut [Value], spans: &[Span], tail: &[u8]) {
+    let mut at = 0;
+    for span in spans {
+        let Some(bytes) = tail.get(at..at + span.len) else { return };
+        at += span.len;
+        let Some(part) = parts.get_mut(span.part) else { continue };
+        let encoded = STANDARD.encode(bytes);
+        if let Some(head) = part["image_url"]["url"].as_str().map(str::to_string) {
+            part["image_url"]["url"] = json!(format!("{head}{encoded}"));
+        } else {
+            part["input_audio"]["data"] = json!(encoded);
+        }
+    }
+}
+
+fn samples_to_bytes(pcm: &[f32]) -> Vec<u8> {
+    pcm.iter().flat_map(|s| s.to_le_bytes()).collect()
+}
+
+fn samples_from_bytes(bytes: &[u8]) -> Vec<f32> {
+    bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+}
+
+struct Answer {
+    ok: bool,
+    text: String,
+    parts: Vec<Value>,
+    tail: Vec<u8>,
+}
+
+impl Answer {
+    fn result(self) -> Result<String, String> {
+        if self.ok { Ok(self.text) } else { Err(self.text) }
+    }
+}
+
+type Routes = Arc<Mutex<HashMap<u64, UnboundedSender<Frame>>>>;
+type Cache = Arc<Mutex<HashMap<String, BTreeMap<String, Job>>>>;
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub struct RemoteHost {
+    name: String,
+    tx: UnboundedSender<Frame>,
+    routes: Routes,
+    jobs: Cache,
+    next: AtomicU64,
+}
+
+impl RemoteHost {
+    pub fn new(name: &str, way: Way) -> RemoteHost {
+        let Way { tx, mut rx } = way;
+        let routes: Routes = Arc::default();
+        let jobs: Cache = Arc::default();
+        let (route, cache) = (routes.clone(), jobs.clone());
+        tokio::spawn(async move {
+            while let Some(frame) = rx.recv().await {
+                match &frame.head {
+                    Wire::JobEvent { session, handle, exit, running, command, seconds, dropped, text } => {
+                        lock(&cache).entry(session.clone()).or_default().insert(
+                            handle.clone(),
+                            Job {
+                                handle: handle.clone(),
+                                command: command.clone(),
+                                running: *running,
+                                exit: *exit,
+                                seconds: *seconds,
+                                dropped: *dropped,
+                                text: text.clone(),
+                            },
+                        );
+                    }
+                    Wire::Chunk { id, .. } | Wire::Pong { id } => {
+                        if let Some(to) = lock(&route).get(id) {
+                            let _ = to.send(frame);
+                        }
+                    }
+                    Wire::Done { id, .. } => {
+                        let id = *id;
+                        if let Some(to) = lock(&route).remove(&id) {
+                            let _ = to.send(frame);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            lock(&route).clear();
+        });
+        RemoteHost { name: name.to_string(), tx, routes, jobs, next: AtomicU64::new(1) }
+    }
+
+    pub async fn ping(&self) -> Result<Duration, String> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let (to, mut from) = unbounded_channel();
+        lock(&self.routes).insert(id, to);
+        let at = std::time::Instant::now();
+        self.tx.send(Frame::new(Wire::Ping { id })).map_err(|_| "node lost".to_string())?;
+        let got = from.recv().await;
+        lock(&self.routes).remove(&id);
+        got.map(|_| at.elapsed()).ok_or_else(|| "node lost".into())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn call(
+        &self,
+        at: &Place,
+        tool: &str,
+        args: Value,
+        tail: Vec<u8>,
+        deadline: Duration,
+        on_chunk: &(dyn Fn(&[u8]) + Send + Sync),
+        stop: &CancellationToken,
+    ) -> Result<Answer, String> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let (to, mut from) = unbounded_channel();
+        lock(&self.routes).insert(id, to);
+        let head = Wire::Call {
+            id,
+            session: at.session.to_string(),
+            root: at.root.to_string_lossy().into_owned(),
+            tool: tool.to_string(),
+            args,
+            env: at.env.clone(),
+            deadline_ms: deadline.as_millis() as u64,
+        };
+        if self.tx.send(Frame::with_tail(head, tail)).is_err() {
+            lock(&self.routes).remove(&id);
+            return Err(format!("node {} lost", self.name));
+        }
+        let mut cancelled = false;
+        loop {
+            tokio::select! {
+                got = from.recv() => {
+                    let Some(frame) = got else { return Err(format!("node {} lost", self.name)) };
+                    match frame.head {
+                        Wire::Chunk { .. } => on_chunk(&frame.tail),
+                        Wire::Done { ok, text, mut parts, spans, .. } => {
+                            restore_media(&mut parts, &spans, &frame.tail);
+                            return Ok(Answer { ok, text, parts, tail: frame.tail });
+                        }
+                        _ => {}
+                    }
+                }
+                _ = stop.cancelled(), if !cancelled => {
+                    cancelled = true;
+                    let _ = self.tx.send(Frame::new(Wire::Cancel { id }));
+                }
+            }
+        }
+    }
+
+    async fn plain(&self, at: &Place, tool: &str, args: Value) -> Result<Answer, String> {
+        self.call(at, tool, args, Vec::new(), Duration::ZERO, &|_| {}, &CancellationToken::new()).await
+    }
+
+    fn unavailable<T>(&self, what: &str) -> Result<T, String> {
+        Err(format!("{what} is not available on node {} yet", self.name))
+    }
+}
+
+#[async_trait]
+impl ToolHost for RemoteHost {
+    fn node(&self) -> Option<&str> {
+        Some(&self.name)
+    }
+
+    async fn samples(&self, at: &Place, args: &Value) -> Result<(String, Vec<f32>), String> {
+        let a = self.plain(at, "samples", args.clone()).await?;
+        if !a.ok {
+            return Err(a.text);
+        }
+        Ok((a.text, samples_from_bytes(&a.tail)))
+    }
+
+    async fn file(&self, at: &Place, tool: &str, args: &Value) -> Result<Ran, String> {
+        let mut args = args.clone();
+        let mut tail = Vec::new();
+        if tool == "write_file"
+            && let Some(content) = args["content"].as_str()
+        {
+            tail = content.as_bytes().to_vec();
+            args["content"] = Value::Null;
+            args["content_in_tail"] = json!(true);
+        }
+        let a = self.call(at, tool, args, tail, Duration::ZERO, &|_| {}, &CancellationToken::new()).await?;
+        if a.ok { Ok(Ran { text: a.text, parts: a.parts }) } else { Err(a.text) }
+    }
+
+    async fn bash(
+        &self,
+        at: &Place,
+        command: &str,
+        timeout: Duration,
+        limits: Limits,
+        shell: Shell,
+        out: &(dyn Fn(Chunk) + Send + Sync),
+        stop: &CancellationToken,
+    ) -> Result<String, String> {
+        let args = json!({
+            "command": command,
+            "timeout_ms": timeout.as_millis() as u64,
+            "memory_mb": limits.memory_mb,
+            "shell": shell.name(),
+        });
+        let show = |bytes: &[u8]| out(Chunk::Out(String::from_utf8_lossy(bytes).into_owned()));
+        self.call(at, "bash", args, Vec::new(), timeout, &show, stop).await?.result()
+    }
+
+    async fn job_start(&self, at: &Place, command: &str, limits: Limits, shell: Shell) -> Result<String, String> {
+        let args = json!({"command": command, "memory_mb": limits.memory_mb, "shell": shell.name()});
+        self.plain(at, "job_start", args).await?.result()
+    }
+
+    async fn job_output(
+        &self,
+        at: &Place,
+        handle: Option<&str>,
+        wait: Duration,
+        until: Option<&str>,
+        stop: &CancellationToken,
+    ) -> Result<String, String> {
+        let args = json!({"handle": handle, "wait_ms": wait.as_millis() as u64, "until": until});
+        self.call(at, "job_output", args, Vec::new(), Duration::ZERO, &|_| {}, stop).await?.result()
+    }
+
+    async fn job_kill(&self, at: &Place, handle: &str) -> Result<String, String> {
+        self.plain(at, "job_kill", json!({"handle": handle})).await?.result()
+    }
+
+    async fn jobs(&self, session: SessionId) -> Vec<Job> {
+        let cache = lock(&self.jobs);
+        let mut rows: Vec<Job> =
+            cache.get(&session.to_string()).map(|m| m.values().cloned().collect()).unwrap_or_default();
+        rows.sort_by_key(|j| j.handle.strip_prefix("job-").and_then(|n| n.parse::<usize>().ok()).unwrap_or(usize::MAX));
+        rows
+    }
+
+    async fn end(&self, session: SessionId) {
+        lock(&self.jobs).remove(&session.to_string());
+        let _ = self.plain(&Place::bare(session), "end", json!({})).await;
+    }
+
+    async fn code(
+        &self,
+        _at: &Place,
+        _tool: &str,
+        _args: &Value,
+        _out: &(dyn Fn(Chunk) + Send + Sync),
+        _stop: &CancellationToken,
+    ) -> Result<String, String> {
+        self.unavailable("a language server")
+    }
+
+    async fn after_edit(
+        &self,
+        _at: &Place,
+        _edited: &[PathBuf],
+        _broken: &mut std::collections::HashSet<PathBuf>,
+        _out: &(dyn Fn(Chunk) + Send + Sync),
+        _stop: &CancellationToken,
+    ) -> Option<String> {
+        None
+    }
+
+    async fn languages(&self, _root: &Path) -> Vec<String> {
+        Vec::new()
+    }
+
+    async fn status(&self, _root: &Path) -> Vec<Lsp> {
+        Vec::new()
+    }
+
+    fn role(&self) -> String {
+        "user".into()
+    }
+
+    async fn browser(&self, _at: &Place, _args: &Value, _stop: &CancellationToken) -> Result<Ran, String> {
+        self.unavailable("the browser")
+    }
+
+    async fn screenshot(&self, _at: &Place, _args: &Value, _stop: &CancellationToken) -> Result<Ran, String> {
+        self.unavailable("screenshot")
+    }
+
+    async fn mcp(&self, _at: &Place, _args: &Value, _stop: &CancellationToken) -> Result<Ran, String> {
+        self.unavailable("mcp")
+    }
+
+    async fn prompt_files(&self, _root: &Path) -> PromptFiles {
+        PromptFiles::default()
+    }
+
+    async fn git(&self, _root: &Path, _args: &[String]) -> Result<String, String> {
+        self.unavailable("git")
+    }
+}
+
+pub struct Node {
+    host: LocalHost,
+}
+
+impl Default for Node {
+    fn default() -> Self {
+        Node { host: LocalHost::default() }
+    }
+}
+
+struct Served {
+    ok: bool,
+    text: String,
+    parts: Vec<Value>,
+    tail: Vec<u8>,
+}
+
+impl Served {
+    fn of(r: Result<String, String>) -> Served {
+        match r {
+            Ok(text) => Served { ok: true, text, parts: Vec::new(), tail: Vec::new() },
+            Err(text) => Served { ok: false, text, parts: Vec::new(), tail: Vec::new() },
+        }
+    }
+}
+
+fn limits_of(args: &Value) -> Limits {
+    Limits { memory_mb: args["memory_mb"].as_u64() }
+}
+
+fn shell_of(args: &Value) -> Shell {
+    args["shell"].as_str().and_then(Shell::parse).unwrap_or_else(Shell::current)
+}
+
+impl Node {
+    pub fn jobs(&self) -> &agent_core::jobs::Jobs {
+        &self.host.jobs
+    }
+
+    pub async fn serve(self, mut way: Way) {
+        let node = Arc::new(self);
+        let running: Arc<Mutex<HashMap<u64, CancellationToken>>> = Arc::default();
+        while let Some(frame) = way.rx.recv().await {
+            match frame.head {
+                Wire::Ping { id } => {
+                    let _ = way.tx.send(Frame::new(Wire::Pong { id }));
+                }
+                Wire::Cancel { id } => {
+                    if let Some(t) = lock(&running).get(&id) {
+                        t.cancel();
+                    }
+                }
+                Wire::Call { id, session, root, tool, args, env, .. } => {
+                    let stop = CancellationToken::new();
+                    lock(&running).insert(id, stop.clone());
+                    let (node, tx, running) = (node.clone(), way.tx.clone(), running.clone());
+                    let tail = frame.tail;
+                    tokio::spawn(async move {
+                        let served = node.run(id, &session, &root, &tool, args, env, tail, &stop, &tx).await;
+                        lock(&running).remove(&id);
+                        let mut parts = served.parts;
+                        let (spans, media) = strip_media(&mut parts);
+                        let tail = if media.is_empty() { served.tail } else { media };
+                        let head = Wire::Done { id, ok: served.ok, text: served.text, parts, spans };
+                        let _ = tx.send(Frame::with_tail(head, tail));
+                    });
+                }
+                _ => {}
+            }
+        }
+        for t in lock(&running).values() {
+            t.cancel();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run(
+        &self,
+        id: u64,
+        session: &str,
+        root: &str,
+        tool: &str,
+        mut args: Value,
+        env: Vec<(String, String)>,
+        tail: Vec<u8>,
+        stop: &CancellationToken,
+        tx: &UnboundedSender<Frame>,
+    ) -> Served {
+        let Ok(sid) = session.parse::<SessionId>() else {
+            return Served::of(Err(format!("bad session {session}")));
+        };
+        let at = Place { session: sid, root: PathBuf::from(root), env };
+        match tool {
+            "bash" => {
+                let out = tx.clone();
+                let sink = move |c: Chunk| {
+                    if let Chunk::Out(s) = c {
+                        let _ = out.send(Frame::with_tail(Wire::Chunk { id, kind: "out".into() }, s.into_bytes()));
+                    }
+                };
+                let timeout = Duration::from_millis(args["timeout_ms"].as_u64().unwrap_or(120_000));
+                let command = args["command"].as_str().unwrap_or_default().to_string();
+                Served::of(
+                    self.host.bash(&at, &command, timeout, limits_of(&args), shell_of(&args), &sink, stop).await,
+                )
+            }
+            "job_start" => {
+                let command = args["command"].as_str().unwrap_or_default().to_string();
+                let started = self.host.job_start(&at, &command, limits_of(&args), shell_of(&args)).await;
+                if let Ok(handle) = &started {
+                    watch(self.host.clone(), sid, handle.clone(), tx.clone());
+                }
+                Served::of(started)
+            }
+            "job_output" => {
+                let handle = args["handle"].as_str().map(str::to_string);
+                let until = args["until"].as_str().map(str::to_string);
+                let wait = Duration::from_millis(args["wait_ms"].as_u64().unwrap_or(0));
+                Served::of(self.host.job_output(&at, handle.as_deref(), wait, until.as_deref(), stop).await)
+            }
+            "job_kill" => {
+                let handle = args["handle"].as_str().unwrap_or_default().to_string();
+                Served::of(self.host.job_kill(&at, &handle).await)
+            }
+            "end" => {
+                self.host.jobs.kill_all(session).await;
+                self.host.end(sid).await;
+                Served::of(Ok(String::new()))
+            }
+            "samples" => match self.host.samples(&at, &args).await {
+                Ok((shown, pcm)) => Served { ok: true, text: shown, parts: Vec::new(), tail: samples_to_bytes(&pcm) },
+                Err(e) => Served::of(Err(e)),
+            },
+            _ => {
+                if args["content_in_tail"].as_bool().unwrap_or(false) {
+                    args["content"] = json!(String::from_utf8_lossy(&tail));
+                }
+                match self.host.file(&at, tool, &args).await {
+                    Ok(ran) => Served { ok: true, text: ran.text, parts: ran.parts, tail: Vec::new() },
+                    Err(e) => Served::of(Err(e)),
+                }
+            }
+        }
+    }
+}
+
+fn watch(host: LocalHost, session: SessionId, handle: String, tx: UnboundedSender<Frame>) {
+    tokio::spawn(async move {
+        let mut last: Option<(bool, usize, usize)> = None;
+        loop {
+            let jobs = host.jobs(session).await;
+            let Some(j) = jobs.into_iter().find(|j| j.handle == handle) else { return };
+            let seen = (j.running, j.text.len(), j.dropped);
+            if last != Some(seen) {
+                last = Some(seen);
+                let event = Wire::JobEvent {
+                    session: session.to_string(),
+                    handle: j.handle.clone(),
+                    exit: j.exit,
+                    running: j.running,
+                    command: j.command.clone(),
+                    seconds: j.seconds,
+                    dropped: j.dropped,
+                    text: j.text.clone(),
+                };
+                if tx.send(Frame::new(event)).is_err() {
+                    return;
+                }
+            }
+            if !j.running {
+                return;
+            }
+            tokio::time::sleep(JOB_POLL).await;
+        }
+    });
+}
