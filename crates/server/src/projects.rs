@@ -460,6 +460,7 @@ mod tests {
         assert!(ensure_home(&s, dir.path()).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_home_folder_that_is_a_project_gets_no_home_project() {
         let dir = tempfile::tempdir().unwrap();

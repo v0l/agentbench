@@ -10,7 +10,7 @@ pub mod outbox;
 pub mod ready;
 pub mod review;
 pub mod sync;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub mod testing;
 pub mod trust;
 pub mod webhook;

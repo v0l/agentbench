@@ -157,7 +157,7 @@ pub fn evaluate(store: &Store, project: Id, fresh: &HashSet<Id>, now: i64) -> cr
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::github::sync::{Outcome, sync_project};

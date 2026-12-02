@@ -3566,6 +3566,7 @@ mod tests {
         assert_eq!(r.store.issue(b).unwrap().state, IssueState::Todo, "the start model is blocked");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_ready_github_issue_starts_one_worker_and_a_passed_one_opens_exactly_one_pull_request() {
         let r = rig(DONE);
@@ -4965,6 +4966,7 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
+    #[cfg(unix)]
     fn protect_main(bare: &std::path::Path) {
         let hook = bare.join("hooks/pre-receive");
         std::fs::write(
@@ -4976,6 +4978,7 @@ mod tests {
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    #[cfg(unix)]
     fn stub_gh(dir: &std::path::Path, log: &std::path::Path) -> std::path::PathBuf {
         let gh = dir.join("gh-stub");
         crate::testing_stub::write_script(&gh, &format!("#!/bin/sh\necho \"$@\" >> {}\necho https://github.com/o/r/pull/9\n", log.display()));
@@ -5020,6 +5023,7 @@ mod tests {
         assert_eq!(git_out(&r.repo, &["worktree", "list"]).lines().count(), 1, "temporary worktree removed");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn merge_branch_opens_a_pull_request_when_the_default_branch_is_protected() {
         let r = rig(DONE);
@@ -5083,6 +5087,7 @@ mod tests {
         assert!(r.repo.join("feature.txt").exists(), "the main checkout caught up with origin");
     }
 
+    #[cfg(unix)]
     fn race_the_push(bare: &std::path::Path) {
         let hook = bare.join("hooks/pre-receive");
         std::fs::write(
@@ -5094,6 +5099,7 @@ mod tests {
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_push_refused_because_origin_already_has_the_merge_counts_as_merged() {
         let r = rig(DONE);
@@ -5111,6 +5117,7 @@ mod tests {
         assert!(!crate::git::branch_exists(&r.repo, tree.branch.as_deref().unwrap()), "branch deleted");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_autopilot_closes_a_worker_whose_branch_is_already_in_origin() {
         let r = rig(DONE);

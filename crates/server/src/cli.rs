@@ -1327,8 +1327,11 @@ mod tests {
     }
     use super::*;
     use crate::github::outbox::{Ask, propose};
+    #[cfg(unix)]
     use crate::github::testing::Rig;
-    use agentbench_core::{PostMode, Trust};
+    use agentbench_core::PostMode;
+    #[cfg(unix)]
+    use agentbench_core::Trust;
     use serde_json::json;
 
     #[test]
@@ -1391,10 +1394,12 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn run(r: &Rig, args: &[&str]) -> Result<serde_json::Value, String> {
         github(&r.store, &r.gh, parse(args))
     }
 
+    #[cfg(unix)]
     fn comment(r: &Rig, text: &str) -> i64 {
         let ask = Ask { project: r.project, kind: "comment".into(), number: 4, text: text.into(), params: json!({}), asked_by: "supervisor".into(), trusted: true };
         propose(&r.store, ask).unwrap().0
@@ -1544,6 +1549,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_outbox_commands_answer_in_json_and_change_the_rows() {
         let r = Rig::new(PostMode::Draft, "");
@@ -1572,6 +1578,7 @@ mod tests {
         assert!(run(&r, &["outbox", "--project", "nope"]).unwrap_err().contains("no project named nope"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn status_reports_gh_missing_and_sync_refuses_an_internal_project() {
         let r = Rig::new(PostMode::Draft, "");
@@ -1595,6 +1602,7 @@ mod tests {
         assert!(crate::tui::Server::from_target("https://x".into(), None).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn pulls_review_and_merge_go_through_the_owner_rules() {
         let r = Rig::new(PostMode::Draft, "");
@@ -1610,6 +1618,7 @@ mod tests {
         assert!(!r.calls().iter().any(|c| c.starts_with("pr merge")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn webhook_shows_the_secret_once() {
         let r = Rig::new(PostMode::Draft, "");

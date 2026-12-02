@@ -86,7 +86,7 @@ pub fn rework(store: &Store, gh: &str, tell: &dyn Fn(&Session, &str) -> Result<(
     sent
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::github::testing::Rig;
