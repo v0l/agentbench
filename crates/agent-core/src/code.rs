@@ -2182,6 +2182,7 @@ mod tests {
         assert!(note.contains("no errors now"), "{note}");
     }
 
+    #[cfg(unix)]
     const FAKE: &str = r#"
 while IFS= read -r line; do
   line=${line%$'\r'}
@@ -2210,12 +2211,14 @@ while IFS= read -r line; do
 done
 "#;
 
+    #[cfg(unix)]
     struct Fake {
         code: Arc<Code>,
         pool: Arc<Pool>,
         _script: tempfile::TempDir,
     }
 
+    #[cfg(unix)]
     fn fake(config: super::super::pool::Config) -> Fake {
         let script = tempfile::tempdir().unwrap();
         let path = script.path().join("fake-lsp.sh");
@@ -2240,6 +2243,7 @@ done
         Fake { code, pool, _script: script }
     }
 
+    #[cfg(unix)]
     fn quick() -> super::super::pool::Config {
         super::super::pool::Config {
             max: 4,
@@ -2250,17 +2254,20 @@ done
         }
     }
 
+    #[cfg(unix)]
     fn fake_project() -> (tempfile::TempDir, Workspace) {
         let dir = project(&["fake.toml", "a.fk", "grow.fk"]);
         let ws = Workspace::open(dir.path()).unwrap();
         (dir, ws)
     }
 
+    #[cfg(unix)]
     async fn outline(f: &Fake, who: &str, ws: &Workspace, file: &str) -> Result<String, String> {
         let stop = CancellationToken::new();
         f.code.run_as(who, "code_outline", &json!({ "path": file }), ws, &stop).await
     }
 
+    #[cfg(unix)]
     async fn until(what: &str, mut ok: impl FnMut() -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
         while !ok() {
@@ -2417,10 +2424,5 @@ done
         let pid = pid.unwrap() as i32;
         let running = unsafe { libc::kill(pid, 0) == 0 };
         running && !fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z "))
-    }
-
-    #[cfg(not(unix))]
-    fn alive(_pid: Option<u32>) -> bool {
-        false
     }
 }
