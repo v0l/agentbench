@@ -208,7 +208,14 @@ pub fn router(api: Api) -> Router {
         .layer(compression())
         .layer(middleware::from_fn_with_state(api.clone(), auth));
     Router::new()
-        .route("/health", get(|| async { Json(json!({ "ok": true })) }))
+        .route("/health", get({
+            let store = api.runner.store().clone();
+            move || async move {
+                let notes = store.setting("tls_notes").ok().flatten().unwrap_or_default();
+                let warnings: Vec<&str> = notes.lines().filter(|l| !l.is_empty()).collect();
+                Json(json!({ "ok": true, "tls_warnings": warnings }))
+            }
+        }))
         .route(
             "/api/github/webhook/{id}",
             post(github_webhook).layer(axum::extract::DefaultBodyLimit::max(crate::github::webhook::BODY_MAX)),

@@ -37,6 +37,7 @@ pub mod store;
 pub mod supervisor_log;
 pub mod target_dirs;
 pub mod terminal;
+pub mod tls;
 pub mod titles;
 pub mod tools;
 pub mod triage;
@@ -75,6 +76,26 @@ pub struct Config {
     pub speech: engine::Settings,
     #[serde(default)]
     pub web_search: agent_core::web::Settings,
+    #[serde(default)]
+    pub tls: TlsSettings,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TlsSettings {
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub allow_plain: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for TlsSettings {
+    fn default() -> Self {
+        TlsSettings { enabled: true, allow_plain: false }
+    }
 }
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7420";
@@ -219,6 +240,21 @@ pub async fn serve_config(
     let titles = titles::Titles::new(saved_title_model(&store, &config.title_model), model.clone());
     let audio = Audio::new(config.speech.clone(), home().join("models"), &speech_model(&store), home().join("speech-engine"));
     let agents = config.agents_with_speech(model.clone(), Some(titles.clone()), Some(audio.ears()));
+    tls::refuse_plain(listen, config.tls.enabled, config.tls.allow_plain)?;
+    let secure = if config.tls.enabled {
+        let id = tls::ensure(&home(), listen)?;
+        let notes = tls::health(&id, listen);
+        for n in &notes {
+            tracing::warn!("{n}");
+        }
+        let _ = store.set_setting("tls_notes", &notes.join("\n"));
+        let _ = store.set_setting("tls_fingerprint", &id.fingerprint());
+        Some((tls::acceptor(&id)?, config.tls.allow_plain))
+    } else {
+        let _ = store.set_setting("tls_notes", "");
+        let _ = store.set_setting("tls_fingerprint", "");
+        None
+    };
     serve_inner(
         store,
         agents,
@@ -226,6 +262,7 @@ pub async fn serve_config(
         Some(titles),
         Some(audio),
         bind(listen).await?,
+        secure,
         web,
         shutdown,
     )
@@ -263,7 +300,7 @@ pub async fn serve_with(
     web: Option<PathBuf>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
-    serve_inner(store, agents, None, None, None, bind(listen).await?, web, shutdown).await.map(|_| ())
+    serve_inner(store, agents, None, None, None, bind(listen).await?, None, web, shutdown).await.map(|_| ())
 }
 
 /// Serve with these agents, keeping downloaded models in `models` rather than the data folder:
@@ -279,6 +316,19 @@ pub async fn serve_agents(
     serve_agents_with(store, agents, model, listener, models.clone(), engine::Settings::default(), models.join("speech-engine"), shutdown).await
 }
 
+pub async fn serve_agents_secure(
+    store: store::Store,
+    agents: Vec<Box<dyn Agent>>,
+    id: &tls::Identity,
+    listener: tokio::net::TcpListener,
+    models: PathBuf,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), String> {
+    let audio = Audio::new(engine::Settings::default(), models.clone(), &speech_model(&store), models.join("speech-engine"));
+    let secure = Some((tls::acceptor(id)?, false));
+    serve_inner(store, agents, None, None, Some(audio), listener, secure, None, shutdown).await.map(|_| ())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn serve_agents_with(
     store: store::Store,
@@ -291,7 +341,7 @@ pub async fn serve_agents_with(
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
     let audio = Audio::new(speech, models, &speech_model(&store), engine_dir);
-    serve_inner(store, agents, model, None, Some(audio), listener, None, shutdown).await.map(|_| ())
+    serve_inner(store, agents, model, None, Some(audio), listener, None, None, shutdown).await.map(|_| ())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -302,6 +352,7 @@ async fn serve_inner(
     titles: Option<titles::Titles>,
     audio: Option<Audio>,
     listener: tokio::net::TcpListener,
+    secure: Option<(tokio_rustls::TlsAcceptor, bool)>,
     web: Option<PathBuf>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<bool, String> {
@@ -351,7 +402,7 @@ async fn serve_inner(
     process::spawn(api.runner.clone());
     fold_watch(api.runner.clone());
     api::watch_worktrees(api.clone(), std::time::Duration::from_secs(15));
-    tracing::info!("listening on http://{}", listener.local_addr().map_err(|e| e.to_string())?);
+    tracing::info!("listening on {}://{}", if secure.is_some() { "https" } else { "http" }, listener.local_addr().map_err(|e| e.to_string())?);
     let runner = api.runner.clone();
     let mut app = api::router(api);
     if let Some(dir) = web.filter(|d| d.join("index.html").is_file()) {
@@ -366,12 +417,16 @@ async fn serve_inner(
     });
     let mut quit = told.clone();
     let serving = async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = quit.wait_for(|v| *v).await;
-            })
-            .await
-            .map_err(|e| e.to_string())
+        let shut = async move {
+            let _ = quit.wait_for(|v| *v).await;
+        };
+        match secure {
+            Some((acceptor, allow_plain)) => {
+                let listener = tls::TlsListener::new(listener, acceptor, allow_plain).map_err(|e| e.to_string())?;
+                axum::serve(listener, app).with_graceful_shutdown(shut).await.map_err(|e| e.to_string())
+            }
+            None => axum::serve(listener, app).with_graceful_shutdown(shut).await.map_err(|e| e.to_string()),
+        }
     };
     let mut stopping = told;
     restart::serve_until(serving, async move {

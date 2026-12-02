@@ -10,7 +10,13 @@ license.workspace = true
 name = "agentbench_server"
 
 [dependencies]
-agentbench-core = { workspace = true, features = ["rusqlite"] }
+agentbench-core = { workspace = true, features = ["rusqlite", "pin"] }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service"] }
+hyper = "1"
+tower-service = "0.3"
+time = "0.3"
 agent-core = { workspace = true, features = ["mcp", "web"] }
 agent-native.workspace = true
 serde.workspace = true

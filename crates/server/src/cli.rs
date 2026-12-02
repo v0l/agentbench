@@ -220,6 +220,14 @@ fn level_flag(text: &str) -> Result<Option<agentbench_core::ModelLevel>, String>
 }
 
 #[derive(Subcommand)]
+pub enum TlsAction {
+    /// Print the SHA-256 fingerprint of the certificate.
+    Fingerprint,
+    /// Make a new certificate and print its fingerprint. Windows must pair again.
+    Rotate,
+}
+
+#[derive(Subcommand)]
 pub enum Command {
     Serve,
     #[command(about = "Show the autopilot loop state, with host pressure and the scaled worker cap.")]
@@ -232,6 +240,11 @@ pub enum Command {
     Token {
         #[arg(long)]
         rotate: bool,
+    },
+    /// Show or replace the server's TLS certificate.
+    Tls {
+        #[command(subcommand)]
+        action: TlsAction,
     },
     /// Print the name, address and token a window needs to add this server as a workspace.
     Connect {
@@ -778,6 +791,15 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         return Ok(());
     }
     let config = Config::load(&home.join("agentbench.toml"))?;
+    if let Some(Command::Tls { action }) = &cli.command {
+        let listen = cli.listen.or(config.listen).unwrap_or_else(|| DEFAULT_LISTEN.parse().expect("default listen address"));
+        let id = match action {
+            TlsAction::Fingerprint => crate::tls::ensure(&home, listen)?,
+            TlsAction::Rotate => crate::tls::write_new(&home, listen)?,
+        };
+        println!("{}", id.fingerprint());
+        return Ok(());
+    }
     let store = Store::open_with_memory(&home.join("agentbench.db"), crate::memory::default_root()).map_err(|e| e.0)?;
     match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => {
@@ -805,13 +827,14 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                 .listen
                 .or(config.listen)
                 .unwrap_or_else(|| DEFAULT_LISTEN.parse().expect("default listen address"));
-            let found = crate::connect::url_for(url.as_deref(), listen, crate::connect::route_address)?;
+            let found = crate::connect::url_for(url.as_deref(), listen, crate::connect::route_address, config.tls.enabled)?;
+            let fp = if found.url.starts_with("https://") { crate::tls::ensure(&home, listen)?.fingerprint() } else { String::new() };
             let name = name
                 .map(|n| n.trim().to_string())
                 .filter(|n| !n.is_empty())
                 .or_else(|| sysinfo::System::host_name().ok())
                 .unwrap_or_else(|| "workspace".to_string());
-            print!("{}", crate::connect::text(&name, &found, &token(&store).map_err(|e| e.0)?));
+            print!("{}", crate::connect::text(&name, &found, &token(&store).map_err(|e| e.0)?, &fp));
             Ok(())
         }
         Command::Add { path, name } => {
@@ -884,6 +907,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             }
         }
         Command::Github { .. } => unreachable!("handled before the store opens"),
+        Command::Tls { .. } => unreachable!("handled before the store opens"),
         Command::Supervisor { .. } => unreachable!("handled before the store opens"),
         Command::Chat { .. } => unreachable!("handled before the store opens"),
         Command::Restart { .. } => unreachable!("handled before the store opens"),
