@@ -77,7 +77,7 @@ impl Worker {
         self.beat(&mut ws).await
     }
 
-    async fn beat<S>(&self, ws: &mut link::Link<S>) -> Result<(), String>
+    pub(crate) async fn beat<S>(&self, ws: &mut link::Link<S>) -> Result<(), String>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {

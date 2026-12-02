@@ -329,6 +329,70 @@ mod tests {
         assert_eq!(e, version_refusal("0.0.1-other", primary_version()));
     }
 
+    #[tokio::test]
+    async fn the_primary_runs_bash_on_a_linked_node_and_streams_its_output() {
+        use agent_native::ToolHost;
+        let (mut client, server) = pair().await;
+        let store = crate::store::Store::memory().unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let links = Links::every(Duration::from_millis(500));
+        tokio::spawn(serve(server, store.clone(), links.clone()));
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let worker = crate::worker::Worker {
+            home: dir.path().to_path_buf(),
+            saved: crate::nodes::Saved::default(),
+            token: String::new(),
+            name: "box".into(),
+            version: primary_version().into(),
+            every: Duration::from_millis(500),
+        };
+        tokio::spawn(async move { worker.beat(&mut client).await });
+        let mut remote = None;
+        for _ in 0..100 {
+            remote = links.remote(w.node_id);
+            if remote.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let remote = remote.expect("the node is linked");
+        assert_eq!(remote.node(), Some("box"));
+        let seen = std::sync::Mutex::new(String::new());
+        let place = agent_native::Place { session: Default::default(), root: dir.path().to_path_buf(), env: Vec::new() };
+        let out = remote
+            .bash(
+                &place,
+                "echo one; sleep 0.2; echo two",
+                Duration::from_secs(20),
+                Default::default(),
+                agent_core::shell::Shell::Posix,
+                &|c| {
+                    if let agent_native::Chunk::Out(s) = c {
+                        seen.lock().unwrap().push_str(&s);
+                    }
+                },
+                &agent_native::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("one\ntwo") && out.contains("[exit 0 in"), "{out}");
+        assert_eq!(seen.lock().unwrap().as_str(), "one\ntwo\n");
+        let wrote = remote.file(&place, "write_file", &serde_json::json!({"path": "a.txt", "content": "hi"})).await;
+        assert!(wrote.is_ok(), "{wrote:?}");
+        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "hi");
+    }
+
+    #[test]
+    fn a_worktree_belongs_to_the_node_it_is_placed_on() {
+        let store = crate::store::Store::memory().unwrap();
+        assert_eq!(store.node_of_path("/w/a").unwrap(), None);
+        store.place_worktree("/w/a", Some(3)).unwrap();
+        assert_eq!(store.node_of_path("/w/a").unwrap(), Some(3));
+        store.place_worktree("/w/a", None).unwrap();
+        assert_eq!(store.node_of_path("/w/a").unwrap(), None);
+    }
+
     #[test]
     fn a_frame_is_a_header_and_a_byte_tail() {
         let bytes = encode(&Wire::Ping { id: 7 }, b"tail");
