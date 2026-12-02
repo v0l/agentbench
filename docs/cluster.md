@@ -110,6 +110,32 @@ What the numbers mean for the design:
 
 The prototype does not run through `Native` and has no reconnect, pairing or per session token. Those are slices 1 to 3, and their tests repeat these measurements against the real trait.
 
+### Measured through the real trait
+
+Slice 3 repeats the table with `RemoteHost` and the node service (`crates/agent-native/src/remote.rs`), run as `STREAM_SECS=300 cargo run --release -p agent-native --example toolhost_remote`. The example joins the two ends with an in process channel, so it measures the trait, the frame types, the node's own `Jobs` and the `LocalHost` code, and leaves out TLS and the socket (those are measured above, and the server tests cover them). Numbers from the 300 second run on this desktop:
+
+| Measure | Local | Through the node |
+|---|---|---|
+| Ping round trip, 1000 calls | | p50 9.0 us, p95 9.9 us |
+| `read_file` 1 KB, 300 calls | p50 15.6 us | p50 24.8 us |
+| `read_file` one 50 KB page, 100 calls | p50 53.0 us | p50 59.4 us |
+| `bash true`, 50 calls | p50 528 us | p50 536 us |
+| write, edit, a refused edit, read | | answers and files byte identical to local |
+| 512 KB write | 0.34 ms | 0.59 ms |
+| 5 MB write | 3.1 ms | 6.2 ms, 846 MB/s |
+| 24 MB write, the whole request budget | 17.1 ms | 31.7 ms, 794 MB/s, byte identical |
+| Cancel a command with two background children | | stopped 1.0 ms after the cancel, no process left in its group |
+| 5 minute build printing 10 lines a second | | 3000 of 3000 lines, in order; print to primary p50 158 us, p95 216 us, max 2.3 ms |
+| Ping while that build streamed, 1218 pings | | p50 4.5 us, p95 8.3 us, max 18.7 us |
+
+What slice 3 settled on the wire:
+
+- `call` carries `session`, `root`, `tool`, `args`, `env` and `deadline_ms`. Output of `bash` goes back as `chunk` frames whose byte tail is the raw output; `done` carries `ok`, `text` and `parts`, and `text` is exactly what local `bash()` returns, because the node runs the same `bash_stream` code, cgroup scope and memory messages.
+- Pictures and sound from `read_file` leave the node with their base64 stripped from `parts` and `spans` listing each one's length; the bytes ride after the header and the primary puts the encoding back. A `write_file` body travels as the byte tail too. Sound for Whisper is a `samples` call that returns 32 bit float samples as the tail, so `Ears` stays on the primary.
+- `cancel` cancels the node's token for that `id`, which runs the same group kill as a local stop.
+- Background jobs live in the node's own `Jobs`. The node sends a `job_event` whenever a job's output or state changes, and `RemoteHost::jobs` answers from that cache, so the job list in the window needs no round trip.
+- The runner routes by the worktree's node (`worktree_nodes`, `Store::place_worktree`): `Native::place` asks the router for the session's root and uses `RemoteHost` when a node holds it, `LocalHost` otherwise. A pinned node that is offline is an error for that turn.
+
 ## Wire protocol
 
 The node dials the primary's existing HTTPS listener and upgrades `GET /api/nodes/link` to a WebSocket (`tokio-tungstenite` is already a dependency), so no new port is opened. TLS is the server's own certificate from #1729, pinned by the fingerprint in the pairing link. Each WebSocket binary message is one frame: a JSON header, and for bulk data a raw byte tail after a length prefix. Every frame goes out as a single write, with TCP_NODELAY on both ends.
