@@ -46,3 +46,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Unit tests of agent-core and agent-native
         run: cargo test --locked -p agent-core -p agent-native --lib
+      - name: Windows memory reading
+        run: cargo test --locked -p agentbench-server --lib host::
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings

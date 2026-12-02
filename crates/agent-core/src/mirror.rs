@@ -109,7 +109,9 @@ fn executable(_: &Path) -> bool {
     false
 }
 
-fn entries(bytes: &[u8]) -> Result<Vec<(String, bool, &[u8])>, String> {
+type Entry<'a> = (String, bool, &'a [u8]);
+
+fn entries(bytes: &[u8]) -> Result<Vec<Entry<'_>>, String> {
     let mut out = Vec::new();
     let mut at = 0;
     let short = || "a mirror archive that ends early".to_string();
@@ -149,6 +151,7 @@ fn set_mode(path: &Path, mode: u32) {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::permissions_set_readonly_false)]
 fn set_mode(path: &Path, _: u32) {
     if let Ok(m) = fs::metadata(path) {
         let mut p = m.permissions();

@@ -306,7 +306,7 @@ pub fn feed(child: &mut Child, input: Option<String>) {
 pub fn track(child: &Child, memory_mb: Option<u64>) {
     #[cfg(windows)]
     if let (Some(pid), Some(handle)) = (child.id(), child.raw_handle()) {
-        super::winjob::adopt(pid, handle as _, memory_mb);
+        super::winjob::adopt(pid, handle as usize, memory_mb);
     }
     #[cfg(not(windows))]
     let _ = (child, memory_mb);

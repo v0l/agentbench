@@ -28,7 +28,8 @@ fn limit(job: HANDLE, flags: u32, memory_bytes: usize) -> bool {
     }
 }
 
-pub fn adopt(pid: u32, process: HANDLE, memory_mb: Option<u64>) -> bool {
+pub fn adopt(pid: u32, process: usize, memory_mb: Option<u64>) -> bool {
+    let process = process as HANDLE;
     unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if job.is_null() {
