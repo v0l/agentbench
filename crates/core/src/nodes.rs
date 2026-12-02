@@ -382,6 +382,16 @@ mod tests {
     }
 
     #[test]
+    fn a_session_from_an_older_server_reads_as_not_lost_and_a_lost_one_round_trips() {
+        let old = r#"{"id":"00000000-0000-4000-8000-000000000001","project_id":1,"worktree_id":1,"agent":"a","title":"t","cwd":"/w","model":null,"issue_id":null,"status":"idle","agent_session":null,"usage":{},"created_at":0,"updated_at":0}"#;
+        let s: crate::Session = serde_json::from_str(old).unwrap();
+        assert!(!s.node_lost);
+        let lost = crate::Session { node_lost: true, ..s };
+        let back: crate::Session = serde_json::from_str(&serde_json::to_string(&lost).unwrap()).unwrap();
+        assert!(back.node_lost);
+    }
+
+    #[test]
     fn an_unknown_frame_type_decodes_as_unknown() {
         let w: Wire = serde_json::from_str(r#"{"type":"future_thing","x":1}"#).unwrap();
         assert_eq!(w, Wire::Unknown);
