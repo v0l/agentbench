@@ -5062,6 +5062,7 @@ mod tests {
             verdict: None,
             no_plan_reads: None,
             parent: None,
+            node: String::new(),
         };
         let all = [
             s(SessionStatus::Idle),

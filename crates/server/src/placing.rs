@@ -58,6 +58,33 @@ pub fn node_hosts(runner: &Runner) -> Vec<NodeHost> {
         .collect()
 }
 
+pub fn node_list(runner: &Runner) -> Vec<agentbench_core::nodes::Node> {
+    let mut nodes = runner.store().nodes().unwrap_or_default();
+    for n in nodes.iter_mut() {
+        let s = runner.links.state(n.id);
+        n.online = s.online;
+        n.lost = s.lost;
+        n.readings = s.readings;
+        n.gpus = s.gpus;
+        n.held = s.held;
+        n.sessions = s.sessions;
+        n.disk_free = s.disk_free;
+        n.state = s.pressure;
+        n.reason = if n.revoked {
+            "revoked".into()
+        } else if s.lost {
+            "node lost".into()
+        } else if !s.online {
+            "offline".into()
+        } else if n.drained {
+            "drained, takes no new workers".into()
+        } else {
+            s.reason
+        };
+    }
+    nodes
+}
+
 pub fn has_nodes(store: &Store) -> bool {
     store.nodes().is_ok_and(|n| n.iter().any(|n| !n.revoked))
 }

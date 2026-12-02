@@ -312,6 +312,42 @@ impl StoreApi {
         Ok(other)
     }
 
+    fn linked_node(&self, name: &str) -> Result<agentbench_core::nodes::Node, String> {
+        let runner = self.runner.get()?;
+        let name = name.trim();
+        let node = crate::placing::node_list(&runner)
+            .into_iter()
+            .find(|n| n.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| format!("no node named {name}; list_nodes gives the linked ones"))?;
+        let refusal = if node.revoked {
+            Some("revoked".to_string())
+        } else if node.drained {
+            Some("drained and takes no new sessions".to_string())
+        } else if node.lost {
+            Some("lost".to_string())
+        } else if !node.online {
+            Some("offline".to_string())
+        } else {
+            None
+        };
+        match refusal {
+            Some(why) => Err(format!("node {} is {why}; nothing was started on another host", node.name)),
+            None => Ok(node),
+        }
+    }
+
+    fn place_on_node(
+        &self,
+        runner: &crate::runner::Runner,
+        node: &agentbench_core::nodes::Node,
+        project: Id,
+        branch: &str,
+    ) -> Result<agentbench_core::Worktree, String> {
+        let host = runner.links.remote(node.id).ok_or_else(|| format!("node {} is offline", node.name))?;
+        let project = self.store.project(project).map_err(|e| e.0)?;
+        crate::node_git::add_worktree(&self.store, &host, node.id, &project, branch, None)
+    }
+
     fn supervises(&self, me: &agentbench_core::Session) -> bool {
         self.store.project(me.project_id).is_ok_and(|p| p.supervisor)
     }
@@ -925,7 +961,14 @@ impl Api for StoreApi {
             }
             "file_issue" => {
                 let title = text(args, "title").ok_or("missing `title`")?;
-                let wanted = labels(args)?.unwrap_or_default();
+                let mut wanted = labels(args)?.unwrap_or_default();
+                if let Some(name) = text(args, "node").filter(|n| !n.trim().is_empty()) {
+                    let node = self.linked_node(&name)?;
+                    let tag = format!("node:{}", node.name);
+                    if !wanted.contains(&tag) {
+                        wanted.push(tag);
+                    }
+                }
                 crate::parking::refuse(&wanted)?;
                 let target = match args.get("project").filter(|v| !v.is_null()) {
                     Some(v) if !sup => self.reachable_project(v, project)?,
@@ -1100,6 +1143,7 @@ impl Api for StoreApi {
                             "agent": x.agent,
                             "status": x.status,
                             "worktree": branch,
+                            "node": x.node,
                             "issue": x.issue_id,
                             "parent": x.parent,
                             "children": all.iter().filter(|c| c.parent == Some(x.id)).map(|c| c.id).collect::<Vec<_>>(),
@@ -1327,6 +1371,29 @@ impl Api for StoreApi {
                 } else {
                     Place::Main
                 };
+                let place = match text(args, "node").filter(|n| !n.trim().is_empty()) {
+                    None => place,
+                    Some(name) => {
+                        let node = self.linked_node(&name)?;
+                        if let Place::Existing { worktree_id } = &place {
+                            let on = s.worktree(*worktree_id).map_err(|e| e.0)?.node;
+                            if on != node.id {
+                                return Err(format!("worktree {worktree_id} is not on node {}", node.name));
+                            }
+                            place
+                        } else {
+                            let branch = match &place {
+                                Place::New { branch } if !branch.trim().is_empty() => branch.clone(),
+                                _ => match issue {
+                                    Some(i) => crate::runner::issue_branch(&own(i)?),
+                                    None => return Err("name the `branch` for the worktree on the node, or give an `issue`".into()),
+                                },
+                            };
+                            let tree = self.place_on_node(&runner, &node, project, &branch)?;
+                            Place::Existing { worktree_id: tree.id }
+                        }
+                    }
+                };
                 let agent = text(args, "agent").unwrap_or_else(|| me.agent.clone());
                 let prompt = text(args, "prompt").filter(|p| !p.trim().is_empty());
                 if prompt.is_none() && issue.is_none() {
@@ -1398,6 +1465,30 @@ impl Api for StoreApi {
                 }
                 json!({ "sent": other.id, "status": other.status })
             }
+            "list_nodes" => {
+                let runner = self.runner.get()?;
+                let rows: Vec<Value> = crate::placing::node_list(&runner)
+                    .into_iter()
+                    .map(|n| {
+                        let state = if n.revoked {
+                            "revoked"
+                        } else if !n.online {
+                            "offline"
+                        } else {
+                            n.state.as_str()
+                        };
+                        json!({
+                            "name": n.name, "state": state, "reason": n.reason, "sessions": n.sessions,
+                            "disk_free": n.disk_free,
+                            "mem_available": n.readings.as_ref().and_then(|r| r.mem_available),
+                            "load_per_core": n.readings.as_ref().and_then(|r| r.load_per_core),
+                            "version": n.version, "os": n.os, "gpus": n.gpus,
+                            "drained": n.drained, "revoked": n.revoked, "online": n.online,
+                        })
+                    })
+                    .collect();
+                json!(rows)
+            }
             "list_worktrees" => {
                 let trees: Vec<Value> = s
                     .worktrees((!everywhere).then_some(project))
@@ -1406,7 +1497,7 @@ impl Api for StoreApi {
                     .map(|w| {
                         json!({
                             "id": w.id, "project": w.project_id, "branch": w.label(), "path": w.path,
-                            "main": w.main, "missing": w.missing,
+                            "main": w.main, "missing": w.missing, "node": w.node_name,
                         })
                     })
                     .collect();

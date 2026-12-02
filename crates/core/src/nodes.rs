@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_NODES: u32 = 24;
 pub const API_NODE_PLACEMENT: u32 = 25;
+pub const API_NODE_CONTROL: u32 = 26;
 
 pub const MISSED_READINGS: u32 = 3;
 
@@ -36,6 +37,14 @@ pub struct Node {
     pub lost: bool,
     #[serde(default)]
     pub readings: Option<PressureReadings>,
+    #[serde(default)]
+    pub state: crate::PressureState,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub sessions: u32,
+    #[serde(default)]
+    pub disk_free: u64,
     #[serde(default)]
     pub gpus: Vec<String>,
     #[serde(default)]

@@ -407,6 +407,9 @@ impl Runner {
                 crate::projects::add_worktree(store, project.id, &branch, None)?
             }
         };
+        if worktree.node != 0 && store.node(worktree.node).is_ok_and(|n| n.drained) {
+            return Err(bad(format!("node {} is drained and takes no new sessions", worktree.node_name)));
+        }
         if worktree.missing || (worktree.node == 0 && !std::path::Path::new(&worktree.path).is_dir()) {
             return Err(bad(format!("{} no longer exists", worktree.path)));
         }

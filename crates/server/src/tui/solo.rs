@@ -173,6 +173,7 @@ impl Chat {
             released: false,
             stuck: false,
             verdict: None,
+            node: String::new(),
         }
     }
 }

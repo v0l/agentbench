@@ -809,6 +809,7 @@ pub mod tests {
             released: false,
             stuck: false,
             verdict: None,
+            node: String::new(),
             no_plan_reads: None,
             parent: None,
         }
