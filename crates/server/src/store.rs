@@ -830,7 +830,7 @@ fn issue_row(row: &Row) -> rusqlite::Result<Issue> {
 }
 
 const SESSION_SELECT: &str =
-    "SELECT s.*, w.path AS cwd FROM sessions s JOIN worktrees w ON w.id = s.worktree_id";
+    "SELECT s.*, w.path AS cwd, (SELECT nd.name FROM worktree_nodes wn JOIN nodes nd ON nd.id = wn.node_id WHERE wn.path = w.path) AS node FROM sessions s JOIN worktrees w ON w.id = s.worktree_id";
 
 fn session_row(row: &Row) -> rusqlite::Result<Session> {
     let status: String = row.get("status")?;
@@ -858,6 +858,7 @@ fn session_row(row: &Row) -> rusqlite::Result<Session> {
         paused_until: None,
             stuck: false,
             verdict: None,
+            node: row.get::<_, Option<String>>("node")?.unwrap_or_default(),
             released: row.get::<_, i64>("released")? != 0,
     })
 }
@@ -887,6 +888,7 @@ fn worktree_row(row: &Row) -> rusqlite::Result<Worktree> {
         missing: row.get("missing")?,
         owned: row.get("owned")?,
         node: row.get::<_, Option<Id>>("node")?.unwrap_or(0),
+        node_name: row.get::<_, Option<String>>("node_name")?.unwrap_or_default(),
         created_at: row.get("created_at")?,
     })
 }
@@ -1531,7 +1533,7 @@ impl Store {
     pub fn worktrees(&self, project_id: Option<Id>) -> Result<Vec<Worktree>> {
         let db = self.db();
         let mut stmt = db.prepare(
-            "SELECT w.*, n.node_id AS node FROM worktrees w LEFT JOIN worktree_nodes n ON n.path = w.path WHERE (?1 IS NULL OR w.project_id = ?1)
+            "SELECT w.*, n.node_id AS node, (SELECT nd.name FROM nodes nd WHERE nd.id = n.node_id) AS node_name FROM worktrees w LEFT JOIN worktree_nodes n ON n.path = w.path WHERE (?1 IS NULL OR w.project_id = ?1)
              ORDER BY w.project_id, w.main DESC, w.branch, w.path",
         )?;
         let rows = stmt.query_map([project_id], worktree_row)?;
@@ -1558,7 +1560,7 @@ impl Store {
 
     pub fn worktree(&self, id: Id) -> Result<Worktree> {
         self.db()
-            .query_row("SELECT w.*, n.node_id AS node FROM worktrees w LEFT JOIN worktree_nodes n ON n.path = w.path WHERE w.id = ?1", [id], worktree_row)
+            .query_row("SELECT w.*, n.node_id AS node, (SELECT nd.name FROM nodes nd WHERE nd.id = n.node_id) AS node_name FROM worktrees w LEFT JOIN worktree_nodes n ON n.path = w.path WHERE w.id = ?1", [id], worktree_row)
             .optional()?
             .ok_or_else(|| not_found("worktree", id))
     }
@@ -1566,7 +1568,7 @@ impl Store {
     pub fn main_worktree(&self, project_id: Id) -> Result<Worktree> {
         self.db()
             .query_row(
-                "SELECT w.*, n.node_id AS node FROM worktrees w LEFT JOIN worktree_nodes n ON n.path = w.path WHERE w.project_id = ?1 AND w.main = 1",
+                "SELECT w.*, n.node_id AS node, (SELECT nd.name FROM nodes nd WHERE nd.id = n.node_id) AS node_name FROM worktrees w LEFT JOIN worktree_nodes n ON n.path = w.path WHERE w.project_id = ?1 AND w.main = 1",
                 [project_id],
                 worktree_row,
             )

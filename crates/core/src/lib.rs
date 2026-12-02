@@ -928,6 +928,8 @@ pub struct Worktree {
     pub owned: bool,
     #[serde(default)]
     pub node: Id,
+    #[serde(default)]
+    pub node_name: String,
     pub created_at: i64,
 }
 
@@ -1138,6 +1140,8 @@ pub struct Session {
     pub stuck: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<String>,
+    #[serde(default)]
+    pub node: String,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -2971,9 +2975,10 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 25;
+pub const API_VERSION: u32 = 26;
 pub const API_NODES: u32 = nodes::API_NODES;
 pub const API_NODE_PLACEMENT: u32 = nodes::API_NODE_PLACEMENT;
+pub const API_NODE_CONTROL: u32 = nodes::API_NODE_CONTROL;
 pub const API_ISSUE_WORK: u32 = work::API_ISSUE_WORK;
 pub const API_SHELL_SETTING: u32 = 22;
 pub const API_FOLDER_PROJECT: u32 = 21;
@@ -3323,6 +3328,7 @@ mod tests {
             missing: false,
             owned: false,
             node: 0,
+            node_name: String::new(),
             created_at: 0,
         };
         assert_eq!(w.label(), "feat");

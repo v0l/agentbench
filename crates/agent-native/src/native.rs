@@ -393,7 +393,7 @@ impl Native {
 }
 
 /// The tools the tracker answers, through `Api`.
-pub const AGENTBENCH_TOOLS: [&str; 46] = [
+pub const AGENTBENCH_TOOLS: [&str; 47] = [
     "github_post",
     "github_outbox",
     "list_issues",
@@ -439,6 +439,7 @@ pub const AGENTBENCH_TOOLS: [&str; 46] = [
     "resume_project",
     "judge_issue",
     "estimate_issue",
+    "list_nodes",
     "main_checkout",
 ];
 
@@ -482,6 +483,7 @@ fn agentbench_specs() -> Vec<Spec> {
                     "off_vision": json!({ "type": "boolean", "description": "Mark the issue as outside the vision" }),
                     "model": string("low, med or high: the model level the autopilot starts a worker on; leave out for the default"),
                     "depends_on": depends_on_schema("Issue numbers this one waits on (any project). It is not started until all are done, then it is released automatically; use this for ordered work instead of parking issues with no goal"),
+                    "node": string("Pin the work to a linked worker node by name (list_nodes gives them); stored as a node:<name> label the autopilot places by"),
                 }),
                 &["title"],
             ),
@@ -575,7 +577,7 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "list_sessions",
-            "List the agent sessions in this project: which agent, which worktree, what they are doing. At most limit rows (default 50) from offset, with a final line when more exist.",
+            "List the agent sessions in this project: which agent, which worktree, which node, what they are doing. At most limit rows (default 50) from offset, with a final line when more exist.",
             object(
                 json!({ "project": string("Supervisor chat only: the project by name or id. Without it, list tools cover every project"), "limit": id("Most rows, default 50, max 200"), "offset": id("Rows to skip"), }),
                 &[],
@@ -754,6 +756,7 @@ fn agentbench_specs() -> Vec<Spec> {
                     "model": string("A model or level for it; with an issue the issue's model level is used when this is left out, and an issue tagged high refuses a lower model without force"),
                     "title": string("A title for the chat"),
                     "force": json!({"type": "boolean", "description": "Start it even when the issue already has a worker session"}),
+                    "node": string("Run it on this linked worker node, by name from list_nodes. Fails when the node is offline, drained or revoked; nothing starts elsewhere"),
                 }),
                 &[],
             ),
@@ -784,7 +787,7 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "list_worktrees",
-            "List this project's worktrees: id, branch and path. Use the id with start_session.",
+            "List this project's worktrees: id, branch, path and node (empty on the primary). Use the id with start_session.",
             object(
                 json!({ "project": string("Supervisor chat only: the project by name or id"), }),
                 &[],
@@ -900,6 +903,11 @@ fn agentbench_specs() -> Vec<Spec> {
                 }),
                 &["project"],
             ),
+        ),
+        Spec::new(
+            "list_nodes",
+            "List the linked worker nodes: name, state (ok, pressure, critical or offline), reason, running sessions, free disk, version, drained and revoked. Pass a name to start_session or file_issue as `node` to place work on one.",
+            object(json!({}), &[]),
         ),
         Spec::new(
             "estimate_issue",

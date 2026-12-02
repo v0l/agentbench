@@ -372,6 +372,19 @@ pub fn resolve_primary_link(arg: Option<&str>, file: Option<&std::path::Path>) -
 }
 
 #[derive(Subcommand)]
+pub enum NodesAction {
+    /// Print a one time pairing link for a new node.
+    Link {
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Stop placing new sessions on a node; its running ones finish.
+    Drain { node: String },
+    /// Cut a node off for good.
+    Revoke { node: String },
+}
+
+#[derive(Subcommand)]
 pub enum Command {
     Serve,
     /// Run as a worker node of a primary: dials out, hosts no supervisor, autopilot or listener.
@@ -395,6 +408,11 @@ pub enum Command {
     },
     #[command(about = "Show the autopilot loop state, with host pressure and the scaled worker cap.")]
     Autopilot,
+    /// List worker nodes, make a pairing link, drain a node or revoke one.
+    Nodes {
+        #[command(subcommand)]
+        action: Option<NodesAction>,
+    },
     /// Create issues, set their model level, or show and set a project's level table.
     Issue {
         #[command(subcommand)]
@@ -795,6 +813,86 @@ pub async fn ask_restart(server: &crate::tui::Server, drain_secs: Option<u64>) -
     serde_json::from_str(&text).map_err(|e| format!("{e}: {text}"))
 }
 
+pub fn nodes_text(nodes: &[agentbench_core::nodes::Node]) -> String {
+    if nodes.is_empty() {
+        return "no nodes linked; `agentbench nodes link` makes a pairing link".into();
+    }
+    let gb = |b: u64| format!("{:.1} GB", b as f64 / 1073741824.0);
+    let rows: Vec<[String; 7]> = nodes
+        .iter()
+        .map(|n| {
+            let state = if n.revoked {
+                "revoked".to_string()
+            } else if n.lost {
+                "lost".to_string()
+            } else if !n.online {
+                "offline".to_string()
+            } else if n.drained {
+                format!("{}, drained", n.state.as_str())
+            } else {
+                n.state.as_str().to_string()
+            };
+            let load = n.readings.as_ref().and_then(|r| r.load_per_core).map_or("-".to_string(), |v| format!("{v:.2}"));
+            let disk = if n.online { gb(n.disk_free) } else { "-".into() };
+            [n.name.clone(), state, load, n.sessions.to_string(), disk, n.version.clone(), n.reason.clone()]
+        })
+        .collect();
+    let head = ["NODE", "STATE", "LOAD", "SESSIONS", "DISK FREE", "VERSION", "REASON"].map(String::from);
+    let mut widths = [0usize; 7];
+    for row in std::iter::once(&head).chain(rows.iter()) {
+        for (w, cell) in widths.iter_mut().zip(row) {
+            *w = (*w).max(cell.chars().count());
+        }
+    }
+    let line = |row: &[String; 7]| {
+        let cells: Vec<String> = row.iter().zip(widths).map(|(c, w)| format!("{c:<w$}")).collect();
+        cells.join("  ").trim_end().to_string()
+    };
+    std::iter::once(&head).chain(rows.iter()).map(line).collect::<Vec<_>>().join("\n")
+}
+
+pub async fn nodes_command(
+    home: &std::path::Path,
+    url: Option<String>,
+    token: Option<String>,
+    action: Option<NodesAction>,
+) -> Result<String, String> {
+    use reqwest::Method;
+    let Target::Remote(server) = resolve_target(home, url, token)? else {
+        return Err("the agentbench server is not running, so there are no nodes to show".into());
+    };
+    let find = |nodes: &[agentbench_core::nodes::Node], name: &str| {
+        nodes
+            .iter()
+            .find(|n| n.name.eq_ignore_ascii_case(name.trim()) || n.id.to_string() == name.trim())
+            .map(|n| n.id)
+            .ok_or_else(|| format!("no node named {name}; `agentbench nodes` lists them"))
+    };
+    let all = || async {
+        let v = remote_call(&server, Method::GET, "/api/nodes", None).await?;
+        serde_json::from_value::<Vec<agentbench_core::nodes::Node>>(v).map_err(|e| e.to_string())
+    };
+    match action {
+        None => Ok(nodes_text(&all().await?)),
+        Some(NodesAction::Link { name }) => {
+            let body = serde_json::json!({ "name": name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) });
+            let v = remote_call(&server, Method::POST, "/api/nodes/link", Some(body)).await?;
+            let made: agentbench_core::nodes::NodeLinkMade = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            Ok(made.link)
+        }
+        Some(NodesAction::Drain { node }) => {
+            let id = find(&all().await?, &node)?;
+            remote_call(&server, Method::POST, &format!("/api/nodes/{id}/drain"), None).await?;
+            Ok(format!("node {node} is drained: it takes no new sessions and finishes its running ones"))
+        }
+        Some(NodesAction::Revoke { node }) => {
+            let id = find(&all().await?, &node)?;
+            remote_call(&server, Method::DELETE, &format!("/api/nodes/{id}"), None).await?;
+            Ok(format!("node {node} is revoked and its link is closed"))
+        }
+    }
+}
+
 pub async fn restart_command(
     home: &std::path::Path,
     url: Option<String>,
@@ -982,6 +1080,12 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
+    if let Some(Command::Nodes { .. }) = &cli.command {
+        let Some(Command::Nodes { action }) = cli.command else { unreachable!() };
+        let out = nodes_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), action).await?;
+        println!("{out}");
+        return Ok(());
+    }
     if let Some(Command::Restart { drain_secs }) = &cli.command {
         let out = restart_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), *drain_secs).await?;
         println!("{out}");
@@ -1133,6 +1237,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Supervisor { .. } => unreachable!("handled before the store opens"),
         Command::Chat { .. } => unreachable!("handled before the store opens"),
         Command::Restart { .. } => unreachable!("handled before the store opens"),
+        Command::Nodes { .. } => unreachable!("handled before the store opens"),
         Command::Work { .. } => unreachable!("handled before the store opens"),
         Command::Autopilot => {
             println!("{}", autopilot_text(&crate::autopilot::state(&store)));

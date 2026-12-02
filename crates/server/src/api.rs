@@ -1371,16 +1371,7 @@ async fn add_issue(
 }
 
 async fn list_nodes(State(api): State<Api>) -> Reply<Vec<agentbench_core::nodes::Node>> {
-    let mut nodes = api.runner.store().nodes()?;
-    for n in nodes.iter_mut() {
-        let s = api.runner.links.state(n.id);
-        n.online = s.online;
-        n.lost = s.lost;
-        n.readings = s.readings;
-        n.gpus = s.gpus;
-        n.held = s.held;
-    }
-    Ok(Json(nodes))
+    Ok(Json(crate::placing::node_list(&api.runner)))
 }
 
 async fn make_node_link(

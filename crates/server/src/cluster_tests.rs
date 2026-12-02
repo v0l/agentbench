@@ -115,3 +115,54 @@ async fn a_wrong_pin_is_refused_with_both_fingerprints() {
     assert!(e.contains("AA:BB:CC:DD") && e.contains(&p.fp), "{e}");
     assert!(p.nodes().await.is_empty());
 }
+
+#[tokio::test]
+async fn the_nodes_command_lists_drains_links_and_revokes_against_a_primary() {
+    let p = primary().await;
+    p.store.set_setting("node_exclude", "alpha, beta").unwrap();
+    let (ha, hb) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut a, mut b) = (worker(ha.path(), &p.link("alpha")), worker(hb.path(), &p.link("beta")));
+    let runs = [tokio::spawn(async move { a.session_once().await }), tokio::spawn(async move { b.session_once().await })];
+    assert!(
+        until(|| async {
+            let n = p.nodes().await;
+            n.len() == 2 && n.iter().all(|n| n.online && n.readings.is_some())
+        })
+        .await,
+        "both nodes online"
+    );
+    let target = agentbench_core::pairing::Pairing { url: p.url.clone(), token: "secret".into(), name: String::new(), fp: p.fp.clone() }.link();
+    let home = tempfile::tempdir().unwrap();
+    let run = |action| crate::cli::nodes_command(home.path(), Some(target.clone()), None, action);
+
+    let listed = run(None).await.unwrap();
+    let lines: Vec<&str> = listed.lines().collect();
+    assert_eq!(lines.len(), 3, "{listed}");
+    for col in ["NODE", "STATE", "LOAD", "SESSIONS", "DISK FREE", "VERSION"] {
+        assert!(lines[0].contains(col), "{listed}");
+    }
+    for (line, name) in [(lines[1], "alpha"), (lines[2], "beta")] {
+        assert!(line.starts_with(name) && line.contains(env!("CARGO_PKG_VERSION")) && line.contains(" GB"), "{listed}");
+    }
+
+    let said = run(Some(crate::cli::NodesAction::Drain { node: "alpha".into() })).await.unwrap();
+    assert!(said.contains("alpha") && said.contains("finishes its running ones"), "{said}");
+    let listed = run(None).await.unwrap();
+    assert!(listed.lines().nth(1).unwrap().contains("drained"), "{listed}");
+    assert!(!listed.lines().nth(2).unwrap().contains("drained"), "{listed}");
+    let nodes = p.nodes().await;
+    assert!(nodes[0].drained && !nodes[1].drained);
+    assert!(nodes[0].disk_free > 0 && !nodes[0].reason.is_empty());
+
+    let link = run(Some(crate::cli::NodesAction::Link { name: Some("gamma".into()) })).await.unwrap();
+    assert!(link.starts_with("agentbench://pair?") && link.contains("gamma"), "{link}");
+
+    assert!(run(Some(crate::cli::NodesAction::Revoke { node: "nope".into() })).await.unwrap_err().contains("no node named nope"));
+    run(Some(crate::cli::NodesAction::Revoke { node: "beta".into() })).await.unwrap();
+    assert!(until(|| async { !p.nodes().await[1].online }).await);
+    let listed = run(None).await.unwrap();
+    assert!(listed.lines().nth(2).unwrap().contains("revoked"), "{listed}");
+    for r in runs {
+        r.abort();
+    }
+}

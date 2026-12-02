@@ -47,6 +47,7 @@ struct Live {
     gpus: Vec<String>,
     held: std::collections::BTreeMap<String, String>,
     os: String,
+    disk_free: u64,
 }
 
 #[derive(Clone, Default)]
@@ -126,6 +127,7 @@ pub struct State {
     pub largest_worker: Option<u64>,
     pub cap: u32,
     pub os: String,
+    pub disk_free: u64,
 }
 
 impl Links {
@@ -133,14 +135,14 @@ impl Links {
         Links { every, sources: Sources::default(), mirror_every: MIRROR_EVERY, inner: Default::default() }
     }
 
-    fn begin(&self, id: Id, name: &str, os: &str, gpus: Vec<String>, held: std::collections::BTreeMap<String, String>) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Frame>) {
+    pub(crate) fn begin(&self, id: Id, name: &str, os: &str, gpus: Vec<String>, held: std::collections::BTreeMap<String, String>, disk_free: u64) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Frame>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let (inbound, from_node) = tokio::sync::mpsc::unbounded_channel();
         let remote = Arc::new(agent_native::remote::RemoteHost::new(name, agent_native::remote::Way { tx: tx.clone(), rx: from_node }));
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.0 += 1;
         let conn = g.0;
-        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote: Some(remote), gpus, held, os: os.to_string() };
+        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote: Some(remote), gpus, held, os: os.to_string(), disk_free };
         if let Some(old) = g.1.insert(id, live) {
             let _ = old.commands.send(Frame::new(Wire::Bye { reason: "replaced by a newer connection".into() }));
         }
@@ -187,7 +189,7 @@ impl Links {
         g.1.get(&id).filter(|l| l.online).and_then(|l| l.remote.clone())
     }
 
-    fn deliver(&self, id: Id, conn: u64, frame: Frame) {
+    pub(crate) fn deliver(&self, id: Id, conn: u64, frame: Frame) {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(l) = g.1.get(&id).filter(|l| l.conn == conn) {
             let _ = l.inbound.send(frame);
@@ -209,6 +211,7 @@ impl Links {
                 largest_worker: l.monitor.largest_worker(),
                 cap: l.cap,
                 os: l.os.clone(),
+                disk_free: l.disk_free,
             })
             .unwrap_or_default()
     }
@@ -259,7 +262,7 @@ where
         return;
     }
     tracing::info!("node {id} linked");
-    let (conn, mut commands) = links.begin(id, &name, &seen.os, capacity.gpus, capacity.held);
+    let (conn, mut commands) = links.begin(id, &name, &seen.os, capacity.gpus, capacity.held, capacity.disk_free);
     let barred = excluded(&store, &name);
     let mut mirror = tokio::time::interval(links.mirror_every);
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<(String, String)>>();
