@@ -143,7 +143,8 @@ async fn a_streaming_command_arrives_in_order_and_a_ping_stays_fast() {
     let (side, halt) = (remote.clone(), stop.clone());
     let pinger = tokio::spawn(async move {
         while !halt.is_cancelled() {
-            p.lock().unwrap().push(side.ping().await.unwrap());
+            let took = side.ping().await.unwrap();
+            p.lock().unwrap().push(took);
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     });
