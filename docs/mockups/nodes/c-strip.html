@@ -1,0 +1,28 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><link rel=stylesheet href=base.css>
+<style>
+.layout{display:grid;grid-template-columns:320px 1fr;min-height:740px}
+.side{padding:8px;border-right:1px solid var(--etch)}
+.strip{display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap}
+.pill{display:flex;gap:6px;align-items:center;border:1px solid var(--etch);background:var(--panel);padding:3px 8px;border-left:3px solid var(--ok)}
+.pill.warn{border-left-color:var(--warn)}.pill.lost{border-left-color:var(--fault)}
+.detail{padding:12px}
+.srow{padding:6px;display:flex;gap:6px;align-items:center}
+@media(max-width:600px){.layout{display:block}.side{border:0}.detail{display:none}}
+</style>
+<div class=hdr><b>AGENTBENCH</b><div class=tabs><span class=on>agents</span><span>issues 4</span><span>projects</span></div><span class=sp></span><span class=key>pair a node</span></div>
+<div class=layout>
+<div class=side>
+<div class=legend style="margin-bottom:4px">nodes</div>
+<div class=strip>
+<div class=pill><span class=dot></span>build-1 <span class=fig>41 GB</span></div>
+<div class="pill warn"><span class="dot r"></span>gpu-box <span class=fig>6 GB</span></div>
+<div class="pill lost"><span class="dot x"></span>laptop <span class="chip fault">lost</span></div></div>
+<div class=srow><span class=dot></span><div class=el>Fix the login loop</div><span class="chip node">build-1</span></div>
+<div class=srow><span class=dot></span><div class=el>Perf pass for the decode path</div><span class="chip node">gpu-box</span></div>
+<div class=srow><span class="dot x"></span><div class=el>Draft the release notes</div><span class="chip fault">node lost</span></div>
+<div class=srow><span class=dot></span><div class=el>Write a README</div></div>
+</div>
+<div class=detail><div class=row><b>gpu-box</b><span class="chip warn">pressure</span><span class=sp></span><span class="key red">drain</span></div>
+<div class=mut>memory pressure 31% over 60 s</div>
+<p><span class=legend>ram free</span> <span class=fig>6 GB</span> &nbsp; <span class=legend>swap</span> <span class=fig>2.1 / 8 GB</span> &nbsp; <span class=legend>disk</span> <span class=fig>88 GB</span> &nbsp; <span class=legend>load</span> <span class=fig>1.3</span> &nbsp; <span class=legend>gpu</span> <span class=fig>22 / 24 GB</span></p></div>
+</div>

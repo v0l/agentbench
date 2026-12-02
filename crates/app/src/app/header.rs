@@ -95,8 +95,13 @@ impl App {
                 .count()
         });
         let issues_label = format!("issues {open}");
-        let opts: Vec<(Tab, &str)> =
+        let mut opts: Vec<(Tab, &str)> =
             vec![(Tab::Chat, "agents"), (Tab::Issues, issues_label.as_str()), (Tab::Projects, "projects")];
+        if self.nodes_supported() {
+            opts.push((Tab::Nodes, "nodes"));
+        } else if self.tab == Tab::Nodes {
+            self.tab = Tab::Chat;
+        }
         if self.issues_first && self.tab == Tab::Issues {
             return;
         }

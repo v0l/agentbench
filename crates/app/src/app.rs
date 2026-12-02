@@ -22,6 +22,7 @@ mod composer;
 mod github;
 mod header;
 mod modals;
+mod nodes;
 mod onboarding;
 mod pairing;
 mod projects;
@@ -59,6 +60,7 @@ enum Tab {
     Chat,
     Issues,
     Projects,
+    Nodes,
 }
 
 /// How the chat area is tiled: columns across and rows down. One tile is focused; opening a chat replaces what it shows.
@@ -762,6 +764,9 @@ pub struct App {
     project_notes: HashMap<Id, Vec<agentbench_core::NoteHistory>>,
     prompts: HashMap<Id, Vec<agentbench_core::prompts::Template>>,
     prompts_asked: HashMap<Id, Instant>,
+    nodes: Option<Vec<agentbench_core::nodes::Node>>,
+    nodes_asked: Option<Instant>,
+    node_link: Option<nodes::NodeLink>,
     tag_filter: String,
     edit_tags: Option<(Id, String)>,
     notes_view: Option<(Id, Vec<agentbench_core::NoteHistory>)>,
@@ -1004,6 +1009,9 @@ impl App {
             project_notes: HashMap::new(),
             prompts: HashMap::new(),
             prompts_asked: HashMap::new(),
+            nodes: None,
+            nodes_asked: None,
+            node_link: None,
             tag_filter: String::new(),
             edit_tags: None,
             notes_view: None,
@@ -3148,6 +3156,9 @@ impl App {
                     e.versions = v;
                 }
             }
+            Reply::Nodes(list) => self.node_reply(list),
+            Reply::NodeDrained(node) => self.node_drained(node),
+            Reply::NodeLink(made) => self.node_link_reply(made),
             Reply::Prompts(pid, p) => {
                 self.prompts.insert(pid, p);
             }
@@ -4678,6 +4689,7 @@ impl App {
             }
         }
         self.compat_banner(ui);
+        self.ask_nodes_for_badges();
         self.workspace_bar(ui);
         if narrow {
             self.drawer_panel(&ctx);
@@ -4700,6 +4712,7 @@ impl App {
                 Tab::Issues => self.issues(ui),
                 Tab::Chat => self.chat(ui),
                 Tab::Projects => self.projects_tab(ui),
+                Tab::Nodes => self.nodes_tab(ui),
             });
         });
         self.modals(&ctx);

@@ -5,6 +5,7 @@ use super::*;
 impl App {
     pub(super) fn modals(&mut self, ctx: &egui::Context) {
         self.add_project_modal(ctx);
+        self.node_link_modal(ctx);
         self.add_workspace_modal(ctx);
         self.file_issue_modal(ctx);
         self.start_modal(ctx);

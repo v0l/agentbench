@@ -210,14 +210,19 @@ impl App {
 
     pub(super) fn session_row(&mut self, ui: &mut Ui, s: &Session, project: &str, branch: &str) {
         let on = self.session == Some(s.id);
+        let node_note = match self.node_word(&s.node) {
+            w if w.is_empty() => w,
+            w => format!(", {w}"),
+        };
         let down = self.server_down(s.project_id);
         let (tint, word) = status_look(s.status);
         let tint = if down { LEGEND } else { tint };
+        let tint = if self.node_lost(&s.node) { FAULT } else { tint };
         let (row, resp) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::click());
         let released = if s.released { ", user controlled" } else { "" };
         resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("chat {}{released}{}", s.title, self.server_note(s.project_id)))
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("chat {}{released}{}{}", s.title, self.server_note(s.project_id), node_note))
         });
         let tiled =
             self.grid_now().slots() > 1 && self.tab == Tab::Chat && self.shown().contains(&s.id);
@@ -291,7 +296,13 @@ impl App {
             (None, n) => format!("  {n} children"),
         };
         let down = self.server_down(s.project_id);
-        let line = Line::new().note(format!("{place}  {when}{kin}{on_server}")).size(10.0);
+        let node_lost = self.node_lost(&s.node);
+        let mut line = Line::new();
+        if !s.node.is_empty() {
+            let (word, tint) = if node_lost { (format!("{} node lost", s.node), FAULT) } else { (s.node.clone(), TRACE) };
+            line = line.value(word).size(10.0).tint(tint);
+        }
+        let line = line.note(format!("{place}  {when}{kin}{on_server}")).size(10.0);
         let r = line.elided(&mut inner);
         if down {
             r.widget_info(|| {
