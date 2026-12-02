@@ -334,7 +334,7 @@ pub fn mcp_settings() -> agent_core::mcp::Settings {
 }
 
 impl Native {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn usable_languages(&self, root: &Path) -> Vec<String> {
         crate::host::usable_languages(&self.code, root)
     }
@@ -3887,7 +3887,7 @@ fn take(v: &Value, reply: &mut Reply, io: &dyn Io) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 async fn bash(
     cwd: &Path,
     command: &str,
@@ -3901,7 +3901,7 @@ async fn bash(
     bash_run(cwd, command, limit, limits, shell, cx.session, &cx.env(), io.stop()).await
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn bash_run(
     cwd: &Path,
@@ -4372,6 +4372,7 @@ mod tests {
         assert!(!outputs[1].contains("code_find"), "{}", outputs[1]);
     }
 
+    #[cfg(unix)]
     fn own_pool(settings: crate::code::Settings) -> Arc<crate::code::Code> {
         let pool = agent_core::pool::Pool::new(agent_core::pool::Config::default());
         Arc::new(crate::code::Code::new(crate::code::unconfined(settings)).with_pool(pool))
@@ -5138,6 +5139,7 @@ mod tests {
         assert_eq!(last["content"][1]["image_url"]["url"], "data:image/png;base64,iVBORw0KGgo=");
     }
 
+    #[cfg(unix)]
     const FAKE_MCP: &str = r#"import json, sys
 for line in sys.stdin:
     m = json.loads(line)
