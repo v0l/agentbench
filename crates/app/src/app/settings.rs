@@ -25,6 +25,7 @@ impl App {
             servers: self.servers.clone(),
             server_name: self.server_name.clone(),
             server_status: self.server_statuses(),
+            retrust: HashMap::new(),
             external: self.external.clone(),
             thinking: self.thinking,
             alerts: self.alerts,
@@ -890,6 +891,18 @@ pub(super) fn servers_section(ui: &mut Ui, st: &mut Settings) {
             });
             if let Some((_, up, text)) = line(r.slot) {
                 crate::app::widgets::server_status(ui, up, &text);
+                if let Some((_, got)) = agentbench_core::pin::mismatch(&text) {
+                    note(ui, "Type the token again to trust the new certificate.", LEGEND);
+                    let typed = st.retrust.entry(r.slot).or_default();
+                    row(ui, "token again", |ui| {
+                        secret(ui, typed).widget_info(|| egui::WidgetInfo::labeled(egui::Role::PasswordInput, true, "token again"));
+                    });
+                    let key = ui.add(Key::new("trust new certificate").outline(VALUE).id_salt(("retrust", r.slot)));
+                    if key.clicked() && !typed.trim().is_empty() && typed.trim() == r.token.trim() {
+                        r.pin = got;
+                        typed.clear();
+                    }
+                }
             }
             let key = ui.add(Key::new("remove workspace").outline(FAULT).id_salt(("remove-server", r.slot)));
             if key.clicked() {

@@ -470,6 +470,7 @@ struct Settings {
     servers: Vec<Remote>,
     server_name: String,
     server_status: Vec<(u32, bool, String)>,
+    retrust: HashMap<u32, String>,
     /// The address a phone reaches this server at, for the pairing code.
     external: String,
     /// Whether the model's thinking is shown in chats.
@@ -2660,7 +2661,10 @@ impl App {
             .map(|slot| {
                 let up = hub.offline(slot).is_none();
                 let text = match (up, hub.host(slot)) {
-                    (false, _) => "server offline".to_string(),
+                    (false, _) => match hub.offline(slot).and_then(agentbench_core::pin::mismatch) {
+                        Some((pinned, got)) => format!("the certificate changed, {}: pinned {pinned} but the server presented {got}", agentbench_core::pin::MISMATCH),
+                        None => "server offline".to_string(),
+                    },
                     (true, Some(h)) => format!(
                         "RAM {}%, disk {}%, CPU {}%",
                         h.mem_percent(),
@@ -2672,6 +2676,10 @@ impl App {
                 (slot, up, text)
             })
             .collect()
+    }
+
+    pub fn settings_server_pin(&self, slot: u32) -> Option<String> {
+        self.settings.as_ref()?.servers.iter().find(|r| r.slot == slot).map(|r| r.pin.clone())
     }
 
     pub fn server_names(&self) -> Vec<(u32, String)> {

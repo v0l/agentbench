@@ -141,6 +141,59 @@ fn a_pairing_link_with_a_fingerprint_connects_without_asking() {
     until(&mut h, "the paired workspace is up", |h| h.state().server_statuses().iter().any(|(s, up, _)| *s == slot && *up));
 }
 
+fn scroll_dialog(h: &mut egui_kittest::Harness<'_, agentbench::App>) {
+    h.event(egui::Event::PointerMoved(egui::pos2(640.0, 950.0)));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        source: egui::MouseWheelSource::Unknown,
+        delta: egui::vec2(0.0, -600.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    });
+    h.run_steps(3);
+}
+
+#[test]
+fn a_changed_certificate_is_refused_and_trusting_the_new_one_needs_the_token_again() {
+    let first = rig();
+    let s = secure();
+    let servers = serde_json::json!([{"slot": 1, "name": "tls box", "url": s.url, "token": TOKEN, "pin": "AA:BB:CC"}]);
+    let mut h = harness_cfg(
+        vec![("url".into(), first.url.clone()), ("servers".into(), servers.to_string())],
+        Cfg { size: [1280.0, 1900.0], ..Cfg::default() },
+    );
+    until(&mut h, "the changed certificate is reported", |h| {
+        h.state().server_statuses().iter().any(|(slot, up, text)| *slot == 1 && !*up && text.contains("AA:BB:CC") && text.contains(&s.fp))
+    });
+    h.get_by_label("settings").click();
+    h.run_steps(3);
+    h.get_by_label_contains("the certificate changed");
+    scroll_dialog(&mut h);
+    h.get_by_label("trust new certificate").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings_server_pin(1).as_deref(), Some("AA:BB:CC"), "an empty token does not trust");
+    h.get_by_label("token again").click();
+    h.run_steps(2);
+    h.event(egui::Event::Paste("wrong".into()));
+    h.run_steps(3);
+    shot(&mut h, "retrust-clicked");
+    h.get_by_label("trust new certificate").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings_server_pin(1).as_deref(), Some("AA:BB:CC"), "a wrong token does not trust");
+    let retype = h.get_by_label("token again");
+    retype.click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Paste(TOKEN.into()));
+    h.run_steps(3);
+    h.get_by_label("trust new certificate").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings_server_pin(1).as_deref(), Some(s.fp.as_str()));
+    h.get_by_label("save").click();
+    until(&mut h, "the workspace is up with the new pin", |h| h.state().server_statuses().iter().any(|(slot, up, _)| *slot == 1 && *up));
+}
+
 #[test]
 fn a_plain_http_workspace_on_another_machine_shows_the_warning() {
     let first = rig();
