@@ -135,6 +135,8 @@ pub enum Wire {
         secret: String,
         #[serde(default)]
         primary_version: String,
+        #[serde(default)]
+        drain_secs: u64,
     },
     Refused {
         #[serde(default)]
@@ -241,12 +243,56 @@ pub enum Wire {
         #[serde(default)]
         raw: bool,
     },
+    Inventory {
+        #[serde(default)]
+        calls: Vec<CallRow>,
+        #[serde(default)]
+        jobs: Vec<JobRow>,
+        #[serde(default)]
+        worktrees: Vec<TreeRow>,
+    },
+    Reattach {
+        #[serde(default)]
+        id: u64,
+        #[serde(default)]
+        seen: u64,
+    },
     Bye {
         #[serde(default)]
         reason: String,
     },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CallRow {
+    #[serde(default)]
+    pub id: u64,
+    #[serde(default)]
+    pub session: String,
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JobRow {
+    #[serde(default)]
+    pub session: String,
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TreeRow {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub head: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

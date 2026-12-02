@@ -257,7 +257,7 @@ where
             Err(e) => return refuse(&mut ws, &e.0).await,
         }
     };
-    let welcome = Wire::Welcome { node_id: id, secret, primary_version: primary_version().to_string() };
+    let welcome = Wire::Welcome { node_id: id, secret, primary_version: primary_version().to_string(), drain_secs: crate::restart::drain_limit(&store, None).as_secs() };
     if send(&mut ws, &welcome, &[]).await.is_err() {
         return;
     }
@@ -397,6 +397,7 @@ pub struct Welcomed {
     pub node_id: Id,
     pub secret: String,
     pub primary_version: String,
+    pub drain_secs: u64,
 }
 
 pub async fn greet<S>(ws: &mut Link<S>, hello: Wire) -> Result<Welcomed, String>
@@ -405,7 +406,7 @@ where
 {
     send(ws, &hello, &[]).await?;
     match recv(ws).await {
-        Some(Ok(Frame { head: Wire::Welcome { node_id, secret, primary_version }, .. })) => Ok(Welcomed { node_id, secret, primary_version }),
+        Some(Ok(Frame { head: Wire::Welcome { node_id, secret, primary_version, drain_secs }, .. })) => Ok(Welcomed { node_id, secret, primary_version, drain_secs }),
         Some(Ok(Frame { head: Wire::Refused { reason }, .. })) => Err(reason),
         Some(Ok(_)) => Err("the primary answered with something other than a welcome".into()),
         Some(Err(e)) => Err(e),
