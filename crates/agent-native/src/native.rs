@@ -5936,6 +5936,30 @@ for line in sys.stdin:
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_command_that_kills_its_own_group_by_pid_reports_the_signal() {
+        let dir = tempfile::tempdir().unwrap();
+        let io = TestIo::new(Arc::new(FakeApi));
+        let c = context();
+        let err = bash(dir.path(), "echo before; kill -TERM -$$; sleep 1", None, Default::default(), agent_core::shell::Shell::current(), &c, &io)
+            .await
+            .unwrap_err();
+        assert!(err.contains("before") && err.contains("[exit 143 "), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pkill_f_matching_its_own_command_line_reports_the_signal() {
+        let dir = tempfile::tempdir().unwrap();
+        let io = TestIo::new(Arc::new(FakeApi));
+        let c = context();
+        let err = bash(dir.path(), "echo trying; pkill -f 'vite preview t1824'; echo after", None, Default::default(), agent_core::shell::Shell::current(), &c, &io)
+            .await
+            .unwrap_err();
+        assert!(err.contains("trying") && !err.contains("after") && err.contains("[exit 143 "), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_slow_command_is_killed_with_its_children() {
         let dir = tempfile::tempdir().unwrap();
         let io = TestIo::new(Arc::new(FakeApi));
