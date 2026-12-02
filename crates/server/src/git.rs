@@ -896,7 +896,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         testing::repo(dir);
         let fake = dir.join("fake-gpg");
-        std::fs::write(&fake, "#!/bin/sh\nsleep 20\n").unwrap();
+        std::fs::write(&fake, format!("#!/bin/sh\ntouch '{}'\nsleep 20\n", dir.join("gpg-started").display())).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         for args in [
             vec!["config", "commit.gpgsign", "true"],
@@ -937,10 +937,17 @@ mod tests {
         let mut child = Command::new("git")
             .arg("-C")
             .arg(&repo)
+            .env("GIT_CONFIG_COUNT", "0")
             .args(["merge", "--no-edit", "feat"])
             .spawn()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let marker = repo.join("gpg-started");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !marker.exists() {
+            assert!(child.try_wait().unwrap().is_none(), "git exited before the signing program started");
+            assert!(std::time::Instant::now() < deadline, "the signing program never started");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         assert!(child.try_wait().unwrap().is_none(), "the old path was still waiting on gpg");
         let _ = child.kill();
         let _ = child.wait();
