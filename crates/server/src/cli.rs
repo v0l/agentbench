@@ -353,14 +353,35 @@ pub enum TlsAction {
     Rotate,
 }
 
+pub fn resolve_primary_link(arg: Option<&str>, file: Option<&std::path::Path>) -> Result<String, String> {
+    if let Some(link) = arg.map(str::trim).filter(|l| !l.is_empty()) {
+        return Ok(link.to_string());
+    }
+    if let Some(path) = file {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let link = text.trim();
+        if !link.is_empty() {
+            return Ok(link.to_string());
+        }
+    }
+    Ok(String::new())
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     Serve,
     /// Run as a worker node of a primary: dials out, hosts no supervisor, autopilot or listener.
     Worker {
         /// The pairing link made by `worker-link` on the primary.
-        #[arg(long, env = "AGENTBENCH_PRIMARY")]
-        primary: String,
+        #[arg(long, env = "AGENTBENCH_PRIMARY_LINK", hide_env_values = true)]
+        primary: Option<String>,
+        /// A file holding the pairing link, for secrets mounts.
+        #[arg(long, env = "AGENTBENCH_PRIMARY_LINK_FILE")]
+        primary_file: Option<PathBuf>,
         #[arg(long, env = "AGENTBENCH_NAME")]
         name: Option<String>,
     },
@@ -953,8 +974,9 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
-    if let Some(Command::Worker { primary, name }) = &cli.command {
-        let worker = crate::worker::Worker::from_link(&home, primary, name.clone())?;
+    if let Some(Command::Worker { primary, primary_file, name }) = &cli.command {
+        let link = resolve_primary_link(primary.as_deref(), primary_file.as_deref())?;
+        let worker = crate::worker::Worker::from_link(&home, &link, name.clone())?;
         tracing::info!("agentbench worker {} in {}", env!("CARGO_PKG_VERSION"), home.display());
         worker.run(crate::restart::terminated()).await;
         return Ok(());
@@ -1175,6 +1197,16 @@ pub async fn run(cli: Cli) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_primary_link_comes_from_the_value_or_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("link");
+        std::fs::write(&file, "agentbench://pair?url=x\n").unwrap();
+        assert_eq!(super::resolve_primary_link(Some("a"), Some(&file)).unwrap(), "a");
+        assert_eq!(super::resolve_primary_link(None, Some(&file)).unwrap(), "agentbench://pair?url=x");
+        assert_eq!(super::resolve_primary_link(Some(" "), None).unwrap(), "");
+        assert_eq!(super::resolve_primary_link(None, Some(&dir.path().join("none"))).unwrap(), "");
+    }
     use super::*;
     use crate::github::outbox::{Ask, propose};
     use crate::github::testing::Rig;
