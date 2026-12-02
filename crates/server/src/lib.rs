@@ -8,6 +8,7 @@ pub mod cli;
 pub mod compact;
 pub mod connect;
 pub mod git;
+pub mod heap;
 pub mod github;
 pub mod groom;
 pub mod guards;
@@ -423,6 +424,7 @@ async fn serve_inner(
     github::review::spawn(api.runner.clone());
     process::spawn(api.runner.clone());
     fold_watch(api.runner.clone());
+    heap::spawn_trim();
     api::watch_worktrees(api.clone(), std::time::Duration::from_secs(15));
     tracing::info!("listening on {}://{}", if secure.is_some() { "https" } else { "http" }, listener.local_addr().map_err(|e| e.to_string())?);
     let runner = api.runner.clone();

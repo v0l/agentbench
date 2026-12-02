@@ -2,11 +2,14 @@ use agentbench_server::cli::{Cli, exit, logging, run};
 use clap::Parser;
 use std::process::ExitCode;
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let cli = Cli::parse();
-    if !cli.interactive() {
-        logging();
-    }
-    exit(run(cli).await)
+fn main() -> ExitCode {
+    agentbench_server::heap::limit_arenas();
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("the async runtime");
+    runtime.block_on(async {
+        let cli = Cli::parse();
+        if !cli.interactive() {
+            logging();
+        }
+        exit(run(cli).await)
+    })
 }
