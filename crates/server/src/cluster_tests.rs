@@ -119,6 +119,7 @@ async fn a_wrong_pin_is_refused_with_both_fingerprints() {
 #[tokio::test]
 async fn the_nodes_command_lists_drains_links_and_revokes_against_a_primary() {
     let p = primary().await;
+    p.store.set_setting("node_exclude", "alpha, beta").unwrap();
     let (ha, hb) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (mut a, mut b) = (worker(ha.path(), &p.link("alpha")), worker(hb.path(), &p.link("beta")));
     let runs = [tokio::spawn(async move { a.session_once().await }), tokio::spawn(async move { b.session_once().await })];
