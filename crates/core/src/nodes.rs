@@ -1,0 +1,181 @@
+use crate::{Id, PressureReadings};
+use serde::{Deserialize, Serialize};
+
+pub const API_NODES: u32 = 24;
+
+pub const MISSED_READINGS: u32 = 3;
+
+pub const LINK_PATH: &str = "/api/nodes/link";
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Node {
+    #[serde(default)]
+    pub id: Id,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub last_seen: i64,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub api_version: u32,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub arch: String,
+    #[serde(default)]
+    pub revoked: bool,
+    #[serde(default)]
+    pub drained: bool,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub lost: bool,
+    #[serde(default)]
+    pub readings: Option<PressureReadings>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NewNodeLink {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NodeLinkMade {
+    #[serde(default)]
+    pub link: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Capacity {
+    #[serde(default)]
+    pub cores: u32,
+    #[serde(default)]
+    pub mem_total: u64,
+    #[serde(default)]
+    pub disk_free: u64,
+    #[serde(default)]
+    pub sessions: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Wire {
+    Hello {
+        #[serde(default)]
+        node_id: Id,
+        #[serde(default)]
+        token: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        version: String,
+        #[serde(default)]
+        api_version: u32,
+        #[serde(default)]
+        os: String,
+        #[serde(default)]
+        arch: String,
+        #[serde(default)]
+        capacity: Capacity,
+    },
+    Welcome {
+        #[serde(default)]
+        node_id: Id,
+        #[serde(default)]
+        secret: String,
+        #[serde(default)]
+        primary_version: String,
+    },
+    Refused {
+        #[serde(default)]
+        reason: String,
+    },
+    Readings {
+        #[serde(default)]
+        readings: PressureReadings,
+        #[serde(default)]
+        sessions: u32,
+    },
+    Ping {
+        #[serde(default)]
+        id: u64,
+    },
+    Pong {
+        #[serde(default)]
+        id: u64,
+    },
+    Drain {},
+    Bye {
+        #[serde(default)]
+        reason: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+pub fn version_refusal(node: &str, primary: &str) -> String {
+    format!("node is {node}, primary is {primary}; update the node")
+}
+
+pub const SESSION_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/api/issues"),
+    ("POST", "/api/issues"),
+    ("GET", "/api/issues/{id}"),
+    ("PATCH", "/api/issues/{id}"),
+    ("GET", "/api/issues/{id}/comments"),
+    ("POST", "/api/issues/{id}/comments"),
+    ("GET", "/api/issues/{id}/deps"),
+    ("GET", "/api/sessions"),
+    ("GET", "/api/sessions/{id}"),
+    ("GET", "/api/projects"),
+    ("GET", "/api/projects/{id}/notes"),
+    ("GET", "/api/projects/{id}/worktrees"),
+];
+
+pub fn route_matches(pattern: &str, path: &str) -> bool {
+    let (p, q): (Vec<&str>, Vec<&str>) = (pattern.split('/').collect(), path.trim_end_matches('/').split('/').collect());
+    p.len() == q.len() && p.iter().zip(&q).all(|(a, b)| *a == "{id}" && !b.is_empty() || a == b)
+}
+
+pub fn session_may(method: &str, path: &str) -> bool {
+    SESSION_ROUTES.iter().any(|(m, p)| m.eq_ignore_ascii_case(method) && route_matches(p, path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_reaches_the_issue_routes_and_nothing_else() {
+        assert!(session_may("POST", "/api/issues"));
+        assert!(session_may("PATCH", "/api/issues/12"));
+        assert!(session_may("POST", "/api/issues/12/comments"));
+        assert!(!session_may("DELETE", "/api/issues/12"));
+        assert!(!session_may("PATCH", "/api/autopilot"));
+        assert!(!session_may("PUT", "/api/settings/model"));
+        assert!(!session_may("GET", "/api/nodes"));
+        assert!(!session_may("POST", "/api/server/restart"));
+    }
+
+    #[test]
+    fn an_unknown_frame_type_decodes_as_unknown() {
+        let w: Wire = serde_json::from_str(r#"{"type":"future_thing","x":1}"#).unwrap();
+        assert_eq!(w, Wire::Unknown);
+    }
+
+    #[test]
+    fn the_version_line_names_both_versions() {
+        let l = version_refusal("0.12.0", "0.11.0");
+        assert!(l.contains("0.12.0") && l.contains("0.11.0"));
+    }
+}
