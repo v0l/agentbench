@@ -886,6 +886,7 @@ impl Api for StoreApi {
                         model_level: model_arg(args)?.flatten(),
                     })
                     .map_err(|e| e.0)?;
+                crate::work::note_estimate(s, &i);
                 if s.project(target).is_ok_and(|p| p.tracker.is_github()) {
                     let label_ok = i.labels.clone();
                     let params = json!({"title": i.title, "issue_id": i.id, "labels": label_ok});
@@ -901,6 +902,26 @@ impl Api for StoreApi {
                     let _ = crate::github::outbox::propose(s, ask);
                 }
                 json!({ "filed": i.id, "title": i.title })
+            }
+            "estimate_issue" => {
+                let mut q = match args.get("id").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().trim_start_matches('#').parse().ok()))) {
+                    Some(id) => s.work_query_for(&s.issue(id).map_err(|e| e.0)?),
+                    None => {
+                        let draft = text(args, "draft").ok_or("give `id` or `draft`")?;
+                        agentbench_core::work::EstimateQuery { project_id: project, body_len: draft.chars().count(), ..Default::default() }
+                    }
+                };
+                if let Some(p) = args.get("project").filter(|v| !v.is_null()) {
+                    q.project_id = self.reachable_project(p, project)?;
+                }
+                if let Some(l) = labels(args)? {
+                    q.labels = l;
+                }
+                if let Some(m) = text(args, "model") {
+                    q.model = Some(m);
+                }
+                let e = s.work_estimate(&q).map_err(|e| e.0)?;
+                json!({ "estimate": e, "text": agentbench_core::work::estimate_text(&e) })
             }
             "update_issue" => {
                 let issue = id(args)?;

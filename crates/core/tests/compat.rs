@@ -128,11 +128,13 @@ fn reserialised(name: &str, json: &Value) -> Result<Value, String> {
         "supervisor_log_settings" => via::<LogSettings>(name, json),
         "web_search" => via::<WebSearchStatus>(name, json),
         "web_search_test" => via::<WebSearchTestResult>(name, json),
+        "issue_work" => via::<work::IssueWork>(name, json),
+        "work_summary" => via::<work::WorkSummary>(name, json),
         other => Err(format!("{other} is not a response type")),
     }
 }
 
-const RESPONSES: [&str; 14] = ["overview", "sessions", "issues", "messages", "changes", "pulls", "outbox", "github_settings", "restart_settings", "restarted", "supervisor_log", "supervisor_log_settings", "web_search", "web_search_test"];
+const RESPONSES: [&str; 16] = ["overview", "sessions", "issues", "messages", "changes", "pulls", "outbox", "github_settings", "restart_settings", "restarted", "supervisor_log", "supervisor_log_settings", "web_search", "web_search_test", "issue_work", "work_summary"];
 
 fn fixture_dir(version: u32) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/api/v{version}"))
@@ -248,6 +250,8 @@ fn check(name: &str, json: &Value) -> Result<(), String> {
         "supervisor_log_settings" => response_still_holds::<LogSettings>(name, json),
         "web_search" => response_still_holds::<WebSearchStatus>(name, json),
         "web_search_test" => response_still_holds::<WebSearchTestResult>(name, json),
+        "issue_work" => response_still_holds::<work::IssueWork>(name, json),
+        "work_summary" => response_still_holds::<work::WorkSummary>(name, json),
         "request_web_search_test" => decodes::<WebSearchTest>(name, json).map(|_| ()),
         "request_restart" => decodes::<RestartRequest>(name, json).map(|_| ()),
         "request_new_project" => decodes::<NewProject>(name, json).map(|_| ()),

@@ -366,7 +366,7 @@ impl Native {
 }
 
 /// The tools the tracker answers, through `Api`.
-pub const AGENTBENCH_TOOLS: [&str; 45] = [
+pub const AGENTBENCH_TOOLS: [&str; 46] = [
     "github_post",
     "github_outbox",
     "list_issues",
@@ -411,6 +411,7 @@ pub const AGENTBENCH_TOOLS: [&str; 45] = [
     "pause_project",
     "resume_project",
     "judge_issue",
+    "estimate_issue",
     "main_checkout",
 ];
 
@@ -870,6 +871,20 @@ fn agentbench_specs() -> Vec<Spec> {
                     "non_goals": json!({ "type": "array", "items": { "type": "string" }, "description": "What the project is not for" }),
                 }),
                 &["project"],
+            ),
+        ),
+        Spec::new(
+            "estimate_issue",
+            "Estimate an issue from the completed ones: pass `id` of an issue or a `draft` text, with optional project, labels and model. Finds completed issues of the same project and labels, nearest in body length, and returns the median and the 25 to 75 percent range of active time, elapsed time, cost and judge rounds, the number of comparable issues and their ids. It says so when fewer than 8 are comparable (too few to say) and gives no figure from fewer than 3. Quote the median with its range and sample size, and say when there is no estimate.",
+            object(
+                json!({
+                    "id": json!({ "type": "integer", "description": "An issue to estimate" }),
+                    "draft": string("The text of an issue not yet filed"),
+                    "project": string("The project by name or id; default your own"),
+                    "labels": json!({ "type": "array", "items": { "type": "string" }, "description": "Labels the comparable issues must have" }),
+                    "model": string("Only issues done on this model"),
+                }),
+                &[],
             ),
         ),
         Spec::new(

@@ -445,8 +445,84 @@ pub fn diff_since_base(dir: &std::path::Path, base: &str, tip: &str) -> Option<D
     Some(work::diff_facts(&patch))
 }
 
+pub fn note_estimate(store: &Store, issue: &Issue) {
+    if issue.body.trim().is_empty() || issue.goal.is_none() {
+        return;
+    }
+    let Ok(estimate) = store.work_estimate(&store.work_query_for(issue)) else { return };
+    let body = format!("Estimate from the record: {}", work::estimate_text(&estimate));
+    let _ = store.add_comment(issue.id, &agentbench_core::NewComment { author: Some("estimate".into()), body });
+}
+
 pub fn parse_since(text: &str, now: i64) -> Option<i64> {
     agentbench_core::supervisor_log::parse_since(text, now)
+}
+
+fn cell(s: &work::Spread, f: fn(f64) -> String) -> String {
+    format!("{} ({} to {}, max {})", f(s.median), f(s.p25), f(s.p75), f(s.max))
+}
+
+fn tokens(n: f64) -> String {
+    if n >= 1_000_000.0 { format!("{:.1}M", n / 1_000_000.0) } else if n >= 1000.0 { format!("{:.0}k", n / 1000.0) } else { format!("{n:.0}") }
+}
+
+pub fn summary_text(s: &WorkSummary) -> String {
+    if s.groups.is_empty() {
+        return "no completed issues match".into();
+    }
+    let mut out = String::new();
+    for g in &s.groups {
+        out.push_str(&format!(
+            "{} ({} issues)\n  elapsed {}\n  active {}\n  tokens in {}\n  tokens out {}\n  cost {}\n  judge rounds {}\n",
+            g.key,
+            g.count,
+            cell(&g.elapsed_ms, work::fmt_ms),
+            cell(&g.active_ms, work::fmt_ms),
+            cell(&g.input_tokens, tokens),
+            cell(&g.output_tokens, tokens),
+            cell(&g.cost_usd, |c| format!("${c:.2}")),
+            cell(&g.judge_rounds, |r| format!("{r:.0}")),
+        ));
+    }
+    out.push_str("Each figure is the median, then the 25 to 75 percent range and the max.");
+    out
+}
+
+pub fn issue_text(w: &IssueWork) -> String {
+    let mut out = format!(
+        "#{}: {} sessions, tokens in {} out {}, cost ${:.2}\n",
+        w.issue_id,
+        w.totals.sessions,
+        tokens(w.totals.input_tokens as f64),
+        tokens(w.totals.output_tokens as f64),
+        w.totals.cost_usd
+    );
+    out.push_str(&format!(
+        "elapsed {}, active {}, waiting {}, restarts {}, takeovers {}, judge rounds {}{}\n",
+        work::fmt_ms(w.times.elapsed_ms as f64),
+        work::fmt_ms(w.times.active_ms as f64),
+        work::fmt_ms(w.times.waiting_ms as f64),
+        w.times.restarts,
+        w.times.takeovers,
+        w.times.judge_rounds,
+        if w.times.finished { "" } else { " (still open)" },
+    ));
+    for r in &w.rows {
+        out.push_str(&format!(
+            "  {} {} {} in {} out {} ${:.2} {}\n",
+            &r.session_id[..r.session_id.len().min(8)],
+            r.outcome,
+            if r.model.is_empty() { "unknown" } else { &r.model },
+            tokens(r.input_tokens as f64),
+            tokens(r.output_tokens as f64),
+            r.cost_usd,
+            work::fmt_ms(r.active_ms as f64)
+        ));
+    }
+    if let Some(e) = &w.estimate {
+        out.push_str(&format!("estimate: {}\n", work::estimate_text(e)));
+    }
+    out.trim_end().to_string()
 }
 
 pub fn estimate_for_draft(store: &Store, project: Id, labels: &[String], body: &str, model: Option<String>) -> Result<Estimate> {
