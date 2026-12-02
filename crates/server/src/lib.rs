@@ -14,7 +14,7 @@ pub mod groom;
 pub mod guards;
 mod injection;
 pub mod judging;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod testing_stub;
 #[cfg(test)]
 pub(crate) mod test_support;

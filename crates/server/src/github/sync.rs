@@ -482,7 +482,7 @@ fn run_sync(store: &Store, gh: &str, project_id: Id, now: i64, state: &mut SyncS
     Outcome::Synced
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use agentbench_core::{IssuePatch, NewComment, PostMode, ProjectPatch};

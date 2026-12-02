@@ -174,7 +174,7 @@ pub fn create(store: &Store, gh: &str, project: Id) -> Result<Value, String> {
     Ok(json!({"webhook": id, "url": url, "updated": method == "PATCH"}))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use agentbench_core::{IssueState, ProjectPatch, Tracker};
