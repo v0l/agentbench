@@ -210,4 +210,19 @@ It also does not replace workspaces (`docs/multi-server.md`). A workspace is a s
 
 Filed as issues with `depends_on` in this order, goal g1, backlog:
 
-SLICES_PLACEHOLDER
+| Issue | Slice | Depends on |
+|---|---|---|
+| #1766 | 1. `ToolHost` trait and `LocalHost`, refactor only, every test unchanged | |
+| #1767 | 2. Worker process and channel: pairing link, TLS pin, heartbeat, reconnect, version check, per session token | #1766 |
+| #1768 | 3. Remote bash, background jobs and file tools | #1767 |
+| #1769 | 4. Remote git, worktrees on nodes, the branch back path | #1768 |
+| #1770 | 5. Remote language servers, search, browser and MCP | #1768 |
+| #1771 | 6. Shared tools and skills mirror | #1767 |
+| #1772 | 7. Per node pressure readings and placement in the autopilot, caps and `needs` labels | #1769 |
+| #1773 | 8. Failure handling: node lost, park, reattach, resume | #1769 |
+| #1774 | 9. CLI, API and supervisor tools | #1772 |
+| #1775 | 10. Nodes view in the app, mockups first | #1774 |
+| #1776 | 11. Install with Docker and service units on Linux, macOS and Windows | #1767 |
+| #1777 | 12. Real two machine check, one issue worked on a node and merged | all of the above |
+
+Separate from the slices, #1778 tracks the primary's own 17 GB resident size, which nodes do not reduce.
