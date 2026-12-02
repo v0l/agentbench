@@ -9,6 +9,7 @@ use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 
 pub const MAX_OUTPUT: usize = 30_000;
+#[cfg(unix)]
 const TERM_GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq)]

@@ -141,7 +141,7 @@ async fn a_foreground_command_past_its_memory_cap_dies_alone() {
     let dir = tempfile::tempdir().unwrap();
     let marker = format!("hog{}", std::process::id());
     let line = format!(
-        "$host.UI.RawUI.WindowTitle='{marker}'; Write-Output before; $b = New-Object byte[] (400MB); for ($i = 0; $i -lt $b.Length; $i += 4096) {{ $b[$i] = 1 }}; Write-Output after; Start-Sleep 60"
+        "$ErrorActionPreference='Stop'; $host.UI.RawUI.WindowTitle='{marker}'; Write-Output before; $b = New-Object byte[] (400MB); for ($i = 0; $i -lt $b.Length; $i += 4096) {{ $b[$i] = 1 }}; Write-Output after; Start-Sleep 60"
     );
     let prepared = spawn::prepare_with(Shell::PowerShell, &line, dir.path(), &open()).unwrap();
     let started = std::time::Instant::now();
