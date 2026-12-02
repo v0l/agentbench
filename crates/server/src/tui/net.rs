@@ -12,9 +12,29 @@ pub const WATCH_WAIT: u64 = 20;
 pub struct Server {
     pub url: String,
     pub token: String,
+    pub pin: String,
+}
+
+static PIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn set_pin(pin: Option<String>) {
+    let _ = PIN.set(pin.unwrap_or_default());
+}
+
+pub fn default_pin() -> String {
+    PIN.get().cloned().filter(|p| !p.trim().is_empty()).or_else(|| std::env::var("AGENTBENCH_FINGERPRINT").ok()).unwrap_or_default()
 }
 
 impl Server {
+    pub fn new(url: String, token: String) -> Server {
+        let pin = if url.trim().starts_with("https://") { default_pin() } else { String::new() };
+        Server { url, token, pin }
+    }
+
+    pub fn http(&self) -> reqwest::Client {
+        crate::http::pinned(&self.pin)
+    }
+
     pub fn base(&self) -> String {
         let url = self.url.trim().trim_end_matches('/');
         if url.starts_with("http://") || url.starts_with("https://") {
@@ -65,7 +85,7 @@ async fn done(r: reqwest::Response) -> Result<(), String> {
 
 impl Net {
     pub fn new(server: Server) -> Net {
-        Net { server, http: crate::http::client().clone() }
+        Net { http: server.http(), server }
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {

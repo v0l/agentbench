@@ -214,7 +214,7 @@ mod tests {
             dir.path().join("models"),
             std::future::pending(),
         ));
-        let server = crate::tui::Server { url, token };
+        let server = crate::tui::Server::new(url, token);
         let r = crate::http::client()
             .post(format!("{}/api/sessions/{session}/messages", server.base()))
             .bearer_auth(&server.token)
@@ -331,7 +331,7 @@ mod tests {
             n.dir.path().join("models"),
             std::future::pending(),
         ));
-        (crate::tui::Server { url, token }, serving)
+        (crate::tui::Server::new(url, token), serving)
     }
 
     async fn say(server: &crate::tui::Server, session: SessionId, text: &str) {

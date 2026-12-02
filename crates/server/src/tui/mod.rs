@@ -7,7 +7,7 @@ mod solo;
 mod text;
 mod ui;
 
-pub use net::Server;
+pub use net::{Server, default_pin, set_pin};
 pub use setup::Flags;
 
 use agentbench_core::{NewSession, Place, Project, Session, SessionId};
@@ -401,7 +401,7 @@ pub fn local(home: Option<std::path::PathBuf>) -> Result<Server, String> {
     let local = crate::local::Local::open(home)?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     local.ensure(&me, &["serve"])?;
-    Ok(Server { url: local.url(), token: local.token })
+    Ok(Server::new(local.url(), local.token))
 }
 
 #[cfg(test)]

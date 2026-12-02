@@ -18,6 +18,8 @@ pub struct Cli {
     pub listen: Option<SocketAddr>,
     #[arg(long)]
     pub web: Option<PathBuf>,
+    #[arg(long, env = "AGENTBENCH_FINGERPRINT", global = true)]
+    pub fingerprint: Option<String>,
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -180,7 +182,7 @@ pub async fn supervisor_remote(server: &crate::tui::Server, action: SupervisorAc
     let p = log_params(open, kind, project, since, q, limit).query(now)?;
     let query = p.to_query();
     if markdown {
-        let r = crate::http::client()
+        let r = server.http()
             .get(format!("{}/api/supervisor/log/export?{query}", server.base()))
             .bearer_auth(&server.token)
             .send()
@@ -445,12 +447,12 @@ pub enum Target {
 
 pub fn resolve_target(home: &std::path::Path, url: Option<String>, token: Option<String>) -> Result<Target, String> {
     match (url.filter(|u| !u.trim().is_empty()), token.filter(|t| !t.trim().is_empty())) {
-        (Some(url), Some(token)) => Ok(Target::Remote(crate::tui::Server { url, token })),
+        (Some(url), Some(token)) => Ok(Target::Remote(crate::tui::Server::new(url, token))),
         (Some(url), None) => Err(format!("AGENTBENCH_URL is {url} but AGENTBENCH_TOKEN is not set")),
         (None, _) => {
             let local = crate::local::Local::open(Some(home.to_path_buf()))?;
             if local.running() {
-                Ok(Target::Remote(crate::tui::Server { url: local.url(), token: local.token }))
+                Ok(Target::Remote(crate::tui::Server::new(local.url(), local.token)))
             } else {
                 Ok(Target::Local(home.to_path_buf()))
             }
@@ -464,7 +466,7 @@ async fn remote_call(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
-    let mut req = crate::http::client()
+    let mut req = server.http()
         .request(method, format!("{}{path}", server.base()))
         .bearer_auth(&server.token)
         .timeout(std::time::Duration::from_secs(120));
@@ -608,7 +610,7 @@ pub async fn ask_restart(server: &crate::tui::Server, drain_secs: Option<u64>) -
     let session = std::env::var("AGENTBENCH_SESSION").ok().and_then(|s| s.parse().ok());
     let ask = agentbench_core::RestartRequest { drain_secs, session };
     let patience = drain_secs.unwrap_or(crate::restart::DRAIN_MAX) + 60;
-    let r = crate::http::client()
+    let r = server.http()
         .post(format!("{}/api/server/restart", server.base()))
         .bearer_auth(&server.token)
         .json(&ask)
@@ -638,12 +640,12 @@ pub async fn restart_command(
     println!("{}", done.summary());
     let health = format!("{}/health", server.base());
     let gone = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while std::time::Instant::now() < gone && crate::http::client().get(&health).send().await.is_ok() {
+    while std::time::Instant::now() < gone && server.http().get(&health).send().await.is_ok() {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
     let back = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while std::time::Instant::now() < back {
-        if crate::http::client().get(&health).send().await.is_ok_and(|r| r.status().is_success()) {
+        if server.http().get(&health).send().await.is_ok_and(|r| r.status().is_success()) {
             return Ok(format!("the server is back at {}", server.base()));
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -732,6 +734,7 @@ pub fn exit(result: Result<(), String>) -> ExitCode {
 
 pub async fn run(cli: Cli) -> Result<(), String> {
     let home = cli.home.unwrap_or_else(home);
+    crate::tui::set_pin(cli.fingerprint.clone());
     if let Some(Command::Chat {
         prompt,
         resume,
@@ -761,7 +764,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             return crate::tui::run_standalone(home, flags, opts).await;
         }
         let server = match (url, token) {
-            (Some(url), Some(token)) => crate::tui::Server { url, token },
+            (Some(url), Some(token)) => crate::tui::Server::new(url, token),
             (Some(_), None) => return Err("--url needs --token".into()),
             _ => crate::tui::local(Some(home))?,
         };
