@@ -13,7 +13,9 @@ pub type Link<S> = WebSocketStream<S>;
 pub const MAX_FRAME: usize = 256 * 1024 * 1024;
 
 pub fn socket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
-    tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(MAX_FRAME)).max_frame_size(Some(MAX_FRAME))
+    tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_FRAME))
+        .max_frame_size(Some(MAX_FRAME))
 }
 
 pub use agentbench_core::nodes::{Frame, decode, encode};

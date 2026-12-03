@@ -212,7 +212,9 @@ fn memory_status() -> Option<MemoryStatus> {
 }
 
 pub(crate) fn sysinfo_readings() -> PressureReadings {
-    let Ok(mut system) = sysinfo::System::new() else { return PressureReadings::default() };
+    let Ok(mut system) = sysinfo::System::new() else {
+        return PressureReadings::default();
+    };
     system.refresh_memory();
     let cores = std::thread::available_parallelism().map(|n| n.get() as f64).unwrap_or(1.0);
     let load = sysinfo::System::load_average().map(|l| l.one).ok();
@@ -227,7 +229,11 @@ pub(crate) fn sysinfo_readings() -> PressureReadings {
 }
 
 fn native_readings(workers_of: Option<u32>) -> PressureReadings {
-    let mut r = if cfg!(windows) { memory_status().map(windows_readings).unwrap_or_default() } else { sysinfo_readings() };
+    let mut r = if cfg!(windows) {
+        memory_status().map(windows_readings).unwrap_or_default()
+    } else {
+        sysinfo_readings()
+    };
     if let Some(root) = workers_of {
         r.worker_resident = Some(agent_core::limits::largest_child(root));
     }
