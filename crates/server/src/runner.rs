@@ -393,10 +393,6 @@ impl Runner {
                 if w.project_id != project.id {
                     return Err(bad("that worktree belongs to another project".into()));
                 }
-                if w.node != 0 {
-                    self.refuse_busy_worktree(w.id)?;
-                    self.refuse_lost_node(w.id)?;
-                }
                 w
             }
             Place::New { .. } if !project.has_worktrees() => {
@@ -417,6 +413,10 @@ impl Runner {
         };
         if worktree.node != 0 && store.node(worktree.node).is_ok_and(|n| n.drained) {
             return Err(bad(format!("node {} is drained and takes no new sessions", worktree.node_name)));
+        }
+        if worktree.node != 0 && matches!(new.place, Place::Existing { .. }) {
+            self.refuse_busy_worktree(worktree.id)?;
+            self.refuse_lost_node(worktree.id)?;
         }
         if worktree.missing || (worktree.node == 0 && !std::path::Path::new(&worktree.path).is_dir()) {
             return Err(bad(format!("{} no longer exists", worktree.path)));
