@@ -62,8 +62,8 @@ impl Reader {
         Reader {
             root: PathBuf::from("/"),
             cores: std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1),
-            live: cfg!(any(target_os = "linux", windows)),
-            native: cfg!(windows),
+            live: cfg!(any(target_os = "linux", windows, target_os = "macos")),
+            native: cfg!(any(windows, target_os = "macos")),
             last: HashMap::new(),
             vm: VecDeque::new(),
             workers_of: Some(std::process::id()),
@@ -211,8 +211,23 @@ fn memory_status() -> Option<MemoryStatus> {
     None
 }
 
+pub(crate) fn sysinfo_readings() -> PressureReadings {
+    let Ok(mut system) = sysinfo::System::new() else { return PressureReadings::default() };
+    system.refresh_memory();
+    let cores = std::thread::available_parallelism().map(|n| n.get() as f64).unwrap_or(1.0);
+    let load = sysinfo::System::load_average().map(|l| l.one).ok();
+    PressureReadings {
+        known: true,
+        mem_available: Some(system.available_memory()),
+        swap_total: Some(system.total_swap()),
+        swap_used: Some(system.used_swap()),
+        load_per_core: load.map(|l| (l / cores) as f32),
+        ..PressureReadings::default()
+    }
+}
+
 fn native_readings(workers_of: Option<u32>) -> PressureReadings {
-    let mut r = memory_status().map(windows_readings).unwrap_or_default();
+    let mut r = if cfg!(windows) { memory_status().map(windows_readings).unwrap_or_default() } else { sysinfo_readings() };
     if let Some(root) = workers_of {
         r.worker_resident = Some(agent_core::limits::largest_child(root));
     }
@@ -509,6 +524,15 @@ pub(crate) mod tests {
         let r = Reader::system().sample(&[]);
         assert!(r.known);
         assert!(r.mem_available.is_some_and(|m| m > 0));
+    }
+
+    #[test]
+    fn sysinfo_readings_carry_memory_swap_and_load() {
+        let r = sysinfo_readings();
+        assert!(r.known);
+        assert!(r.mem_available.is_some_and(|m| m > 0));
+        assert!(r.swap_total.is_some() && r.swap_used.is_some());
+        assert!(r.load_per_core.is_some());
     }
 
     #[test]
