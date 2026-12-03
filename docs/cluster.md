@@ -226,7 +226,46 @@ As built in slice 7: `Links` keeps one `pressure::Monitor` per node, fed by its 
 
 As built in slice 9: `agentbench nodes` prints a table (node, state, load per core, sessions, disk free, version, reason); `nodes link [--name]` prints a pairing link, `nodes drain <node>` and `nodes revoke <node>` take a name or id. `GET /api/nodes` adds `state`, `reason`, `sessions` and `disk_free` to each node. `Session.node` and `Worktree.node_name` carry the node name, empty on the primary. The supervisor tool `list_nodes` lists nodes, `start_session` takes `node` (places the worktree on that node, and fails with a clear message when it is unknown, offline, lost, drained or revoked), and `file_issue` takes `node` and stores it as a `node:<name>` label. A drained node takes no new sessions, including a new session in one of its existing worktrees, and its running sessions finish. The TUI has no workspace command list, so nothing was added there. Capability constant `API_NODE_CONTROL` is 26.
 
-## 8. Out of scope
+## 8. The real two machine check
+
+Run on 3 Dec by slice 12. The primary is this desktop (the user's real server, master af13b71, API 27). The node is the MacBook Pro (M1 Pro, 16 GB, macOS 26, on Wi-Fi), paired with a link made by `agentbench nodes link --name mac`, saved to a file and read with `worker --primary-file`. The Mac is shared with other workers and was never idle: its load average was 4.7 to 9.5 during every measurement below, and its swap sat at 7 to 8 GB used before anything ran, so the numbers are a floor for a busy shared box, not for a clean one.
+
+**What happened**
+
+- Issue #1849 (a docs paragraph about the link frame limit, goal g1, label `node:mac`) was placed on the node by the autopilot, which cloned the project on the Mac, made the worktree, ran the session's tools there, built and ran `cargo test -p agentbench-server --lib link::` (14 passed) and committed on its branch. The session reported through the normal flow, was fetched back to the primary as branch `issue-1849-document-the-node-link-frame-limit-in-do` (commit 11eebeb) and went to review for the supervisor to judge and merge.
+- The first placement failed with `destination path ... already exists` because an old, unrelated non git folder sat at the node's `~/git/agentbench`. The autopilot logged it, left the issue in todo and did not fall back to the primary. After the folder was moved the next tick placed it.
+- Two bugs found and fixed by the check: the mirror of skills and bin is one 34 MB message and the websocket default of 16 MiB refused it, so the link dropped every 4 s and the node never stayed up (limit now 256 MiB, test `a_mirror_sized_frame_crosses_the_link`); and a macOS node reported no memory, swap or load at all (`known: false`), now read with sysinfo (test `sysinfo_readings_carry_memory_swap_and_load`).
+- The LaunchAgent in `packaging/macos` was bootstrapped from a ssh session and could not reach the LAN (`No route to host`, macOS local network privacy for a process with no GUI parent). The node ran as a plain background process for the check. A LaunchDaemon without a `UserName` ran but as root has no home, and was removed. Installing the unit so that it can reach the LAN needs a user in front of the Mac to allow it once.
+
+**Measured**
+
+| What | Value |
+|---|---|
+| Tool call latency, `bash` | p50 124 ms, p95 141 ms (30 calls) |
+| `search_files` | p50 115 ms, p95 139 ms (28 calls) |
+| `write_file` | p50 138 ms, p95 149 ms (10 calls) |
+| `read_file` | p50 21 ms, p95 139 ms, max 548 ms (28 calls) |
+| Link round trip | 2.4 ms smoothed TCP rtt idle, ping avg 32 ms with 106 ms max on the Wi-Fi during the run |
+| Bytes on the link | 71.8 KB primary to node and 101.8 KB node to primary over 250 s and 108 tool calls, about 0.7 KB and 0.9 KB per call including the 10 s readings frames; the 34 MB mirror was a one time cost of 117 MB sent over the first three minutes of the node's life (twice, because of the old limit) |
+| Primary `MemAvailable` | 27.0 GB before, minimum 25.6 GB during (other sessions run on the same machine) |
+| Primary PSI memory | some avg10 0.04 before, full avg10 at most 0.93 during |
+| Node worker resident size | 18 to 30 MB |
+| Node peak resident size of the build | 1.5 GB summed over cargo and rustc, 4 jobs |
+| Build time on the node | 2 m 22 s for a cold release build of `agentbench-server` outside the link, 1 m 23 s incremental; the session's `cargo test link::` took 172 s cold on the Mac under its load |
+
+Latencies are the time from the assistant message to its tool result in the transcript, so they include the guard and the node's process spawn. They show the cost is a few tens of ms over the link and the rest is process start on a loaded laptop.
+
+**Link drop during a build**
+
+With a `cargo build` running as a background job on the node, the link was cut with `ss -K` on the primary at 11:18:56. The node logged `node link down: Connection reset by peer`, redialled after 1 s and was linked again at 11:18:57, so the drop lasted about 1 s. The job kept running on the node and exited 0. The session's first `bash_output` after the drop answered `node mac lost`, the second answered `exited 0`, and the build's own output tail was not returned. Slice 8 parks and replays the call correctly, but a job's output produced while the link was down is not delivered afterwards; filed as a follow up.
+
+Screenshots of the Nodes view with the real node: `cluster-nodes-1280x800.png` and `cluster-nodes-390x844.png`.
+
+![Nodes at 1280x800](cluster-nodes-1280x800.png)
+
+![Nodes at 390x844](cluster-nodes-390x844.png)
+
+## 9. Out of scope
 
 Moving the supervisor or database off the primary, a model proxy, more than one primary, running the agent loop on a node, live migration of a running session between nodes.
 
