@@ -293,6 +293,7 @@ mod tests {
         assert!(!String::from_utf8_lossy(&p.bytes).contains("hunter2"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn unpacking_is_read_only_and_replaces_the_old_copy() {
         let src = tempfile::tempdir().unwrap();

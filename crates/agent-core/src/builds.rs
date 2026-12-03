@@ -114,6 +114,7 @@ mod tests {
         assert!(!safe_name(""));
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_stale_unused_named_dirs_are_swept() {
         let dir = tempfile::tempdir().unwrap();
