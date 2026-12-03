@@ -140,6 +140,8 @@ What slice 3 settled on the wire:
 
 The node dials the primary's existing HTTPS listener and upgrades `GET /api/nodes/link` to a WebSocket (`tokio-tungstenite` is already a dependency), so no new port is opened. TLS is the server's own certificate from #1729, pinned by the fingerprint in the pairing link. Each WebSocket binary message is one frame: a JSON header, and for bulk data a raw byte tail after a length prefix. Every frame goes out as a single write, with TCP_NODELAY on both ends.
 
+A link message may carry up to 256 MiB. The skills and bin mirror goes as one `sync` message and was 34 MB on the first real pairing, which the old 16 MiB limit refused.
+
 Either side may start a request; `id` is unique per direction. Messages:
 
 | Message | Direction | Fields |
