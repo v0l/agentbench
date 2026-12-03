@@ -425,12 +425,19 @@ pub fn usage(store: &Store, session: &Session, delta: &agentbench_core::Usage) {
 }
 
 pub fn from_reply(store: &Store, session: &Session, reply: &str) -> Vec<Filed> {
+    let mut fenced = false;
     reply
         .lines()
         .filter_map(|l| {
-            let l = l.trim().trim_start_matches(['-', '*', '>', ' ']);
-            let lower = l.to_lowercase();
-            lower.starts_with("process:").then(|| l["process:".len()..].trim().to_string())
+            if l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~") {
+                fenced = !fenced;
+                return None;
+            }
+            if fenced {
+                return None;
+            }
+            let head = l.get(.."process:".len())?;
+            head.eq_ignore_ascii_case("process:").then(|| l["process:".len()..].trim().to_string())
         })
         .filter(|t| !t.is_empty())
         .filter(|t| tally(session.id, &format!("reply:{}", crate::memory::hash_note(t))) == 1)
@@ -727,6 +734,17 @@ mod tests {
         let reply = "DONE #3 tests:pass ok\nprocess: the tp tests fail when run in parallel on one GPU, cost 30 min";
         assert_eq!(from_reply(&s, &w, reply).len(), 1);
         assert!(from_reply(&s, &w, reply).is_empty(), "the same reply is not filed twice");
+    }
+
+    #[test]
+    fn markdown_or_fenced_process_lines_in_a_reply_file_nothing() {
+        let (s, w) = setup();
+        let bold = "**Process:** profile first, then change one thing at a time";
+        assert!(from_reply(&s, &w, bold).is_empty());
+        assert!(from_reply(&s, &w, "- process: a bullet").is_empty());
+        assert!(from_reply(&s, &w, "## Process: heading").is_empty());
+        assert!(from_reply(&s, &w, "```\nprocess: in a fence\n```").is_empty());
+        assert_eq!(from_reply(&s, &w, "```\nx\n```\nprocess: real one").len(), 1);
     }
 
     #[test]
