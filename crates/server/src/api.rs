@@ -1414,7 +1414,7 @@ async fn node_link(State(api): State<Api>, mut req: Request) -> Response {
         let ws = tokio_tungstenite::WebSocketStream::from_raw_socket(
             TokioIo::new(io),
             tokio_tungstenite::tungstenite::protocol::Role::Server,
-            None,
+            Some(crate::link::socket_config()),
         )
         .await;
         crate::link::serve(ws, store, links).await;

@@ -10,6 +10,12 @@ use tokio_tungstenite::tungstenite::Message;
 
 pub type Link<S> = WebSocketStream<S>;
 
+pub const MAX_FRAME: usize = 256 * 1024 * 1024;
+
+pub fn socket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(MAX_FRAME)).max_frame_size(Some(MAX_FRAME))
+}
+
 pub use agentbench_core::nodes::{Frame, decode, encode};
 
 pub async fn send<S>(ws: &mut Link<S>, head: &Wire, tail: &[u8]) -> Result<(), String>
@@ -418,7 +424,7 @@ pub async fn dial(url: &str, fp: &str) -> Result<Link<Tls>, String> {
         .map_err(|e| describe_tls(&e.to_string()))?;
     let request = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(format!("wss://{authority}{}", agentbench_core::nodes::LINK_PATH))
         .map_err(|e| e.to_string())?;
-    let (ws, _) = tokio_tungstenite::client_async(request, tls).await.map_err(|e| e.to_string())?;
+    let (ws, _) = tokio_tungstenite::client_async_with_config(request, tls, Some(socket_config())).await.map_err(|e| e.to_string())?;
     Ok(ws)
 }
 
@@ -464,8 +470,8 @@ pub(crate) mod tests {
         client.set_nodelay(true).unwrap();
         server.set_nodelay(true).unwrap();
         (
-            WebSocketStream::from_raw_socket(client, Role::Client, None).await,
-            WebSocketStream::from_raw_socket(server, Role::Server, None).await,
+            WebSocketStream::from_raw_socket(client, Role::Client, Some(socket_config())).await,
+            WebSocketStream::from_raw_socket(server, Role::Server, Some(socket_config())).await,
         )
     }
 
@@ -489,6 +495,19 @@ pub(crate) mod tests {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
         false
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_mirror_sized_frame_crosses_the_link() {
+        let (mut client, mut server) = pair().await;
+        let tail = vec![7u8; 40 * 1024 * 1024];
+        let sender = tokio::spawn(async move {
+            send(&mut client, &Wire::Ping { id: 1 }, &tail).await.unwrap();
+            client
+        });
+        let got = recv(&mut server).await.unwrap().unwrap();
+        assert_eq!(got.tail.len(), 40 * 1024 * 1024);
+        let _ = sender.await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
