@@ -1388,6 +1388,7 @@ async fn make_node_link(
 async fn revoke_node(State(api): State<Api>, Path(id): Path<Id>) -> Result<StatusCode, Failure> {
     api.runner.store().revoke_node(id)?;
     api.runner.links.command(id, agentbench_core::nodes::Wire::Bye { reason: "revoked".into() });
+    api.runner.remove_node(id).await?;
     changed(&api);
     Ok(StatusCode::NO_CONTENT)
 }

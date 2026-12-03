@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub const API_NODES: u32 = 24;
 pub const API_NODE_PLACEMENT: u32 = 25;
 pub const API_NODE_CONTROL: u32 = 26;
+pub const API_NODE_LOST: u32 = 27;
 
 pub const MISSED_READINGS: u32 = 3;
 
@@ -135,6 +136,8 @@ pub enum Wire {
         secret: String,
         #[serde(default)]
         primary_version: String,
+        #[serde(default)]
+        drain_secs: u64,
     },
     Refused {
         #[serde(default)]
@@ -241,12 +244,56 @@ pub enum Wire {
         #[serde(default)]
         raw: bool,
     },
+    Inventory {
+        #[serde(default)]
+        calls: Vec<CallRow>,
+        #[serde(default)]
+        jobs: Vec<JobRow>,
+        #[serde(default)]
+        worktrees: Vec<TreeRow>,
+    },
+    Reattach {
+        #[serde(default)]
+        id: u64,
+        #[serde(default)]
+        seen: u64,
+    },
     Bye {
         #[serde(default)]
         reason: String,
     },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CallRow {
+    #[serde(default)]
+    pub id: u64,
+    #[serde(default)]
+    pub session: String,
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JobRow {
+    #[serde(default)]
+    pub session: String,
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TreeRow {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub head: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,6 +379,17 @@ mod tests {
         assert!(!session_may("PUT", "/api/settings/model"));
         assert!(!session_may("GET", "/api/nodes"));
         assert!(!session_may("POST", "/api/server/restart"));
+    }
+
+    #[test]
+    fn a_session_from_an_older_server_reads_as_not_lost_and_a_lost_one_round_trips() {
+        let old = include_str!("../tests/fixtures/api/v26/sessions.json");
+        let list: Vec<crate::Session> = serde_json::from_str(old).unwrap();
+        let s = list.into_iter().next().unwrap();
+        assert!(!s.node_lost);
+        let lost = crate::Session { node_lost: true, ..s };
+        let back: crate::Session = serde_json::from_str(&serde_json::to_string(&lost).unwrap()).unwrap();
+        assert!(back.node_lost);
     }
 
     #[test]

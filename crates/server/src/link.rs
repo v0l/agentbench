@@ -43,7 +43,7 @@ struct Live {
     sessions: u32,
     commands: tokio::sync::mpsc::UnboundedSender<Frame>,
     inbound: tokio::sync::mpsc::UnboundedSender<Frame>,
-    remote: Option<Arc<agent_native::remote::RemoteHost>>,
+    remote: Arc<agent_native::remote::RemoteHost>,
     gpus: Vec<String>,
     held: std::collections::BTreeMap<String, String>,
     os: String,
@@ -103,6 +103,7 @@ pub struct Links {
     pub every: Duration,
     pub sources: Sources,
     pub mirror_every: Duration,
+    pub notify: Arc<tokio::sync::Notify>,
     inner: Arc<Mutex<(u64, HashMap<Id, Live>)>>,
 }
 
@@ -132,20 +133,40 @@ pub struct State {
 
 impl Links {
     pub fn every(every: Duration) -> Links {
-        Links { every, sources: Sources::default(), mirror_every: MIRROR_EVERY, inner: Default::default() }
+        Links { every, sources: Sources::default(), mirror_every: MIRROR_EVERY, notify: Default::default(), inner: Default::default() }
+    }
+
+    pub fn ids(&self) -> Vec<Id> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.1.keys().copied().collect()
+    }
+
+    pub fn host(&self, id: Id) -> Option<Arc<agent_native::remote::RemoteHost>> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.1.get(&id).map(|l| l.remote.clone())
     }
 
     pub(crate) fn begin(&self, id: Id, name: &str, os: &str, gpus: Vec<String>, held: std::collections::BTreeMap<String, String>, disk_free: u64) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Frame>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let (inbound, from_node) = tokio::sync::mpsc::unbounded_channel();
-        let remote = Arc::new(agent_native::remote::RemoteHost::new(name, agent_native::remote::Way { tx: tx.clone(), rx: from_node }));
+        let way = agent_native::remote::Way { tx: tx.clone(), rx: from_node };
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.0 += 1;
         let conn = g.0;
-        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote: Some(remote), gpus, held, os: os.to_string(), disk_free };
+        let remote = match g.1.get(&id) {
+            Some(old) => {
+                old.remote.link_down();
+                old.remote.attach(way);
+                old.remote.clone()
+            }
+            None => Arc::new(agent_native::remote::RemoteHost::new(name, way)),
+        };
+        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote, gpus, held, os: os.to_string(), disk_free };
         if let Some(old) = g.1.insert(id, live) {
             let _ = old.commands.send(Frame::new(Wire::Bye { reason: "replaced by a newer connection".into() }));
         }
+        drop(g);
+        self.notify.notify_one();
         (conn, rx)
     }
     fn mirrored(&self, id: Id, conn: u64, sent: Vec<(String, String)>) {
@@ -177,7 +198,10 @@ impl Links {
         if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
             l.online = false;
             l.lost = lost;
+            l.remote.link_down();
         }
+        drop(g);
+        self.notify.notify_one();
     }
 
     pub fn command(&self, id: Id, frame: Wire) -> bool {
@@ -187,7 +211,7 @@ impl Links {
 
     pub fn remote(&self, id: Id) -> Option<Arc<agent_native::remote::RemoteHost>> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.1.get(&id).filter(|l| l.online).and_then(|l| l.remote.clone())
+        g.1.get(&id).filter(|l| l.online).map(|l| l.remote.clone())
     }
 
     pub(crate) fn deliver(&self, id: Id, conn: u64, frame: Frame) {
@@ -258,7 +282,7 @@ where
             Err(e) => return refuse(&mut ws, &e.0).await,
         }
     };
-    let welcome = Wire::Welcome { node_id: id, secret, primary_version: primary_version().to_string() };
+    let welcome = Wire::Welcome { node_id: id, secret, primary_version: primary_version().to_string(), drain_secs: crate::restart::drain_limit(&store, None).as_secs() };
     if send(&mut ws, &welcome, &[]).await.is_err() {
         return;
     }
@@ -296,6 +320,10 @@ where
                 }
                 Ok(None) | Ok(Some(Err(_))) => break,
                 Ok(Some(Ok(frame))) => match frame.head {
+                    Wire::Inventory { .. } => {
+                        note_heads(&store, &frame);
+                        links.deliver(id, conn, frame);
+                    }
                     Wire::Chunk { .. } | Wire::Done { .. } | Wire::Synced { .. } | Wire::Pong { .. } | Wire::JobEvent { .. } => links.deliver(id, conn, frame),
                     Wire::Readings { readings, sessions } => {
                         let limits = crate::pressure::limits(&store);
@@ -327,6 +355,14 @@ where
     }
     links.end(id, conn, lost);
     tracing::info!("node {id} link closed");
+}
+
+fn note_heads(store: &crate::store::Store, frame: &Frame) {
+    if let Wire::Inventory { worktrees, .. } = &frame.head {
+        for t in worktrees {
+            let _ = store.note_head(&t.path, &t.head);
+        }
+    }
 }
 
 pub fn capacity() -> Capacity {
@@ -398,6 +434,7 @@ pub struct Welcomed {
     pub node_id: Id,
     pub secret: String,
     pub primary_version: String,
+    pub drain_secs: u64,
 }
 
 pub async fn greet<S>(ws: &mut Link<S>, hello: Wire) -> Result<Welcomed, String>
@@ -406,7 +443,7 @@ where
 {
     send(ws, &hello, &[]).await?;
     match recv(ws).await {
-        Some(Ok(Frame { head: Wire::Welcome { node_id, secret, primary_version }, .. })) => Ok(Welcomed { node_id, secret, primary_version }),
+        Some(Ok(Frame { head: Wire::Welcome { node_id, secret, primary_version, drain_secs }, .. })) => Ok(Welcomed { node_id, secret, primary_version, drain_secs }),
         Some(Ok(Frame { head: Wire::Refused { reason }, .. })) => Err(reason),
         Some(Ok(_)) => Err("the primary answered with something other than a welcome".into()),
         Some(Err(e)) => Err(e),
@@ -415,11 +452,11 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio_tungstenite::tungstenite::protocol::Role;
 
-    async fn pair() -> (Link<tokio::net::TcpStream>, Link<tokio::net::TcpStream>) {
+    pub(crate) async fn pair() -> (Link<tokio::net::TcpStream>, Link<tokio::net::TcpStream>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let client = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -430,6 +467,193 @@ mod tests {
             WebSocketStream::from_raw_socket(client, Role::Client, None).await,
             WebSocketStream::from_raw_socket(server, Role::Server, None).await,
         )
+    }
+
+    pub(crate) fn test_worker(home: &std::path::Path, secret: &str, node_id: Id) -> Arc<crate::worker::Worker> {
+        Arc::new(crate::worker::Worker {
+            home: home.to_path_buf(),
+            saved: crate::nodes::Saved { node_id, secret: secret.to_string(), ..Default::default() },
+            token: String::new(),
+            name: "box".into(),
+            version: primary_version().into(),
+            every: Duration::from_millis(100),
+            node: Default::default(),
+        })
+    }
+
+    pub(crate) async fn until<F: FnMut() -> bool>(mut f: F) -> bool {
+        for _ in 0..300 {
+            if f() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        false
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_build_cut_off_by_a_dead_link_parks_and_replays_after_the_node_is_back() {
+        use agent_native::ToolHost;
+        let store = crate::store::Store::memory().unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let links = Links::every(Duration::from_millis(100));
+        let (mut client, server) = pair().await;
+        let first = tokio::spawn(serve(server, store.clone(), links.clone()));
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let worker = test_worker(dir.path(), &w.secret, w.node_id);
+        let beating = tokio::spawn({
+            let worker = worker.clone();
+            async move { worker.beat(&mut client).await }
+        });
+        assert!(until(|| links.remote(w.node_id).is_some()).await);
+        let remote = links.remote(w.node_id).unwrap();
+        let seen = Arc::new(Mutex::new(String::new()));
+        let build = tokio::spawn({
+            let (remote, seen, root) = (remote.clone(), seen.clone(), dir.path().to_path_buf());
+            async move {
+                let at = agent_native::Place { session: Default::default(), root, env: Vec::new() };
+                remote
+                    .bash(
+                        &at,
+                        "echo one; sleep 1; echo two",
+                        Duration::from_secs(30),
+                        Default::default(),
+                        agent_core::shell::Shell::Posix,
+                        &move |c| {
+                            if let agent_native::Chunk::Out(s) = c {
+                                seen.lock().unwrap().push_str(&s);
+                            }
+                        },
+                        &agent_native::CancellationToken::new(),
+                    )
+                    .await
+            }
+        });
+        assert!(until(|| seen.lock().unwrap().contains("one")).await);
+        beating.abort();
+        let _ = beating.await;
+        let _ = first.await;
+        let lost = build.await.unwrap().unwrap_err();
+        assert!(lost.contains("lost"), "{lost}");
+        assert!(until(|| !links.state(w.node_id).online).await);
+        assert!(links.remote(w.node_id).is_none(), "nothing is placed on a lost node");
+
+        let (mut client2, server2) = pair().await;
+        tokio::spawn(serve(server2, store.clone(), links.clone()));
+        greet(&mut client2, hello(w.node_id, &w.secret, "box", primary_version())).await.unwrap();
+        tokio::spawn({
+            let worker = worker.clone();
+            async move { worker.beat(&mut client2).await }
+        });
+        let host = links.host(w.node_id).unwrap();
+        let mut recovered = Vec::new();
+        for _ in 0..300 {
+            recovered.extend(host.take_recovered());
+            if !recovered.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert_eq!(recovered.len(), 1, "{recovered:?}");
+        assert!(recovered[0].ok && recovered[0].text.contains("one\ntwo"), "{:?}", recovered[0]);
+        assert!(links.state(w.node_id).online);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_survives_a_primary_restart_within_the_drain_limit_and_still_reads() {
+        use agent_native::ToolHost;
+        let store = crate::store::Store::memory().unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let links = Links::every(Duration::from_millis(100));
+        let (mut client, server) = pair().await;
+        let first = tokio::spawn(serve(server, store.clone(), links.clone()));
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        assert_eq!(w.drain_secs, 600);
+        let dir = tempfile::tempdir().unwrap();
+        let worker = test_worker(dir.path(), &w.secret, w.node_id);
+        let beating = tokio::spawn({
+            let worker = worker.clone();
+            async move { worker.beat(&mut client).await }
+        });
+        assert!(until(|| links.remote(w.node_id).is_some()).await);
+        let at = agent_native::Place { session: Default::default(), root: dir.path().to_path_buf(), env: Vec::new() };
+        let remote = links.remote(w.node_id).unwrap();
+        let handle = remote.job_start(&at, "echo started; sleep 30", Default::default(), agent_core::shell::Shell::Posix).await.unwrap();
+
+        first.abort();
+        let ended = tokio::time::timeout(Duration::from_secs(5), beating).await.expect("the node noticed").unwrap();
+        assert!(ended.is_err());
+
+        let restarted = Links::every(Duration::from_millis(100));
+        let (mut client2, server2) = pair().await;
+        tokio::spawn(serve(server2, store.clone(), restarted.clone()));
+        greet(&mut client2, hello(w.node_id, &w.secret, "box", primary_version())).await.unwrap();
+        tokio::spawn({
+            let worker = worker.clone();
+            async move { worker.beat(&mut client2).await }
+        });
+        assert!(until(|| restarted.remote(w.node_id).is_some()).await);
+        let remote = restarted.remote(w.node_id).unwrap();
+        assert!(
+            until(|| futures_util::FutureExt::now_or_never(remote.jobs(Default::default())).is_some_and(|_| true)).await
+        );
+        let mut text = String::new();
+        for _ in 0..100 {
+            text = remote
+                .job_output(&at, Some(&handle), Duration::from_millis(200), None, &agent_native::CancellationToken::new())
+                .await
+                .unwrap_or_default();
+            if text.contains("started") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(text.contains("started"), "{text}");
+        let jobs = remote.jobs(Default::default()).await;
+        assert!(jobs.iter().any(|j| j.handle == handle && j.running), "{jobs:?}");
+        remote.job_kill(&at, &handle).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_the_node_killed_after_the_drain_limit_is_reported_lost() {
+        use agent_native::ToolHost;
+        let store = crate::store::Store::memory().unwrap();
+        store.set_setting(crate::restart::DRAIN_SETTING, "1").unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let links = Links::every(Duration::from_millis(100));
+        let (mut client, server) = pair().await;
+        let first = tokio::spawn(serve(server, store.clone(), links.clone()));
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        assert_eq!(w.drain_secs, 1);
+        let dir = tempfile::tempdir().unwrap();
+        let worker = test_worker(dir.path(), &w.secret, w.node_id);
+        worker.node().set_hold(Duration::from_secs(w.drain_secs));
+        let beating = tokio::spawn({
+            let worker = worker.clone();
+            async move { worker.beat(&mut client).await }
+        });
+        assert!(until(|| links.remote(w.node_id).is_some()).await);
+        let at = agent_native::Place { session: "00000000-0000-4000-8000-0000000000cc".parse().unwrap(), root: dir.path().to_path_buf(), env: Vec::new() };
+        let remote = links.remote(w.node_id).unwrap();
+        let handle = remote.job_start(&at, "sleep 30", Default::default(), agent_core::shell::Shell::Posix).await.unwrap();
+        assert!(until(|| futures_util::FutureExt::now_or_never(remote.jobs(at.session)).is_some_and(|j| j.iter().any(|j| j.running))).await);
+        first.abort();
+        let _ = tokio::time::timeout(Duration::from_secs(5), beating).await;
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+
+        let restarted = Links::every(Duration::from_millis(100));
+        let (mut client2, server2) = pair().await;
+        tokio::spawn(serve(server2, store.clone(), restarted.clone()));
+        greet(&mut client2, hello(w.node_id, &w.secret, "box", primary_version())).await.unwrap();
+        tokio::spawn({
+            let worker = worker.clone();
+            async move { worker.beat(&mut client2).await }
+        });
+        assert!(until(|| restarted.remote(w.node_id).is_some()).await);
+        let fresh = restarted.remote(w.node_id).unwrap();
+        let r = fresh.job_output(&at, Some(&handle), Duration::ZERO, None, &agent_native::CancellationToken::new()).await;
+        assert!(r.is_err() || r.is_ok_and(|t| !t.contains("running")), "the job is gone");
     }
 
     #[tokio::test]
@@ -529,6 +753,7 @@ mod tests {
             name: "box".into(),
             version: primary_version().into(),
             every: Duration::from_millis(500),
+            node: Default::default(),
         };
         tokio::spawn(async move { worker.beat(&mut client).await });
         let mut remote = None;
@@ -592,6 +817,7 @@ mod tests {
             name: "box".into(),
             version: primary_version().into(),
             every: Duration::from_millis(500),
+            node: Default::default(),
         };
         tokio::spawn(async move { worker.beat(&mut client).await });
         let want = agent_core::mirror::pack(&skills).version;

@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, oneshot};
 
+mod node_loss;
+
 const TEXT_FLUSH: Duration = Duration::from_millis(250);
 const TITLE_MAX: usize = 40;
 const ANSWER_PATIENCE: Duration = Duration::from_secs(24 * 3600);
@@ -126,6 +128,7 @@ pub struct Runner {
     held: Arc<Mutex<()>>,
     drained: Arc<tokio::sync::Mutex<Option<agentbench_core::Restarted>>>,
     parked: Arc<Mutex<Vec<SessionId>>>,
+    node_parked: Arc<Mutex<Vec<SessionId>>>,
     pub(crate) relaunch: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) restart: Arc<Notify>,
 }
@@ -214,6 +217,7 @@ impl Runner {
             held: Default::default(),
             drained: Default::default(),
             parked: Default::default(),
+            node_parked: Default::default(),
             relaunch: Default::default(),
             restart: Default::default(),
         };
@@ -409,6 +413,10 @@ impl Runner {
         };
         if worktree.node != 0 && store.node(worktree.node).is_ok_and(|n| n.drained) {
             return Err(bad(format!("node {} is drained and takes no new sessions", worktree.node_name)));
+        }
+        if worktree.node != 0 && matches!(new.place, Place::Existing { .. }) {
+            self.refuse_busy_worktree(worktree.id)?;
+            self.refuse_lost_node(worktree.id)?;
         }
         if worktree.missing || (worktree.node == 0 && !std::path::Path::new(&worktree.path).is_dir()) {
             return Err(bad(format!("{} no longer exists", worktree.path)));
@@ -662,6 +670,7 @@ impl Runner {
             s.deferred = self.store.deferred_count(s.id).unwrap_or_default();
             s.paused_until = crate::quota::paused_until(&self.store, s.id);
             s.stuck = crate::checkin::is_stuck(&self.store, s.id);
+            s.node_lost = !s.node.is_empty() && self.node_lost_for(s.id);
             s.verdict = self
                 .store
                 .latest_verdict(s.id)
@@ -1359,7 +1368,7 @@ impl Runner {
             runner.not_sent(session_id, "the turn ended first", left);
         }
         runner.changed.notify_waiters();
-        let parked = runner.parked_turns().contains(&session_id);
+        let parked = runner.parked_turns().contains(&session_id) || runner.node_parked().contains(&session_id);
         if ran && !parked {
             if let Ok(done) = runner.store.session(session_id)
                 && done.status == SessionStatus::Idle
@@ -1714,6 +1723,15 @@ impl Runner {
         crate::quota::set_paused(&self.store, session.id, None);
         self.changed.notify_waiters();
         let cwd = PathBuf::from(&session.cwd);
+        if mode == Mode::Chat && self.node_stalled(session.id) {
+            let _ = self.store.add_message(
+                session.id,
+                &Entry::Notice { text: "node lost: this turn is parked until its node is back".into() },
+            );
+            self.node_parked().push(session.id);
+            self.changed.notify_waiters();
+            return SessionStatus::Running;
+        }
         let context = self.context(session);
         let resume = session.agent_session.as_deref().filter(|_| agent.resumable());
         let chosen = match self.pinned_model(session) {
@@ -1766,7 +1784,15 @@ impl Runner {
             return SessionStatus::Stopped;
         }
         if sink.lock().parked {
-            self.parked_turns().push(session.id);
+            if self.draining() {
+                self.parked_turns().push(session.id);
+            } else {
+                let _ = self.store.add_message(
+                    session.id,
+                    &Entry::Notice { text: "node lost: this turn is parked until its node is back".into() },
+                );
+                self.node_parked().push(session.id);
+            }
             return SessionStatus::Running;
         }
         if mode == Mode::Compact && result.is_ok() && !errored {
@@ -2356,7 +2382,7 @@ impl Io for Sink {
     }
 
     fn parking(&self) -> bool {
-        !self.lock().capture && self.runner.draining()
+        !self.lock().capture && (self.runner.draining() || self.runner.node_stalled(self.session))
     }
 
     fn stop(&self) -> &CancellationToken {

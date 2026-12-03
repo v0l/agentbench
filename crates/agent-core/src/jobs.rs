@@ -335,6 +335,13 @@ impl Jobs {
             })
     }
 
+    pub fn owners(&self) -> Vec<Owner> {
+        let mut all: Vec<Owner> = lock(&self.0).keys().map(|(s, _)| s.clone()).collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
     pub fn list(&self, session: &str) -> String {
         let jobs = lock(&self.0);
         let mut rows: Vec<_> = jobs.iter().filter(|((s, _), _)| s == session).collect();

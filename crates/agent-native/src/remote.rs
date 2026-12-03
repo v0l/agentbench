@@ -96,23 +96,87 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+type Orphans = Arc<Mutex<HashMap<u64, Orphan>>>;
+
+#[derive(Clone, Debug, Default)]
+pub struct Orphan {
+    pub session: String,
+    pub tool: String,
+    pub text: String,
+    pub reattached: bool,
+    pub done: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recovered {
+    pub session: String,
+    pub tool: String,
+    pub ok: bool,
+    pub text: String,
+}
+
 pub struct RemoteHost {
     name: String,
-    tx: UnboundedSender<Frame>,
+    tx: Arc<Mutex<UnboundedSender<Frame>>>,
     routes: Routes,
     jobs: Cache,
+    orphans: Orphans,
+    pending: Arc<Mutex<HashMap<u64, (String, String)>>>,
     next: AtomicU64,
 }
 
 impl RemoteHost {
     pub fn new(name: &str, way: Way) -> RemoteHost {
+        let (dead, _) = unbounded_channel();
+        let host = RemoteHost {
+            name: name.to_string(),
+            tx: Arc::new(Mutex::new(dead)),
+            routes: Arc::default(),
+            jobs: Arc::default(),
+            orphans: Arc::default(),
+            pending: Arc::default(),
+            next: AtomicU64::new(1),
+        };
+        host.attach(way);
+        host
+    }
+
+    fn send(&self, frame: Frame) -> Result<(), ()> {
+        lock(&self.tx).send(frame).map_err(|_| ())
+    }
+
+    pub fn attach(&self, way: Way) {
         let Way { tx, mut rx } = way;
-        let routes: Routes = Arc::default();
-        let jobs: Cache = Arc::default();
-        let (route, cache) = (routes.clone(), jobs.clone());
+        *lock(&self.tx) = tx;
+        let (route, cache, orphans, out) = (self.routes.clone(), self.jobs.clone(), self.orphans.clone(), self.tx.clone());
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
                 match &frame.head {
+                    Wire::Inventory { calls, jobs, .. } => {
+                        let mut cached = lock(&cache);
+                        for (session, rows) in cached.iter_mut() {
+                            for (handle, job) in rows.iter_mut() {
+                                let held = jobs.iter().any(|j| &j.session == session && &j.handle == handle);
+                                if job.running && !held {
+                                    job.running = false;
+                                    job.text.push_str("\n[node lost: the node killed this command after its hold ran out]");
+                                }
+                            }
+                        }
+                        drop(cached);
+                        let mut o = lock(&orphans);
+                        let ids: Vec<u64> = o.iter().filter(|(_, x)| x.done.is_none() && !x.reattached).map(|(i, _)| *i).collect();
+                        for id in ids {
+                            let Some(x) = o.get_mut(&id) else { continue };
+                            if calls.iter().any(|c| c.id == id) {
+                                x.reattached = true;
+                                let _ = lock(&out).send(Frame::new(Wire::Reattach { id, seen: 0 }));
+                            } else {
+                                x.text.push_str("\nnode lost: the node no longer has this call");
+                                x.done = Some(false);
+                            }
+                        }
+                    }
                     Wire::JobEvent { session, handle, exit, running, command, seconds, dropped, text } => {
                         lock(&cache).entry(session.clone()).or_default().insert(
                             handle.clone(),
@@ -127,23 +191,100 @@ impl RemoteHost {
                             },
                         );
                     }
-                    Wire::Chunk { id, .. } | Wire::Pong { id } | Wire::Synced { id, .. } => {
+                    Wire::Chunk { id, kind } => {
+                        if let Some(to) = lock(&route).get(id) {
+                            let _ = to.send(frame);
+                        } else if kind == "out"
+                            && let Some(o) = lock(&orphans).get_mut(id)
+                        {
+                            o.text.push_str(&String::from_utf8_lossy(&frame.tail));
+                        }
+                    }
+                    Wire::Pong { id } | Wire::Synced { id, .. } => {
                         if let Some(to) = lock(&route).get(id) {
                             let _ = to.send(frame);
                         }
                     }
-                    Wire::Done { id, .. } => {
-                        let id = *id;
+                    Wire::Done { id, ok, text, .. } => {
+                        let (id, ok) = (*id, *ok);
                         if let Some(to) = lock(&route).remove(&id) {
                             let _ = to.send(frame);
+                        } else if let Some(o) = lock(&orphans).get_mut(&id) {
+                            o.text = text.clone();
+                            o.done = Some(ok);
                         }
                     }
                     _ => {}
                 }
             }
-            lock(&route).clear();
         });
-        RemoteHost { name: name.to_string(), tx, routes, jobs, next: AtomicU64::new(1) }
+    }
+
+    pub fn drop_link(&self) {
+        let (dead, _) = unbounded_channel();
+        *lock(&self.tx) = dead;
+        self.link_down();
+    }
+
+    pub fn link_down(&self) {
+        let pending: Vec<(u64, (String, String))> = lock(&self.pending).iter().map(|(i, p)| (*i, p.clone())).collect();
+        {
+            let routes = lock(&self.routes);
+            let mut orphans = lock(&self.orphans);
+            for (id, (session, tool)) in pending {
+                if routes.contains_key(&id) {
+                    orphans.insert(id, Orphan { session, tool, ..Orphan::default() });
+                }
+            }
+        }
+        lock(&self.routes).clear();
+    }
+
+    pub fn unreattached(&self) -> Vec<u64> {
+        lock(&self.orphans).iter().filter(|(_, o)| o.done.is_none() && !o.reattached).map(|(id, _)| *id).collect()
+    }
+
+    pub fn orphan_sessions(&self) -> Vec<String> {
+        let mut all: Vec<String> = lock(&self.orphans).values().map(|o| o.session.clone()).collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    pub fn reattach(&self, id: u64) -> bool {
+        if let Some(o) = lock(&self.orphans).get_mut(&id) {
+            o.reattached = true;
+        }
+        self.send(Frame::new(Wire::Reattach { id, seen: 0 })).is_ok()
+    }
+
+    pub fn forget(&self, ids: &[u64]) {
+        let mut o = lock(&self.orphans);
+        for id in ids {
+            o.remove(id);
+        }
+    }
+
+    pub fn waiting_on(&self, session: &str) -> bool {
+        lock(&self.orphans).values().any(|o| o.session == session && o.done.is_none())
+    }
+
+    pub fn take_recovered_for(&self, session: &str) -> Vec<Recovered> {
+        let mut o = lock(&self.orphans);
+        let done: Vec<u64> = o.iter().filter(|(_, x)| x.done.is_some() && x.session == session).map(|(id, _)| *id).collect();
+        done.into_iter()
+            .filter_map(|id| o.remove(&id))
+            .map(|x| Recovered { session: x.session, tool: x.tool, ok: x.done.unwrap_or(false), text: x.text })
+            .collect()
+    }
+
+    pub fn take_recovered(&self) -> Vec<Recovered> {
+        let mut o = lock(&self.orphans);
+        let done: Vec<u64> = o.iter().filter(|(_, x)| x.done.is_some()).map(|(id, _)| *id).collect();
+        done.into_iter()
+            .filter_map(|id| o.remove(&id))
+            .map(|x| Recovered { session: x.session, tool: x.tool, ok: x.done.unwrap_or(false), text: x.text })
+            .collect()
     }
 
     pub async fn sync(&self, kind: &str, version: &str, bytes: Vec<u8>) -> Result<(), String> {
@@ -151,7 +292,7 @@ impl RemoteHost {
         let (to, mut from) = unbounded_channel();
         lock(&self.routes).insert(id, to);
         let head = Wire::Sync { id, kind: kind.to_string(), version: version.to_string() };
-        if self.tx.send(Frame::with_tail(head, bytes)).is_err() {
+        if self.send(Frame::with_tail(head, bytes)).is_err() {
             lock(&self.routes).remove(&id);
             return Err(format!("node {} lost", self.name));
         }
@@ -169,7 +310,7 @@ impl RemoteHost {
         let (to, mut from) = unbounded_channel();
         lock(&self.routes).insert(id, to);
         let at = std::time::Instant::now();
-        self.tx.send(Frame::new(Wire::Ping { id })).map_err(|_| "node lost".to_string())?;
+        self.send(Frame::new(Wire::Ping { id })).map_err(|_| "node lost".to_string())?;
         let got = from.recv().await;
         lock(&self.routes).remove(&id);
         got.map(|_| at.elapsed()).ok_or_else(|| "node lost".into())
@@ -189,6 +330,9 @@ impl RemoteHost {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (to, mut from) = unbounded_channel();
         lock(&self.routes).insert(id, to);
+        if matches!(tool, "bash" | "job_start") {
+            lock(&self.pending).insert(id, (at.session.to_string(), tool.to_string()));
+        }
         let head = Wire::Call {
             id,
             session: at.session.to_string(),
@@ -198,10 +342,23 @@ impl RemoteHost {
             env: at.env.clone(),
             deadline_ms: deadline.as_millis() as u64,
         };
-        if self.tx.send(Frame::with_tail(head, tail)).is_err() {
+        if self.send(Frame::with_tail(head, tail)).is_err() {
             lock(&self.routes).remove(&id);
+            lock(&self.pending).remove(&id);
             return Err(format!("node {} lost", self.name));
         }
+        let outcome = self.wait_for(id, &mut from, on_chunk, stop).await;
+        lock(&self.pending).remove(&id);
+        outcome
+    }
+
+    async fn wait_for(
+        &self,
+        id: u64,
+        from: &mut UnboundedReceiver<Frame>,
+        on_chunk: &(dyn Fn(&str, &[u8]) + Send + Sync),
+        stop: &CancellationToken,
+    ) -> Result<Answer, String> {
         let mut cancelled = false;
         loop {
             tokio::select! {
@@ -218,7 +375,7 @@ impl RemoteHost {
                 }
                 _ = stop.cancelled(), if !cancelled => {
                     cancelled = true;
-                    let _ = self.tx.send(Frame::new(Wire::Cancel { id }));
+                    let _ = self.send(Frame::new(Wire::Cancel { id }));
                 }
             }
         }
@@ -251,7 +408,7 @@ fn ran_of(a: Answer) -> Result<Ran, String> {
     if a.ok { Ok(Ran { text: a.text, parts: a.parts }) } else { Err(a.text) }
 }
 
-fn chunk_sender(id: u64, tx: UnboundedSender<Frame>) -> impl Fn(Chunk) + Send + Sync {
+fn chunk_sender(id: u64, hub: Arc<Hub>) -> impl Fn(Chunk) + Send + Sync {
     move |c: Chunk| {
         let frame = match c {
             Chunk::Out(s) => Frame::with_tail(Wire::Chunk { id, kind: "out".into() }, s.into_bytes()),
@@ -260,7 +417,7 @@ fn chunk_sender(id: u64, tx: UnboundedSender<Frame>) -> impl Fn(Chunk) + Send + 
                 serde_json::to_vec(&rows).unwrap_or_default(),
             ),
         };
-        let _ = tx.send(frame);
+        hub.emit(id, frame);
     }
 }
 
@@ -426,7 +583,7 @@ impl RemoteHost {
         let (to, mut from) = unbounded_channel();
         lock(&self.routes).insert(id, to);
         let head = Wire::Git { id, root: root.to_string_lossy().into_owned(), args: args.to_vec(), raw };
-        if self.tx.send(Frame::with_tail(head, tail)).is_err() {
+        if self.send(Frame::with_tail(head, tail)).is_err() {
             lock(&self.routes).remove(&id);
             return Err(format!("node {} lost", self.name));
         }
@@ -496,6 +653,28 @@ fn sweep_builds(home: &str, root: &str, args: &[String]) -> Result<(String, Vec<
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or_default();
     let freed = agent_core::builds::sweep_named(Path::new(root), Path::new("/proc"), now, stale_ms, &args[1..]);
     Ok((freed.iter().map(|(n, b)| format!("{n}\t{b}")).collect::<Vec<_>>().join("\n"), Vec::new()))
+}
+
+fn trees_under(home: &Path) -> Vec<agentbench_core::nodes::TreeRow> {
+    let mut rows = Vec::new();
+    let Ok(projects) = std::fs::read_dir(home.join("git")) else { return rows };
+    for project in projects.flatten() {
+        let base = project.path();
+        let mut dirs = vec![base.clone()];
+        if let Ok(inner) = std::fs::read_dir(home.join("git").join(".worktrees").join(project.file_name())) {
+            dirs.extend(inner.flatten().map(|e| e.path()));
+        }
+        for dir in dirs.into_iter().filter(|d| d.join(".git").exists()) {
+            let out = std::process::Command::new("git").arg("-C").arg(&dir).args(["rev-parse", "HEAD"]).output();
+            if let Some(o) = out.ok().filter(|o| o.status.success()) {
+                rows.push(agentbench_core::nodes::TreeRow {
+                    path: dir.to_string_lossy().into_owned(),
+                    head: String::from_utf8_lossy(&o.stdout).trim().to_string(),
+                });
+            }
+        }
+    }
+    rows
 }
 
 async fn serve_git(home: &str, root: &str, args: Vec<String>, tail: Vec<u8>, raw: bool) -> Result<(String, Vec<u8>), String> {
@@ -571,19 +750,160 @@ struct Remembered {
     mcp: Option<String>,
 }
 
+const BUFFER: usize = 256 * 1024;
+const KEPT_DONE: usize = 32;
+const HOLD_DEFAULT: Duration = Duration::from_secs(agentbench_core::RESTART_DRAIN_DEFAULT);
+
+struct Kept {
+    session: String,
+    tool: String,
+    size: usize,
+    held: bool,
+    chunks: Vec<Frame>,
+    done: Option<Frame>,
+}
+
 #[derive(Default)]
+struct Hub {
+    out: Mutex<Option<UnboundedSender<Frame>>>,
+    kept: Mutex<BTreeMap<u64, Kept>>,
+}
+
+fn tracked(tool: &str) -> bool {
+    matches!(tool, "bash" | "job_start")
+}
+
+impl Hub {
+    fn attach(&self, tx: UnboundedSender<Frame>) {
+        *lock(&self.out) = Some(tx);
+    }
+
+    fn detach(&self) {
+        *lock(&self.out) = None;
+        for k in lock(&self.kept).values_mut() {
+            k.held = true;
+        }
+    }
+
+    fn live(&self, frame: Frame) {
+        if let Some(tx) = lock(&self.out).as_ref() {
+            let _ = tx.send(frame);
+        }
+    }
+
+    fn begin(&self, id: u64, session: &str, tool: &str) {
+        if tracked(tool) {
+            lock(&self.kept).insert(id, Kept { session: session.to_string(), tool: tool.to_string(), size: 0, held: lock(&self.out).is_none(), chunks: Vec::new(), done: None });
+        }
+    }
+
+    fn emit(&self, id: u64, frame: Frame) {
+        let mut kept = lock(&self.kept);
+        let Some(k) = kept.get_mut(&id) else {
+            drop(kept);
+            self.live(frame);
+            return;
+        };
+        match &frame.head {
+            Wire::Chunk { .. } => {
+                k.size += frame.tail.len();
+                k.chunks.push(frame.clone());
+                while k.size > BUFFER && k.chunks.len() > 1 {
+                    let dropped = k.chunks.remove(0);
+                    k.size -= dropped.tail.len();
+                }
+            }
+            Wire::Done { .. } => k.done = Some(frame.clone()),
+            _ => {}
+        }
+        let held = k.held;
+        let finished = k.done.is_some();
+        if !held {
+            self.live(frame);
+            if finished {
+                kept.remove(&id);
+            }
+        }
+        let old: Vec<u64> = kept.iter().filter(|(_, k)| k.done.is_some()).map(|(i, _)| *i).collect();
+        for gone in old.iter().take(old.len().saturating_sub(KEPT_DONE)) {
+            kept.remove(gone);
+        }
+    }
+
+    fn replay(&self, id: u64) {
+        let mut kept = lock(&self.kept);
+        let Some(k) = kept.get_mut(&id) else { return };
+        k.held = false;
+        let frames: Vec<Frame> = k.chunks.iter().cloned().chain(k.done.clone()).collect();
+        let finished = k.done.is_some();
+        for f in frames {
+            self.live(f);
+        }
+        if finished {
+            kept.remove(&id);
+        }
+    }
+
+    fn rows(&self) -> Vec<agentbench_core::nodes::CallRow> {
+        lock(&self.kept)
+            .iter()
+            .map(|(id, k)| agentbench_core::nodes::CallRow { id: *id, session: k.session.clone(), tool: k.tool.clone(), running: k.done.is_none() })
+            .collect()
+    }
+
+    fn clear(&self) {
+        lock(&self.kept).clear();
+    }
+}
+
 pub struct Node {
     host: LocalHost,
     agents: Option<PathBuf>,
     home: Option<PathBuf>,
+    tree_home: Option<PathBuf>,
+    hub: Arc<Hub>,
+    running: Arc<Mutex<HashMap<u64, CancellationToken>>>,
+    epoch: AtomicU64,
+    hold: Mutex<Duration>,
 }
 
 impl Node {
+    fn build(host: LocalHost, agents: Option<PathBuf>, home: Option<PathBuf>) -> Node {
+        Node {
+            host,
+            agents,
+            tree_home: home.clone(),
+            home,
+            hub: Arc::default(),
+            running: Arc::default(),
+            epoch: AtomicU64::new(0),
+            hold: Mutex::new(HOLD_DEFAULT),
+        }
+    }
+
     pub fn at_home(home: PathBuf) -> Node {
-        Node { host: LocalHost::default(), agents: None, home: Some(home) }
+        Node::build(LocalHost::default(), None, Some(home))
+    }
+
+    pub fn listing(mut self, home: PathBuf) -> Node {
+        self.tree_home = Some(home);
+        self
+    }
+
+    pub fn hold(&self) -> Duration {
+        *lock(&self.hold)
+    }
+
+    pub fn set_hold(&self, limit: Duration) {
+        *lock(&self.hold) = limit;
     }
 }
 
+impl Default for Node {
+    fn default() -> Self {
+        Node::build(LocalHost::default(), None, None)
+    }
+}
 
 fn path_env(agents: &Path, mut env: Vec<(String, String)>) -> Vec<(String, String)> {
     let bin = agents.join("bin");
@@ -621,12 +941,12 @@ fn shell_of(args: &Value) -> Shell {
 
 impl Node {
     pub fn with_host(host: LocalHost) -> Node {
-        Node { host, agents: None, home: None }
+        Node::build(host, None, None)
     }
 
     pub fn mirrored(agents: PathBuf) -> Node {
         agent_core::mirror::use_skills(Some(agents.join("skills")));
-        Node { host: LocalHost::default(), agents: Some(agents), home: None }
+        Node::build(LocalHost::default(), Some(agents), None)
     }
 
     pub fn held(agents: &Path) -> std::collections::BTreeMap<String, String> {
@@ -654,58 +974,132 @@ impl Node {
         }
     }
 
-    pub async fn serve(self, mut way: Way) {
+    pub async fn serve(self, way: Way) {
         let node = Arc::new(self);
-        let running: Arc<Mutex<HashMap<u64, CancellationToken>>> = Arc::default();
+        node.link(way).await;
+        node.cancel_all().await;
+    }
+
+    pub async fn cancel_all(&self) {
+        for t in lock(&self.running).values() {
+            t.cancel();
+        }
+        for owner in self.host.jobs.owners() {
+            self.host.jobs.kill_all(&owner).await;
+        }
+        self.hub.clear();
+    }
+
+    pub fn kept(&self) -> usize {
+        let running: usize = self.host.jobs.owners().iter().map(|o| self.host.jobs.snapshot(o).iter().filter(|j| j.running).count()).sum();
+        lock(&self.hub.kept).len() + running
+    }
+
+    fn held_root(root: &str) -> bool {
+        root.is_empty() || Path::new(root).is_dir()
+    }
+
+    fn inventory(&self) -> Wire {
+        let mut jobs = Vec::new();
+        for owner in self.host.jobs.owners() {
+            for j in self.host.jobs.snapshot(&owner) {
+                jobs.push(agentbench_core::nodes::JobRow { session: owner.clone(), handle: j.handle, running: j.running });
+            }
+        }
+        let worktrees = self.tree_home.as_ref().map(|h| trees_under(h)).unwrap_or_default();
+        Wire::Inventory { calls: self.hub.rows(), jobs, worktrees }
+    }
+
+    fn resend_jobs(&self) {
+        for owner in self.host.jobs.owners() {
+            for j in self.host.jobs.snapshot(&owner) {
+                self.hub.live(Frame::new(Wire::JobEvent {
+                    session: owner.clone(),
+                    handle: j.handle,
+                    exit: j.exit,
+                    running: j.running,
+                    command: j.command,
+                    seconds: j.seconds,
+                    dropped: j.dropped,
+                    text: j.text,
+                }));
+            }
+        }
+    }
+
+    pub async fn link(self: &Arc<Self>, mut way: Way) {
+        let node = self.clone();
+        let epoch = node.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        node.hub.attach(way.tx.clone());
+        node.hub.live(Frame::new(node.inventory()));
+        node.resend_jobs();
+        let running = node.running.clone();
         while let Some(frame) = way.rx.recv().await {
             match frame.head {
                 Wire::Ping { id } => {
-                    let _ = way.tx.send(Frame::new(Wire::Pong { id }));
+                    node.hub.live(Frame::new(Wire::Pong { id }));
                 }
                 Wire::Cancel { id } => {
                     if let Some(t) = lock(&running).get(&id) {
                         t.cancel();
                     }
                 }
+                Wire::Reattach { id, .. } => node.hub.replay(id),
                 Wire::Sync { id, kind, version } => {
-                    let (node, tx, tail) = (node.clone(), way.tx.clone(), frame.tail);
+                    let (node, tail) = (node.clone(), frame.tail);
                     tokio::spawn(async move {
-                        let _ = tx.send(Frame::new(node.mirror(id, kind, version, tail).await));
+                        let reply = node.mirror(id, kind, version, tail).await;
+                        node.hub.live(Frame::new(reply));
                     });
                 }
                 Wire::Git { id, root, args, raw } => {
-                    let tx = way.tx.clone();
                     let tail = frame.tail;
                     let home = node.home.clone().map(|h| h.to_string_lossy().into_owned()).unwrap_or_else(node_home);
+                    let hub = node.hub.clone();
                     tokio::spawn(async move {
                         let reply = match serve_git(&home, &root, args, tail, raw).await {
                             Ok((text, bytes)) => Frame::with_tail(Wire::Done { id, ok: true, text, parts: Vec::new(), spans: Vec::new() }, bytes),
                             Err(text) => Frame::new(Wire::Done { id, ok: false, text, parts: Vec::new(), spans: Vec::new() }),
                         };
-                        let _ = tx.send(reply);
+                        hub.live(reply);
                     });
                 }
                 Wire::Call { id, session, root, tool, args, env, .. } => {
+                    if !Node::held_root(&root) {
+                        let text = format!("this node does not hold {root}");
+                        node.hub.live(Frame::new(Wire::Done { id, ok: false, text, parts: Vec::new(), spans: Vec::new() }));
+                        continue;
+                    }
                     let stop = CancellationToken::new();
                     lock(&running).insert(id, stop.clone());
-                    let (node, tx, running) = (node.clone(), way.tx.clone(), running.clone());
+                    node.hub.begin(id, &session, &tool);
+                    let (node, running) = (node.clone(), running.clone());
                     let tail = frame.tail;
                     tokio::spawn(async move {
-                        let served = node.run(id, &session, &root, &tool, args, env, tail, &stop, &tx).await;
+                        let served = node.run(id, &session, &root, &tool, args, env, tail, &stop, &node.hub).await;
                         lock(&running).remove(&id);
                         let mut parts = served.parts;
                         let (spans, media) = strip_media(&mut parts);
                         let tail = if media.is_empty() { served.tail } else { media };
                         let head = Wire::Done { id, ok: served.ok, text: served.text, parts, spans };
-                        let _ = tx.send(Frame::with_tail(head, tail));
+                        node.hub.emit(id, Frame::with_tail(head, tail));
                     });
                 }
                 _ => {}
             }
         }
-        for t in lock(&running).values() {
-            t.cancel();
+        if node.epoch.load(Ordering::SeqCst) != epoch {
+            return;
         }
+        node.hub.detach();
+        let limit = *lock(&node.hold);
+        let later = node.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(limit).await;
+            if later.epoch.load(Ordering::SeqCst) == epoch {
+                later.cancel_all().await;
+            }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -719,7 +1113,7 @@ impl Node {
         env: Vec<(String, String)>,
         tail: Vec<u8>,
         stop: &CancellationToken,
-        tx: &UnboundedSender<Frame>,
+        tx: &Arc<Hub>,
     ) -> Served {
         let Ok(sid) = session.parse::<SessionId>() else {
             return Served::of(Err(format!("bad session {session}")));
@@ -823,7 +1217,7 @@ impl Node {
     }
 }
 
-fn watch(host: LocalHost, session: SessionId, handle: String, tx: UnboundedSender<Frame>) {
+fn watch(host: LocalHost, session: SessionId, handle: String, hub: Arc<Hub>) {
     tokio::spawn(async move {
         let mut last: Option<(bool, usize, usize)> = None;
         loop {
@@ -842,9 +1236,7 @@ fn watch(host: LocalHost, session: SessionId, handle: String, tx: UnboundedSende
                     dropped: j.dropped,
                     text: j.text.clone(),
                 };
-                if tx.send(Frame::new(event)).is_err() {
-                    return;
-                }
+                hub.live(Frame::new(event));
             }
             if !j.running {
                 return;

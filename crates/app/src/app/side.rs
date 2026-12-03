@@ -217,7 +217,7 @@ impl App {
         let down = self.server_down(s.project_id);
         let (tint, word) = status_look(s.status);
         let tint = if down { LEGEND } else { tint };
-        let tint = if self.node_lost(&s.node) { FAULT } else { tint };
+        let tint = if s.node_lost || self.node_lost(&s.node) { FAULT } else { tint };
         let (row, resp) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::click());
         let released = if s.released { ", user controlled" } else { "" };
@@ -296,7 +296,7 @@ impl App {
             (None, n) => format!("  {n} children"),
         };
         let down = self.server_down(s.project_id);
-        let node_lost = self.node_lost(&s.node);
+        let node_lost = s.node_lost || self.node_lost(&s.node);
         let mut line = Line::new();
         if !s.node.is_empty() {
             let (word, tint) = if node_lost { (format!("{} node lost", s.node), FAULT) } else { (s.node.clone(), TRACE) };

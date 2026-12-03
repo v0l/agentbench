@@ -1,0 +1,358 @@
+use super::*;
+use agentbench_core::NewComment;
+
+const RESUME_NOTICE: &str = "node back: carrying on from the parked call";
+
+impl Runner {
+    pub(super) fn node_parked(&self) -> std::sync::MutexGuard<'_, Vec<SessionId>> {
+        self.node_parked.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn node_of_session(&self, session: SessionId) -> Option<Id> {
+        let s = self.store.session(session).ok()?;
+        self.store.node_of_path(&s.cwd).ok().flatten()
+    }
+
+    pub fn node_lost_for(&self, session: SessionId) -> bool {
+        match self.node_of_session(session) {
+            Some(node) => !self.links.state(node).online,
+            None => false,
+        }
+    }
+
+    pub(super) fn node_stalled(&self, session: SessionId) -> bool {
+        self.node_lost_for(session)
+    }
+
+    pub fn node_sessions(&self, node: Id) -> Vec<Session> {
+        self.store
+            .sessions()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| self.store.node_of_path(&s.cwd).ok().flatten() == Some(node))
+            .collect()
+    }
+
+    pub fn mark_lost_sessions(&self) {
+        for node in self.links.ids() {
+            let state = self.links.state(node);
+            if state.online {
+                continue;
+            }
+            for s in self.node_sessions(node) {
+                if !self.is_running(s.id) {
+                    continue;
+                }
+                let already = self.store.messages(s.id, 0).ok().is_some_and(|m| {
+                    m.last().is_some_and(|m| matches!(&m.entry, Entry::Notice { text } if text.starts_with("node lost")))
+                });
+                if !already {
+                    let _ = self.store.add_message(s.id, &Entry::Notice { text: format!("node lost: node {node} stopped answering") });
+                    self.changed.notify_waiters();
+                }
+            }
+        }
+    }
+
+    pub fn resume_after_nodes(&self) {
+        let waiting: Vec<SessionId> = self.node_parked().clone();
+        for id in waiting {
+            if self.node_lost_for(id) || self.is_running(id) {
+                continue;
+            }
+            let host = self.node_of_session(id).and_then(|n| self.links.host(n));
+            if host.as_ref().is_some_and(|h| h.waiting_on(&id.to_string())) {
+                continue;
+            }
+            self.node_parked().retain(|s| *s != id);
+            let Ok(session) = self.store.session(id) else { continue };
+            if let Some(host) = host {
+                for r in host.take_recovered_for(&id.to_string()) {
+                    let text = format!("{} finished while the node was away ({}):\n{}", r.tool, if r.ok { "ok" } else { "failed" }, r.text);
+                    let _ = self.store.add_message(id, &Entry::Notice { text });
+                }
+            }
+            let _ = self.store.add_message(id, &Entry::Notice { text: RESUME_NOTICE.into() });
+            if let Err(e) = self.carry_on(&session) {
+                tracing::warn!("could not resume {id} after its node came back: {}", e.0);
+            }
+        }
+    }
+
+    pub fn watch_nodes(&self) -> tokio::task::JoinHandle<()> {
+        let runner = self.clone();
+        let notify = self.links.notify.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = notify.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                }
+                runner.mark_lost_sessions();
+                runner.resume_after_nodes();
+            }
+        })
+    }
+
+    pub async fn remove_node(&self, node: Id) -> Result<usize, StoreError> {
+        self.store.revoke_node(node)?;
+        self.links.command(node, agentbench_core::nodes::Wire::Bye { reason: "removed".into() });
+        let mut ended = 0;
+        for s in self.node_sessions(node) {
+            let head = self.store.worktree(s.worktree_id).ok().and_then(|w| w.head);
+            if let Some(l) = self.live().get(&s.id) {
+                l.stop.cancel();
+            }
+            for _ in 0..100 {
+                if !self.is_running(s.id) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            self.node_parked().retain(|x| *x != s.id);
+            let _ = self.store.set_status(s.id, SessionStatus::Stopped);
+            let text = format!(
+                "node removed: this session ended; its branch can be re-run from the last head the primary fetched{}",
+                head.as_deref().map(|h| format!(" ({})", &h[..h.len().min(12)])).unwrap_or_default()
+            );
+            let _ = self.store.add_message(s.id, &Entry::Notice { text: text.clone() });
+            if let Some(issue) = s.issue_id {
+                let _ = self.store.add_comment(issue, &NewComment { author: Some("agentbench".into()), body: text });
+                let _ = self.store.remove_worker(s.id);
+            }
+            ended += 1;
+        }
+        let _ = self.store.mark_node_worktrees_missing(node);
+        self.changed.notify_waiters();
+        Ok(ended)
+    }
+
+    pub fn refuse_busy_worktree(&self, worktree_id: Id) -> Result<(), StoreError> {
+        let busy = self.store.sessions()?.into_iter().any(|s| s.worktree_id == worktree_id && (self.is_running(s.id) || self.node_parked().contains(&s.id)));
+        if busy {
+            return Err(StoreError("that worktree already has a running session".into()));
+        }
+        Ok(())
+    }
+
+    pub fn refuse_lost_node(&self, worktree_id: Id) -> Result<(), StoreError> {
+        let w = self.store.worktree(worktree_id)?;
+        if w.node != 0 && !self.links.state(w.node).online {
+            return Err(StoreError(format!("node {} is lost, so nothing new is placed on it", w.node)));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    fn paired(store: &Store) -> Id {
+        let (token, _) = store.new_node_link("box").unwrap();
+        let seen = crate::nodes::Seen { version: "1".into(), api_version: 24, os: "linux".into(), arch: "x86_64".into() };
+        match store.pair_node(&token, "box", &seen).unwrap() {
+            crate::nodes::Pair::Paired { id, .. } => id,
+            _ => panic!("not paired"),
+        }
+    }
+
+    struct Rig {
+        runner: Runner,
+        store: Store,
+        node: Id,
+        tree: agentbench_core::Worktree,
+        issue: Id,
+        _dir: tempfile::TempDir,
+    }
+
+    fn rig() -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("proj");
+        crate::git::testing::repo(&main);
+        let store = Store::memory().unwrap();
+        let project = crate::projects::add(&store, &main, None, false).unwrap();
+        let node = paired(&store);
+        let path = dir.path().join("node-tree");
+        std::fs::create_dir_all(&path).unwrap();
+        let tree = store
+            .add_node_worktree(project.id, &path.to_string_lossy(), Some("feat"), Some("abcdef1234567890"), node)
+            .unwrap();
+        let issue = store
+            .add_issue(&agentbench_core::NewIssue { project_id: project.id, title: "on a node".into(), ..Default::default() })
+            .unwrap()
+            .id;
+        let agent: Box<dyn Agent> = Box::new(crate::agent::JsonCommand {
+            name: "slow".into(),
+            label: None,
+            program: "sh".into(),
+            args: vec!["-c".into(), "read p; sleep 30".into(), "sh".into()],
+            resume_args: vec!["{session}".into()],
+            model_args: vec![],
+            prompt_on_stdin: true,
+            session: Some("/session".into()),
+            text: Some("/text".into()),
+            error: Some("/error".into()),
+            input_tokens: Some("/in".into()),
+            output_tokens: None,
+            plain: false,
+        });
+        let runner = Runner::new(store.clone(), vec![agent]);
+        Rig { runner, store, node, tree, issue, _dir: dir }
+    }
+
+    async fn running(r: &Rig, session: &Session) {
+        r.runner.send(session, "go").unwrap();
+        for _ in 0..100 {
+            if r.runner.is_running(session.id) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("never started");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turn_parks_when_its_node_is_lost_mid_build_and_resumes_with_the_output_when_it_is_back() {
+        use crate::agent::native::{Model, Native};
+        use crate::link::tests::{pair, test_worker, until};
+        use crate::link::{greet, hello, primary_version, serve};
+        use serde_json::json;
+        let build = json!({"command": "echo one; sleep 4; echo two"}).to_string();
+        let call = format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "bash", "arguments": build}}]}}]})
+        );
+        let said = format!("data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"delta": {"content": "build done"}}]}));
+        let (url, asked) = crate::titles::fake::server(vec![(200, call), (200, said)]);
+        let store = Store::memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("proj");
+        crate::git::testing::repo(&main);
+        let project = crate::projects::add(&store, &main, None, false).unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let mut runner = Runner::new(store.clone(), vec![Box::new(native)]);
+        runner.links.every = Duration::from_secs(1);
+        runner.links.sources = crate::link::Sources::default();
+        let links = runner.links.clone();
+        let (mut client, server) = pair().await;
+        let first = tokio::spawn(serve(server, store.clone(), links.clone()));
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let worker = test_worker(home.path(), &w.secret, w.node_id);
+        let beating = tokio::spawn({
+            let worker = worker.clone();
+            async move { worker.beat(&mut client).await }
+        });
+        let tree_path = home.path().join("tree");
+        std::fs::create_dir_all(&tree_path).unwrap();
+        let tree = store
+            .add_node_worktree(project.id, &tree_path.to_string_lossy(), Some("feat"), None, w.node_id)
+            .unwrap();
+        assert!(until(|| links.remote(w.node_id).is_some()).await);
+        let watcher = runner.watch_nodes();
+        let session = store.add_session(tree.id, "native", "w", None, None).unwrap();
+        runner.send(&session, "build it").unwrap();
+        let started = |r: &Runner| {
+            r.store().messages(session.id, 0).unwrap().iter().any(|m| format!("{:?}", m.entry).contains("tool_calls"))
+        };
+        assert!(until(|| started(&runner)).await, "the build never started: {:?}", store.messages(session.id, 0).unwrap().iter().skip(1).map(|m| format!("{:?}", m.entry).chars().take(300).collect::<String>()).collect::<Vec<_>>());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        beating.abort();
+        let _ = beating.await;
+        let _ = first.await;
+        assert!(until(|| !links.state(w.node_id).online).await);
+        assert!(until(|| runner.node_parked().contains(&session.id)).await, "the turn did not park");
+        assert_eq!(store.session(session.id).unwrap().status, SessionStatus::Running);
+        let listed = runner.with_queued(vec![store.session(session.id).unwrap()]);
+        assert!(listed[0].node_lost, "the session reads node_lost as data");
+        let texts = || -> Vec<String> {
+            store
+                .messages(session.id, 0)
+                .unwrap()
+                .into_iter()
+                .filter_map(|m| match m.entry {
+                    Entry::Notice { text } => Some(text),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(texts().iter().any(|t| t.starts_with("node lost")), "{:?}", texts());
+        let again = NewSession {
+            project_id: project.id,
+            agent: "native".into(),
+            place: Place::Existing { worktree_id: tree.id },
+            ..Default::default()
+        };
+        let refused = runner.start_session(again).unwrap_err();
+        assert!(refused.0.contains("already has a running session") || refused.0.contains("lost"), "{}", refused.0);
+
+        let (mut client2, server2) = pair().await;
+        tokio::spawn(serve(server2, store.clone(), links.clone()));
+        greet(&mut client2, hello(w.node_id, &w.secret, "box", primary_version())).await.unwrap();
+        tokio::spawn({
+            let worker = worker.clone();
+            async move { worker.beat(&mut client2).await }
+        });
+        let done = {
+            assert!(until(|| !runner.node_parked().contains(&session.id)).await, "never resumed");
+            let mut s = store.session(session.id).unwrap();
+            for _ in 0..400 {
+                if !runner.is_running(session.id) && store.session(session.id).unwrap().status == SessionStatus::Idle {
+                    s = store.session(session.id).unwrap();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            s
+        };
+        assert_eq!(done.status, SessionStatus::Idle);
+        let all = texts();
+        assert!(all.iter().any(|t| t.contains("one\ntwo")), "{all:?}");
+        assert!(all.iter().any(|t| t.starts_with("node back")), "{all:?}");
+        assert!(!runner.node_parked().contains(&session.id));
+        let last = asked.lock().unwrap().last().cloned().unwrap();
+        assert!(last.to_string().contains("one"), "the model saw the recovered output");
+        watcher.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removed_node_ends_its_sessions_and_the_issue_shows_the_last_head() {
+        let r = rig();
+        let session = r.store.add_session(r.tree.id, "slow", "w", None, Some(r.issue)).unwrap();
+        running(&r, &session).await;
+        let ended = r.runner.remove_node(r.node).await.unwrap();
+        assert_eq!(ended, 1);
+        for _ in 0..100 {
+            if !r.runner.is_running(session.id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert!(!r.runner.is_running(session.id));
+        assert_eq!(r.store.session(session.id).unwrap().status, SessionStatus::Stopped);
+        let comments = r.store.comments(r.issue).unwrap();
+        assert!(comments.iter().any(|c| c.body.contains("node removed") && c.body.contains("abcdef123456")), "{comments:?}");
+        assert!(r.store.node(r.node).unwrap().revoked);
+        assert!(r.store.worktree(r.tree.id).unwrap().missing);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_session_on_a_worktree_with_a_running_one_is_refused() {
+        let r = rig();
+        let first = r.store.add_session(r.tree.id, "slow", "a", None, None).unwrap();
+        running(&r, &first).await;
+        let new = agentbench_core::NewSession {
+            project_id: r.tree.project_id,
+            agent: "slow".into(),
+            place: Place::Existing { worktree_id: r.tree.id },
+            ..Default::default()
+        };
+        let e = r.runner.start_session(new).unwrap_err();
+        assert!(e.0.contains("already has a running session"), "{}", e.0);
+        r.runner.interrupt(first.id);
+    }
+}
