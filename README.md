@@ -716,6 +716,8 @@ Every number that decides a state, and where it comes from:
 | 85 percent of SwapTotal | on this desktop SwapTotal is 48 GB, so 15 percent is 7.2 GB, about half of one full workspace `cargo test` (12 to 16 GB): past it the next build cannot be paged out whole. It only counts with memory stall rising, so old pages in a full swap never fire |
 | hold, cooldown, recover times | how long a reading must last and how fast workers come back, not levels |
 
+On Windows there is no PSI, so there is no stall reading and the stall rules never fire. The watch reads `GlobalMemoryStatusEx`: available physical memory, checked against the largest worker's resident set as on Linux, and the commit charge beyond physical memory as the swap figure. No threshold is invented for Windows.
+
 Settings (rows of the `settings` table in `agentbench.db`, each named with the `autopilot_pressure_` prefix):
 
 | Setting | Default | Meaning |
