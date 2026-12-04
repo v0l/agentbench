@@ -986,8 +986,8 @@ impl App {
                                 Confirm::Issue(id, _) => client.delete_issue(*id),
                                 Confirm::Merge(pid, n, _) => client.pull_merge(*pid, *n),
                                 Confirm::Node(id, _) => client.forget_node(*id),
-                                Confirm::Rewind(session, at, text, _) => {
-                                    client.rewind(*session, *at, Some(text));
+                                Confirm::Rewind(session, at, text, edit) => {
+                                    client.rewind(*session, *at, edit.then_some(text.as_str()));
                                 }
                             }
                         }

@@ -764,6 +764,7 @@ impl App {
             );
             let visible = ui.clip_rect().expand2(Vec2::new(0.0, OVERSCAN));
             let haru = self.haru_words(s.id);
+            let mut skipping = false;
             let first = messages.first().map_or(i64::MAX, |m| m.created_at);
             for (at, words) in &haru {
                 if *at < first {
@@ -771,11 +772,21 @@ impl App {
                 }
             }
             for (i, m) in messages.iter().enumerate() {
-                if m.rewound.as_deref() == Some(agentbench_core::REWOUND_HEAD)
-                    && !self.rewound_open(s.id, m.id)
-                {
-                    self.rewound_line(ui, s.id, m.id);
-                    continue;
+                match m.rewound.as_deref() {
+                    Some(agentbench_core::REWOUND_HEAD) => {
+                        if !self.rewound_open(s.id, m.id) {
+                            let count = messages[i..]
+                                .iter()
+                                .take_while(|n| n.rewound.is_some())
+                                .count();
+                            self.rewound_line(ui, s.id, m.id, count);
+                            skipping = true;
+                            continue;
+                        }
+                        skipping = false;
+                    }
+                    Some(_) if skipping => continue,
+                    _ => skipping = false,
                 }
                 let until = messages.get(i + 1).map_or(i64::MAX, |n| n.created_at);
                 let spoken: Vec<&str> = haru
@@ -937,24 +948,7 @@ impl App {
     }
 
     /// The collapsed line standing for a rewound run: how many rows it holds, click to expand.
-    fn rewound_line(&mut self, ui: &mut Ui, session: SessionId, head: Id) {
-        let count = self
-            .transcripts
-            .get(&session)
-            .and_then(|t| {
-                t.messages.iter().position(|m| m.id == head).map(|at| {
-                    let mut n = 0;
-                    for m in &t.messages[at..] {
-                        match m.rewound.as_deref() {
-                            Some(agentbench_core::REWOUND_HEAD) if m.id != head => break,
-                            Some(_) => n += 1,
-                            None => break,
-                        }
-                    }
-                    n
-                })
-            })
-            .unwrap_or(0);
+    fn rewound_line(&mut self, ui: &mut Ui, session: SessionId, head: Id, count: usize) {
         let label = format!("rewound, {count} messages");
         let r = ui
             .horizontal(|ui| {

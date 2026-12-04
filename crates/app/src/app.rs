@@ -1762,17 +1762,6 @@ impl App {
         Some(None)
     }
 
-    fn rewound_seen(&mut self, session: SessionId, id: Id, kind: &str) {
-        let t = self.transcripts.entry(session).or_default();
-        match kind {
-            agentbench_core::REWOUND_HEAD => {
-                t.rewound.push(id);
-            }
-            agentbench_core::REWOUND_OPEN => {}
-            _ => {}
-        }
-    }
-
     fn rewound_open(&self, session: SessionId, id: Id) -> bool {
         self.transcripts
             .get(&session)
@@ -3235,6 +3224,8 @@ impl App {
                     t.messages.clear();
                     t.last = 0;
                     t.complete = false;
+                    t.loading = false;
+                    t.older_loading = false;
                     t.rewound.clear();
                     t.open_rewound.clear();
                 }

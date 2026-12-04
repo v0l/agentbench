@@ -92,9 +92,11 @@ impl App {
         let files: Vec<File>;
         let rewound = m.rewound.as_deref();
         if let Some(kind) = rewound {
-            self.rewound_seen(session, m.id, kind);
-            if !self.rewound_open(session, m.id) {
-                return;
+            if kind == agentbench_core::REWOUND_HEAD {
+                let t = self.transcripts.entry(session).or_default();
+                if !t.rewound.contains(&m.id) {
+                    t.rewound.push(m.id);
+                }
             }
         }
         let item = match &m.entry {
