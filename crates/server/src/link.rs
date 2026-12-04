@@ -884,7 +884,7 @@ pub(crate) mod tests {
         let mut again = agent_core::mirror::pack(&skills);
         again.bytes.clear();
         let remote = links.remote(w.node_id).unwrap();
-        let sent = mirror_once(&remote, &links.sources, &links.state(w.node_id).held, &[]).await;
+        let sent = mirror_once(&remote, &links.sources, &links.state(w.node_id).held, &crate::proxy::shim_names(&store)).await;
         assert!(sent.is_empty(), "a node with the current version gets nothing: {sent:?}");
         let _ = std::fs::remove_dir_all(&agents);
     }
