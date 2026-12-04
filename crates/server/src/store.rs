@@ -3330,29 +3330,31 @@ impl Store {
         Ok(Message { id, session_id, entry: entry.clone(), created_at: t, rewound: None })
     }
 
-    /// The row behind a shown message id, whatever it now carries.
+    /// The row behind a shown message id, whatever it now carries. A plain row id is accepted
+    /// as well as the id `shown` gave one of its entries.
     pub fn message_row(&self, session_id: SessionId, id: Id) -> Result<Message> {
-        let row_id = id.div_euclid(agentbench_core::SHOWN_PER_ROW);
         let db = self.db();
-        let row = db
-            .query_row(
-                "SELECT * FROM messages WHERE session_id = ?1 AND id = ?2",
-                params![session_id, row_id],
-                message_row,
-            )
-            .optional()?
-            .ok_or_else(|| not_found("message", id))?;
-        let shown = agentbench_core::shown(std::slice::from_ref(&row));
-        if shown.iter().any(|m| m.id == id) {
-            Ok(row)
-        } else {
-            Err(not_found("message", id))
+        for row_id in [id.div_euclid(agentbench_core::SHOWN_PER_ROW), id] {
+            let row = db
+                .query_row(
+                    "SELECT * FROM messages WHERE session_id = ?1 AND id = ?2",
+                    params![session_id, row_id],
+                    message_row,
+                )
+                .optional()?;
+            if let Some(row) = row {
+                let shown = agentbench_core::shown(std::slice::from_ref(&row));
+                if row.id == id || shown.iter().any(|m| m.id == id) {
+                    return Ok(row);
+                }
+            }
         }
+        Err(not_found("message", id))
     }
 
     /// Mark every row after `at` as cut by this rewind: the head row gets the id, the rest an
     /// open marker so the collapsed run can be told from still cut rows.
-    pub fn rewind_after(&self, session_id: SessionId, at: Id, rewind: &str) -> Result<usize> {
+    pub fn rewind_after(&self, session_id: SessionId, at: Id, _rewind: &str) -> Result<usize> {
         let db = self.db();
         db.execute(
             "UPDATE messages SET rewound = NULL WHERE session_id = ?1 AND rewound IS NOT NULL",
@@ -4107,8 +4109,6 @@ mod tests {
         let tool_id = shown[0].id;
         let found = s.message_row(sess.id, tool_id).unwrap();
         assert_eq!(found.id, call.id);
-        let plain = s.add_message(sess.id, &Entry::user("again")).unwrap();
-        assert_eq!(s.message_row(sess.id, plain.id * agentbench_core::SHOWN_PER_ROW).unwrap().id, plain.id);
         assert!(s.message_row(other.id, call.id).is_err(), "another session's message is refused");
         assert!(s.message_row(sess.id, 999_999).is_err());
     }

@@ -859,6 +859,93 @@ impl Runner {
         Some(dropped)
     }
 
+    /// Rewind the conversation to `at` (a user message row of this session), optionally with new
+    /// text and files that replace what that message said, and start the agent again from there.
+    /// Everything after the point is marked rewound and stays in the transcript.
+    pub fn rewind(
+        &self,
+        session_id: SessionId,
+        at: Id,
+        text: Option<&str>,
+        attachments: &[Upload],
+    ) -> Result<usize, StoreError> {
+        if self.is_running(session_id) {
+            return Err(StoreError(
+                "the session has a running turn, stop it before rewinding".into(),
+            ));
+        }
+        let session = self.store.session(session_id)?;
+        self.check_session_dir(&session)?;
+        let agent = self
+            .agent(&session.agent)
+            .ok_or_else(|| StoreError(format!("no agent named {}", session.agent)))?;
+        if !agent.rewinds() {
+            return Err(StoreError(format!(
+                "{} cannot rewind: it carries its own conversation",
+                agent.label()
+            )));
+        }
+        let row = self.store.message_row(session_id, at)?;
+        let shown = agentbench_core::shown(std::slice::from_ref(&row));
+        if !shown
+            .iter()
+            .any(|m| matches!(&m.entry, Entry::User { from, .. } if from.is_empty()))
+        {
+            return Err(StoreError("only a user message of this session can be rewound to".into()));
+        }
+        let edit = text.is_some_and(|t| !t.trim().is_empty()) || !attachments.is_empty();
+        let body = text.unwrap_or_default().trim().to_string();
+        if edit {
+            let decoded = attachments
+                .iter()
+                .map(|u| {
+                    use base64::Engine;
+                    let data = base64::engine::general_purpose::STANDARD
+                        .decode(u.data.trim())
+                        .map_err(|e| StoreError(format!("{} is not base64: {e}", u.name)))?;
+                    if data.len() > agentbench_core::ATTACHMENT_MAX {
+                        return Err(StoreError(format!(
+                            "{} is over {} MB",
+                            u.name,
+                            agentbench_core::ATTACHMENT_MAX >> 20
+                        )));
+                    }
+                    Ok((u, data))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut kept = Vec::new();
+            for (u, data) in decoded {
+                let name = file_name(&u.name);
+                let mime = Some(u.mime.trim())
+                    .filter(|m| !m.is_empty())
+                    .or_else(|| agentbench_core::mime_for(&name))
+                    .unwrap_or("application/octet-stream");
+                kept.push(self.store.add_attachment(session_id, &name, mime, &data)?);
+            }
+            let entry = Entry::User { text: body, attachments: kept, from: Vec::new() };
+            self.store.update_message(row.id, &entry)?;
+        }
+        let count = self.store.rewind_after(session_id, row.id, &Runner::rewind_id(row.id))?;        self.store.set_title_auto(session_id, true)?;
+        let notice = format!(
+            "Rewound {} message{} to this point{}. Edits and commands after this point were not undone.",
+            count.saturating_sub(1),
+            if count > 2 { "s" } else { "" },
+            if edit { ", with this message edited" } else { "" },
+        );
+        self.store.add_message(session_id, &Entry::Notice { text: notice })?;
+        if self.is_supervisor(&session) {
+            crate::ledger::rewound(&self.store, session_id, row.created_at);
+        }
+        if count > 1 {
+            self.carry_on(&self.store.session(session_id)?)?;
+        }
+        Ok(count.saturating_sub(1))
+    }
+
+    fn rewind_id(id: Id) -> String {
+        format!("r{id}")
+    }
+
     pub fn answer(
         &self,
         session: SessionId,
@@ -3865,6 +3952,69 @@ mod tests {
         let want = ["system", "user", "assistant", "tool", "user"];
         assert_eq!(roles(&asked[0]), want);
         assert_eq!(roles(&asked[1])[..5], want, "the replay keeps the answer before the prompt");
+    }
+
+    #[tokio::test]
+    async fn a_rewind_resumes_from_the_kept_messages_and_the_prefix_stays() {
+        use crate::agent::native::{Model, Native};
+        use crate::titles::fake::{server, streamed};
+        use agentbench_core::{Said, Sent};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let (url, seen) = server(vec![
+            (200, streamed(json!({"content": "after the rewind"}))),
+            (200, streamed(json!({"content": "next turn"}))),
+        ]);
+        let store = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&store, dir.path().to_str().unwrap());
+        let s = store.add_session(main.id, "native", "t", None, None).unwrap();
+        let wire = |message: serde_json::Value| Entry::Wire {
+            messages: vec![Sent { message, said: Said::Plain }],
+        };
+        store.add_message(s.id, &wire(json!({"role": "system", "content": "s"}))).unwrap();
+        let first = store.add_message(s.id, &Entry::user("first")).unwrap();
+        store.add_message(s.id, &wire(json!({"role": "assistant", "content": "did it"}))).unwrap();
+        store.add_message(s.id, &Entry::user("second")).unwrap();
+        let native = Native::new(Model { url: url.clone(), model: "m".into(), ..Model::default() });
+        let runner = Runner::new(store.clone(), vec![Box::new(native)]);
+        runner.rewind(s.id, first.id, None, &[]).unwrap();
+        wait_idle(&runner, s.id).await;
+        let asked = seen.lock().unwrap().clone();
+        assert!(!asked.is_empty(), "a rewind with removed messages runs the agent again");
+        let messages = asked[0]["messages"].as_array().unwrap();
+        let texts: Vec<String> = messages
+            .iter()
+            .map(|m| m["content"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert!(texts.iter().any(|t| t.contains("first")), "{texts:?}");
+        assert!(texts.iter().all(|t| !t.contains("second") && !t.contains("did it")), "{texts:?}");
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[1]["content"], json!("first"), "the kept message is replayed as it was");
+        let next = store.messages(s.id, 0).unwrap();
+        let head = next.iter().find(|m| m.id == first.id).unwrap();
+        assert_eq!(head.rewound.as_deref(), Some(agentbench_core::REWOUND_HEAD));
+        assert_eq!(next[2].rewound.as_deref(), Some(agentbench_core::REWOUND_OPEN));
+    }
+
+    #[tokio::test]
+    async fn a_rewind_past_nothing_is_accepted_and_a_rewind_after_a_summary_keeps_the_summary_hidden() {
+        use crate::agent::native::{Model, Native};
+        use crate::titles::fake::{server, streamed};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let (url, seen) = server(vec![(200, streamed(json!({"content": "ok"})))]);
+        let store = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&store, dir.path().to_str().unwrap());
+        let s = store.add_session(main.id, "native", "t", None, None).unwrap();
+        let only = store.add_message(s.id, &Entry::user("only")).unwrap();
+        store.add_message(s.id, &Entry::Summary { text: "folded".into() }).unwrap();
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let runner = Runner::new(store.clone(), vec![Box::new(native)]);
+        let n = runner.rewind(s.id, only.id, None, &[]).unwrap();
+        assert_eq!(n, 1, "the summary after the point is rewound too");
+        let history: Vec<Entry> = store.messages_since_summary(s.id).unwrap().into_iter().map(|m| m.entry).collect();
+        assert_eq!(history, [Entry::user("only")], "the kept messages are used as they were");
+        assert!(seen.lock().unwrap().is_empty(), "nothing was removed after the point but the summary");
     }
 
     struct Pacer(Arc<tokio::sync::Notify>);

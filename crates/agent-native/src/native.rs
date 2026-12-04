@@ -2123,6 +2123,10 @@ impl Agent for Native {
         true
     }
 
+    fn rewinds(&self) -> bool {
+        true
+    }
+
     fn compact_at(&self) -> u64 {
         self.model.get().compact_at
     }

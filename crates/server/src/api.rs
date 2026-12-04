@@ -274,6 +274,7 @@ pub fn router(api: Api) -> Router {
         .route("/api/sessions/{id}", get(session).patch(rename_session).delete(delete_session))
         .route("/api/sessions/{id}/messages", get(messages).post(send))
         .route("/api/sessions/{id}/interrupt", post(interrupt))
+        .route("/api/sessions/{id}/rewind", post(rewind))
         .route("/api/sessions/{id}/release", post(release))
         .route("/api/sessions/{id}/adopt", post(adopt))
         .route(
@@ -2037,6 +2038,32 @@ async fn interrupt(
     }))
 }
 
+#[derive(Deserialize)]
+struct Rewind {
+    message_id: Id,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    attachments: Vec<agentbench_core::Upload>,
+}
+
+async fn rewind(
+    State(api): State<Api>,
+    Path(id): Path<SessionId>,
+    Json(req): Json<Rewind>,
+) -> Reply<serde_json::Value> {
+    let rewound = api
+        .runner
+        .rewind(id, req.message_id, req.text.as_deref(), &req.attachments)
+        .map_err(|e| {
+            let status =
+                if e.0.ends_with("not found") { StatusCode::NOT_FOUND } else { StatusCode::CONFLICT };
+            Failure(status, e.0)
+        })?;
+    changed(&api);
+    Ok(Json(json!({ "rewound": rewound })))
+}
+
 async fn terminal_screen(
     State(api): State<Api>,
     Path(id): Path<SessionId>,
@@ -2115,6 +2142,7 @@ mod tests {
     use crate::agent::JsonCommand;
     use crate::git::testing::repo;
     use crate::store::Store;
+    use agentbench_core::Entry;
     use axum::body::Body;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
@@ -2184,7 +2212,19 @@ mod tests {
             plain: false,
         };
         let api = Api {
-            runner: Runner::new(store, vec![Box::new(echo)]),
+            runner: Runner::new(
+                store,
+                vec![
+                    Box::new(echo),
+                    Box::new(crate::agent::native::Native::new(
+                        crate::agent::native::Model {
+                            url: "http://127.0.0.1:9/v1".into(),
+                            model: "test-model".into(),
+                            ..Default::default()
+                        },
+                    )),
+                ],
+            ),
             token: "secret".into(),
             model: None,
             engines: test_engines(),
@@ -4119,5 +4159,113 @@ mod tests {
                 std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string_pretty(v).unwrap() + "\n").unwrap();
             }
         }
+    }
+
+    #[tokio::test]
+    async fn rewinding_truncates_the_conversation_and_keeps_the_later_rows() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let store = f.api.runner.store().clone();
+        let tree = store.main_worktree(pid).unwrap();
+        let s = store.add_session(tree.id, "native", "t", None, None).unwrap();
+        let first = store.add_message(s.id, &Entry::user("one")).unwrap();
+        store.add_message(s.id, &Entry::user("two")).unwrap();
+        store.add_message(s.id, &Entry::Assistant { text: "done".into() }).unwrap();
+
+        let (st, body) = call(
+            &f.app,
+            "POST",
+            &format!("/api/sessions/{}/rewind", s.id),
+            Some(json!({ "message_id": first.id })),
+            T,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(body["rewound"], 2);
+        let rows = store.messages(s.id, 0).unwrap();
+        assert_eq!(rows.len(), 4, "nothing deleted: three plus the notice");
+        let shown = agentbench_core::shown(&rows);
+        let texts: Vec<String> = shown.iter().map(|m| m.entry.text().to_string()).collect();
+        assert_eq!(texts, ["one", "rewound 2 messages to this point. Edits and commands after this point were not undone."], "{texts:?}");
+        assert_eq!(rows[1].rewound.as_deref(), Some(agentbench_core::REWOUND_HEAD));
+        let history: Vec<String> = store
+            .messages_since_summary(s.id)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.entry.text().to_string())
+            .collect();
+        assert_eq!(history, ["one", "rewound 2 messages to this point. Edits and commands after this point were not undone."]);
+    }
+
+    #[tokio::test]
+    async fn rewinding_refuses_a_running_turn_a_foreign_message_and_another_agents_chat() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let store = f.api.runner.store().clone();
+        let tree = store.main_worktree(pid).unwrap();
+        let s = store.add_session(tree.id, "native", "t", None, None).unwrap();
+        let first = store.add_message(s.id, &Entry::user("one")).unwrap();
+        store.add_message(s.id, &Entry::Assistant { text: "done".into() }).unwrap();
+        let other = store.add_session(tree.id, "echo", "o", None, None).unwrap();
+        let other_row = store.add_message(other.id, &Entry::user("mine")).unwrap();
+        let said = Entry::Wire {
+            messages: vec![agentbench_core::Sent {
+                message: json!({"role": "assistant", "content": "work"}),
+                said: agentbench_core::Said::Plain,
+            }],
+        };
+        let tool = store.add_message(s.id, &said).unwrap();
+
+        let uri = |id: SessionId| format!("/api/sessions/{id}/rewind");
+        let ask = |at: Id| json!({ "message_id": at });
+        let (st, body) = call(&f.app, "POST", &uri(other.id), Some(ask(other_row.id)), T).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("cannot rewind"), "{body}");
+        let (st, body) = call(&f.app, "POST", &uri(s.id), Some(ask(other_row.id)), T).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+        let (st, body) = call(&f.app, "POST", &uri(s.id), Some(ask(tool.id)), T).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("only a user message"), "{body}");
+        let (st, body) = call(&f.app, "POST", &uri(s.id), Some(ask(999_999)), T).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(store.messages(s.id, 0).unwrap().len(), 3, "a refusal changes nothing");
+    }
+
+    #[tokio::test]
+    async fn edit_and_resend_replaces_the_message_text_and_the_next_request_keeps_the_prefix() {
+        use crate::agent::native::{Model, Native};
+        use crate::titles::fake::{server, streamed};
+        let f = fixture();
+        let pid = project(&f).await;
+        let (url, seen) = server(vec![(200, streamed(json!({"content": "redone"})))]) ;
+        let store = f.api.runner.store().clone();
+        let tree = store.main_worktree(pid).unwrap();
+        let native = Native::new(Model { url: url.clone(), model: "m".into(), ..Model::default() });
+        let runner = Runner::new(store.clone(), vec![Box::new(native)]);
+        let s = store.add_session(tree.id, "native", "t", None, None).unwrap();
+        let first = store.add_message(s.id, &Entry::user("orig")).unwrap();
+        store.add_message(s.id, &Entry::Assistant { text: "work".into() }).unwrap();
+        runner
+            .rewind(s.id, first.id, Some("changed"), &[])
+            .unwrap();
+        let rows = store.messages(s.id, 0).unwrap();
+        assert_eq!(rows[0].entry.text(), "changed");
+        assert_eq!(rows[0].rewound, None);
+        for _ in 0..200 {
+            if !runner.is_running(s.id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let asked = seen.lock().unwrap().clone();
+        assert!(!asked.is_empty(), "the agent was sent again");
+        let messages = asked[0]["messages"].as_array().unwrap();
+        let texts: Vec<&str> = messages
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .collect();
+        assert!(texts.iter().any(|t| t.contains("changed")), "{texts:?}");
+        assert!(texts.iter().all(|t| !t.contains("work")), "the rewound reply is not in the request: {texts:?}");
+        assert!(messages.iter().any(|m| m["role"] == "system"), "the system prompt leads");
     }
 }

@@ -497,3 +497,23 @@ fn a_merge_lands_on_the_judge_item_of_that_worker() {
     w.store.set_log_merge(w.worker.id, "merged feat into the main branch").unwrap();
     assert_eq!(only_log(&w).merge, "merged feat into the main branch");
 }
+
+#[test]
+fn a_rewind_of_the_supervisor_chat_rebuilds_the_open_items() {
+    let w = world();
+    delivered(&w.store, w.boss.id, "user", None, "first ask");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
+    let rows = w.store.messages(w.boss.id, 0).unwrap();
+    let first = rows.iter().find(|m| matches!(&m.entry, Entry::User { .. })).unwrap();
+    let at = first.created_at;
+    rewound(&w.store, w.boss.id, at);
+    let open = w.store.open_items(w.boss.id).unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].kind, "user");
+    let log = w.store.log_items(&Default::default()).unwrap().items;
+    let judged = log.iter().find(|l| l.kind == "judge").unwrap();
+    assert_eq!((judged.action.as_str(), judged.outcome.as_str()), ("rewound", "the chat was rewound past this item"));
+    let asked = log.iter().find(|l| l.kind == "user").unwrap();
+    assert!(asked.open(), "the ask from before the rewind point stays open");
+}

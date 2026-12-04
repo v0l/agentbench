@@ -190,6 +190,11 @@ pub trait Agent: Send + Sync {
     fn writes_log(&self) -> bool {
         false
     }
+    /// Whether a rewind can rebuild this agent's history and it can carry on from it. Native
+    /// and other log-reading agents say yes; cli wrappers that resume their own session say no.
+    fn rewinds(&self) -> bool {
+        false
+    }
     /// Once a chat's context is this many percent full, agentbench summarises it and starts the
     /// agent afresh. 0 for agents that manage their own context.
     fn compact_at(&self) -> u64 {
