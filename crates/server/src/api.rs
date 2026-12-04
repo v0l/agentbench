@@ -4255,7 +4255,7 @@ mod tests {
             .unwrap();
         let rows = store.messages(s.id, 0).unwrap();
         assert_eq!(rows[0].entry.text(), "changed");
-        assert_eq!(rows[0].rewound, None);
+        assert_eq!(rows[0].rewound.as_deref(), Some(agentbench_core::REWOUND_HEAD));
         for _ in 0..200 {
             if !runner.is_running(s.id) {
                 break;
