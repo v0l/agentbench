@@ -3797,7 +3797,7 @@ impl App {
         let text = crate::probe::last()
             .map(|r| r.short())
             .unwrap_or_else(|| "measuring frames".to_string());
-        egui::Area::new(egui::Id::new("frame-stats"))
+        egui::Area::new(egui::Id::unique("frame-stats"))
             .order(egui::Order::Foreground)
             .interactable(false)
             .anchor(egui::Align2::LEFT_TOP, egui::vec2(0.0, 0.0))

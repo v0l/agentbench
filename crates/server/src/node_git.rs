@@ -392,7 +392,7 @@ mod tests {
         let at = Path::new(&wt.path);
         let before = run_text(&r.host, at, &["rev-parse", "HEAD"]).unwrap();
         let tip = primary_commit(&r, "later.txt");
-        assert_eq!(run_text(&r.host, at, &["merge", "main"]).unwrap().contains("Already up to date"), true);
+        assert!(run_text(&r.host, at, &["merge", "main"]).unwrap().contains("Already up to date"));
         let refreshed = refresh_tree(&r.store, &wt).unwrap().unwrap();
         assert_eq!(refreshed.head, tip);
         assert!(refreshed.notice().contains("git merge main"));

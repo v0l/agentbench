@@ -12,6 +12,8 @@ pub type Link<S> = WebSocketStream<S>;
 
 pub const MAX_FRAME: usize = 256 * 1024 * 1024;
 
+type Updates = Arc<Mutex<HashMap<Id, tokio::sync::oneshot::Sender<(bool, String)>>>>;
+
 pub fn socket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
     tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME))
@@ -116,7 +118,7 @@ pub struct Links {
     pub mirror_every: Duration,
     pub notify: Arc<tokio::sync::Notify>,
     inner: Arc<Mutex<(u64, HashMap<Id, Live>)>>,
-    updates: Arc<Mutex<HashMap<Id, tokio::sync::oneshot::Sender<(bool, String)>>>>,
+    updates: Updates,
 }
 
 impl Default for Links {

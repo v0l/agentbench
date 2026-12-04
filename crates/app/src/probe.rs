@@ -121,8 +121,8 @@ impl egui::Plugin for Uploads {
         let bytes: usize = output
             .textures_delta
             .set
-            .iter()
-            .flat_map(|(_, deltas)| deltas.iter())
+            .values()
+            .flat_map(|deltas| deltas.iter())
             .map(|d| d.image.width() * d.image.height() * d.image.bytes_per_pixel())
             .sum();
         UPLOAD_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
