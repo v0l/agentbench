@@ -650,6 +650,7 @@ enum Confirm {
     Session(SessionId, String),
     Issue(Id, String),
     Merge(Id, i64, String),
+    Node(Id, String),
 }
 
 #[derive(Default)]

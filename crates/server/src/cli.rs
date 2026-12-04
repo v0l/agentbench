@@ -382,6 +382,8 @@ pub enum NodesAction {
     Drain { node: String },
     /// Cut a node off for good.
     Revoke { node: String },
+    /// Remove a revoked or offline node and its leftover worktree rows.
+    Forget { node: String },
 }
 
 #[derive(Subcommand)]
@@ -851,6 +853,13 @@ pub fn nodes_text(nodes: &[agentbench_core::nodes::Node]) -> String {
     std::iter::once(&head).chain(rows.iter()).map(line).collect::<Vec<_>>().join("\n")
 }
 
+pub fn forgotten_text(done: &agentbench_core::nodes::NodeForgotten) -> String {
+    format!(
+        "node {} forgotten: removed its node row and {} worktree placements ({} orphans with no worktree)",
+        done.name, done.placements_removed, done.orphans_removed
+    )
+}
+
 pub async fn nodes_command(
     home: &std::path::Path,
     url: Option<String>,
@@ -889,6 +898,12 @@ pub async fn nodes_command(
             let id = find(&all().await?, &node)?;
             remote_call(&server, Method::DELETE, &format!("/api/nodes/{id}"), None).await?;
             Ok(format!("node {node} is revoked and its link is closed"))
+        }
+        Some(NodesAction::Forget { node }) => {
+            let id = find(&all().await?, &node)?;
+            let v = remote_call(&server, Method::POST, &format!("/api/nodes/{id}/forget"), None).await?;
+            let done: agentbench_core::nodes::NodeForgotten = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            Ok(forgotten_text(&done))
         }
     }
 }

@@ -5,6 +5,7 @@ pub const API_NODES: u32 = 24;
 pub const API_NODE_PLACEMENT: u32 = 25;
 pub const API_NODE_CONTROL: u32 = 26;
 pub const API_NODE_LOST: u32 = 27;
+pub const API_NODE_FORGET: u32 = 28;
 
 pub const MISSED_READINGS: u32 = 3;
 
@@ -90,6 +91,18 @@ pub struct NodeLinkMade {
     pub name: String,
     #[serde(default)]
     pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NodeForgotten {
+    #[serde(default)]
+    pub id: Id,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub placements_removed: u32,
+    #[serde(default)]
+    pub orphans_removed: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
