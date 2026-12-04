@@ -1436,6 +1436,9 @@ impl Autopilot {
                 }
             }
             "parked" if crate::ledger::open_asks(store, w.issue).is_empty() => {
+                if self.resume_answered(w, &session) {
+                    return;
+                }
                 let _ = store.remove_worker(w.session);
                 if issue.state != IssueState::Done {
                     self.set_state(w.issue, IssueState::Todo);
@@ -1647,6 +1650,23 @@ impl Autopilot {
                 self.release(w);
             }
         }
+    }
+
+    fn resume_answered(&self, w: &Worker, session: &Session) -> bool {
+        let store = self.store();
+        if !crate::runner::holds_the_issue(session) {
+            return false;
+        }
+        let text = format!(
+            "The user answered your question. Carry on with the issue from where you stopped, do not start it again.\n{}",
+            crate::ledger::asks_text(store, w.issue)
+        );
+        if self.runner.tell(session, &text, Origin::new("autopilot", Some(w.session))).is_err() {
+            return false;
+        }
+        let _ = store.set_worker(w.session, "working", false);
+        self.log(Some(w.project), Some(w.issue), &format!("#{} was answered, resumed session {}", w.issue, w.session));
+        true
     }
 
     fn rework(&self, w: &Worker, session: &Session, followup: &str, line: &str) {
@@ -3949,6 +3969,30 @@ mod tests {
         let tools = r.ap.runner.tools();
         tools.call("comment_on_issue", &serde_json::json!({"id": a, "body": "Use the staging key."}), r.boss.unwrap()).unwrap();
         assert!(crate::ledger::open_asks(&r.store, a).is_empty(), "the answer closes the question");
+        r.ap.tick();
+        assert!(r.store.workers().unwrap().iter().any(|w| w.session == sid), "the idle worker is resumed, not released");
+        assert_eq!(r.store.sessions().unwrap().iter().filter(|s| s.issue_id == Some(a)).count(), 1, "nothing new starts");
+        settle(&r).await;
+        let brief = agentbench_core::shown(&r.store.messages(sid, 0).unwrap())
+            .into_iter()
+            .filter_map(|m| match m.entry {
+                Entry::User { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(brief.contains("Asked: ") && brief.contains("because waiting_on_user") && brief.contains("Answer: Use the staging key."), "{brief}");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_session_is_replaced_after_the_answer_comment() {
+        let (r, a, sid) = finished_worker(r#"read p; echo '{"text":"Which vendor key should I use?"}'"#).await;
+        r.ap.tick();
+        judge(&r, sid, "waiting_on_user", None).unwrap();
+        r.ap.tick();
+        r.store.set_status(sid, agentbench_core::SessionStatus::Stopped).unwrap();
+        let tools = r.ap.runner.tools();
+        tools.call("comment_on_issue", &serde_json::json!({"id": a, "body": "Use the staging key."}), r.boss.unwrap()).unwrap();
         r.ap.tick();
         assert!(r.store.workers().unwrap().iter().all(|w| w.session != sid), "the parked worker lets go");
         assert!(feed(&r).iter().any(|l| l == &format!("#{a} was answered, back in todo for the next worker")), "{:?}", feed(&r));

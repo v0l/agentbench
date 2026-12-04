@@ -13,3 +13,7 @@ The app and the server are installed separately, so an old app talks to a new se
 - `fixtures/api/v<N>/schema.json` records the field and type shape of every response; today's serialised types must keep it. `RECORD_API_FIXTURES=1 cargo test -p agentbench-core --test compat` rewrites it.
 - A new endpoint or feature gets a capability constant (like `API_ISSUE_DEPS`) in core, `API_VERSION` rises to it, and the app hides the feature when the server's `api_version` is lower.
 - A break that cannot be avoided bumps `API_VERSION` and `MIN_CLIENT_API` in `crates/core/src/lib.rs` on purpose, and the PR says so. The app then shows an out-of-date banner for that workspace.
+
+## Answering a waiting_on_user question
+
+Answer with `comment_on_issue` only: the autopilot resumes the idle worker with the answer, or starts a new one only when no live session is left, so do not also `send_message` to it.

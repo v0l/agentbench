@@ -161,6 +161,10 @@ pub enum Claim {
     Taken(SessionId),
 }
 
+pub fn holds_the_issue(s: &Session) -> bool {
+    !s.released && matches!(s.status, SessionStatus::Idle | SessionStatus::Running | SessionStatus::Waiting)
+}
+
 const SUPERVISOR_PATIENCE_SETTING: &str = "supervisor_answer_secs";
 const SUPERVISOR_PATIENCE_DEFAULT: u64 = 600;
 
@@ -501,7 +505,7 @@ impl Runner {
         registered.or_else(|| {
             sessions
                 .iter()
-                .find(|s| s.issue_id == Some(issue) && self.is_running(s.id))
+                .find(|s| s.issue_id == Some(issue) && (self.is_running(s.id) || holds_the_issue(s)))
                 .map(|s| s.id)
         })
     }
