@@ -3736,7 +3736,7 @@ mod tests {
         assert_eq!(p["reason"], "io stall 22 percent");
         assert_eq!(p["since"], 60_000);
         assert_eq!(p["readings"]["io_some10"], 22.0);
-        assert!(a["activity"].as_array().unwrap().iter().any(|l| l["text"].as_str().unwrap().contains("host pressure ok to pressure: io stall 22 percent")), "{a}");
+        assert!(a["activity"].as_array().unwrap().iter().any(|l| l["text"].as_str().unwrap().contains("host pressure ok to pressure on the primary: io stall 22 percent")), "{a}");
         let (_, o) = call(&f.app, "GET", "/api/overview", None, T).await;
         assert_eq!(o["autopilot"]["pressure"]["effective_cap"], 4);
     }
