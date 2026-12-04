@@ -1939,9 +1939,7 @@ async fn send(
     Json(msg): Json<SendMessage>,
 ) -> Result<StatusCode, Failure> {
     let session = api.runner.store().session(id)?;
-    if !std::path::Path::new(&session.cwd).is_dir() {
-        return Err(bad(format!("{} no longer exists", session.cwd)));
-    }
+    api.runner.check_session_dir(&session).map_err(|e| bad(e.0))?;
     api.runner
         .send_spoken(&session, &msg.text, &msg.attachments, msg.voice)
         .map_err(|e| Failure(StatusCode::CONFLICT, e.0))?;
