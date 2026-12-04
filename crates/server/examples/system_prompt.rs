@@ -44,6 +44,7 @@ fn main() -> Result<(), String> {
         automation: String::new(),
         quota: String::new(),
         vision: String::new(),
+        on_node: false,
     };
     let turn = Turn {
         prompt: "",

@@ -17,6 +17,7 @@ hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service"] }
 hyper = "1"
 tower-service = "0.3"
 time = "0.3"
+sha2 = "0.10"
 agent-core = { workspace = true, features = ["mcp", "web"] }
 agent-native.workspace = true
 serde.workspace = true

@@ -379,6 +379,10 @@ impl Client {
         self.send(req, Reply::NodeDrained);
     }
 
+    pub fn forget_node(&mut self, id: Id) {
+        self.act::<()>(Method::POST, &format!("/api/nodes/{id}/forget"), None, "node forgotten");
+    }
+
     pub fn node_link(&mut self, name: Option<String>) {
         let body = agentbench_core::nodes::NewNodeLink { name, url: None };
         let req = self.request(Method::POST, "/api/nodes/link", Self::json(&body));
@@ -571,17 +575,9 @@ impl Client {
         self.act(Method::PATCH, "/api/autopilot", Some(patch), "");
     }
 
-    pub fn triage_run(&mut self) {
-        self.act::<()>(Method::POST, "/api/triage/run", None, "triage started");
-    }
-
     pub fn triage_decide(&mut self, id: Id, accept: bool) {
         let verb = if accept { "accept" } else { "reject" };
         self.act::<()>(Method::POST, &format!("/api/triage/{id}/{verb}"), None, "");
-    }
-
-    pub fn triage_patch(&mut self, patch: &agentbench_core::TriagePatch) {
-        self.act(Method::PATCH, "/api/triage", Some(patch), "");
     }
 
     pub fn send_message(&mut self, session: SessionId, text: &str) {

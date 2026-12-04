@@ -161,6 +161,14 @@ fn stuck_key(id: SessionId) -> String {
     format!("check_in_stuck_{id}")
 }
 
+pub fn looping_key(id: SessionId) -> String {
+    format!("looping_{id}")
+}
+
+pub fn looping(store: &crate::store::Store, id: SessionId) -> Option<String> {
+    store.setting(&looping_key(id)).ok().flatten().filter(|t| !t.is_empty())
+}
+
 pub fn is_stuck(store: &crate::store::Store, id: SessionId) -> bool {
     store.setting(&stuck_key(id)).ok().flatten().as_deref() == Some("1")
 }
@@ -304,6 +312,9 @@ impl Autopilot {
         let f = facts(Path::new(&tree.path), t.turn_started);
 
         let mut signals: Vec<(&'static str, String)> = Vec::new();
+        if let Some(what) = looping(store, session.id) {
+            signals.push(("looping", what));
+        }
         if let Some(cmd) = t.repeated_failure(failed_limit) {
             signals.push(("failed_runs", format!("`{}` failed {failed_limit} or more times in a row", clip(&cmd, 120))));
         }

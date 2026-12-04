@@ -307,8 +307,6 @@ impl App {
                     resume = true;
                 }
             }
-            Line::new().legend("automation").size(10.0).show(ui);
-            self.level_row(ui, &p, if phone { 150.0 } else { 220.0 });
             if self.server_has(id, agentbench_core::API_MODEL_LEVEL) {
                 self.model_levels_row(ui, &p);
             }

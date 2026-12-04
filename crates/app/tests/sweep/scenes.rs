@@ -275,20 +275,6 @@ fn fixture() -> Rich {
             },
         )
         .unwrap();
-    for (i, issue) in issues.iter().copied().enumerate().take(3) {
-        let proposal = agentbench_core::Proposal {
-            id: 0,
-            kind: agentbench_core::ProposalKind::Stale,
-            summary: format!("Close stale issue number {i} that nobody has touched since the spring"),
-            issues: vec![issue],
-            sessions: vec![],
-            projects: vec![project.id],
-            changes: vec![],
-            state: agentbench_core::ProposalState::Pending,
-            created_at: 0,
-        };
-        rig.store.add_proposal(&format!("sweep:{i}"), &proposal).unwrap();
-    }
     let dir = rig._dir.path().join("newcomer");
     repo(&dir);
     add_project_request(&rig, &dir);
@@ -480,7 +466,7 @@ fn s_settings_general(r: &Rich, cfg: Cfg) -> Built {
 }
 
 fn s_settings_projects(r: &Rich, cfg: Cfg) -> Built {
-    s_settings("projects", r, cfg)
+    s_settings("autopilot", r, cfg)
 }
 
 fn s_settings_agent(r: &Rich, cfg: Cfg) -> Built {
@@ -553,13 +539,6 @@ fn s_supervisor(r: &Rich, cfg: Cfg) -> Built {
     built(supervisor(r, cfg))
 }
 
-fn s_supervisor_levels(r: &Rich, cfg: Cfg) -> Built {
-    let mut h = supervisor(r, cfg);
-    h.get_by_label("automation levels").click();
-    h.run_steps(5);
-    built(h)
-}
-
 fn s_supervisor_expanded(r: &Rich, cfg: Cfg) -> Built {
     let mut h = supervisor(r, cfg);
     h.get_by_label("expand supervisor panels").click();
@@ -569,8 +548,8 @@ fn s_supervisor_expanded(r: &Rich, cfg: Cfg) -> Built {
 
 fn s_supervisor_cards(r: &Rich, cfg: Cfg) -> Built {
     let mut h = supervisor(r, cfg);
-    until(&mut h, "the triage", |h| {
-        h.state().overview().and_then(|o| o.triage.as_ref()).is_some_and(|t| t.proposals.len() >= 3)
+    until(&mut h, "the card", |h| {
+        h.state().overview().and_then(|o| o.triage.as_ref()).is_some_and(|t| !t.proposals.is_empty())
     });
     h.run_steps(4);
     built(h)
@@ -665,7 +644,7 @@ pub const SCENES: &[Scene] = &[
     Scene { id: 14, name: "issue-detail", build: s_issue_detail },
     Scene { id: 15, name: "board-all", build: s_board_all },
     Scene { id: 16, name: "settings-general", build: s_settings_general },
-    Scene { id: 17, name: "settings-projects", build: s_settings_projects },
+    Scene { id: 17, name: "settings-autopilot", build: s_settings_projects },
     Scene { id: 18, name: "settings-agent", build: s_settings_agent },
     Scene { id: 19, name: "settings-speech", build: s_settings_speech },
     Scene { id: 20, name: "pairing", build: s_pairing },
@@ -677,7 +656,6 @@ pub const SCENES: &[Scene] = &[
     Scene { id: 26, name: "confirm-close", build: s_confirm_close },
     Scene { id: 27, name: "rename-chat", build: s_rename },
     Scene { id: 28, name: "supervisor-autopilot", build: s_supervisor },
-    Scene { id: 29, name: "supervisor-levels", build: s_supervisor_levels },
     Scene { id: 30, name: "supervisor-expanded", build: s_supervisor_expanded },
     Scene { id: 31, name: "supervisor-cards", build: s_supervisor_cards },
     Scene { id: 32, name: "workspaces-needs-you", build: s_workspaces },
