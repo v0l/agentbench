@@ -282,11 +282,9 @@ Written from the first Linux node, set up by hand on 4 Dec: a Debian 13 box with
 [Service]
 Environment=PATH=%h/.cargo/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
 Environment=CARGO_BUILD_JOBS=16
-Environment=GIT_AUTHOR_NAME=<name>
-Environment=GIT_AUTHOR_EMAIL=<email>
-Environment=GIT_COMMITTER_NAME=<name>
-Environment=GIT_COMMITTER_EMAIL=<email>
 ```
+
+   Git identity needs no setting on the node. The primary sends `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` with each call, read from `git config user.name` and `user.email` in that worktree's project on the primary (the global config when the project sets none), and signing is turned off on the node. A commit made on a node carries the primary's user, and the node needs no gitconfig.
 
    A systemd user service starts with a bare PATH, so without this a tool call cannot find cargo or bun. Run `systemctl --user daemon-reload && systemctl --user restart agentbench-worker.service` after writing it.
 7. On the primary, `agentbench nodes` shows the node `ok` with load, sessions and disk free.
