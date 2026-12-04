@@ -141,17 +141,18 @@ async fn the_nodes_command_lists_drains_links_and_revokes_against_a_primary() {
     for col in ["NODE", "STATE", "LOAD", "SESSIONS", "DISK FREE", "VERSION"] {
         assert!(lines[0].contains(col), "{listed}");
     }
-    for (line, name) in [(lines[1], "alpha"), (lines[2], "beta")] {
-        assert!(line.starts_with(name) && line.contains(env!("CARGO_PKG_VERSION")) && line.contains(" GB"), "{listed}");
+    let line_for = |name: &str| lines.iter().find(|l| l.starts_with(name)).unwrap_or_else(|| panic!("no row for {name}: {listed}"));
+    for name in ["alpha", "beta"] {
+        assert!(line_for(name).contains(env!("CARGO_PKG_VERSION")) && line_for(name).contains(" GB"), "{listed}");
     }
 
     let said = run(Some(crate::cli::NodesAction::Drain { node: "alpha".into() })).await.unwrap();
     assert!(said.contains("alpha") && said.contains("finishes its running ones"), "{said}");
     let listed = run(None).await.unwrap();
-    assert!(listed.lines().nth(1).unwrap().contains("drained"), "{listed}");
-    assert!(!listed.lines().nth(2).unwrap().contains("drained"), "{listed}");
+    assert!(listed.lines().find(|l| l.starts_with("alpha")).unwrap().contains("drained"), "{listed}");
+    assert!(!listed.lines().find(|l| l.starts_with("beta")).unwrap().contains("drained"), "{listed}");
     let nodes = p.nodes().await;
-    assert!(nodes[0].drained && !nodes[1].drained);
+    assert!(nodes.iter().all(|n| if n.name == "alpha" { n.drained } else { !n.drained }), "{nodes:?}");
     assert!(nodes[0].disk_free > 0 && !nodes[0].reason.is_empty());
 
     let link = run(Some(crate::cli::NodesAction::Link { name: Some("gamma".into()), url: None })).await.unwrap();
@@ -159,12 +160,12 @@ async fn the_nodes_command_lists_drains_links_and_revokes_against_a_primary() {
 
     assert!(run(Some(crate::cli::NodesAction::Revoke { node: "nope".into() })).await.unwrap_err().contains("no node named nope"));
     run(Some(crate::cli::NodesAction::Revoke { node: "beta".into() })).await.unwrap();
-    assert!(until(|| async { !p.nodes().await[1].online }).await);
+    assert!(until(|| async { !p.nodes().await.iter().find(|n| n.name == "beta").unwrap().online }).await);
     let listed = run(None).await.unwrap();
-    assert!(listed.lines().nth(2).unwrap().contains("revoked"), "{listed}");
+    assert!(listed.lines().find(|l| l.starts_with("beta")).unwrap().contains("revoked"), "{listed}");
     let refused = run(Some(crate::cli::NodesAction::Forget { node: "alpha".into() })).await.unwrap_err();
     assert!(refused.contains("online and not revoked"), "{refused}");
-    p.store.place_worktree("/Users/k/orphan", Some(p.nodes().await[1].id)).unwrap();
+    p.store.place_worktree("/Users/k/orphan", Some(p.nodes().await.iter().find(|n| n.name == "beta").unwrap().id)).unwrap();
     let said = run(Some(crate::cli::NodesAction::Forget { node: "beta".into() })).await.unwrap();
     assert!(said.contains("beta forgotten") && said.contains("1 worktree placements (1 orphans"), "{said}");
     let listed = run(None).await.unwrap();
