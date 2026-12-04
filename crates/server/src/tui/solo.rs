@@ -519,6 +519,7 @@ impl Solo {
             available: true,
             resumable: false,
             about: self.native.about(),
+            rewinds: false,
         };
         let project = Project {
             id: 0,

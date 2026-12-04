@@ -1030,8 +1030,6 @@ fn not_found(what: &str, id: impl std::fmt::Display) -> StoreError {
 }
 
 impl StoreError {
-    /// True for the one error shape [`not_found`] produces, the only place that
-    /// wording is written.
     pub fn is_missing(&self) -> bool {
         self.0.ends_with("not found")
     }
@@ -3338,8 +3336,6 @@ impl Store {
         Ok(Message { id, session_id, entry: entry.clone(), created_at: t, rewound: None })
     }
 
-    /// The row behind a shown message id, whatever it now carries. A plain row id is accepted
-    /// as well as the id `shown` gave one of its entries.
     pub fn message_row(&self, session_id: SessionId, id: Id) -> Result<Message> {
         let db = self.db();
         for row_id in [id.div_euclid(agentbench_core::SHOWN_PER_ROW), id] {
@@ -3360,8 +3356,6 @@ impl Store {
         Err(not_found("message", id))
     }
 
-    /// Mark every row after `at` as cut by this rewind: the head row gets the id, the rest an
-    /// open marker so the collapsed run can be told from still cut rows.
     pub fn rewind_after(&self, session_id: SessionId, at: Id, _rewind: &str) -> Result<usize> {
         let db = self.db();
         db.execute(

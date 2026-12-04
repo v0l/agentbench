@@ -348,8 +348,6 @@ pub fn worker_resumed(store: &Store, worker: SessionId) {
 
 const RESUMED_OUTCOME: &str = "worker resumed, judge on next turn end";
 
-/// The chat was rewound to a message stamped `at`: drop every open item delivered after that
-/// point, close each in the log, and leave older ones standing.
 pub fn rewound(store: &Store, supervisor: SessionId, at: i64) {
     let stale: Vec<OpenItem> = store
         .open_items(supervisor)

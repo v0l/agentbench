@@ -665,9 +665,7 @@ struct Transcript {
     shift: Option<f32>,
     seek: Option<i64>,
     sought: Option<Id>,
-    /// Rows a rewind cut: the head row of each run, oldest first.
     rewound: Vec<Id>,
-    /// Rewound runs shown expanded.
     open_rewound: HashSet<Id>,
     /// How tall each message was when last laid out, so the ones scrolled out of sight are not
     /// laid out again, only given their room. Thrown away when the width or the look changes.
@@ -877,7 +875,6 @@ pub struct App {
     detail: Option<Id>,
     /// Put the cursor back in this tile's composer: set when speech lands in its draft.
     refocus: Option<Tile>,
-    /// Edit and resend: the row a send rewinds to, with the text put in the composer.
     rewind_to: Option<(SessionId, Id)>,
     /// How tall each tile's composer was when last drawn, so the transcript leaves it room.
     composer_h: HashMap<Option<Tile>, f32>,
@@ -1737,8 +1734,6 @@ impl App {
         }
     }
 
-    /// Read a reply aloud with the connected server's voice, or stop if that reply is being read.
-    /// The rewind state for a session's transcript rows: shown, or hidden with the reason.
     fn rewindable(&self, session: SessionId) -> Option<Option<&'static str>> {
         let s = self.session_by_id(session)?;
         if !self.server_has(s.project_id, agentbench_core::API_REWIND) {
@@ -1747,16 +1742,14 @@ impl App {
         if s.status.busy() {
             return Some(Some("stop the agent first"));
         }
+        if self.worktree(s.worktree_id).is_some_and(|w| self.node_lost(&w.node_name)) {
+            return Some(Some("the node this session runs on is offline"));
+        }
         let agent = self
             .overview
             .as_ref()
             .and_then(|o| o.agents.iter().find(|a| a.name == s.agent));
-        let can = agent.is_none_or(|a| {
-            a.name == "native"
-                || s.agent_session.is_none()
-                || a.resumable
-        });
-        if !can {
+        if !agent.is_none_or(|a| a.rewinds) {
             return Some(Some("this agent carries its own conversation"));
         }
         Some(None)
@@ -1768,6 +1761,7 @@ impl App {
             .is_some_and(|t| t.open_rewound.contains(&id))
     }
 
+    /// Read a reply aloud with the connected server's voice, or stop if that reply is being read.
     pub(super) fn toggle_reading(&mut self, ctx: &egui::Context, id: Id, text: &str) {        if self.reading == Some(id) && self.reader.busy() {
             self.reader.stop();
             self.reading = None;

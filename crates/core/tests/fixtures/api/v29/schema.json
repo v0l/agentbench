@@ -187,7 +187,8 @@
         "available": "bool",
         "label": "string",
         "name": "string",
-        "resumable": "bool"
+        "resumable": "bool",
+        "rewinds": "bool"
       }
     ],
     "api_version": "number",

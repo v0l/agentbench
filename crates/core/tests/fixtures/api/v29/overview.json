@@ -5,14 +5,16 @@
       "available": true,
       "label": "Echo",
       "name": "echo",
-      "resumable": false
+      "resumable": false,
+      "rewinds": false
     },
     {
       "about": "test-model at http://127.0.0.1:9/v1",
       "available": true,
       "label": "Native",
       "name": "native",
-      "resumable": false
+      "resumable": false,
+      "rewinds": true
     }
   ],
   "api_version": 29,
@@ -79,18 +81,18 @@
   "cursor": 9,
   "host": {
     "cores": 48,
-    "disk_free": 976322703360,
+    "disk_free": 977005301760,
     "disk_total": 3935812239360,
-    "load": 8.43,
+    "load": 15.35,
     "mem_total": 66741600256,
-    "mem_used": 57848840192,
+    "mem_used": 37769170944,
     "nodes": []
   },
   "issues": [
     {
       "blocks": [],
       "body": "details",
-      "created_at": 1796421561702,
+      "created_at": 1796424142727,
       "depends_on": [],
       "external_author": null,
       "external_number": null,
@@ -111,7 +113,7 @@
       "state": "doing",
       "title": "Fix it",
       "trust": "trusted",
-      "updated_at": 1796421561704,
+      "updated_at": 1796424142727,
       "waiting_on": []
     }
   ],
@@ -121,7 +123,7 @@
       "automation": null,
       "automerge": "off",
       "branch": "main",
-      "created_at": 1796421561700,
+      "created_at": 1796424142725,
       "deploy": null,
       "folder": false,
       "home": false,
@@ -135,7 +137,7 @@
         "med": ""
       },
       "name": "demo",
-      "path": "/tmp/.tmpuIMTqZ/demo",
+      "path": "/tmp/.tmp4sC3BM/demo",
       "paused": null,
       "pinned": false,
       "post_mode": "draft",
@@ -153,10 +155,10 @@
     {
       "agent": "echo",
       "agent_session": null,
-      "created_at": 1796421561704,
-      "cwd": "/tmp/.tmpuIMTqZ/demo",
+      "created_at": 1796424142728,
+      "cwd": "/tmp/.tmp4sC3BM/demo",
       "effort": null,
-      "id": "2920d2d9-da40-4566-9300-1401ff722a90",
+      "id": "73bbf250-9759-4d7c-81da-0253b02386b7",
       "issue_id": null,
       "model": null,
       "node": "",
@@ -164,7 +166,7 @@
       "project_id": 1,
       "status": "idle",
       "title": "hello",
-      "updated_at": 1796421561710,
+      "updated_at": 1796424142730,
       "usage": {
         "bash_edits": 0,
         "bash_sleeps": 0,
@@ -209,15 +211,15 @@
   "worktrees": [
     {
       "branch": "main",
-      "created_at": 1796421561702,
-      "head": "bcfeefdd7df32c0a092d91804fc7ef5b8a22ecd5",
+      "created_at": 1796424142727,
+      "head": "8b247ffd8e96f9c0007bf88a3e4c00f6a7013856",
       "id": 1,
       "main": true,
       "missing": false,
       "node": 0,
       "node_name": "",
       "owned": false,
-      "path": "/tmp/.tmpuIMTqZ/demo",
+      "path": "/tmp/.tmp4sC3BM/demo",
       "project_id": 1
     }
   ]

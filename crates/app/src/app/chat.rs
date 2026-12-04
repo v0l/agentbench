@@ -947,7 +947,6 @@ impl App {
         }
     }
 
-    /// The collapsed line standing for a rewound run: how many rows it holds, click to expand.
     fn rewound_line(&mut self, ui: &mut Ui, session: SessionId, head: Id, count: usize) {
         let label = format!("rewound, {count} messages");
         let r = ui

@@ -110,7 +110,6 @@ pub struct App {
     pub dirty: bool,
     pub lines_stale: bool,
     pub opening: bool,
-    /// The message a pending rewind targets, while the picker's editor is armed.
     pub rewind_at: Option<Id>,
     pub report: Option<agentbench_core::UsageReport>,
     pub standalone: bool,
@@ -864,6 +863,7 @@ pub mod tests {
             available,
             resumable: true,
             about: String::new(),
+            rewinds: true,
         }
     }
 
@@ -1054,11 +1054,9 @@ pub mod tests {
         );
         assert_eq!(*at, 0);
         assert!(edit.is_none());
-        // Enter arms the editor with the picked message.
         assert_eq!(a.key(press(KeyCode::Enter), 10), None);
         assert_eq!(a.editor.text(), "second ask");
         assert_eq!(a.rewind_at, Some(3 * agentbench_core::SHOWN_PER_ROW));
-        // Editing and enter sends the rewind with the new text.
         a.editor.clear();
         type_text(&mut a, "second ask, reworded");
         assert_eq!(

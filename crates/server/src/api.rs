@@ -2048,6 +2048,8 @@ async fn rewind(
     Path(id): Path<SessionId>,
     Json(req): Json<Rewind>,
 ) -> Reply<serde_json::Value> {
+    let session = api.runner.store().session(id).map_err(|e| Failure(StatusCode::NOT_FOUND, e.0))?;
+    crate::autopilot::mark_human(api.runner.store(), &session);
     let rewound = api
         .runner
         .rewind(id, req.message_id, req.text.as_deref(), &req.attachments)
@@ -4177,6 +4179,10 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK, "{body}");
         assert_eq!(body["rewound"], 2);
+        assert!(
+            crate::autopilot::user_driven(&store, &store.session(s.id).unwrap()),
+            "a rewind is a user driven turn, so no judge request goes out"
+        );
         let rows = store.messages(s.id, 0).unwrap();
         assert_eq!(rows.len(), 4, "nothing deleted: three plus the notice");
         let shown = agentbench_core::shown(&rows);

@@ -113,8 +113,6 @@ pub struct Show<'a> {
     pub reading: Option<i64>,
     pub read_aloud: bool,
     pub save: bool,
-    /// Whether the rewind action shows on user messages: None hides it, Some(why) shows it,
-    /// disabled with that reason when there is one.
     pub rewind: Option<Option<&'a str>>,
 }
 

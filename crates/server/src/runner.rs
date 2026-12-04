@@ -47,7 +47,8 @@ impl Runner {
     }
 }
 
-pub fn expand_prompt(cwd: &str, text: &str) -> Option<agentbench_core::prompts::Expanded> {    agentbench_core::prompts::command_name(text)?;
+pub fn expand_prompt(cwd: &str, text: &str) -> Option<agentbench_core::prompts::Expanded> {
+    agentbench_core::prompts::command_name(text)?;
     let home = dirs::home_dir()?;
     let templates = agentbench_core::prompts::load(&home, Some(std::path::Path::new(cwd)));
     agentbench_core::prompts::expand_command(text, &templates)
@@ -874,9 +875,6 @@ impl Runner {
         Some(dropped)
     }
 
-    /// Rewind the conversation to `at` (a user message row of this session), optionally with new
-    /// text and files that replace what that message said, and start the agent again from there.
-    /// Everything after the point is marked rewound and stays in the transcript.
     pub fn rewind(
         &self,
         session_id: SessionId,
@@ -908,6 +906,7 @@ impl Runner {
         {
             return Err(StoreError("only a user message of this session can be rewound to".into()));
         }
+        let old_text = shown.first().map(|m| m.entry.text().to_string()).unwrap_or_default();
         let edit = text.is_some_and(|t| !t.trim().is_empty()) || !attachments.is_empty();
         let body = text.unwrap_or_default().trim().to_string();
         if edit {
@@ -952,7 +951,8 @@ impl Runner {
             };
             self.store.update_message(row.id, &entry)?;
         }
-        let count = self.store.rewind_after(session_id, row.id, &Runner::rewind_id(row.id))?;        self.store.set_title_auto(session_id, true)?;
+        let count = self.store.rewind_after(session_id, row.id, &Runner::rewind_id(row.id))?;
+        self.store.set_title_auto(session_id, true)?;
         let notice = format!(
             "Rewound {} message{} to this point{}. Edits and commands after this point were not undone.",
             count.saturating_sub(1),
@@ -960,6 +960,7 @@ impl Runner {
             if edit { ", with this message edited" } else { "" },
         );
         self.store.add_message(session_id, &Entry::Notice { text: notice })?;
+        self.record_rewind(&session, row.id, count.saturating_sub(1), &old_text);
         if self.is_supervisor(&session) {
             crate::ledger::rewound(&self.store, session_id, row.created_at);
         }
@@ -967,6 +968,22 @@ impl Runner {
             self.carry_on(&self.store.session(session_id)?)?;
         }
         Ok(count.saturating_sub(1))
+    }
+
+    fn record_rewind(&self, session: &Session, at: Id, rewound: usize, old_text: &str) {
+        let line = format!(
+            "the user rewound session {} to message {at}, {rewound} message{} rewound; the old text was: {}",
+            session.id,
+            if rewound == 1 { "" } else { "s" },
+            old_text.trim()
+        );
+        let _ = self.store.log_autopilot(Some(session.project_id), session.issue_id, &line);
+        if let Some(issue) = session.issue_id {
+            let _ = self.store.add_comment_local(
+                issue,
+                &agentbench_core::NewComment { author: Some("agentbench".into()), body: line },
+            );
+        }
     }
 
     fn rewind_id(id: Id) -> String {
@@ -4052,6 +4069,33 @@ mod tests {
         let history: Vec<Entry> = store.messages_since_summary(s.id).unwrap().into_iter().map(|m| m.entry).collect();
         assert_eq!(history[0], Entry::user("only"), "the kept messages are used as they were");
         assert!(seen.lock().unwrap().is_empty(), "nothing was removed after the point but the summary");
+    }
+
+    #[tokio::test]
+    async fn a_rewind_writes_an_audit_record_with_the_old_text() {
+        use crate::agent::native::{Model, Native};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::memory().unwrap();
+        let (project, main) = crate::store::testing::project(&store, dir.path().to_str().unwrap());
+        let issue = store
+            .add_issue(&agentbench_core::NewIssue { project_id: project.id, title: "t".into(), ..Default::default() })
+            .unwrap()
+            .id;
+        let s = store.add_session(main.id, "native", "t", None, Some(issue)).unwrap();
+        let first = store.add_message(s.id, &Entry::user("refused ask")).unwrap();
+        store.add_message(s.id, &Entry::Assistant { text: "no".into() }).unwrap();
+        store.add_message(s.id, &Entry::user("later")).unwrap();
+        let native = Native::new(Model { url: "http://127.0.0.1:9/v1".into(), model: "m".into(), ..Model::default() });
+        let runner = Runner::new(store.clone(), vec![Box::new(native)]);
+        let n = runner.rewind(s.id, first.id, Some("reworded ask"), &[]).unwrap();
+        assert_eq!(n, 2);
+        let comments = store.comments(issue).unwrap();
+        assert!(
+            comments.iter().any(|c| c.body.contains("rewound") && c.body.contains("2 messages") && c.body.contains("refused ask")),
+            "{comments:?}"
+        );
+        let feed = store.autopilot_log(10).unwrap();
+        assert!(feed.iter().any(|a| a.text.contains("refused ask")), "{feed:?}");
     }
 
     struct Pacer(Arc<tokio::sync::Notify>);
