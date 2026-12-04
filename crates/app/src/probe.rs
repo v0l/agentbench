@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use web_time::Instant;
 
 #[derive(Clone, Copy)]
@@ -103,7 +103,8 @@ pub fn span(part: Part) -> Span {
 impl Drop for Span {
     fn drop(&mut self) {
         if let Some(start) = self.start {
-            NANOS[self.part as usize].fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            NANOS[self.part as usize]
+                .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
     }
 }

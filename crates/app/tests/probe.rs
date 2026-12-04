@@ -90,7 +90,10 @@ fn an_idle_chat_does_not_keep_repainting() {
     let seconds = start.elapsed().as_secs_f64();
     let per_second = probe::repaints_so_far() as f64 / seconds;
     println!("PROBE idle repaints/s {per_second:.1}");
-    assert!(per_second <= IDLE_REPAINTS_PER_SECOND, "idle chat requested {per_second:.1} repaints/s");
+    assert!(
+        per_second <= IDLE_REPAINTS_PER_SECOND,
+        "idle chat requested {per_second:.1} repaints/s"
+    );
 }
 
-const IDLE_REPAINTS_PER_SECOND: f64 = 20.0;
+const IDLE_REPAINTS_PER_SECOND: f64 = 5.0;
