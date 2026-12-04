@@ -594,6 +594,10 @@ pub fn judge_request(store: &Store, session: &Session) -> String {
         None => "No issue.".into(),
     };
     let reply = last_reply(store, session.id);
+    let reply = match crate::checkin::looping(store, session.id) {
+        Some(what) => format!("LOOPING: the turn was ended because the model was looping ({what})\n\n{reply}"),
+        None => reply,
+    };
     let tests = test_runs(store, session.id);
     let tests = if tests.is_empty() {
         "No test command appears in the transcript.".to_string()

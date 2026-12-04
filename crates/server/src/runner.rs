@@ -1758,6 +1758,7 @@ impl Runner {
             history: &history,
             context: &context,
         };
+        let _ = self.store.delete_setting(&crate::checkin::looping_key(session.id));
         let sink = Sink {
             store: self.store.clone(),
             session: session.id,
@@ -2358,6 +2359,14 @@ impl Io for Sink {
                 self.entry(Entry::Notice { text });
             }
             Event::Warning(text) => {
+                self.entry(Entry::Warning { text });
+            }
+            Event::Looping(text) => {
+                let _ = self.store.set_setting(&crate::checkin::looping_key(self.session), &text);
+                if let Ok(me) = self.store.session(self.session) {
+                    let issue = me.issue_id;
+                    let _ = self.store.log_autopilot(Some(me.project_id), issue, &format!("session {} is looping: {}", self.session, text));
+                }
                 self.entry(Entry::Warning { text });
             }
             Event::Outage(text) => self.outage(text),
