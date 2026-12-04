@@ -1721,6 +1721,10 @@ pub struct Message {
     pub session_id: SessionId,
     pub entry: Entry,
     pub created_at: i64,
+    /// Set when a rewind cut the conversation after this row: it stays visible but the model
+    /// never sees it again. `None` on every row that is part of the live context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewound: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2055,6 +2059,15 @@ pub fn since_summary(entries: &[Entry]) -> &[Entry] {
         Some(i) => &entries[i..],
         None => entries,
     }
+}
+
+pub const REWOUND_OPEN: &str = "open";
+pub const REWOUND_HEAD: &str = "head";
+
+/// Whether a row's `rewound` marker is still live for the model: none, or part of a rewound
+/// run that a later rewind still covers.
+pub fn rewound_live(rewound: Option<&str>) -> bool {
+    matches!(rewound, None | Some(REWOUND_HEAD))
 }
 
 pub fn diagnostics_findings(text: &str) -> String {
@@ -2977,7 +2990,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 28;
+pub const API_VERSION: u32 = 29;
+pub const API_REWIND: u32 = 29;
 pub const API_NODE_UPDATE: u32 = nodes::API_NODE_UPDATE;
 pub const API_NODE_LOST: u32 = nodes::API_NODE_LOST;
 pub const API_NODE_FORGET: u32 = nodes::API_NODE_FORGET;

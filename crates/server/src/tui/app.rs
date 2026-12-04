@@ -817,7 +817,7 @@ pub mod tests {
     }
 
     pub fn msg(id: Id, entry: Entry) -> Message {
-        Message { id, session_id: SessionId(uuid::Uuid::from_u128(7)), entry, created_at: 0 }
+        Message { id, session_id: SessionId(uuid::Uuid::from_u128(7)), entry, created_at: 0, rewound: None }
     }
 
     pub fn app() -> App {
