@@ -484,6 +484,7 @@ struct Settings {
     alerts: bool,
     alerts_managed: bool,
     issues_first: bool,
+    frame_stats: bool,
     /// Set by the scan key, for the window to open the camera.
     scan: bool,
     /// The token of the server this window is connected to, which the code carries.
@@ -861,6 +862,7 @@ pub struct App {
     awaiting: Option<Id>,
     title_sent: String,
     thinking: bool,
+    frame_stats: bool,
     /// How many times the fonts were swapped, so measured transcript heights are dropped.
     fonts_loaded: u32,
     /// Whether a phone tells you in the background when a chat needs you or finishes.
@@ -1119,6 +1121,7 @@ impl App {
             hearing: false,
             fonts_loaded: 0,
             thinking: storage.and_then(|s| s.get_string("thinking")).as_deref() != Some("false"),
+            frame_stats: storage.and_then(|s| s.get_string("frame_stats")).as_deref() == Some("true"),
             alerts: storage.and_then(|s| s.get_string("alerts")).as_deref() != Some("false"),
             alerts_managed: storage.and_then(|s| s.get_string("alerts_managed")).as_deref()
                 == Some("true"),
@@ -1135,6 +1138,9 @@ impl App {
             failures: 0,
             network: crate::system::network_generation(),
         };
+        if app.frame_stats {
+            crate::probe::enable(true);
+        }
         if !app.remote {
             app.start_local(ctx);
         } else if url.is_empty() || token.is_empty() {
@@ -1159,6 +1165,7 @@ impl App {
         storage.set_string("view", self.view.map(|v| v.to_string()).unwrap_or_default());
         storage.set_string("home_supervisor", self.home_supervisor.to_string());
         storage.set_string("thinking", self.thinking.to_string());
+        storage.set_string("frame_stats", self.frame_stats.to_string());
         storage.set_string("alerts", self.alerts.to_string());
         storage.set_string("alerts_managed", self.alerts_managed.to_string());
         storage.set_string("issues_first", self.issues_first.to_string());
@@ -3813,6 +3820,39 @@ impl App {
         self.fetch_messages(sid);
     }
 
+    pub fn set_frame_stats(&mut self, on: bool) {
+        self.frame_stats = on;
+        crate::probe::enable(on);
+    }
+
+    pub fn frame_stats(&self) -> bool {
+        self.frame_stats
+    }
+
+    fn frame_stats_line(&self, ctx: &egui::Context) {
+        if !self.frame_stats {
+            return;
+        }
+        let text = crate::probe::last()
+            .map(|r| r.short())
+            .unwrap_or_else(|| "measuring frames".to_string());
+        let top = ctx.content_rect().top();
+        egui::Area::new(egui::Id::new("frame-stats"))
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-4.0, top + 2.0))
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_black_alpha(190))
+                    .inner_margin(Margin::symmetric(4, 1))
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(
+                            egui::RichText::new(text).monospace().size(9.0).color(egui::Color32::WHITE),
+                        ));
+                    });
+            });
+    }
+
     pub fn set_issues_first(&mut self, on: bool) {
         self.issues_first = on;
         self.tab = if on { Tab::Issues } else { Tab::Chat };
@@ -4748,6 +4788,7 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         crate::system::copy_what_egui_copied(&ctx);
+        self.frame_stats_line(&ctx);
         crate::system::ime_after_frame(&ctx);
         self.keep_drawing_while_the_keyboard_moves(&ctx);
     }

@@ -45,6 +45,17 @@ impl Window {
 }
 
 impl Report {
+    pub fn short(&self) -> String {
+        format!(
+            "{:.0} fps  mean {:.1} ms  worst1% {:.1} ms  {:.0} repaints/s  {:.0} kB/s up",
+            self.fps,
+            self.mean_ms,
+            self.worst_1pct_ms,
+            self.repaints_per_sec,
+            self.upload_kb_per_sec
+        )
+    }
+
     pub fn line(&self) -> String {
         let parts: Vec<String> =
             NAMES.iter().zip(self.parts_ms).map(|(n, ms)| format!("{n} {ms:.2}")).collect();
