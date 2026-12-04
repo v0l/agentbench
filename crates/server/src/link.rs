@@ -201,7 +201,7 @@ impl Links {
         }
     }
 
-    fn end(&self, id: Id, conn: u64, lost: bool) {
+    pub(crate) fn end(&self, id: Id, conn: u64, lost: bool) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
             l.online = false;
@@ -227,6 +227,12 @@ impl Links {
         if let Some(l) = g.1.get(&id).filter(|l| l.conn == conn) {
             let _ = l.inbound.send(frame);
         }
+    }
+
+    pub fn pause_notice(&self, id: Id, host: &str, limits: &crate::pressure::Limits) -> Option<String> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let l = g.1.get(&id).filter(|l| l.online && !l.lost)?;
+        l.monitor.pause_notice(host, limits)
     }
 
     pub fn state(&self, id: Id) -> State {

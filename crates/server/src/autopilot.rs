@@ -900,7 +900,11 @@ impl Autopilot {
         self.tick_at(crate::store::now());
     }
 
-    fn pressure_targets(&self) -> Vec<Session> {
+    fn node_of_session(&self, s: &Session) -> Id {
+        self.store().worktree(s.worktree_id).map(|t| t.node).unwrap_or(0)
+    }
+
+    fn pressure_targets(&self, host: Id) -> Vec<Session> {
         let store = self.store();
         let supervisor = store.supervisor_project().ok().flatten().map(|p| p.id);
         store
@@ -910,6 +914,7 @@ impl Autopilot {
             .filter(|w| is_active(&w.state) && self.runner.is_running(w.session))
             .filter_map(|w| store.session(w.session).ok())
             .filter(|s| !s.released && s.parent.is_some() && Some(s.project_id) != supervisor)
+            .filter(|s| self.node_of_session(s) == host)
             .collect()
     }
 
@@ -959,13 +964,13 @@ impl Autopilot {
             match e {
                 Event::Changed { from, to, reason, cap } => {
                     let line = match to {
-                        PressureState::Critical => format!("host pressure {} to critical: {reason}; no new workers start (0 of {configured})", from.as_str()),
-                        PressureState::Pressure => format!("host pressure {} to pressure: {reason}; scaled to {cap} of {configured} workers", from.as_str()),
-                        _ => format!("host pressure cleared ({reason}); recovering one worker every {} min, now {cap} of {configured}", limits.step_ms / 60_000),
+                        PressureState::Critical => format!("host pressure {} to critical on the primary: {reason}; no new workers start (0 of {configured})", from.as_str()),
+                        PressureState::Pressure => format!("host pressure {} to pressure on the primary: {reason}; scaled to {cap} of {configured} workers", from.as_str()),
+                        _ => format!("host pressure cleared on the primary ({reason}); recovering one worker every {} min, now {cap} of {configured}", limits.step_ms / 60_000),
                     };
                     self.log(None, None, &line);
                     if *from == PressureState::Critical {
-                        self.resume_after_pressure();
+                        self.resume_after_pressure(0);
                     }
                 }
                 Event::Step { cap } => {
@@ -979,35 +984,62 @@ impl Autopilot {
             let what = if *to == PressureState::Critical { "no new workers start".to_string() } else { format!("scaled to {cap} of {configured} workers") };
             self.notify(&format!("the host is under sustained load ({reason}): {what} until it clears"));
         }
-        let memory_strained = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).memory_strained();
-        if memory_strained {
-            self.pause_for_pressure();
+        self.pause_and_resume_hosts(&limits);
+    }
+
+    fn pause_and_resume_hosts(&self, limits: &crate::pressure::Limits) {
+        use agentbench_core::PressureState;
+        let primary = {
+            let m = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
+            (m.state() == PressureState::Ok, m.pause_notice("the primary", limits))
+        };
+        match primary {
+            (_, Some(text)) => self.pause_for_pressure(0, "the primary", &text),
+            (true, None) => self.resume_after_pressure(0),
+            _ => {}
         }
-        if self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).state() == PressureState::Ok {
-            self.resume_after_pressure();
+        for n in self.store().nodes().unwrap_or_default().into_iter().filter(|n| !n.revoked) {
+            match self.runner.links.pause_notice(n.id, &n.name, limits) {
+                Some(text) => self.pause_for_pressure(n.id, &n.name, &text),
+                None => {
+                    let s = self.runner.links.state(n.id);
+                    if s.online && !s.lost && s.pressure == PressureState::Ok {
+                        self.resume_after_pressure(n.id);
+                    }
+                }
+            }
         }
     }
 
-    fn pause_for_pressure(&self) {
-        for s in self.pressure_targets() {
+    fn pause_for_pressure(&self, host: Id, name: &str, text: &str) {
+        for s in self.pressure_targets(host) {
             let fresh = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).messaged.insert(s.id);
             if !fresh {
                 continue;
             }
-            match self.runner.tell(&s, crate::pressure::PAUSE_TEXT, Origin::new("autopilot", Some(s.id))) {
-                Ok(()) => self.log(Some(s.project_id), s.issue_id, &format!("host pressure: told session {} to pause test and build runs", s.id)),
+            match self.runner.tell(&s, text, Origin::new("autopilot", Some(s.id))) {
+                Ok(()) => self.log(Some(s.project_id), s.issue_id, &format!("host pressure: told session {} on {name} to pause test and build runs", s.id)),
                 Err(e) => self.log(Some(s.project_id), s.issue_id, &format!("host pressure: could not tell session {}: {}", s.id, clip(&e.0, 160))),
             }
         }
     }
 
-    fn resume_after_pressure(&self) {
+    fn resume_after_pressure(&self, host: Id) {
         let told: Vec<SessionId> = {
-            let mut m = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
-            m.swallowed.clear();
-            std::mem::take(&mut m.messaged).into_iter().collect()
+            let m = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
+            m.messaged.iter().copied().collect()
         };
-        for id in told {
+        let here: Vec<SessionId> = told
+            .into_iter()
+            .filter(|id| self.store().session(*id).is_ok_and(|s| self.node_of_session(&s) == host))
+            .collect();
+        {
+            let mut m = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
+            for id in &here {
+                m.swallowed.remove(id);
+            }
+        }
+        for id in here {
             self.resume_one_after_pressure(id);
         }
     }
@@ -3148,7 +3180,7 @@ mod tests {
     }
 
     fn pause_messages(r: &Rig, sid: agentbench_core::SessionId) -> usize {
-        told(r, sid).iter().chain(r.ap.runner.queued(sid).iter()).filter(|t| t.contains(crate::pressure::PAUSE_TEXT)).count()
+        told(r, sid).iter().chain(r.ap.runner.queued(sid).iter()).filter(|t| t.contains(crate::pressure::PAUSE_MARK)).count()
     }
 
     fn load_notices(r: &Rig) -> Vec<String> {
@@ -3263,7 +3295,7 @@ mod tests {
         }
     }
 
-    fn bring_online(r: &Rig, id: Id, home: &Path) {
+    fn bring_online(r: &Rig, id: Id, home: &Path) -> u64 {
         let links = r.ap.runner.links.clone();
         let (conn, mut commands) = links.begin(id, "builder", "linux", Vec::new(), Default::default(), 5 << 30);
         let (mine, theirs) = agent_native::remote::loopback();
@@ -3279,6 +3311,127 @@ mod tests {
                 links.deliver(id, conn, f);
             }
         });
+        conn
+    }
+
+    struct Hosts {
+        primary: agentbench_core::SessionId,
+        node: agentbench_core::SessionId,
+        node_id: Id,
+        conn: u64,
+        _home: tempfile::TempDir,
+    }
+
+    fn one_session_per_host(r: &Rig) -> Hosts {
+        let node_id = pair_builder(r);
+        let home = tempfile::tempdir().unwrap();
+        let conn = bring_online(r, node_id, home.path());
+        let a = todo(r, "a", 0, &[]);
+        let b = todo(r, "b", 0, &[]);
+        let out = start_on(r, b, "builder").unwrap();
+        let node: agentbench_core::SessionId = serde_json::from_value(out["session"].clone()).unwrap();
+        let _ = a;
+        r.ap.tick();
+        let primary = r.store.workers().unwrap().iter().map(|w| w.session).find(|s| *s != node).unwrap();
+        assert_eq!(r.store.worktree(r.store.session(primary).unwrap().worktree_id).unwrap().node, 0);
+        Hosts { primary, node, node_id, conn, _home: home }
+    }
+
+    fn load_hosts(r: &Rig, h: &Hosts, primary: &agentbench_core::PressureReadings, node: &agentbench_core::PressureReadings, from: i64, to: i64) {
+        let limits = crate::pressure::limits(&r.store);
+        let mut t = from;
+        while t <= to {
+            r.ap.runner.links.note(h.node_id, h.conn, node.clone(), 1, &limits, 4, t);
+            r.ap.observe_pressure(primary.clone(), t);
+            t += 10 * S;
+        }
+    }
+
+    fn memory_only() -> agentbench_core::PressureReadings {
+        agentbench_core::PressureReadings { memory_some10: Some(30.0), memory_some60: Some(30.0), swap_used: Some(32 << 30), ..crate::pressure::tests::calm() }
+    }
+
+    fn pause_texts(r: &Rig, sid: agentbench_core::SessionId) -> Vec<String> {
+        told(r, sid).into_iter().chain(r.ap.runner.queued(sid)).filter(|t| t.contains(crate::pressure::PAUSE_MARK)).collect()
+    }
+
+    fn resume_count(r: &Rig, sid: agentbench_core::SessionId) -> usize {
+        told(r, sid).iter().chain(r.ap.runner.queued(sid).iter()).filter(|t| t.contains(crate::pressure::RESUME_TEXT)).count()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_strained_primary_tells_only_its_own_session_and_names_memory_and_the_primary() {
+        use crate::pressure::tests::calm;
+        let r = rig(LONG);
+        let h = one_session_per_host(&r);
+        load_hosts(&r, &h, &memory_only(), &calm(), 0, 100 * S);
+        let on_primary = pause_texts(&r, h.primary);
+        assert_eq!(on_primary.len(), 1, "{on_primary:?}");
+        assert!(pause_texts(&r, h.node).is_empty(), "the node is healthy");
+        let text = &on_primary[0];
+        assert!(text.starts_with("the primary is under heavy memory pressure"), "{text}");
+        assert!(text.contains("memory stall 30.0 percent over 10 seconds and 30.0 percent over 60 seconds"), "{text}");
+        assert!(text.contains("32 GB of swap in use") && text.contains("/proc/pressure/memory"), "{text}");
+        assert!(!text.contains("IO") && !text.contains("io") && !text.contains("/proc/pressure/io"), "{text}");
+        assert!(text.contains("the larger of 5 percent and this host's own 95th percentile"), "{text}");
+        let lines = feed(&r);
+        assert!(lines.iter().any(|l| l.contains("on the primary") && l.contains("memory stall")), "{lines:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_strained_node_tells_only_its_own_session() {
+        use crate::pressure::tests::calm;
+        let r = rig(LONG);
+        let h = one_session_per_host(&r);
+        load_hosts(&r, &h, &calm(), &memory_only(), 0, 100 * S);
+        let on_node = pause_texts(&r, h.node);
+        assert_eq!(on_node.len(), 1, "{on_node:?}");
+        assert!(on_node[0].starts_with("builder is under heavy memory pressure"), "{}", on_node[0]);
+        assert!(on_node[0].contains("on builder itself"), "{}", on_node[0]);
+        assert!(pause_texts(&r, h.primary).is_empty(), "the primary is healthy");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_io_only_strain_gives_an_io_text_that_does_not_blame_memory() {
+        use crate::pressure::tests::calm;
+        let r = rig(LONG);
+        let h = one_session_per_host(&r);
+        let io = agentbench_core::PressureReadings { io_some10: Some(22.0), io_some60: Some(22.0), ..calm() };
+        load_hosts(&r, &h, &calm(), &io, 0, 100 * S);
+        let on_node = pause_texts(&r, h.node);
+        assert_eq!(on_node.len(), 1, "{on_node:?}");
+        let text = &on_node[0];
+        assert!(text.starts_with("builder is under heavy io pressure"), "{text}");
+        assert!(text.contains("io stall 22.0 percent") && text.contains("/proc/pressure/io"), "{text}");
+        assert!(!text.contains("memory") && !text.contains("swap") && !text.contains("free -g"), "{text}");
+        assert!(pause_texts(&r, h.primary).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resume_goes_only_to_the_sessions_told_on_the_host_that_recovered() {
+        use crate::pressure::tests::calm;
+        let r = rig(LONG);
+        let h = one_session_per_host(&r);
+        load_hosts(&r, &h, &memory_only(), &memory_only(), 0, 100 * S);
+        assert_eq!(pause_texts(&r, h.primary).len(), 1);
+        assert_eq!(pause_texts(&r, h.node).len(), 1);
+        load_hosts(&r, &h, &memory_only(), &calm(), 110 * S, 500 * S);
+        assert_eq!(resume_count(&r, h.node), 1, "the node recovered");
+        assert_eq!(resume_count(&r, h.primary), 0, "the primary is still strained");
+        load_hosts(&r, &h, &calm(), &calm(), 510 * S, 900 * S);
+        assert_eq!(resume_count(&r, h.primary), 1);
+        assert_eq!(resume_count(&r, h.node), 1, "told once");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_on_a_lost_node_is_not_told() {
+        use crate::pressure::tests::calm;
+        let r = rig(LONG);
+        let h = one_session_per_host(&r);
+        load_hosts(&r, &h, &calm(), &memory_only(), 0, 40 * S);
+        r.ap.runner.links.end(h.node_id, h.conn, true);
+        load_hosts(&r, &h, &calm(), &memory_only(), 50 * S, 100 * S);
+        assert!(pause_texts(&r, h.node).is_empty());
     }
 
     fn start_on(r: &Rig, issue: Id, node: &str) -> Result<serde_json::Value, String> {
@@ -3378,7 +3531,7 @@ mod tests {
         assert_eq!((p.state, p.effective_cap, p.configured_cap), (agentbench_core::PressureState::Pressure, 2, 4));
         assert_eq!(p.reason, "io stall 22 percent");
         assert!(st.status_line().contains("scaled to 2 of 4: io stall 22 percent"), "{}", st.status_line());
-        let changes: Vec<String> = feed(&r).into_iter().filter(|l| l.contains("host pressure ok to pressure")).collect();
+        let changes: Vec<String> = feed(&r).into_iter().filter(|l| l.contains("host pressure ok to pressure on the primary")).collect();
         assert_eq!(changes.len(), 1, "{changes:?}");
         assert!(changes[0].contains("io stall 22 percent") && changes[0].contains("scaled to 2 of 4"), "{}", changes[0]);
     }
@@ -3463,7 +3616,7 @@ mod tests {
         assert_eq!(pause_messages(&r, released), 0, "user controlled");
         assert_eq!(pause_messages(&r, user), 0, "user started");
         assert_eq!(pause_messages(&r, r.boss.unwrap()), 0, "the supervisor");
-        assert!(said_to_boss(&r).iter().all(|t| !t.contains(crate::pressure::PAUSE_TEXT)));
+        assert!(said_to_boss(&r).iter().all(|t| !t.contains(crate::pressure::PAUSE_MARK)));
         for s in [kept, released, user] {
             assert!(r.ap.runner.is_running(s), "{s} still running");
         }
@@ -3502,7 +3655,7 @@ mod tests {
         let p = state_for(&r.ap.runner).pressure.unwrap();
         assert_eq!((p.state, p.effective_cap), (agentbench_core::PressureState::Critical, 0));
         assert_eq!(p.reason, "swap 91 percent full while memory stall rises to 3.0 percent");
-        assert!(feed(&r).iter().any(|l| l.contains("to critical: swap 91 percent full")), "{:?}", feed(&r));
+        assert!(feed(&r).iter().any(|l| l.contains("to critical on the primary: swap 91 percent full")), "{:?}", feed(&r));
 
         let off = pressure_rig(2, 4);
         off.store.set_setting("autopilot_pressure_swap_full_pct", "0").unwrap();
