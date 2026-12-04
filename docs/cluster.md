@@ -228,8 +228,8 @@ As built in slice 7: `Links` keeps one `pressure::Monitor` per node, fed by its 
 
 ## 6. Security
 
-- **Pairing** reuses the workspace pairing link from `crates/core/src/pairing.rs` with the `fp` field: `agentbench-server worker-link` on the primary prints `agentbench://pair?url=...&token=<one time node token>&fp=<sha256>&name=<node>`. The node stores the primary URL, the pinned fingerprint and a per node secret it receives on first connect. The one time token works once.
-- **Per node token** authenticates the WebSocket. **Revoke** deletes it and closes the link; the node's sessions show `node revoked`.
+- **Pairing** reuses the workspace pairing link from `crates/core/src/pairing.rs` with the `fp` field: `agentbench-server worker-link` on the primary prints `agentbench://pair?url=...&token=<one time node token>&fp=<sha256>&name=<node>`. The node stores the primary URL, the pinned fingerprint and a per node secret it receives on first connect. The one time token works once. `agentbench nodes link` takes `--url`, else uses the setting `node_link_url`, else the first non loopback address of the primary with the scheme it serves (https when TLS is on), and says on stderr which one it chose.
+- **Per node token** authenticates the WebSocket. **Revoke** deletes it and closes the link; the node's sessions show `node revoked`. **Forget** (`agentbench nodes forget <node>`, `POST /api/nodes/{id}/forget`, API 28) then removes a revoked or offline node and its leftover worktree rows, and refuses while a live session runs on it.
 - **Per session token**: commands on a node see an `AGENTBENCH_TOKEN` scoped to that session (its project, the worker tool list, no supervisor tools, no settings), valid while the session lives. This replaces the full server token in `Context::env()` for every session, local ones included.
 - **What a compromised node can do:** run commands as its own user in its own worktrees, read the secrets filled into calls placed on it while it is compromised, and use the scoped session tokens of its own live sessions. It can also ask the primary to run the allowlisted proxy commands (by default `gh`, `ssh`, `scp`, `kubectl`, `docker`, `helm`, `virsh`) and to read memory notes, but only for its own live sessions, only past the guard rules and risky action rules, and with output scrubbed. Every such call is in that session's transcript with the node and exit code, and counted per node. It cannot read the primary's database, keys, other projects or other nodes, and no credential is ever copied to it.
 - **What the primary can do to a node:** anything its user can. Pair a node only with a primary you control.
@@ -255,7 +255,7 @@ Run on 3 Dec by slice 12. The primary is this desktop (the user's real server, m
 - Issue #1849 (a docs paragraph about the link frame limit, goal g1, label `node:mac`) was placed on the node by the autopilot, which cloned the project on the Mac, made the worktree, ran the session's tools there, built and ran `cargo test -p agentbench-server --lib link::` (14 passed) and committed on its branch. The session reported through the normal flow, was fetched back to the primary as branch `issue-1849-document-the-node-link-frame-limit-in-do` (commit 11eebeb) and went to review for the supervisor to judge and merge.
 - The first placement failed with `destination path ... already exists` because an old, unrelated non git folder sat at the node's `~/git/agentbench`. The autopilot logged it, left the issue in todo and did not fall back to the primary. After the folder was moved the next tick placed it.
 - Two bugs found and fixed by the check: the mirror of skills and bin is one 34 MB message and the websocket default of 16 MiB refused it, so the link dropped every 4 s and the node never stayed up (limit now 256 MiB, test `a_mirror_sized_frame_crosses_the_link`); and a macOS node reported no memory, swap or load at all (`known: false`), now read with sysinfo (test `sysinfo_readings_carry_memory_swap_and_load`).
-- The LaunchAgent in `packaging/macos` was bootstrapped from a ssh session and could not reach the LAN (`No route to host`, macOS local network privacy for a process with no GUI parent). The node ran as a plain background process for the check. A LaunchDaemon without a `UserName` ran but as root has no home, and was removed. Installing the unit so that it can reach the LAN needs a user in front of the Mac to allow it once.
+- The LaunchAgent in `packaging/macos` was bootstrapped from a ssh session and could not reach the LAN (`No route to host`, macOS local network privacy for a process with no GUI parent). The node ran as a plain background process for the check. A LaunchDaemon without a `UserName` ran but as root has no home, and was removed. Installing the unit so that it can reach the LAN needs a user in front of the Mac to allow it once: log in at the Mac's screen (or over screen sharing), run `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.v0l.agentbench-worker.plist` from Terminal there, and accept the "would like to find and connect to devices on your local network" prompt once. Bootstrapping over ssh never shows the prompt, so the process keeps getting `No route to host`. After the allowance the agent survives reboots and reconnects without a prompt.
 
 **Measured**
 
@@ -277,13 +277,46 @@ Latencies are the time from the assistant message to its tool result in the tran
 
 **Link drop during a build**
 
-With a `cargo build` running as a background job on the node, the link was cut with `ss -K` on the primary at 11:18:56. The node logged `node link down: Connection reset by peer`, redialled after 1 s and was linked again at 11:18:57, so the drop lasted about 1 s. The job kept running on the node and exited 0. The session's first `bash_output` after the drop answered `node mac lost`, the second answered `exited 0`, and the build's own output tail was not returned. Slice 8 parks and replays the call correctly, but a job's output produced while the link was down is not delivered afterwards; filed as a follow up.
+With a `cargo build` running as a background job on the node, the link was cut with `ss -K` on the primary at 11:18:56. The node logged `node link down: Connection reset by peer`, redialled after 1 s and was linked again at 11:18:57, so the drop lasted about 1 s. The job kept running on the node and exited 0. The session's first `bash_output` after the drop answered `node mac lost`, the second answered `exited 0`, and the build's own output tail was not returned. Fixed in #1851: `job_output` is now a tracked call on the node like `bash`, so the node keeps its answer while the link is down and replays it on reattach, and the session sees it as a notice (`job_output finished while the node was away`).
 
 Screenshots of the Nodes view with the real node: `cluster-nodes-1280x800.png` and `cluster-nodes-390x844.png`.
 
 ![Nodes at 1280x800](cluster-nodes-1280x800.png)
 
 ![Nodes at 390x844](cluster-nodes-390x844.png)
+
+## Linux worker node
+
+Written from the first Linux node, set up by hand on 4 Dec: a Debian 13 box with an i9-14900K, 32 threads (`nproc` 32) and 62 GB. These are the steps that worked, in order.
+
+1. Make a user for the worker, here `agentbench`, and run `loginctl enable-linger agentbench` so its user manager runs without a login.
+2. As root, install the packages: `build-essential pkg-config libssl-dev ca-certificates git rsync unzip jq ripgrep`. As the worker user, install Rust through rustup (profile minimal, with `clippy` and `rustfmt`) and bun.
+3. Put the binary at `~/.cargo/bin/agentbench-server`. It must be the same version as the primary, the link refuses a different one.
+4. On the primary run `agentbench nodes link --name <node>`. The link carries `url=http://127.0.0.1:7420`, which a node cannot reach. Replace the url value with the primary's LAN address, URL encoded, and keep the scheme the primary serves (https, with the pinned fingerprint in `fp=`). Save it as `~/.config/agentbench/primary-link` with mode 600.
+5. Copy `packaging/linux/agentbench-worker.service` to `~/.config/systemd/user/`, then run `systemctl --user daemon-reload && systemctl --user enable --now agentbench-worker.service`.
+6. Add the drop-in `~/.config/systemd/user/agentbench-worker.service.d/path.conf`:
+
+```ini
+[Service]
+Environment=PATH=%h/.cargo/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Environment=CARGO_BUILD_JOBS=16
+```
+
+   Git identity needs no setting on the node. The primary sends `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` with each call, read from `git config user.name` and `user.email` in that worktree's project on the primary (the global config when the project sets none), and signing is turned off on the node. A commit made on a node carries the primary's user, and the node needs no gitconfig.
+
+   A systemd user service starts with a bare PATH, so without this a tool call cannot find cargo or bun. Run `systemctl --user daemon-reload && systemctl --user restart agentbench-worker.service` after writing it.
+7. On the primary, `agentbench nodes` shows the node `ok` with load, sessions and disk free.
+
+**Traps**
+
+- The link url is `127.0.0.1` because the primary builds it from its own listen address. Edit it by hand as in step 4.
+- The node needs the primary's version exactly. After the primary is upgraded, install the same version on the node.
+- The unit has `Restart=always`, so a restarted worker shows `offline` on the primary for about a second.
+- A stale `~/git/<project>` folder on the node that is not a git checkout makes the first placement fail with `destination path ... already exists` (see section 8). Move it away.
+
+**Proof on this node**
+
+`cargo test -p agentbench-server --lib link::` built cold and passed (15 tests) in 57 s on this node, including the crate downloads, against 172 s on the Mac under its load in section 8. `nproc` is 32.
 
 ## 9. Out of scope
 

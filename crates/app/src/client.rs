@@ -379,6 +379,10 @@ impl Client {
         self.send(req, Reply::NodeDrained);
     }
 
+    pub fn forget_node(&mut self, id: Id) {
+        self.act::<()>(Method::POST, &format!("/api/nodes/{id}/forget"), None, "node forgotten");
+    }
+
     pub fn node_link(&mut self, name: Option<String>) {
         let body = agentbench_core::nodes::NewNodeLink { name, url: None };
         let req = self.request(Method::POST, "/api/nodes/link", Self::json(&body));

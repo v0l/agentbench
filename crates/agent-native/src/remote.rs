@@ -330,7 +330,7 @@ impl RemoteHost {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (to, mut from) = unbounded_channel();
         lock(&self.routes).insert(id, to);
-        if matches!(tool, "bash" | "job_start") {
+        if tracked(tool) {
             lock(&self.pending).insert(id, (at.session.to_string(), tool.to_string()));
         }
         let head = Wire::Call {
@@ -339,7 +339,7 @@ impl RemoteHost {
             root: at.root.to_string_lossy().into_owned(),
             tool: tool.to_string(),
             args,
-            env: at.env.clone(),
+            env: node_env(&at.env, &at.root),
             deadline_ms: deadline.as_millis() as u64,
         };
         if self.send(Frame::with_tail(head, tail)).is_err() {
@@ -391,6 +391,39 @@ impl RemoteHost {
             _ => T::default(),
         }
     }
+}
+
+pub fn git_identity_env(dir: &Path) -> Vec<(String, String)> {
+    let read = |key: &str| {
+        let mut cmd = std::process::Command::new("git");
+        if dir.is_dir() {
+            cmd.arg("-C").arg(dir);
+        }
+        let out = cmd.args(["config", key]).output().ok()?;
+        let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.success() && !value.is_empty()).then_some(value)
+    };
+    let mut env = Vec::new();
+    if let Some(name) = read("user.name") {
+        env.push(("GIT_AUTHOR_NAME".to_string(), name.clone()));
+        env.push(("GIT_COMMITTER_NAME".to_string(), name));
+    }
+    if let Some(email) = read("user.email") {
+        env.push(("GIT_AUTHOR_EMAIL".to_string(), email.clone()));
+        env.push(("GIT_COMMITTER_EMAIL".to_string(), email));
+    }
+    env
+}
+
+fn node_env(env: &[(String, String)], root: &Path) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = env.to_vec();
+    let identity = git_identity_env(root);
+    out.retain(|(k, _)| !identity.iter().any(|(i, _)| i == k));
+    out.extend(identity);
+    if !out.iter().any(|(k, _)| k == "GIT_CONFIG_COUNT") {
+        out.extend(crate::unsigned_git_env());
+    }
+    out
 }
 
 fn sink_of(out: &(dyn Fn(Chunk) + Send + Sync)) -> impl Fn(&str, &[u8]) + Send + Sync + '_ {
@@ -770,7 +803,7 @@ struct Hub {
 }
 
 fn tracked(tool: &str) -> bool {
-    matches!(tool, "bash" | "job_start")
+    matches!(tool, "bash" | "job_start" | "job_output")
 }
 
 impl Hub {

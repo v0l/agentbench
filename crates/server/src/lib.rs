@@ -411,7 +411,7 @@ async fn serve_inner(
         runner = runner.with_titles(titles);
     }
     *runner.base.lock().unwrap_or_else(|e| e.into_inner()) =
-        runner::Base { url: local_url(listen), token: token.clone() };
+        runner::Base { url: local_url(listen), token: token.clone(), listen: Some(listen), tls: secure.is_some() };
     let api = api::Api { runner, token, model, engines };
     web_search::spawn_alerts(api.runner.store().clone());
     api.runner.resume(&stale);

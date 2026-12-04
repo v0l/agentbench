@@ -127,10 +127,35 @@ impl Runner {
         Ok(ended)
     }
 
+    pub fn forget_node(&self, node: Id) -> Result<agentbench_core::nodes::NodeForgotten, StoreError> {
+        let online = self.links.state(node).online;
+        let done = self.store.remove_node(node, online)?;
+        self.links.forget(node);
+        self.changed.notify_waiters();
+        Ok(done)
+    }
+
     pub fn refuse_busy_worktree(&self, worktree_id: Id) -> Result<(), StoreError> {
         let busy = self.store.sessions()?.into_iter().any(|s| s.worktree_id == worktree_id && (self.is_running(s.id) || self.node_parked().contains(&s.id)));
         if busy {
             return Err(StoreError("that worktree already has a running session".into()));
+        }
+        Ok(())
+    }
+
+    pub fn check_session_dir(&self, session: &Session) -> Result<(), StoreError> {
+        let w = self.store.worktree(session.worktree_id)?;
+        if w.node != 0 {
+            if !self.links.state(w.node).online {
+                return Err(StoreError(format!(
+                    "the node {} is offline, the message was not delivered",
+                    w.node_name
+                )));
+            }
+            return Ok(());
+        }
+        if !std::path::Path::new(&session.cwd).is_dir() {
+            return Err(StoreError(format!("{} no longer exists", session.cwd)));
         }
         Ok(())
     }
@@ -338,6 +363,57 @@ mod tests {
         assert!(comments.iter().any(|c| c.body.contains("node removed") && c.body.contains("abcdef123456")), "{comments:?}");
         assert!(r.store.node(r.node).unwrap().revoked);
         assert!(r.store.worktree(r.tree.id).unwrap().missing);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_to_a_session_on_an_offline_node_is_refused_and_not_stored() {
+        let r = rig();
+        let session = r.store.add_session(r.tree.id, "slow", "w", None, None).unwrap();
+        let before = r.store.messages(session.id, 0).unwrap().len();
+        let e = r.runner.check_session_dir(&session).unwrap_err();
+        assert_eq!(e.0, "the node box is offline, the message was not delivered");
+        assert_eq!(r.store.messages(session.id, 0).unwrap().len(), before);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_primary_session_whose_path_is_missing_keeps_the_old_error() {
+        let r = rig();
+        let tree = crate::projects::add_worktree(&r.store, r.tree.project_id, "gone-branch", None).unwrap();
+        let gone = std::path::PathBuf::from(&tree.path);
+        let session = r.store.add_session(tree.id, "slow", "w", None, None).unwrap();
+        assert!(r.runner.check_session_dir(&session).is_ok());
+        std::fs::remove_dir_all(&gone).unwrap();
+        let e = r.runner.check_session_dir(&session).unwrap_err();
+        assert!(e.0.ends_with("no longer exists"), "{}", e.0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_to_a_session_on_an_online_node_passes_the_check_though_its_path_is_not_here() {
+        use crate::link::tests::{pair, test_worker, until};
+        use crate::link::{greet, hello, primary_version, serve};
+        let store = Store::memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("proj");
+        crate::git::testing::repo(&main);
+        let project = crate::projects::add(&store, &main, None, false).unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let mut runner = Runner::new(store.clone(), vec![]);
+        runner.links.every = Duration::from_secs(1);
+        runner.links.sources = crate::link::Sources::default();
+        let links = runner.links.clone();
+        let (mut client, server) = pair().await;
+        tokio::spawn(serve(server, store.clone(), links.clone()));
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let worker = test_worker(home.path(), &w.secret, w.node_id);
+        tokio::spawn(async move { worker.beat(&mut client).await });
+        assert!(until(|| links.remote(w.node_id).is_some()).await);
+        let tree = store
+            .add_node_worktree(project.id, "/only/on/the/node", Some("feat"), None, w.node_id)
+            .unwrap();
+        let session = store.add_session(tree.id, "slow", "w", None, None).unwrap();
+        assert!(!std::path::Path::new(&session.cwd).exists());
+        runner.check_session_dir(&session).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

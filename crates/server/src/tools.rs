@@ -1456,9 +1456,17 @@ impl Api for StoreApi {
                 }
                 let body = text(args, "text").filter(|t| !t.trim().is_empty());
                 let body = body.ok_or("missing `text`")?;
-                if !std::path::Path::new(&other.cwd).is_dir() {
-                    return Err(format!("{} no longer exists", other.cwd));
+                if sup
+                    && other.parent == Some(session)
+                    && !body.to_lowercase().contains("answering")
+                    && crate::autopilot::human_ahead_of_supervisor(s, &other)
+                {
+                    return Err(format!(
+                        "refused: the user wrote to session {} after your last involvement, so they are driving it. Do not steer it. If you are answering that user message, say so in the text, for example start with \"Answering the user:\".",
+                        other.id
+                    ));
                 }
+                runner.check_session_dir(&other).map_err(|e| e.0)?;
                 if me.parent == Some(other.id) && body.trim_start().starts_with("DONE") {
                     crate::autopilot::keep_final_message(s, me.id, &body).map_err(|e| e.0)?;
                     return Ok(json!({ "sent": other.id, "delivered": "with your turn-end report", "note": "delivered: your parent gets this line with your reply, diff and test runs when your turn ends. Next time do not send DONE with send_message: make it the last line of your final reply. End your turn now." }));

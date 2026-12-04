@@ -377,6 +377,9 @@ pub enum NodesAction {
     Link {
         #[arg(long)]
         name: Option<String>,
+        /// The address the node reaches the primary at, like https://10.0.0.2:7420.
+        #[arg(long)]
+        url: Option<String>,
     },
     /// Stop placing new sessions on a node; its running ones finish.
     Drain { node: String },
@@ -384,6 +387,8 @@ pub enum NodesAction {
     Revoke { node: String },
     /// Send the primary's binary to a node, which verifies it, replaces itself and restarts.
     Update { node: String },
+    /// Remove a revoked or offline node and its leftover worktree rows.
+    Forget { node: String },
 }
 
 #[derive(Subcommand)]
@@ -860,6 +865,13 @@ pub fn nodes_text(nodes: &[agentbench_core::nodes::Node]) -> String {
     std::iter::once(&head).chain(rows.iter()).map(line).collect::<Vec<_>>().join("\n")
 }
 
+pub fn forgotten_text(done: &agentbench_core::nodes::NodeForgotten) -> String {
+    format!(
+        "node {} forgotten: removed its node row and {} worktree placements ({} orphans with no worktree)",
+        done.name, done.placements_removed, done.orphans_removed
+    )
+}
+
 pub async fn nodes_command(
     home: &std::path::Path,
     url: Option<String>,
@@ -883,10 +895,13 @@ pub async fn nodes_command(
     };
     match action {
         None => Ok(nodes_text(&all().await?)),
-        Some(NodesAction::Link { name }) => {
-            let body = serde_json::json!({ "name": name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) });
+        Some(NodesAction::Link { name, url }) => {
+            let body = serde_json::json!({ "name": name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()), "url": url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()) });
             let v = remote_call(&server, Method::POST, "/api/nodes/link", Some(body)).await?;
             let made: agentbench_core::nodes::NodeLinkMade = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            if !made.source.is_empty() {
+                eprintln!("link url {} from {}", made.url, made.source);
+            }
             Ok(made.link)
         }
         Some(NodesAction::Drain { node }) => {
@@ -903,6 +918,12 @@ pub async fn nodes_command(
             let id = find(&all().await?, &node)?;
             remote_call(&server, Method::DELETE, &format!("/api/nodes/{id}"), None).await?;
             Ok(format!("node {node} is revoked and its link is closed"))
+        }
+        Some(NodesAction::Forget { node }) => {
+            let id = find(&all().await?, &node)?;
+            let v = remote_call(&server, Method::POST, &format!("/api/nodes/{id}/forget"), None).await?;
+            let done: agentbench_core::nodes::NodeForgotten = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            Ok(forgotten_text(&done))
         }
     }
 }

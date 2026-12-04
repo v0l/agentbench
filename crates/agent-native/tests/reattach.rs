@@ -83,6 +83,46 @@ async fn a_build_cut_off_by_a_dead_link_is_reattached_with_its_output() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn output_read_while_the_link_was_down_is_replayed_after_reattach() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Arc::new(Node::default());
+    let (primary, far) = loopback();
+    let first = tokio::spawn({
+        let node = node.clone();
+        async move { node.link(far).await }
+    });
+    let host = Arc::new(RemoteHost::new("loopback", primary));
+    let at = place(dir.path());
+    let handle = host.job_start(&at, "sleep 1; echo built", Limits::default(), Shell::Posix).await.unwrap();
+    let read = tokio::spawn({
+        let (host, at, handle) = (host.clone(), at.clone(), handle.clone());
+        async move { host.job_output(&at, Some(&handle), Duration::from_secs(20), Some("exit"), &CancellationToken::new()).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (mine, theirs) = loopback();
+    host.drop_link();
+    first.await.unwrap();
+    assert!(read.await.unwrap().unwrap_err().contains("lost"));
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let second = tokio::spawn({
+        let node = node.clone();
+        async move { node.link(theirs).await }
+    });
+    host.attach(mine);
+    let mut recovered = Vec::new();
+    for _ in 0..200 {
+        recovered.extend(host.take_recovered());
+        if !recovered.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(recovered.len(), 1, "{recovered:?}");
+    assert!(recovered[0].text.contains("built"), "{:?}", recovered[0].text);
+    second.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_call_for_a_root_the_node_does_not_hold_is_refused() {
     let node = Node::default();
     let (primary, far) = loopback();

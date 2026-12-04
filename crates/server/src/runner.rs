@@ -179,6 +179,8 @@ struct Routed {
 pub struct Base {
     pub url: String,
     pub token: String,
+    pub listen: Option<std::net::SocketAddr>,
+    pub tls: bool,
 }
 
 pub fn attachment_dir(session: SessionId) -> std::path::PathBuf {
@@ -696,7 +698,17 @@ impl Runner {
     /// steered with it as with any message.
     pub fn tell(&self, session: &Session, text: &str, origin: Origin) -> Result<(), StoreError> {
         if !self.queues_system(session) {
-            return self.send(session, text);
+            let text = text.trim();
+            if text.is_empty() {
+                return Err(StoreError("nothing to send".into()));
+            }
+            let msg = Message {
+                text: text.to_string(),
+                attachments: Vec::new(),
+                from: vec![origin.source.to_string()],
+                voice: false,
+            };
+            return self.send_text(session, msg, Mode::Chat);
         }
         let text = text.trim();
         if text.is_empty() {
@@ -5506,6 +5518,65 @@ mod deferred_tests {
         let from = said_to(&r, r.boss.id).pop().unwrap().1;
         assert_eq!(from, [format!("watch {}", r.worker.id)]);
     }
+    #[tokio::test]
+    async fn a_turn_the_user_started_is_not_sent_for_judging() {
+        let r = rig();
+        r.runner.send(&r.worker, "fix the car test").unwrap();
+        idle(&r.runner, r.worker.id).await;
+        idle(&r.runner, r.boss.id).await;
+        let before = said_to(&r, r.boss.id).len();
+        crate::autopilot::mark_human(&r.store, &r.worker);
+        r.runner.send(&r.worker, "here is my answer").unwrap();
+        idle(&r.runner, r.worker.id).await;
+        idle(&r.runner, r.boss.id).await;
+        assert_eq!(said_to(&r, r.boss.id).len(), before, "{:?}", said_to(&r, r.boss.id));
+    }
+
+    #[tokio::test]
+    async fn a_supervisor_message_to_a_judged_session_does_not_rearm_judging() {
+        let r = rig();
+        let head = crate::autopilot::head_of(&r.store, &r.worker);
+        r.store.add_verdict(r.worker.id, None, head.as_deref(), "waiting_on_user", "needs the car", None, "ask", r.boss.id).unwrap();
+        let args = serde_json::json!({"id": r.worker.id.to_string(), "text": "carry on"});
+        r.runner.api.call("send_message", &args, r.boss.id).unwrap();
+        idle(&r.runner, r.worker.id).await;
+        idle(&r.runner, r.boss.id).await;
+        assert!(said_to(&r, r.boss.id).iter().all(|(_, f)| f != &[format!("judge {}", r.worker.id)]), "{:?}", said_to(&r, r.boss.id));
+    }
+
+    #[tokio::test]
+    async fn a_new_commit_after_a_verdict_is_sent_for_judging_once() {
+        let r = rig();
+        let head = crate::autopilot::head_of(&r.store, &r.worker);
+        r.store.add_verdict(r.worker.id, None, head.as_deref(), "waiting_on_user", "needs the car", None, "ask", r.boss.id).unwrap();
+        let tree = r.store.worktree(r.worker.worktree_id).unwrap();
+        let committed = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&tree.path)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "more"])
+            .status()
+            .unwrap();
+        assert!(committed.success());
+        let args = serde_json::json!({"id": r.worker.id.to_string(), "text": "carry on"});
+        r.runner.api.call("send_message", &args, r.boss.id).unwrap();
+        idle(&r.runner, r.worker.id).await;
+        idle(&r.runner, r.boss.id).await;
+        let told: Vec<_> = said_to(&r, r.boss.id).into_iter().filter(|(_, f)| f == &[format!("judge {}", r.worker.id)]).collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+    }
+
+    #[tokio::test]
+    async fn the_supervisor_cannot_message_a_session_the_user_just_wrote_to() {
+        let r = rig();
+        crate::autopilot::mark_human(&r.store, &r.worker);
+        let args = serde_json::json!({"id": r.worker.id.to_string(), "text": "do this instead"});
+        let refused = r.runner.api.call("send_message", &args, r.boss.id).unwrap_err();
+        assert!(refused.contains("driving"), "{refused}");
+        let args = serde_json::json!({"id": r.worker.id.to_string(), "text": "Answering the user: do this"});
+        r.runner.api.call("send_message", &args, r.boss.id).unwrap();
+        idle(&r.runner, r.worker.id).await;
+    }
+
     #[tokio::test]
     async fn a_judged_head_is_not_sent_for_judging_again_until_the_worker_hears_something_new() {
         let r = rig();

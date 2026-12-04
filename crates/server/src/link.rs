@@ -255,6 +255,16 @@ impl Links {
         self.notify.notify_one();
     }
 
+    pub fn forget(&self, id: Id) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(old) = g.1.remove(&id) {
+            let _ = old.commands.send(Frame::new(Wire::Bye { reason: "forgotten".into() }));
+            old.remote.link_down();
+        }
+        drop(g);
+        self.notify.notify_one();
+    }
+
     pub fn command(&self, id: Id, frame: Wire) -> bool {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.1.get(&id).is_some_and(|l| l.online && l.commands.send(Frame::new(frame)).is_ok())

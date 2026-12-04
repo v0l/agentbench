@@ -13,10 +13,6 @@ services:
     environment:
       AGENTBENCH_PRIMARY_LINK_FILE: /run/secrets/primary_link
       AGENTBENCH_NAME: build-node
-      GIT_AUTHOR_NAME: agentbench
-      GIT_AUTHOR_EMAIL: agentbench@example.com
-      GIT_COMMITTER_NAME: agentbench
-      GIT_COMMITTER_EMAIL: agentbench@example.com
 secrets:
   primary_link:
     file: ./primary-link

@@ -118,10 +118,18 @@
       "session_id": "string"
     }
   ],
+  "node_forgotten": {
+    "id": "number",
+    "name": "string",
+    "orphans_removed": "number",
+    "placements_removed": "number"
+  },
   "node_link": {
     "expires_at": "number",
     "link": "string",
-    "name": "string"
+    "name": "string",
+    "source": "string",
+    "url": "string"
   },
   "nodes": [
     {

@@ -822,15 +822,46 @@ impl App {
 
     pub(super) fn session_view(&mut self, ui: &mut Ui, s: Session) {
         let tree = self.worktree(s.worktree_id).cloned();
-        self.chat_header(ui, &s, tree.as_ref());
-        if self.supervisor_chat() == Some(s.id) {
+        let collapsed = self.narrow && !self.compact && !self.phone_status_row(ui, &s);
+        if !collapsed {
+            self.chat_header(ui, &s, tree.as_ref());
+        }
+        let panels = crate::probe::span(crate::probe::Part::Panels);
+        if !collapsed && self.supervisor_chat() == Some(s.id) {
             self.autopilot_panel(ui);
             self.questions_panel(ui, s.id);
             self.triage_panel(ui);
         }
         self.add_project_cards(ui, s.id);
         self.global_note_cards(ui, s.id);
+        drop(panels);
         self.session_body(ui, s, tree);
+    }
+
+    fn phone_status_row(&mut self, ui: &mut Ui, s: &Session) -> bool {
+        let open_id = egui::Id::unique(("phone_status_open", s.id));
+        let open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+        let supervisor = self.supervisor_chat() == Some(s.id);
+        let paused = supervisor && self.autopilot().is_some_and(|a| !a.enabled);
+        let words = match self.autopilot().filter(|_| supervisor) {
+            Some(a) => format!("autopilot {}", if a.enabled { "on" } else { "paused" }),
+            None => s.title.clone(),
+        };
+        let attention = paused || s.status == SessionStatus::Failed;
+        let mut toggle = false;
+        ui.horizontal(|ui| {
+            let key = ui.add(Key::new(if open { "v" } else { ">" }).outline(VALUE));
+            key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "status"));
+            toggle = key.clicked();
+            let (_, word) = status_look(s.status);
+            lamp(ui, word, s.status != SessionStatus::Stopped, s.status == SessionStatus::Failed);
+            let tint = if attention { WARN } else { VALUE };
+            Line::new().value(&words).size(12.0).tint(tint).elided(ui);
+        });
+        if toggle {
+            ui.ctx().data_mut(|d| d.insert_temp(open_id, !open));
+        }
+        open != toggle
     }
 
     pub(super) fn session_body(&mut self, ui: &mut Ui, s: Session, tree: Option<Worktree>) {
@@ -891,6 +922,7 @@ impl App {
         if let Some(to) = self.transcripts.get_mut(&s.id).and_then(|t| t.shift.take()) {
             area = area.vertical_scroll_offset(to);
         }
+        let transcript_time = crate::probe::span(crate::probe::Part::Transcript);
         let scroll = area.show(&mut inner, |ui| {
             ui.set_max_width(ui.available_width());
             if messages.is_empty() {
@@ -948,7 +980,10 @@ impl App {
                     egui::Rect::from_min_max(column.min, egui::pos2(column.right(), f32::INFINITY))
                         .intersect(ui.clip_rect()),
                 );
-                self.entry(&mut one, m, s.id);
+                {
+                    let _t = crate::probe::span(crate::probe::Part::Entries);
+                    self.entry(&mut one, m, s.id);
+                }
                 for words in &spoken {
                     haru_line(&mut one, words);
                 }
@@ -981,6 +1016,7 @@ impl App {
                 ui.scroll_to_cursor(Some(Align::BOTTOM));
             }
         });
+        drop(transcript_time);
         if let Some(t) = self.transcripts.get_mut(&s.id) {
             // Messages that arrived while drawing cannot happen, but keep anything that did.
             let arrived = std::mem::replace(&mut t.messages, messages);
@@ -1028,9 +1064,11 @@ impl App {
         } else {
             "tell the agent what to do next"
         };
-        if let Some((text, files)) =
+        let composed = {
+            let _t = crate::probe::span(crate::probe::Part::Composer);
             self.composer(ui, !missing, s.status.busy(), hint_text, Some(&s))
-        {
+        };
+        if let Some((text, files)) = composed {
             let slash = files.is_empty().then(|| agentbench_core::parse_slash(&text)).flatten();
             match slash.map(|(c, _)| c.name) {
                 Some("new") => {

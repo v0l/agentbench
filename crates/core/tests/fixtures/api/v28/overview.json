@@ -72,18 +72,18 @@
   "cursor": 9,
   "host": {
     "cores": 32,
-    "disk_free": 1595830272000,
+    "disk_free": 1647896719360,
     "disk_total": 1899465883648,
-    "load": 7.41,
+    "load": 4.6,
     "mem_total": 67157110784,
-    "mem_used": 43636891648,
+    "mem_used": 29856641024,
     "nodes": []
   },
   "issues": [
     {
       "blocks": [],
       "body": "details",
-      "created_at": 1796402772324,
+      "created_at": 1796386069383,
       "depends_on": [],
       "external_author": null,
       "external_number": null,
@@ -104,7 +104,7 @@
       "state": "doing",
       "title": "Fix it",
       "trust": "trusted",
-      "updated_at": 1796402772324,
+      "updated_at": 1796386069384,
       "waiting_on": []
     }
   ],
@@ -114,7 +114,7 @@
       "automation": null,
       "automerge": "off",
       "branch": "main",
-      "created_at": 1796402772322,
+      "created_at": 1796386069381,
       "deploy": null,
       "folder": false,
       "home": false,
@@ -128,7 +128,7 @@
         "med": ""
       },
       "name": "demo",
-      "path": "/tmp/.tmpkOpKLX/demo",
+      "path": "/tmp/.tmpkG09YV/demo",
       "paused": null,
       "pinned": false,
       "post_mode": "draft",
@@ -146,10 +146,10 @@
     {
       "agent": "echo",
       "agent_session": null,
-      "created_at": 1796402772325,
-      "cwd": "/tmp/.tmpkOpKLX/demo",
+      "created_at": 1796386069384,
+      "cwd": "/tmp/.tmpkG09YV/demo",
       "effort": null,
-      "id": "f7356a9a-109a-4664-a768-eb0958365094",
+      "id": "d02f5f6b-1064-4ffb-8cb7-62056bb2d17b",
       "issue_id": null,
       "model": null,
       "node": "",
@@ -157,7 +157,7 @@
       "project_id": 1,
       "status": "idle",
       "title": "hello",
-      "updated_at": 1796402772328,
+      "updated_at": 1796386069387,
       "usage": {
         "bash_edits": 0,
         "bash_sleeps": 0,
@@ -202,15 +202,15 @@
   "worktrees": [
     {
       "branch": "main",
-      "created_at": 1796402772324,
-      "head": "ea53ac5cadbb81abfde7fc42ce43a8c729b67c5d",
+      "created_at": 1796386069383,
+      "head": "34f6e4728c1f111e3efcfc86421cd044f637ff8c",
       "id": 1,
       "main": true,
       "missing": false,
       "node": 0,
       "node_name": "",
       "owned": false,
-      "path": "/tmp/.tmpkOpKLX/demo",
+      "path": "/tmp/.tmpkG09YV/demo",
       "project_id": 1
     }
   ]

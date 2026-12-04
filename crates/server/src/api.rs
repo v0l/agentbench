@@ -261,6 +261,7 @@ pub fn router(api: Api) -> Router {
         .route("/api/nodes", get(list_nodes))
         .route("/api/nodes/link", post(make_node_link))
         .route("/api/nodes/{id}", delete(revoke_node))
+        .route("/api/nodes/{id}/forget", post(forget_node))
         .route("/api/nodes/{id}/drain", post(drain_node))
         .route("/api/nodes/{id}/update", post(update_node))
         .route("/api/work/summary", get(work_summary))
@@ -1380,10 +1381,13 @@ async fn make_node_link(
     body: Option<Json<agentbench_core::nodes::NewNodeLink>>,
 ) -> Reply<agentbench_core::nodes::NodeLinkMade> {
     let ask = body.map(|b| b.0).unwrap_or_default();
-    let url = ask.url.filter(|u| !u.trim().is_empty()).or_else(|| api.runner.store().setting("node_link_url").ok().flatten());
-    let url = url.unwrap_or_else(|| api.runner.base.lock().unwrap_or_else(|e| e.into_inner()).url.clone());
+    let public = api.runner.store().setting("node_link_url").ok().flatten();
+    let base = api.runner.base.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let chosen = crate::nodes::choose_url(ask.url.as_deref(), public.as_deref(), base.listen, base.tls, crate::connect::route_address).map_err(bad)?;
     let name = ask.name.unwrap_or_default();
-    Ok(Json(crate::nodes::make_link(api.runner.store(), &url, name.trim())?))
+    let mut made = crate::nodes::make_link(api.runner.store(), &chosen.url, name.trim())?;
+    made.source = chosen.source;
+    Ok(Json(made))
 }
 
 async fn revoke_node(State(api): State<Api>, Path(id): Path<Id>) -> Result<StatusCode, Failure> {
@@ -1420,6 +1424,12 @@ async fn update_node(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentb
     api.runner.links.push_update(id, head, bytes, std::time::Duration::from_secs(120)).await.map_err(|e| Failure(StatusCode::BAD_GATEWAY, e))?;
     changed(&api);
     Ok(Json(store.node(id)?))
+}
+
+async fn forget_node(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::nodes::NodeForgotten> {
+    let done = api.runner.forget_node(id)?;
+    changed(&api);
+    Ok(Json(done))
 }
 
 async fn drain_node(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::nodes::Node> {
@@ -1958,9 +1968,8 @@ async fn send(
     Json(msg): Json<SendMessage>,
 ) -> Result<StatusCode, Failure> {
     let session = api.runner.store().session(id)?;
-    if !std::path::Path::new(&session.cwd).is_dir() {
-        return Err(bad(format!("{} no longer exists", session.cwd)));
-    }
+    api.runner.check_session_dir(&session).map_err(|e| bad(e.0))?;
+    crate::autopilot::mark_human(api.runner.store(), &session);
     api.runner
         .send_spoken(&session, &msg.text, &msg.attachments, msg.voice)
         .map_err(|e| Failure(StatusCode::CONFLICT, e.0))?;
@@ -1973,7 +1982,7 @@ async fn answer(
     Path(id): Path<SessionId>,
     Json(a): Json<Answer>,
 ) -> Result<StatusCode, Failure> {
-    api.runner.store().session(id)?;
+    let session = api.runner.store().session(id)?;
     let mut answers: Vec<String> = a.answers.iter().map(|s| s.trim().to_string()).collect();
     if answers.is_empty() {
         answers.push(a.answer.trim().to_string());
@@ -1981,6 +1990,7 @@ async fn answer(
     if answers.iter().all(|s| s.is_empty()) {
         return Err(bad("an answer is needed"));
     }
+    crate::autopilot::mark_human(api.runner.store(), &session);
     api.runner.answer(id, &a.question, answers).map_err(|e| Failure(StatusCode::CONFLICT, e.0))?;
     Ok(StatusCode::ACCEPTED)
 }
@@ -2421,6 +2431,35 @@ mod tests {
         let text = msgs.to_string();
         assert!(text.contains("Hello big team and now"), "{text}");
         assert!(!text.contains("/zz-greet \\\"big"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_send_to_a_session_on_an_offline_node_is_refused_and_does_not_mark_the_user_as_driving() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let store = f.api.runner.store().clone();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let seen = crate::nodes::Seen { version: "1".into(), api_version: 24, os: "linux".into(), arch: "x86_64".into() };
+        let node = match store.pair_node(&token, "box", &seen).unwrap() {
+            crate::nodes::Pair::Paired { id, .. } => id,
+            _ => panic!("not paired"),
+        };
+        let path = f._dir.path().join("node-tree");
+        std::fs::create_dir_all(&path).unwrap();
+        let tree = store.add_node_worktree(pid, &path.to_string_lossy(), Some("feat"), Some("abcdef1234567890"), node).unwrap();
+        let session = store.add_session(tree.id, "echo", "w", None, None).unwrap();
+        let (s, e) = call(
+            &f.app,
+            "POST",
+            &format!("/api/sessions/{}/messages", session.id),
+            Some(json!({"text": "hello"})),
+            T,
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{e}");
+        assert!(e.to_string().contains("offline"), "{e}");
+        assert!(!crate::autopilot::user_driven(&store, &session));
+        assert!(!crate::autopilot::human_ahead_of_supervisor(&store, &session));
     }
 
     #[tokio::test]
@@ -3895,8 +3934,38 @@ mod tests {
         let _: agentbench_core::SupervisorLog = serde_json::from_value(log).unwrap();
         keep("supervisor_log_settings", &json!(agentbench_core::LogSettings { days: 90 }));
         keep("request_new_node_link", &json!(agentbench_core::nodes::NewNodeLink { name: Some("builder".into()), url: None }));
-        keep("node_link", &json!(agentbench_core::nodes::NodeLinkMade { link: "agentbench://pair?url=https%3A%2F%2Fa&token=t".into(), name: "builder".into(), expires_at: 1_764_158_400_000 }));
+        keep("node_link", &json!(agentbench_core::nodes::NodeLinkMade { link: "agentbench://pair?url=https%3A%2F%2Fa&token=t".into(), name: "builder".into(), expires_at: 1_764_158_400_000, url: "https://a".into(), source: "the --url you gave".into() }));
+        keep("node_forgotten", &json!(agentbench_core::nodes::NodeForgotten { id: 1, name: "builder".into(), placements_removed: 2, orphans_removed: 2 }));
         keep("nodes", &json!([agentbench_core::nodes::Node { id: 1, name: "builder".into(), created_at: 1, last_seen: 2, version: "0.1.0".into(), api_version: 24, os: "linux".into(), arch: "x86_64".into(), ..Default::default() }]));
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_node_removes_it_while_the_old_revoke_call_still_only_revokes() {
+        let f = fixture();
+        let store = f.api.runner.store().clone();
+        let pair = |name: &str| {
+            let (token, _) = store.new_node_link(name).unwrap();
+            match store.pair_node(&token, name, &crate::nodes::Seen { version: "1".into(), api_version: 27, os: "linux".into(), arch: "x86_64".into() }).unwrap() {
+                crate::nodes::Pair::Paired { id, .. } => id,
+                other => panic!("{other:?}"),
+            }
+        };
+        let id = pair("mac");
+        store.place_worktree("/Users/k/orphan", Some(id)).unwrap();
+        let (s, body) = call(&f.app, "POST", &format!("/api/nodes/{id}/forget"), None, T).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(body["name"], "mac");
+        assert_eq!(body["orphans_removed"], 1);
+        assert!(store.nodes().unwrap().is_empty());
+        assert_eq!(store.node_of_path("/Users/k/orphan").unwrap(), None);
+        let (s, body) = call(&f.app, "POST", "/api/nodes/99/forget", None, T).await;
+        assert_ne!(s, StatusCode::OK);
+        assert!(body.to_string().contains("node 99 is not known"), "{body}");
+
+        let old = pair("old");
+        let (s, _) = call(&f.app, "DELETE", &format!("/api/nodes/{old}"), None, T).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert!(store.node(old).unwrap().revoked);
     }
 
     #[tokio::test]

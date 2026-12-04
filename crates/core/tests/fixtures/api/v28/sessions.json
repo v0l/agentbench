@@ -2,10 +2,10 @@
   {
     "agent": "echo",
     "agent_session": null,
-    "created_at": 1796402772325,
-    "cwd": "/tmp/.tmpkOpKLX/demo",
+    "created_at": 1796386069384,
+    "cwd": "/tmp/.tmpkG09YV/demo",
     "effort": null,
-    "id": "f7356a9a-109a-4664-a768-eb0958365094",
+    "id": "d02f5f6b-1064-4ffb-8cb7-62056bb2d17b",
     "issue_id": null,
     "model": null,
     "node": "",
@@ -13,7 +13,7 @@
     "project_id": 1,
     "status": "idle",
     "title": "hello",
-    "updated_at": 1796402772328,
+    "updated_at": 1796386069387,
     "usage": {
       "bash_edits": 0,
       "bash_sleeps": 0,

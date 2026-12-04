@@ -484,6 +484,7 @@ struct Settings {
     alerts: bool,
     alerts_managed: bool,
     issues_first: bool,
+    frame_stats: bool,
     /// Set by the scan key, for the window to open the camera.
     scan: bool,
     /// The token of the server this window is connected to, which the code carries.
@@ -650,6 +651,7 @@ enum Confirm {
     Session(SessionId, String),
     Issue(Id, String),
     Merge(Id, i64, String),
+    Node(Id, String),
 }
 
 #[derive(Default)]
@@ -860,6 +862,7 @@ pub struct App {
     awaiting: Option<Id>,
     title_sent: String,
     thinking: bool,
+    frame_stats: bool,
     /// How many times the fonts were swapped, so measured transcript heights are dropped.
     fonts_loaded: u32,
     /// Whether a phone tells you in the background when a chat needs you or finishes.
@@ -930,6 +933,9 @@ impl App {
         pairing_file: Option<std::path::PathBuf>,
     ) -> App {
         install(ctx);
+        crate::probe::from_env();
+        crate::probe::count_repaints(ctx);
+        crate::probe::count_uploads(ctx);
         agent_ui::form::set_hooks(agent_ui::form::Hooks {
             drawn: crate::system::ime_field,
             owns_clipboard: crate::system::owns_clipboard,
@@ -1115,6 +1121,7 @@ impl App {
             hearing: false,
             fonts_loaded: 0,
             thinking: storage.and_then(|s| s.get_string("thinking")).as_deref() != Some("false"),
+            frame_stats: storage.and_then(|s| s.get_string("frame_stats")).as_deref() == Some("true"),
             alerts: storage.and_then(|s| s.get_string("alerts")).as_deref() != Some("false"),
             alerts_managed: storage.and_then(|s| s.get_string("alerts_managed")).as_deref()
                 == Some("true"),
@@ -1131,6 +1138,9 @@ impl App {
             failures: 0,
             network: crate::system::network_generation(),
         };
+        if app.frame_stats {
+            crate::probe::enable(true);
+        }
         if !app.remote {
             app.start_local(ctx);
         } else if url.is_empty() || token.is_empty() {
@@ -1155,6 +1165,7 @@ impl App {
         storage.set_string("view", self.view.map(|v| v.to_string()).unwrap_or_default());
         storage.set_string("home_supervisor", self.home_supervisor.to_string());
         storage.set_string("thinking", self.thinking.to_string());
+        storage.set_string("frame_stats", self.frame_stats.to_string());
         storage.set_string("alerts", self.alerts.to_string());
         storage.set_string("alerts_managed", self.alerts_managed.to_string());
         storage.set_string("issues_first", self.issues_first.to_string());
@@ -3318,6 +3329,7 @@ impl App {
                 }
             }
             Reply::Done(said) => {
+                self.nodes_asked = None;
                 self.github_stale();
                 if !said.is_empty() {
                     self.notice = Some((true, said));
@@ -3806,6 +3818,38 @@ impl App {
         let focus = self.focus_slot();
         self.focus_at = place(&mut self.slots, shown, focus, sid);
         self.fetch_messages(sid);
+    }
+
+    pub fn set_frame_stats(&mut self, on: bool) {
+        self.frame_stats = on;
+        crate::probe::enable(on);
+    }
+
+    pub fn frame_stats(&self) -> bool {
+        self.frame_stats
+    }
+
+    fn frame_stats_line(&self, ctx: &egui::Context) {
+        if !self.frame_stats {
+            return;
+        }
+        let text = crate::probe::last()
+            .map(|r| r.short())
+            .unwrap_or_else(|| "measuring frames".to_string());
+        egui::Area::new(egui::Id::new("frame-stats"))
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .anchor(egui::Align2::LEFT_TOP, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_black_alpha(190))
+                    .inner_margin(Margin::symmetric(3, 0))
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(
+                            egui::RichText::new(text).monospace().size(8.0).color(egui::Color32::WHITE),
+                        ).extend());
+                    });
+            });
     }
 
     pub fn set_issues_first(&mut self, on: bool) {
@@ -4682,7 +4726,10 @@ impl App {
                 top: 8 + above as i8,
                 bottom: 6,
             }))
-            .show(ui, |ui| self.header(ui));
+            .show(ui, |ui| {
+                let _t = crate::probe::span(crate::probe::Part::Header);
+                self.header(ui)
+            });
         if let Some((ok, text)) = self.notice.clone() {
             let tone = if ok { Tone::Ok } else { Tone::Fault };
             if egui_bench::toast::toast(&ctx, "notice", &text, tone) {
@@ -4740,6 +4787,7 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         crate::system::copy_what_egui_copied(&ctx);
+        self.frame_stats_line(&ctx);
         crate::system::ime_after_frame(&ctx);
         self.keep_drawing_while_the_keyboard_moves(&ctx);
     }
@@ -4766,7 +4814,10 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let begin = crate::probe::frame_begin();
+        crate::probe::log_surface(ui.ctx());
         self.frame(ui);
+        crate::probe::frame_end(begin);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
