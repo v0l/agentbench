@@ -25,7 +25,7 @@ type Waiting = Arc<Mutex<HashMap<String, oneshot::Sender<Vec<String>>>>>;
 type Pauses = Arc<Mutex<HashMap<SessionId, (String, Arc<Notify>)>>>;
 
 #[derive(Clone)]
-struct Live {
+pub(crate) struct Live {
     stop: CancellationToken,
     inbox: Arc<Mutex<Vec<Message>>>,
     questions: Waiting,
@@ -47,8 +47,7 @@ impl Runner {
     }
 }
 
-pub fn expand_prompt(cwd: &str, text: &str) -> Option<agentbench_core::prompts::Expanded> {
-    agentbench_core::prompts::command_name(text)?;
+pub fn expand_prompt(cwd: &str, text: &str) -> Option<agentbench_core::prompts::Expanded> {    agentbench_core::prompts::command_name(text)?;
     let home = dirs::home_dir()?;
     let templates = agentbench_core::prompts::load(&home, Some(std::path::Path::new(cwd)));
     agentbench_core::prompts::expand_command(text, &templates)
@@ -656,11 +655,6 @@ impl Runner {
 
     fn live(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Live>> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_live(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Live>> {
-        self.live()
     }
 
     pub fn is_running(&self, session: SessionId) -> bool {

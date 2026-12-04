@@ -695,6 +695,9 @@ impl Backend for Solo {
             }
             Cmd::Delete(_) => self.reset(),
             Cmd::Open(_) | Cmd::Sessions => {}
+            Cmd::Rewind(..) => {
+                app.say(Tone::Info, "rewind works against a server; standalone chats cannot be rewound");
+            }
             Cmd::Refresh => self.inner.publish(),
         }
         false

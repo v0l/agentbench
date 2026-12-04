@@ -2017,7 +2017,7 @@ pub struct Slash {
     pub about: &'static str,
 }
 
-pub const SLASH: [Slash; 8] = [
+pub const SLASH: [Slash; 9] = [
     Slash { name: "new", args: "", about: "start a fresh chat in this worktree with this agent" },
     Slash { name: "close", args: "", about: "stop the agent and delete this chat" },
     Slash { name: "stop", args: "", about: "interrupt what the agent is doing" },
@@ -2045,6 +2045,11 @@ pub const SLASH: [Slash; 8] = [
         name: "title",
         args: "[text]",
         about: "rename this chat, or have the title model name it again",
+    },
+    Slash {
+        name: "rewind",
+        args: "",
+        about: "pick an earlier message of yours to carry on from; everything after it leaves what the model sees",
     },
 ];
 

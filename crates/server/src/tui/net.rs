@@ -185,6 +185,18 @@ impl Net {
         Ok(read::<agentbench_core::Interrupted>(r).await?.queued)
     }
 
+    pub async fn rewind(&self, id: SessionId, message_id: Id, text: &str) -> Result<usize, String> {
+        let body = serde_json::json!({
+            "message_id": message_id,
+            "text": if text.is_empty() { None } else { Some(text) },
+            "attachments": [],
+        });
+        let r = self
+            .post::<serde_json::Value>(&format!("/api/sessions/{id}/rewind"), Some(&body))
+            .await?;
+        Ok(read::<serde_json::Value>(r).await?["rewound"].as_u64().unwrap_or_default() as usize)
+    }
+
     pub async fn delete(&self, id: SessionId) -> Result<(), String> {
         let r = self
             .request(reqwest::Method::DELETE, &format!("/api/sessions/{id}"))

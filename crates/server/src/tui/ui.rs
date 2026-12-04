@@ -230,6 +230,10 @@ fn question_lines(
 }
 
 fn entry_lines(m: &Message, expanded: bool, width: usize) -> Vec<Line<'static>> {
+    if m.rewound.is_some() {
+        let text = format!("rewound {}", truncate(m.entry.text().lines().next().unwrap_or_default(), width.saturating_sub(12)));
+        return vec![line(piece(&text, dim()))];
+    }
     match &m.entry {
         Entry::User { text, attachments, from } => {
             let lead = piece("› ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD));
@@ -595,6 +599,29 @@ fn overlay_lines(app: &App, width: usize) -> Vec<Line<'static>> {
             }
             rows
         }
+        Overlay::Rewind { rows: items, at, edit } => {
+            let mut rows = vec![line(piece(
+                if edit.is_some() {
+                    "rewind: edit the message, enter sends it again  esc cancel"
+                } else {
+                    "rewind to  ↑↓ move  enter pick  esc close"
+                },
+                Style::default().add_modifier(Modifier::BOLD),
+            ))];
+            if items.is_empty() {
+                rows.push(line(piece("  none yet", dim())));
+            }
+            for (i, (id, text)) in items.iter().enumerate() {
+                let on = edit.is_none() && i == *at;
+                let style = if on { Style::default().fg(ACCENT) } else { dim() };
+                rows.push(line(vec![
+                    ((if on { "❯ " } else { "  " }).into(), style),
+                    (format!("#{id} "), dim()),
+                    (truncate(text, width.saturating_sub(16)), style),
+                ]));
+            }
+            rows
+        }
     }
 }
 
@@ -767,6 +794,42 @@ mod tests {
 
     fn joined(rows: &[String]) -> String {
         rows.join("\n")
+    }
+
+    #[test]
+    fn a_rewound_row_is_shown_as_a_marker_line() {
+        let mut m = msg(1, Entry::user("kept"));
+        m.rewound = Some("head".into());
+        let rows = entry_lines(&m, false, 80);
+        assert_eq!(line_text(&rows[0]), "rewound kept");
+        let mut a = app();
+        a.open(
+            session(SessionStatus::Idle),
+            vec![msg(1, Entry::user("one")), msg(2, Entry::Assistant { text: "ok".into() })],
+        );
+        a.messages[1].rewound = Some("open".into());
+        let rows = render(&mut a, 60, 12);
+        assert!(joined(&rows).contains("rewound ok"), "{}", joined(&rows));
+    }
+
+    #[test]
+    fn the_rewind_picker_lists_the_user_messages() {
+        let mut a = app();
+        a.open(
+            session(SessionStatus::Idle),
+            vec![
+                msg(1, Entry::user("first ask")),
+                msg(2, Entry::Assistant { text: "done".into() }),
+                msg(3, Entry::user("second ask")),
+            ],
+        );
+        a.slash("rewind", "", "/rewind");
+        let rows = render(&mut a, 60, 14);
+        let all = joined(&rows);
+        assert!(all.contains("rewind to"), "{all}");
+        let picker = all.split_once("rewind to").unwrap().1.to_string();
+        assert!(picker.contains("second ask") && picker.contains("first ask"), "{picker}");
+        assert!(picker.find("second ask") < picker.find("first ask"), "{picker}");
     }
 
     #[test]
