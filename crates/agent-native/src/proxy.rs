@@ -125,6 +125,12 @@ pub(crate) async fn listen(path: PathBuf, node: std::sync::Arc<crate::remote::No
     Ok(())
 }
 
+#[cfg(not(unix))]
+pub(crate) async fn listen(path: PathBuf, node: std::sync::Arc<crate::remote::Node>) -> std::io::Result<()> {
+    let _ = (path, node);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
