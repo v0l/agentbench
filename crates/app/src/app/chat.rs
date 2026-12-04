@@ -839,7 +839,7 @@ impl App {
     }
 
     fn phone_status_row(&mut self, ui: &mut Ui, s: &Session) -> bool {
-        let open_id = egui::Id::new(("phone_status_open", s.id));
+        let open_id = egui::Id::unique(("phone_status_open", s.id));
         let open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
         let supervisor = self.supervisor_chat() == Some(s.id);
         let paused = supervisor && self.autopilot().is_some_and(|a| !a.enabled);
