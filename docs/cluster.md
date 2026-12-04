@@ -267,6 +267,41 @@ Screenshots of the Nodes view with the real node: `cluster-nodes-1280x800.png` a
 
 ![Nodes at 390x844](cluster-nodes-390x844.png)
 
+## Linux worker node
+
+Written from the first Linux node, set up by hand on 4 Dec: a Debian 13 box with an i9-14900K, 32 threads (`nproc` 32) and 62 GB. These are the steps that worked, in order.
+
+1. Make a user for the worker, here `agentbench`, and run `loginctl enable-linger agentbench` so its user manager runs without a login.
+2. As root, install the packages: `build-essential pkg-config libssl-dev ca-certificates git rsync unzip jq ripgrep`. As the worker user, install Rust through rustup (profile minimal, with `clippy` and `rustfmt`) and bun.
+3. Put the binary at `~/.cargo/bin/agentbench-server`. It must be the same version as the primary, the link refuses a different one.
+4. On the primary run `agentbench nodes link --name <node>`. The link carries `url=http://127.0.0.1:7420`, which a node cannot reach. Replace the url value with the primary's LAN address, URL encoded, and keep the scheme the primary serves (https, with the pinned fingerprint in `fp=`). Save it as `~/.config/agentbench/primary-link` with mode 600.
+5. Copy `packaging/linux/agentbench-worker.service` to `~/.config/systemd/user/`, then run `systemctl --user daemon-reload && systemctl --user enable --now agentbench-worker.service`.
+6. Add the drop-in `~/.config/systemd/user/agentbench-worker.service.d/path.conf`:
+
+```ini
+[Service]
+Environment=PATH=%h/.cargo/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Environment=CARGO_BUILD_JOBS=16
+Environment=GIT_AUTHOR_NAME=<name>
+Environment=GIT_AUTHOR_EMAIL=<email>
+Environment=GIT_COMMITTER_NAME=<name>
+Environment=GIT_COMMITTER_EMAIL=<email>
+```
+
+   A systemd user service starts with a bare PATH, so without this a tool call cannot find cargo or bun. Run `systemctl --user daemon-reload && systemctl --user restart agentbench-worker.service` after writing it.
+7. On the primary, `agentbench nodes` shows the node `ok` with load, sessions and disk free.
+
+**Traps**
+
+- The link url is `127.0.0.1` because the primary builds it from its own listen address. Edit it by hand as in step 4.
+- The node needs the primary's version exactly. After the primary is upgraded, install the same version on the node.
+- The unit has `Restart=always`, so a restarted worker shows `offline` on the primary for about a second.
+- A stale `~/git/<project>` folder on the node that is not a git checkout makes the first placement fail with `destination path ... already exists` (see section 8). Move it away.
+
+**Proof on this node**
+
+`cargo test -p agentbench-server --lib link::` built cold and passed (15 tests) in 57 s on this node, including the crate downloads, against 172 s on the Mac under its load in section 8. `nproc` is 32.
+
 ## 9. Out of scope
 
 Moving the supervisor or database off the primary, a model proxy, more than one primary, running the agent loop on a node, live migration of a running session between nodes.
