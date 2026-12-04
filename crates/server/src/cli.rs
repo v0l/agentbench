@@ -382,6 +382,8 @@ pub enum NodesAction {
     Drain { node: String },
     /// Cut a node off for good.
     Revoke { node: String },
+    /// Send the primary's binary to a node, which verifies it, replaces itself and restarts.
+    Update { node: String },
 }
 
 #[derive(Subcommand)]
@@ -891,6 +893,11 @@ pub async fn nodes_command(
             let id = find(&all().await?, &node)?;
             remote_call(&server, Method::POST, &format!("/api/nodes/{id}/drain"), None).await?;
             Ok(format!("node {node} is drained: it takes no new sessions and finishes its running ones"))
+        }
+        Some(NodesAction::Update { node }) => {
+            let id = find(&all().await?, &node)?;
+            remote_call(&server, Method::POST, &format!("/api/nodes/{id}/update"), None).await?;
+            Ok(format!("node {node} has the primary's binary and is restarting under its service"))
         }
         Some(NodesAction::Revoke { node }) => {
             let id = find(&all().await?, &node)?;

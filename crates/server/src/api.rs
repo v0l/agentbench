@@ -262,6 +262,7 @@ pub fn router(api: Api) -> Router {
         .route("/api/nodes/link", post(make_node_link))
         .route("/api/nodes/{id}", delete(revoke_node))
         .route("/api/nodes/{id}/drain", post(drain_node))
+        .route("/api/nodes/{id}/update", post(update_node))
         .route("/api/work/summary", get(work_summary))
         .route("/api/work/estimate", post(work_estimate))
         .route("/api/issues/{id}/start", post(start_issue))
@@ -1391,6 +1392,34 @@ async fn revoke_node(State(api): State<Api>, Path(id): Path<Id>) -> Result<Statu
     api.runner.remove_node(id).await?;
     changed(&api);
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn update_node(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::nodes::Node> {
+    let store = api.runner.store();
+    let node = store.node(id)?;
+    if node.revoked {
+        return Err(Failure(StatusCode::CONFLICT, format!("node {} is revoked", node.name)));
+    }
+    let live = api.runner.links.state(id);
+    if !live.online {
+        return Err(Failure(StatusCode::CONFLICT, format!("node {} is offline", node.name)));
+    }
+    let busy = store.sessions()?.into_iter().any(|s| api.runner.is_running(s.id) && store.worktree(s.worktree_id).is_ok_and(|t| t.node == id));
+    if busy || live.sessions > 0 {
+        return Err(Failure(StatusCode::CONFLICT, format!("node {} has a live session; wait for it to finish or drain the node first", node.name)));
+    }
+    if !live.caps.iter().any(|c| c == agentbench_core::nodes::CAP_UPDATE) {
+        return Err(Failure(StatusCode::CONFLICT, agentbench_core::nodes::outdated_line(&node.name, &live.version, &live.caps)));
+    }
+    if node.os != std::env::consts::OS || node.arch != std::env::consts::ARCH {
+        return Err(Failure(StatusCode::CONFLICT, format!("node {} is {} {} and the primary is {} {}, so its binary does not run there", node.name, node.os, node.arch, std::env::consts::OS, std::env::consts::ARCH)));
+    }
+    let path = store.setting("node_update_binary").ok().flatten().filter(|p| !p.trim().is_empty()).map(std::path::PathBuf::from).unwrap_or_else(crate::restart::program);
+    let bytes = tokio::fs::read(&path).await.map_err(|e| Failure(StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", path.display())))?;
+    let head = agentbench_core::nodes::Wire::Update { sha256: crate::worker::sha256_hex(&bytes), version: crate::link::primary_version().to_string(), os: node.os.clone(), arch: node.arch.clone() };
+    api.runner.links.push_update(id, head, bytes, std::time::Duration::from_secs(120)).await.map_err(|e| Failure(StatusCode::BAD_GATEWAY, e))?;
+    changed(&api);
+    Ok(Json(store.node(id)?))
 }
 
 async fn drain_node(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::nodes::Node> {

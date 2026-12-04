@@ -38,6 +38,8 @@ pub fn node_hosts(runner: &Runner) -> Vec<NodeHost> {
             let online = s.online && !s.lost;
             let (state, reason) = if !online {
                 (PressureState::Unknown, if s.lost { "node lost".to_string() } else { "offline".to_string() })
+            } else if !outdated_of(&n.name, &s).is_empty() {
+                (s.pressure, outdated_of(&n.name, &s))
             } else if n.drained {
                 (s.pressure, "drained, takes no new workers".to_string())
             } else {
@@ -62,6 +64,11 @@ pub fn node_list(runner: &Runner) -> Vec<agentbench_core::nodes::Node> {
     let mut nodes = runner.store().nodes().unwrap_or_default();
     for n in nodes.iter_mut() {
         let s = runner.links.state(n.id);
+        n.outdated = outdated_of(&n.name, &s);
+        n.caps = s.caps.clone();
+        if s.online && !s.version.is_empty() {
+            n.version = s.version.clone();
+        }
         n.online = s.online;
         n.lost = s.lost;
         n.readings = s.readings;
@@ -76,6 +83,8 @@ pub fn node_list(runner: &Runner) -> Vec<agentbench_core::nodes::Node> {
             "node lost".into()
         } else if !s.online {
             "offline".into()
+        } else if !n.outdated.is_empty() {
+            n.outdated.clone()
         } else if n.drained {
             "drained, takes no new workers".into()
         } else {
@@ -112,6 +121,7 @@ pub fn candidates(runner: &Runner, project: Id, primary_cap: u32) -> Vec<Candida
         running: running.get(&0).copied().unwrap_or(0),
         cap: primary_cap,
         has_clone: true,
+        outdated: String::new(),
     }];
     let cloned: Vec<Id> = store.worktrees(Some(project)).unwrap_or_default().into_iter().filter(|w| w.node != 0).map(|w| w.node).collect();
     let hosts = node_hosts(runner);
@@ -132,14 +142,28 @@ pub fn candidates(runner: &Runner, project: Id, primary_cap: u32) -> Vec<Candida
             running: running.get(&n.id).copied().unwrap_or(0),
             cap,
             has_clone: cloned.contains(&n.id),
+            outdated: outdated_of(&n.name, &s),
         });
     }
     out
 }
 
+pub fn outdated_of(name: &str, s: &crate::link::State) -> String {
+    if !s.online {
+        return String::new();
+    }
+    agentbench_core::nodes::outdated_line(name, &s.version, &s.caps)
+}
+
 pub fn needs_for(store: &Store, issue: &agentbench_core::Issue) -> Vec<Need> {
     let project_tags = store.project(issue.project_id).map(|p| p.tags).unwrap_or_default();
-    crate::placement::needs_of(issue.labels.iter().chain(project_tags.iter()))
+    let mut needs = crate::placement::needs_of(issue.labels.iter().chain(project_tags.iter()));
+    let text = format!("{}\n{}", issue.title, issue.body);
+    let aliases = dirs::home_dir().and_then(|h| std::fs::read_to_string(h.join(".ssh").join("config")).ok()).map(|c| crate::placement::ssh_aliases(&c)).unwrap_or_default();
+    if crate::placement::needs_proxy(&text, &crate::proxy::allowlist(store), &aliases) {
+        needs.push(Need::Proxy);
+    }
+    needs
 }
 
 pub fn decide(candidates: &[Candidate], needs: &[Need]) -> Outcome {

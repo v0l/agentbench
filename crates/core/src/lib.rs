@@ -2977,7 +2977,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 27;
+pub const API_VERSION: u32 = 28;
+pub const API_NODE_UPDATE: u32 = nodes::API_NODE_UPDATE;
 pub const API_NODE_LOST: u32 = nodes::API_NODE_LOST;
 pub const API_NODES: u32 = nodes::API_NODES;
 pub const API_NODE_PLACEMENT: u32 = nodes::API_NODE_PLACEMENT;

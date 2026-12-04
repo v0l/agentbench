@@ -5,6 +5,22 @@ pub const API_NODES: u32 = 24;
 pub const API_NODE_PLACEMENT: u32 = 25;
 pub const API_NODE_CONTROL: u32 = 26;
 pub const API_NODE_LOST: u32 = 27;
+pub const API_NODE_UPDATE: u32 = 28;
+
+pub const CAP_PROXY: &str = "node-proxy";
+pub const CAP_UPDATE: &str = "update";
+
+pub fn caps() -> Vec<String> {
+    vec![CAP_PROXY.to_string(), CAP_UPDATE.to_string()]
+}
+
+pub fn outdated_line(name: &str, version: &str, caps: &[String]) -> String {
+    if caps.iter().any(|c| c == CAP_PROXY) {
+        return String::new();
+    }
+    let how = if caps.iter().any(|c| c == CAP_UPDATE) { "update it with `agentbench nodes update`" } else { "update it by hand, it cannot update itself" };
+    format!("node {name} is on {version} without {CAP_PROXY}, {how}")
+}
 
 pub const MISSED_READINGS: u32 = 3;
 
@@ -50,6 +66,10 @@ pub struct Node {
     pub gpus: Vec<String>,
     #[serde(default)]
     pub held: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub caps: Vec<String>,
+    #[serde(default)]
+    pub outdated: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -128,6 +148,8 @@ pub enum Wire {
         arch: String,
         #[serde(default)]
         capacity: Capacity,
+        #[serde(default)]
+        caps: Vec<String>,
     },
     Welcome {
         #[serde(default)]
@@ -278,6 +300,22 @@ pub enum Wire {
         #[serde(default)]
         err: String,
     },
+    Update {
+        #[serde(default)]
+        sha256: String,
+        #[serde(default)]
+        version: String,
+        #[serde(default)]
+        os: String,
+        #[serde(default)]
+        arch: String,
+    },
+    Updated {
+        #[serde(default)]
+        ok: bool,
+        #[serde(default)]
+        reason: String,
+    },
     Bye {
         #[serde(default)]
         reason: String,
@@ -416,6 +454,16 @@ mod tests {
     fn an_unknown_frame_type_decodes_as_unknown() {
         let w: Wire = serde_json::from_str(r#"{"type":"future_thing","x":1}"#).unwrap();
         assert_eq!(w, Wire::Unknown);
+    }
+
+    #[test]
+    fn a_node_without_the_proxy_capability_reads_as_outdated() {
+        let old = outdated_line("i9", "0.11.0", &[]);
+        assert_eq!(old, "node i9 is on 0.11.0 without node-proxy, update it by hand, it cannot update itself");
+        assert!(outdated_line("i9", "0.11.0", &[CAP_UPDATE.to_string()]).contains("nodes update"));
+        assert_eq!(outdated_line("i9", "0.11.0", &caps()), "");
+        let hello: Wire = serde_json::from_str(r#"{"type":"hello","name":"i9"}"#).unwrap();
+        assert!(matches!(hello, Wire::Hello { caps, .. } if caps.is_empty()));
     }
 
     #[test]

@@ -42,6 +42,33 @@ pub struct Worker {
     pub version: String,
     pub every: Duration,
     pub node: std::sync::OnceLock<std::sync::Arc<agent_native::remote::Node>>,
+    pub replace: Option<PathBuf>,
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn install_binary(target: &Path, sha256: &str, bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err("the update carried no binary".into());
+    }
+    let got = sha256_hex(bytes);
+    if !got.eq_ignore_ascii_case(sha256.trim()) {
+        return Err(format!("the binary hashes to {got}, not the {sha256} the primary announced; nothing was replaced"));
+    }
+    let staged = target.with_extension("update");
+    std::fs::write(&staged, bytes).map_err(|e| format!("{}: {e}", staged.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&staged, target).map_err(|e| {
+        let _ = std::fs::remove_file(&staged);
+        format!("{}: {e}", target.display())
+    })
 }
 
 impl Worker {
@@ -54,7 +81,7 @@ impl Worker {
 
     pub fn from_link(home: &Path, link: &str, name: Option<String>) -> Result<Worker, String> {
         if let Some(saved) = load(home).filter(|s| s.node_id != 0 && !s.secret.is_empty()) {
-            return Ok(Worker { home: home.to_path_buf(), saved, token: String::new(), name: name.unwrap_or_default(), version: link::primary_version().into(), every: crate::pressure::SAMPLE_EVERY, node: Default::default() });
+            return Ok(Worker { home: home.to_path_buf(), saved, token: String::new(), name: name.unwrap_or_default(), version: link::primary_version().into(), every: crate::pressure::SAMPLE_EVERY, node: Default::default(), replace: None });
         }
         let p = agentbench_core::pairing::Pairing::parse(link).ok_or("that is not an agentbench pairing link")?;
         if p.fp.trim().is_empty() {
@@ -69,6 +96,7 @@ impl Worker {
             version: link::primary_version().into(),
             every: crate::pressure::SAMPLE_EVERY,
             node: Default::default(),
+            replace: None,
         })
     }
 
@@ -120,6 +148,16 @@ impl Worker {
                         Some(Ok(Frame { head: Wire::Ping { id }, .. })) => link::send(ws, &Wire::Pong { id }, &[]).await?,
                         Some(Ok(frame @ Frame { head: Wire::Call { .. } | Wire::Cancel { .. } | Wire::Sync { .. } | Wire::Git { .. } | Wire::Reattach { .. } | Wire::ProxyDone { .. }, .. })) => {
                             let _ = to_node.send(frame);
+                        }
+                        Some(Ok(Frame { head: Wire::Update { sha256, .. }, tail })) => {
+                            let target = self.replace.clone().unwrap_or_else(crate::restart::program);
+                            let outcome = install_binary(&target, &sha256, &tail);
+                            let reply = Wire::Updated { ok: outcome.is_ok(), reason: outcome.clone().err().unwrap_or_default() };
+                            link::send(ws, &reply, &[]).await?;
+                            if outcome.is_ok() && self.replace.is_none() {
+                                tracing::info!("binary replaced, exiting so systemd starts the new one");
+                                std::process::exit(crate::restart::SYSTEMD_RESTART);
+                            }
                         }
                         Some(Ok(_)) => {}
                     },

@@ -56,6 +56,8 @@ struct Live {
     held: std::collections::BTreeMap<String, String>,
     os: String,
     disk_free: u64,
+    version: String,
+    caps: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -114,6 +116,7 @@ pub struct Links {
     pub mirror_every: Duration,
     pub notify: Arc<tokio::sync::Notify>,
     inner: Arc<Mutex<(u64, HashMap<Id, Live>)>>,
+    updates: Arc<Mutex<HashMap<Id, tokio::sync::oneshot::Sender<(bool, String)>>>>,
 }
 
 impl Default for Links {
@@ -138,11 +141,50 @@ pub struct State {
     pub cap: u32,
     pub os: String,
     pub disk_free: u64,
+    pub version: String,
+    pub caps: Vec<String>,
 }
 
 impl Links {
     pub fn every(every: Duration) -> Links {
-        Links { every, sources: Sources::default(), mirror_every: MIRROR_EVERY, notify: Default::default(), inner: Default::default() }
+        Links { every, sources: Sources::default(), mirror_every: MIRROR_EVERY, notify: Default::default(), inner: Default::default(), updates: Default::default() }
+    }
+
+    pub(crate) fn note_build(&self, id: Id, conn: u64, version: &str, caps: Vec<String>) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
+            l.version = version.to_string();
+            l.caps = caps;
+        }
+    }
+
+    fn updated(&self, id: Id, ok: bool, reason: String) {
+        let waiting = self.updates.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        if let Some(tx) = waiting {
+            let _ = tx.send((ok, reason));
+        }
+    }
+
+    pub async fn push_update(&self, id: Id, head: Wire, binary: Vec<u8>, wait: Duration) -> Result<(), String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.updates.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        let sent = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.1.get(&id).is_some_and(|l| l.online && l.commands.send(Frame::with_tail(head, binary)).is_ok())
+        };
+        if !sent {
+            self.updates.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            return Err("the node is offline".into());
+        }
+        match tokio::time::timeout(wait, rx).await {
+            Ok(Ok((true, _))) => Ok(()),
+            Ok(Ok((false, why))) => Err(why),
+            Ok(Err(_)) => Err("the link closed before the node answered".into()),
+            Err(_) => {
+                self.updates.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                Err("the node did not answer in time".into())
+            }
+        }
     }
 
     pub fn ids(&self) -> Vec<Id> {
@@ -170,7 +212,7 @@ impl Links {
             }
             None => Arc::new(agent_native::remote::RemoteHost::new(name, way)),
         };
-        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote, gpus, held, os: os.to_string(), disk_free };
+        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote, gpus, held, os: os.to_string(), disk_free, version: String::new(), caps: Vec::new() };
         if let Some(old) = g.1.insert(id, live) {
             let _ = old.commands.send(Frame::new(Wire::Bye { reason: "replaced by a newer connection".into() }));
         }
@@ -246,6 +288,8 @@ impl Links {
                 cap: l.cap,
                 os: l.os.clone(),
                 disk_free: l.disk_free,
+                version: l.version.clone(),
+                caps: l.caps.clone(),
             })
             .unwrap_or_default()
     }
@@ -269,7 +313,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let first = tokio::time::timeout(Duration::from_secs(10), recv(&mut ws)).await;
-    let Ok(Some(Ok(Frame { head: Wire::Hello { node_id, token, name, version, api_version, os, arch, capacity }, .. }))) = first else {
+    let Ok(Some(Ok(Frame { head: Wire::Hello { node_id, token, name, version, api_version, os, arch, capacity, caps }, .. }))) = first else {
         refuse(&mut ws, "the first frame must be a hello").await;
         return;
     };
@@ -296,7 +340,9 @@ where
         return;
     }
     tracing::info!("node {id} linked");
+    let node_version = seen.version.clone();
     let (conn, mut commands) = links.begin(id, &name, &seen.os, capacity.gpus, capacity.held, capacity.disk_free);
+    links.note_build(id, conn, &node_version, caps);
     let barred = excluded(&store, &name);
     let mut mirror = tokio::time::interval(links.mirror_every);
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<(String, String)>>();
@@ -360,6 +406,7 @@ where
                             break;
                         }
                     }
+                    Wire::Updated { ok, reason } => links.updated(id, ok, reason),
                     Wire::Bye { .. } => break,
                     _ => {}
                 },
@@ -422,6 +469,7 @@ pub fn hello_with(node_id: Id, token: &str, name: &str, version: &str, capacity:
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
         capacity,
+        caps: agentbench_core::nodes::caps(),
     }
 }
 
@@ -502,6 +550,7 @@ pub(crate) mod tests {
             version: primary_version().into(),
             every: Duration::from_millis(100),
             node: Default::default(),
+            replace: None,
         })
     }
 
@@ -791,6 +840,7 @@ pub(crate) mod tests {
             version: primary_version().into(),
             every: Duration::from_millis(500),
             node: Default::default(),
+            replace: None,
         };
         tokio::spawn(async move { worker.beat(&mut client).await });
         let mut remote = None;
@@ -855,6 +905,7 @@ pub(crate) mod tests {
             version: primary_version().into(),
             every: Duration::from_millis(500),
             node: Default::default(),
+            replace: None,
         };
         tokio::spawn(async move { worker.beat(&mut client).await });
         let want = agent_core::mirror::pack(&skills).version;
