@@ -268,7 +268,8 @@ impl App {
                     self.speak_key(ui);
                 }
                 if crate::attach::can_pick() && !compact && ui.available_width() >= 80.0 {
-                    let key = ui.add(Key::new("attach").outline(VALUE).min_width(76.0));
+                    let (label, width) = if narrow { ("+", 40.0) } else { ("attach", 76.0) };
+                    let key = ui.add(Key::new(label).outline(VALUE).min_width(width));
                     key.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, "attach")
                     });
