@@ -3,8 +3,26 @@
 /// How tall one of the system's bars is, in points: a size the system keeps as a resource.
 #[cfg(target_os = "android")]
 fn bar_height(ctx: &egui::Context, resource: &str) -> f32 {
+    let ppp = ctx.pixels_per_point();
+    let key = (resource.to_string(), ppp.to_bits());
+    if let Some(px) = BAR_PX.lock().ok().and_then(|c| c.get(&key).copied()) {
+        return px as f32 / ppp;
+    }
+    let Some(px) = bar_px(resource) else { return 0.0 };
+    if let Ok(mut c) = BAR_PX.lock() {
+        c.insert(key, px);
+    }
+    px.max(0) as f32 / ppp
+}
+
+#[cfg(target_os = "android")]
+static BAR_PX: std::sync::Mutex<std::collections::BTreeMap<(String, u32), i32>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(target_os = "android")]
+fn bar_px(resource: &str) -> Option<i32> {
     use jni::{jni_sig, jni_str};
-    let px = crate::voice::android::with_activity(|env, context| {
+    crate::voice::android::with_activity(|env, context| {
         // The context handed over is not always an Activity, so there is no window to ask for
         // insets; the status bar's height is a resource of the system that any Context can read.
         let resources = env
@@ -37,11 +55,8 @@ fn bar_height(ctx: &egui::Context, resource: &str) -> f32 {
         )?
         .i()
     })
-    .unwrap_or_else(|e| {
-        log::warn!("{resource}: {e}");
-        0
-    });
-    px.max(0) as f32 / ctx.pixels_per_point()
+    .map_err(|e| log::warn!("{resource}: {e}"))
+    .ok()
 }
 
 /// How far down the window's content must start, in points: the height of the status bar and
