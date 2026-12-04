@@ -138,6 +138,7 @@ pub fn frame_end(begin: Option<Instant>) {
             parts_ms: w.parts.map(|p| p / n),
         };
         eprintln!("{}", report.line());
+        log::info!(target: "agentbench-probe", "{}", report.line());
         w.last = Some(report);
         w.parts = [0.0; PARTS];
         w.since = Some(Instant::now());
