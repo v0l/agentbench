@@ -4616,6 +4616,10 @@ fn the_autopilot_status_line_shows_the_host_pressure_at_desktop_and_phone_width(
         let sid: agentbench_core::SessionId = serde_json::from_value(sid).unwrap();
         h.state_mut().open_supervisor_chat(sid);
         h.run_steps(5);
+        if size[0] < 720.0 {
+            h.get_by_label("status").click();
+            h.run_steps(5);
+        }
         shot(&mut h, &format!("pressure-{tag}"));
         let line = "running, 2 of 8 workers; scaled to 4 of 8: io full 22%, swap 19 GB (swap on nvme1n1p1)";
         assert_eq!(h.state().autopilot().unwrap().status_line(), line);

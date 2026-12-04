@@ -931,6 +931,8 @@ impl App {
         pairing_file: Option<std::path::PathBuf>,
     ) -> App {
         install(ctx);
+        crate::probe::from_env();
+        crate::probe::count_repaints(ctx);
         agent_ui::form::set_hooks(agent_ui::form::Hooks {
             drawn: crate::system::ime_field,
             owns_clipboard: crate::system::owns_clipboard,
@@ -4684,7 +4686,10 @@ impl App {
                 top: 8 + above as i8,
                 bottom: 6,
             }))
-            .show(ui, |ui| self.header(ui));
+            .show(ui, |ui| {
+                let _t = crate::probe::span(crate::probe::Part::Header);
+                self.header(ui)
+            });
         if let Some((ok, text)) = self.notice.clone() {
             let tone = if ok { Tone::Ok } else { Tone::Fault };
             if egui_bench::toast::toast(&ctx, "notice", &text, tone) {
@@ -4768,7 +4773,9 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let begin = crate::probe::frame_begin();
         self.frame(ui);
+        crate::probe::frame_end(begin);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
