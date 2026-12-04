@@ -245,6 +245,15 @@ async fn nodes_update_sends_the_binary_the_node_verifies_and_installs() {
 }
 
 #[test]
+fn the_worker_unit_restarts_on_the_update_exit_code() {
+    let unit = include_str!("../../../packaging/linux/agentbench-worker.service");
+    let value = |key: &str| unit.lines().find_map(|l| l.strip_prefix(key)).map(str::trim);
+    assert_eq!(value("Restart="), Some("always"));
+    let success = value("SuccessExitStatus=").unwrap_or_default();
+    assert!(!success.split_whitespace().any(|c| c == crate::restart::SYSTEMD_RESTART.to_string()), "{success}");
+}
+
+#[test]
 fn a_binary_with_the_wrong_hash_is_not_installed() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("bin");
