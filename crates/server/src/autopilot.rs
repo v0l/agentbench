@@ -514,12 +514,61 @@ pub fn current_verdict(store: &Store, session: &Session) -> Option<Judged> {
     (v.head == head_of(store, session)).then_some(v)
 }
 
+fn human_key(session: SessionId) -> String {
+    format!("human_message_{session}")
+}
+
+pub fn mark_human(store: &Store, session: &Session) {
+    let head = head_of(store, session).unwrap_or_default();
+    let _ = store.set_setting(&human_key(session.id), &format!("{}:{head}", crate::store::now()));
+}
+
+fn human_mark(store: &Store, session: &Session) -> Option<(i64, String)> {
+    let raw = store.setting(&human_key(session.id)).ok().flatten()?;
+    let (at, head) = raw.split_once(':')?;
+    Some((at.parse().ok()?, head.to_string()))
+}
+
+pub fn user_driven(store: &Store, session: &Session) -> bool {
+    let Some((at, head)) = human_mark(store, session) else { return false };
+    if head != head_of(store, session).unwrap_or_default() {
+        return false;
+    }
+    store.latest_verdict(session.id).ok().flatten().is_none_or(|v| v.created_at < at)
+}
+
+fn human_messages(store: &Store, session: &Session) -> Vec<i64> {
+    let rows = agentbench_core::shown(&store.messages(session.id, 0).unwrap_or_default());
+    let mut at: Vec<i64> = rows.iter().filter(|m| is_human(&m.entry)).map(|m| m.created_at).collect();
+    at.extend(human_mark(store, session).map(|(at, _)| at));
+    at
+}
+
+fn is_human(entry: &Entry) -> bool {
+    matches!(entry, Entry::User { from, .. } if from.is_empty())
+}
+
 pub fn already_judged(store: &Store, session: &Session) -> bool {
-    let Some(v) = current_verdict(store, session) else { return false };
-    let rows = store.messages(session.id, 0).unwrap_or_default();
-    !agentbench_core::shown(&rows).iter().any(|m| {
-        m.created_at > v.created_at && matches!(m.entry, Entry::User { .. })
-    })
+    if user_driven(store, session) {
+        return true;
+    }
+    let Some(v) = current_verdict(store, session).filter(|v| v.verdict != Verdict::NeedsFollowup.as_str()) else {
+        return false;
+    };
+    !human_messages(store, session).iter().any(|at| *at > v.created_at)
+}
+
+pub fn human_ahead_of_supervisor(store: &Store, session: &Session) -> bool {
+    let Some((human, _)) = human_mark(store, session) else { return false };
+    let rows = agentbench_core::shown(&store.messages(session.id, 0).unwrap_or_default());
+    let said = rows
+        .iter()
+        .filter(|m| matches!(&m.entry, Entry::User { from, .. } if !from.is_empty()))
+        .map(|m| m.created_at)
+        .max()
+        .unwrap_or(0);
+    let judged = store.latest_verdict(session.id).ok().flatten().map(|v| v.created_at).unwrap_or(0);
+    human > said.max(judged)
 }
 
 fn verdict_line(v: &Judged) -> String {
@@ -1591,6 +1640,14 @@ impl Autopilot {
 
     fn ask(&self, w: &Worker, session: &Session, now: i64) {
         let store = self.store();
+        if user_driven(store, session) {
+            self.log_once(
+                Some(w.project),
+                Some(w.issue),
+                &format!("#{}: the user is driving this session, so it is not sent for judging", w.issue),
+            );
+            return;
+        }
         let _ = store.settle_verdicts(w.session);
         let Some(sup) = self.runner.supervisor_session() else {
             let _ = store.set_worker_asked(w.session, 0);

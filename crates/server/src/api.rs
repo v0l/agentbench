@@ -1932,6 +1932,7 @@ async fn send(
     if !std::path::Path::new(&session.cwd).is_dir() {
         return Err(bad(format!("{} no longer exists", session.cwd)));
     }
+    crate::autopilot::mark_human(api.runner.store(), &session);
     api.runner
         .send_spoken(&session, &msg.text, &msg.attachments, msg.voice)
         .map_err(|e| Failure(StatusCode::CONFLICT, e.0))?;
@@ -1944,7 +1945,7 @@ async fn answer(
     Path(id): Path<SessionId>,
     Json(a): Json<Answer>,
 ) -> Result<StatusCode, Failure> {
-    api.runner.store().session(id)?;
+    let session = api.runner.store().session(id)?;
     let mut answers: Vec<String> = a.answers.iter().map(|s| s.trim().to_string()).collect();
     if answers.is_empty() {
         answers.push(a.answer.trim().to_string());
@@ -1952,6 +1953,7 @@ async fn answer(
     if answers.iter().all(|s| s.is_empty()) {
         return Err(bad("an answer is needed"));
     }
+    crate::autopilot::mark_human(api.runner.store(), &session);
     api.runner.answer(id, &a.question, answers).map_err(|e| Failure(StatusCode::CONFLICT, e.0))?;
     Ok(StatusCode::ACCEPTED)
 }

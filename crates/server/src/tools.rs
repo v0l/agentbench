@@ -1446,6 +1446,16 @@ impl Api for StoreApi {
                 }
                 let body = text(args, "text").filter(|t| !t.trim().is_empty());
                 let body = body.ok_or("missing `text`")?;
+                if sup
+                    && other.parent == Some(session)
+                    && !body.to_lowercase().contains("answering")
+                    && crate::autopilot::human_ahead_of_supervisor(s, &other)
+                {
+                    return Err(format!(
+                        "refused: the user wrote to session {} after your last involvement, so they are driving it. Do not steer it. If you are answering that user message, say so in the text, for example start with \"Answering the user:\".",
+                        other.id
+                    ));
+                }
                 if !std::path::Path::new(&other.cwd).is_dir() {
                     return Err(format!("{} no longer exists", other.cwd));
                 }
