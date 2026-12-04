@@ -3319,6 +3319,7 @@ impl App {
                 }
             }
             Reply::Done(said) => {
+                self.nodes_asked = None;
                 self.github_stale();
                 if !said.is_empty() {
                     self.notice = Some((true, said));
