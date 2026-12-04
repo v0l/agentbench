@@ -7604,7 +7604,7 @@ for line in sys.stdin:
         let io = TestIo::new(Arc::new(FakeApi));
         run(&native, dir.path(), "go", &io).await.unwrap();
         let last = all_results(&asked).pop().unwrap();
-        assert_eq!(last.len(), 5);
+        assert_eq!(last.len(), 5, "{last:?}");
         assert!(last.iter().all(|r| !r.contains("looping")), "{last:?}");
     }
 
