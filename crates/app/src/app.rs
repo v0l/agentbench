@@ -866,7 +866,6 @@ pub struct App {
     alerts: bool,
     alerts_managed: bool,
     issues_first: bool,
-    triage_open: bool,
     questions: questions::QuestionsLog,
     github: HashMap<Id, github::GithubView>,
     gh_tab: github::GhTab,
@@ -1120,8 +1119,6 @@ impl App {
                 == Some("true"),
             issues_first: storage.and_then(|s| s.get_string("issues_first")).as_deref()
                 == Some("true"),
-            triage_open: storage.and_then(|s| s.get_string("triage_open")).as_deref()
-                == Some("true"),
             questions: questions::QuestionsLog::opened(storage.and_then(|s| s.get_string("questions_open")).as_deref() == Some("true")),
             github: HashMap::new(),
             gh_tab: github::GhTab::Issues,
@@ -1158,7 +1155,6 @@ impl App {
         storage.set_string("alerts", self.alerts.to_string());
         storage.set_string("alerts_managed", self.alerts_managed.to_string());
         storage.set_string("issues_first", self.issues_first.to_string());
-        storage.set_string("triage_open", self.triage_open.to_string());
         storage.set_string("questions_open", self.questions.open.to_string());
         self.speech.save(storage);
         storage.set_string("grid", self.grid.key());
@@ -2618,10 +2614,6 @@ impl App {
         self.transcripts.get(&session).map_or(0.0, |t| t.view_h)
     }
 
-    pub fn triage_open(&self) -> bool {
-        self.triage_open
-    }
-
     pub fn server_label(&self, id: Id) -> Option<String> {
         let slot = crate::hub::slot_of(id);
         let hub = self.client.as_ref()?;
@@ -2848,7 +2840,6 @@ impl App {
         } else if self.view != Some(slot) {
             self.set_view(Some(slot));
         }
-        self.triage_open = true;
         self.open_supervisor();
     }
 

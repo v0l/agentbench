@@ -425,6 +425,21 @@ async fn usage(State(api): State<Api>) -> Reply<agentbench_core::UsageReport> {
     Ok(Json(usage_report(&api)?))
 }
 
+fn pending_cards(store: &crate::store::Store) -> agentbench_core::TriageState {
+    let proposals = store
+        .proposals(agentbench_core::ProposalState::Pending)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| {
+            matches!(
+                p.kind,
+                agentbench_core::ProposalKind::AddProject | agentbench_core::ProposalKind::GlobalNote
+            )
+        })
+        .collect();
+    agentbench_core::TriageState { proposals, ..Default::default() }
+}
+
 async fn overview(State(api): State<Api>) -> Reply<Overview> {
     let store = api.runner.store();
     let cursor = store.cursor()?;
@@ -444,7 +459,7 @@ async fn overview(State(api): State<Api>) -> Reply<Overview> {
         sessions: api.runner.with_queued(store.sessions()?),
         supervisor: api.runner.supervisor_session().map(|s| s.id),
         autopilot: Some(crate::autopilot::state_for(&api.runner)),
-        triage: None,
+        triage: Some(pending_cards(store)),
         visions: store.visions()?,
         usage: Some(usage_report(&api)?),
         host: Some(crate::host::sample()).map(|mut h| {
@@ -2813,12 +2828,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_triage_review_routes_are_gone_and_the_overview_has_no_triage_state() {
+    async fn the_triage_review_routes_are_gone_and_the_overview_carries_only_the_cards() {
         let f = fixture();
         assert_eq!(call(&f.app, "GET", "/api/triage", None, T).await.0, StatusCode::NOT_FOUND);
         assert_eq!(call(&f.app, "POST", "/api/triage/run", None, T).await.0, StatusCode::NOT_FOUND);
         let (_, overview) = call(&f.app, "GET", "/api/overview", None, T).await;
-        assert!(overview["triage"].is_null());
+        assert!(overview["triage"]["proposals"].as_array().unwrap().is_empty());
+        assert_eq!(overview["triage"]["running"], false);
     }
 
     #[tokio::test]
