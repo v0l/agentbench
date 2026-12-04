@@ -676,21 +676,6 @@ pub fn crowd_the_supervisor(rig: &Rig) {
         repo(&dir);
         agentbench_server::projects::add(&rig.store, &dir, None, false).unwrap();
     }
-    let project = rig.store.projects().unwrap().into_iter().find(|p| !p.builtin()).unwrap();
-    for i in 0..5 {
-        let proposal = agentbench_core::Proposal {
-            id: 0,
-            kind: agentbench_core::ProposalKind::Stale,
-            summary: format!("Close stale issue number {i}"),
-            issues: vec![i as i64],
-            sessions: vec![],
-            projects: vec![project.id],
-            changes: vec![],
-            state: agentbench_core::ProposalState::Pending,
-            created_at: 0,
-        };
-        rig.store.add_proposal(&format!("crowd:{i}"), &proposal).unwrap();
-    }
 }
 
 

@@ -53,7 +53,6 @@ pub mod terminal;
 pub mod tls;
 pub mod titles;
 pub mod tools;
-pub mod triage;
 pub mod tui;
 pub mod web_search;
 pub mod worktree_sweep;
@@ -424,7 +423,6 @@ async fn serve_inner(
     if let Some(m) = api.model.clone() {
         quota::spawn_poll(api.runner.clone(), m);
     }
-    triage::spawn(api.runner.clone());
     github::spawn(api.runner.clone());
     github::review::spawn(api.runner.clone());
     process::spawn(api.runner.clone());

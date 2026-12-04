@@ -4,7 +4,6 @@ use super::transcript::latest_plan;
 use agent_ui::transcript::plan_panel;
 use super::*;
 
-const PANEL_MAX_H: f32 = 120.0;
 
 impl App {
     pub(super) fn chat(&mut self, ui: &mut Ui) {
@@ -426,26 +425,6 @@ impl App {
                             )
                         });
                     }
-                    let focus = if supervisor { self.project } else { Some(s.project_id) };
-                    if let Some(pid) = focus.filter(|p| !self.is_home(*p))
-                        && let Some((level, inherited)) = self.project_level(pid)
-                    {
-                        let text = if supervisor {
-                            format!("{} {}", self.project_name(pid), level.label())
-                        } else {
-                            level.label().to_string()
-                        };
-                        let tint = READOUT;
-                        let c = chip(ui, &text, tint, !inherited).on_hover_text(format!(
-                            "automation {}{}: {}",
-                            level.label(),
-                            if inherited { ", the default" } else { "" },
-                            level.about()
-                        ));
-                        c.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Label, true, format!("automation level {}", level.label()))
-                        });
-                    }
                 });
             });
         });
@@ -465,15 +444,6 @@ impl App {
         let mut flip = false;
         let mut new_default = None;
         let mut new_close = None;
-        let projects: Vec<Project> = self
-            .overview
-            .iter()
-            .flat_map(|o| &o.projects)
-            .filter(|p| !p.builtin())
-            .cloned()
-            .collect();
-        let levels_open = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("levels_open"))).unwrap_or(false);
-        let mut toggle_levels = false;
         let open_id = egui::Id::unique("autopilot_open");
         let open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
         let mut toggle_open = false;
@@ -504,11 +474,6 @@ impl App {
                     egui::WidgetInfo::labeled(egui::Role::Button, true, "autopilot toggle")
                 });
                 flip = key.clicked();
-                let more = ui.add(Key::new(if levels_open { "hide levels" } else { "levels" }).outline(VALUE));
-                more.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, "automation levels")
-                });
-                toggle_levels = more.clicked();
                 if let Some(open_count) = log_count {
                     let text = match open_count {
                         0 => "log".to_string(),
@@ -541,35 +506,20 @@ impl App {
                     Line::new().legend("host").size(10.0).tint(LEGEND).gap(8.0).value(p).size(11.0).tint(FAULT).wrapped(ui);
                 }
             }
-            if open || levels_open {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let mut close = a.auto_close;
-                if ui.checkbox(&mut close, "close merged sessions").changed() {
-                    new_close = Some(close);
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.allocate_ui(Vec2::new(70.0, 18.0), |ui| { ui.set_width(70.0); Line::new().legend("default").size(10.0).tint(LEGEND).elided(ui); });
-                new_default = level_slider(ui, "default automation", a.default_level, false, 150.0f32.min((ui.available_width() - 100.0).max(60.0)));
-                Line::new().set(a.default_level.label()).size(11.0).show(ui);
-            });
-            }
-            if levels_open {
-                egui::ScrollArea::vertical()
-                    .id_salt("levels_scroll")
-                    .max_height(PANEL_MAX_H)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        for p in &projects {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.allocate_ui(Vec2::new(70.0, 18.0), |ui| { ui.set_width(70.0); Line::new().value(&p.name).size(11.0).elided(ui); });
-                                self.level_row(ui, p, 150.0);
-                            });
-                        }
-                    });
+            if open {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let mut close = a.auto_close;
+                    if ui.checkbox(&mut close, "close merged sessions").changed() {
+                        new_close = Some(close);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.allocate_ui(Vec2::new(70.0, 18.0), |ui| { ui.set_width(70.0); Line::new().legend("default").size(10.0).tint(LEGEND).elided(ui); });
+                    new_default = level_slider(ui, "default automation", a.default_level, false, 150.0f32.min((ui.available_width() - 100.0).max(60.0)));
+                    Line::new().set(a.default_level.label()).size(11.0).show(ui);
+                });
             }
             if open {
                 for line in a.activity.iter().take(4) {
@@ -582,9 +532,6 @@ impl App {
         if toggle_open {
             ui.ctx().data_mut(|d| d.insert_temp(open_id, !open));
         }
-        if toggle_levels {
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("levels_open"), !levels_open));
-        }
         if toggle_log {
             self.toggle_questions();
         }
@@ -596,127 +543,6 @@ impl App {
         }
         if flip {
             self.toggle_autopilot();
-        }
-    }
-
-    fn triage_panel(&mut self, ui: &mut Ui) {
-        let Some(mut t) = self.overview.as_ref().and_then(|o| o.triage.clone()) else { return };
-        t.proposals.retain(|p| !matches!(p.kind, agentbench_core::ProposalKind::AddProject | agentbench_core::ProposalKind::GlobalNote));
-        let autopilot_open = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("autopilot_open"))).unwrap_or(false);
-        if t.proposals.is_empty() && !t.running && !autopilot_open {
-            return;
-        }
-        let names: std::collections::HashMap<_, _> = self
-            .overview
-            .iter()
-            .flat_map(|o| &o.projects)
-            .map(|p| (p.id, p.name.clone()))
-            .collect();
-        let mut run = false;
-        let mut toggle = false;
-        let open = self.triage_open;
-        let mut decide: Option<(agentbench_core::Id, bool)> = None;
-        let mut note: Option<(agentbench_core::Id, String)> = None;
-        let projects: Vec<Project> = names_projects(self);
-        ui.add_space(4.0);
-        section_panel(ui, |ui| {
-            ui.horizontal(|ui| {
-                let status = if t.running {
-                    "reading every project".to_string()
-                } else if t.last_status.is_empty() {
-                    "cross-project review, not run yet".to_string()
-                } else {
-                    t.last_status.clone()
-                };
-                let count = match t.proposals.len() {
-                    0 => "no proposals".to_string(),
-                    1 => "1 proposal".to_string(),
-                    n => format!("{n} proposals"),
-                };
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let more = ui.add(Key::new(if open { "hide" } else { "details" }).outline(VALUE));
-                    more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("triage details, {count}")));
-                    toggle = more.clicked();
-                    let key = ui.add_enabled(!t.running, Key::new("run now").outline(VALUE));
-                    key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "triage run"));
-                    run = key.clicked();
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        Line::new().legend("triage review").size(10.0).tint(LEGEND).gap(8.0).value(&count).size(11.0).tint(READOUT).gap(8.0).note(&status).size(10.0).elided(ui);
-                    });
-                });
-            });
-            if open {
-            egui::ScrollArea::vertical()
-                .id_salt("triage_scroll")
-                .max_height(PANEL_MAX_H)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-            for p in &projects {
-                let id = egui::Id::unique(("triage_note", p.id));
-                let mut text = ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| {
-                    t.notes.iter().find(|(pid, _)| *pid == p.id).map(|(_, n)| n.clone()).unwrap_or_default()
-                });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.allocate_ui(Vec2::new(70.0, 18.0), |ui| { ui.set_width(70.0); Line::new().value(&p.name).size(11.0).elided(ui); });
-                    let edit = ui.add(egui::TextEdit::singleline(&mut text).hint_text("what matters here").desired_width(220.0));
-                    crate::system::ime_field(&edit, &text);
-                    if edit.changed() {
-                        ui.ctx().data_mut(|d| d.insert_temp(id, text.clone()));
-                    }
-                    if edit.lost_focus() {
-                        note = Some((p.id, text.clone()));
-                    }
-                });
-            }
-            for pr in &t.proposals {
-                ui.add_space(2.0);
-                let where_ = pr.projects.iter().filter_map(|i| names.get(i).cloned()).collect::<Vec<_>>().join(", ");
-                let sessions = if pr.sessions.is_empty() { String::new() } else { format!(", {} sessions", pr.sessions.len()) };
-                let evidence = format!(
-                    "{} across {} project{} ({where_}): issues {}{sessions}",
-                    pr.kind.as_str(),
-                    pr.projects.len(),
-                    if pr.projects.len() == 1 { "" } else { "s" },
-                    pr.issues.iter().map(|i| format!("#{i}")).collect::<Vec<_>>().join(" ")
-                );
-                Line::new().value(&pr.summary).size(11.5).elided(ui);
-                ui.horizontal(|ui| {
-                    Line::new().note(&evidence).size(10.0).elided(ui);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let reject = ui.add(Key::new("reject").outline(FAULT));
-                        reject.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("reject proposal {}", pr.id)));
-                        if reject.clicked() {
-                            decide = Some((pr.id, false));
-                        }
-                        let accept = ui.add(Key::new("accept").outline(READOUT));
-                        accept.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("accept proposal {}", pr.id)));
-                        if accept.clicked() {
-                            decide = Some((pr.id, true));
-                        }
-                    });
-                });
-            }
-                });
-            }
-        });
-        if toggle {
-            self.triage_open = !self.triage_open;
-        }
-        if let Some(c) = &mut self.client {
-            if run {
-                c.triage_run();
-            }
-            if let Some((id, accept)) = decide {
-                c.triage_decide(id, accept);
-            }
-            if let Some((project, text)) = note {
-                c.triage_patch(&agentbench_core::TriagePatch {
-                    note_project: Some(project),
-                    note: Some(text),
-                    ..Default::default()
-                });
-            }
         }
     }
 
@@ -830,7 +656,6 @@ impl App {
         if !collapsed && self.supervisor_chat() == Some(s.id) {
             self.autopilot_panel(ui);
             self.questions_panel(ui, s.id);
-            self.triage_panel(ui);
         }
         self.add_project_cards(ui, s.id);
         self.global_note_cards(ui, s.id);
@@ -1124,10 +949,6 @@ impl App {
             ui.ctx().request_repaint();
         }
     }
-}
-
-fn names_projects(app: &App) -> Vec<Project> {
-    app.overview().iter().flat_map(|o| &o.projects).filter(|p| !p.builtin()).cloned().collect()
 }
 
 pub(super) fn haru_line(ui: &mut Ui, words: &str) {
