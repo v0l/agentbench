@@ -61,12 +61,12 @@ fn ssh_flag(args: &[String], at: &mut usize, values: &[&str], bools: &[&str], ou
         out.push(tok.clone());
         return Ok(());
     }
-    if tok.starts_with("-o") {
-        let value = if tok.len() > 2 {
-            tok[2..].to_string()
-        } else {
+    if let Some(rest) = tok.strip_prefix("-o") {
+        let value = if rest.is_empty() {
             *at += 1;
             args.get(*at).cloned().ok_or("-o needs a value")?
+        } else {
+            rest.to_string()
         };
         ssh_option(&value)?;
         out.push("-o".into());
