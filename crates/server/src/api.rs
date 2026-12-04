@@ -215,8 +215,6 @@ pub fn router(api: Api) -> Router {
         .route("/api/server/restart", post(restart_server))
         .route("/api/global-notes", get(get_global_notes).put(put_global_note))
         .route("/api/autopilot", get(get_autopilot).patch(patch_autopilot))
-        .route("/api/triage", get(get_triage).patch(patch_triage))
-        .route("/api/triage/run", post(run_triage))
         .route("/api/triage/{id}/accept", post(accept_proposal))
         .route("/api/triage/{id}/reject", post(reject_proposal))
         .route("/api/settings/title", get(get_title).put(put_title))
@@ -446,7 +444,7 @@ async fn overview(State(api): State<Api>) -> Reply<Overview> {
         sessions: api.runner.with_queued(store.sessions()?),
         supervisor: api.runner.supervisor_session().map(|s| s.id),
         autopilot: Some(crate::autopilot::state_for(&api.runner)),
-        triage: Some(crate::triage::state(store)),
+        triage: None,
         visions: store.visions()?,
         usage: Some(usage_report(&api)?),
         host: Some(crate::host::sample()).map(|mut h| {
@@ -1513,29 +1511,6 @@ async fn patch_autopilot(
     let state = crate::autopilot::state_for(&api.runner);
     changed(&api);
     Ok(Json(state))
-}
-
-async fn get_triage(State(api): State<Api>) -> Reply<agentbench_core::TriageState> {
-    Ok(Json(crate::triage::state(api.runner.store())))
-}
-
-async fn patch_triage(
-    State(api): State<Api>,
-    Json(patch): Json<agentbench_core::TriagePatch>,
-) -> Reply<agentbench_core::TriageState> {
-    let state = crate::triage::apply(api.runner.store(), &patch)?;
-    changed(&api);
-    Ok(Json(state))
-}
-
-async fn run_triage(State(api): State<Api>) -> Reply<agentbench_core::TriageState> {
-    if api.runner.titles().and_then(|t| t.target()).is_none() {
-        return Err(bad("no model to triage with: set one under settings"));
-    }
-    if !crate::triage::start(api.runner.clone()) {
-        return Err(bad("a triage run is already going"));
-    }
-    Ok(Json(crate::triage::state(api.runner.store())))
 }
 
 async fn accept_proposal(
@@ -2821,9 +2796,7 @@ mod tests {
         let no = store
             .add_proposal("x:2", &proposal(Change::Comment { issue_id: b, body: "nope".into() }))
             .unwrap();
-        let (st, list) = call(&f.app, "GET", "/api/triage", None, T).await;
-        assert_eq!(st, StatusCode::OK);
-        assert_eq!(list["proposals"].as_array().unwrap().len(), 2);
+        assert_eq!(store.proposals(ProposalState::Pending).unwrap().len(), 2);
 
         let (st, _) = call(&f.app, "POST", &format!("/api/triage/{yes}/accept"), None, T).await;
         assert_eq!(st, StatusCode::OK);
@@ -2836,8 +2809,16 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert!(store.comments(b).unwrap().is_empty(), "a rejected proposal changes nothing");
         assert!(store.proposal_known("x:2").unwrap(), "and is remembered");
-        let (_, list) = call(&f.app, "GET", "/api/triage", None, T).await;
-        assert!(list["proposals"].as_array().unwrap().is_empty());
+        assert!(store.proposals(ProposalState::Pending).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_triage_review_routes_are_gone_and_the_overview_has_no_triage_state() {
+        let f = fixture();
+        assert_eq!(call(&f.app, "GET", "/api/triage", None, T).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&f.app, "POST", "/api/triage/run", None, T).await.0, StatusCode::NOT_FOUND);
+        let (_, overview) = call(&f.app, "GET", "/api/overview", None, T).await;
+        assert!(overview["triage"].is_null());
     }
 
     #[tokio::test]
