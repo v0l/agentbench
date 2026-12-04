@@ -1741,7 +1741,7 @@ impl App {
     /// The rewind state for a session's transcript rows: shown, or hidden with the reason.
     fn rewindable(&self, session: SessionId) -> Option<Option<&'static str>> {
         let s = self.session_by_id(session)?;
-        if self.server_has(s.project_id, agentbench_core::API_REWIND) == false {
+        if !self.server_has(s.project_id, agentbench_core::API_REWIND) {
             return Some(Some("the server is older than this feature"));
         }
         if s.status.busy() {
@@ -4998,6 +4998,7 @@ mod tests {
         let call = |id: i64, name: &str, input: serde_json::Value| Message {
             id,
             session_id: SessionId(Default::default()),
+            rewound: None,
             entry: Entry::Tool {
                 call_id: format!("c{id}"),
                 name: name.into(),
@@ -5173,6 +5174,7 @@ mod tests {
         Message {
             id,
             session_id: SessionId::default(),
+            rewound: None,
             entry: Entry::Assistant { text: text.into() },
             created_at: 0,
         }

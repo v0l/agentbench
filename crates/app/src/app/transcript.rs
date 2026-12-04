@@ -91,12 +91,10 @@ impl App {
         let many: Vec<shared::Question>;
         let files: Vec<File>;
         let rewound = m.rewound.as_deref();
-        if let Some(kind) = rewound {
-            if kind == agentbench_core::REWOUND_HEAD {
-                let t = self.transcripts.entry(session).or_default();
-                if !t.rewound.contains(&m.id) {
-                    t.rewound.push(m.id);
-                }
+        if rewound == Some(agentbench_core::REWOUND_HEAD) {
+            let t = self.transcripts.entry(session).or_default();
+            if !t.rewound.contains(&m.id) {
+                t.rewound.push(m.id);
             }
         }
         let item = match &m.entry {

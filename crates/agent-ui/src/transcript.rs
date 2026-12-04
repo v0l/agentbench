@@ -240,9 +240,7 @@ pub fn you(
     ui.add_space(6.0);
     let (rail, fill) = if queued {
         (LEGEND, egui::Color32::TRANSPARENT)
-    } else if foldable && !open {
-        (ETCH, egui::Color32::TRANSPARENT)
-    } else if rewound.is_some() {
+    } else if (foldable && !open) || rewound.is_some() {
         (ETCH, egui::Color32::TRANSPARENT)
     } else {
         (READOUT, PANEL)

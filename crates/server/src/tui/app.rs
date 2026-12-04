@@ -385,19 +385,20 @@ impl App {
             self.quit_armed = None;
         }
         if self.overlay != Overlay::None {
-            if let Overlay::Rewind { edit: Some(_), .. } = &self.overlay {
-                if !ctrl && !alt {
-                    match k.code {
-                        KeyCode::Char(c) => {
-                            self.editor.insert(c);
-                            return None;
-                        }
-                        KeyCode::Backspace => {
-                            self.editor.backspace();
-                            return None;
-                        }
-                        _ => {}
+            if let Overlay::Rewind { edit: Some(_), .. } = &self.overlay
+                && !ctrl
+                && !alt
+            {
+                match k.code {
+                    KeyCode::Char(c) => {
+                        self.editor.insert(c);
+                        return None;
                     }
+                    KeyCode::Backspace => {
+                        self.editor.backspace();
+                        return None;
+                    }
+                    _ => {}
                 }
             }
             return self.overlay_key(k);
@@ -623,7 +624,7 @@ impl App {
                     None
                 }
                 KeyCode::Enter => {
-                    let Some((id, text)) = rows.get(*at) else { return None };
+                    let (id, text) = rows.get(*at)?;
                     if edit.is_none() {
                         *edit = Some(text.clone());
                         self.editor.set(text);
@@ -1048,7 +1049,7 @@ pub mod tests {
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(
             (rows[0].0, rows[1].0),
-            (3 * agentbench_core::SHOWN_PER_ROW, 1 * agentbench_core::SHOWN_PER_ROW),
+            (3 * agentbench_core::SHOWN_PER_ROW, agentbench_core::SHOWN_PER_ROW),
             "newest first"
         );
         assert_eq!(*at, 0);

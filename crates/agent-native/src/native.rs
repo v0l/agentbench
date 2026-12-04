@@ -5735,6 +5735,7 @@ for line in sys.stdin:
                     session_id: context().session,
                     entry: e.clone(),
                     created_at: 0,
+                    rewound: None,
                 })
                 .collect::<Vec<_>>(),
         );

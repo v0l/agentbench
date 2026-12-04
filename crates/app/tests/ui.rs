@@ -5057,7 +5057,7 @@ fn rewinding_asks_then_truncates_the_transcript() {
     until(&mut h, "the confirm", |h| h.query_by_label("rewind").is_some());
     shot(&mut h, "rewind-confirm");
     h.get_by_label("rewind").click();
-    until(&mut h, "the marker", |h| {
+    until(&mut h, "the marker", |_h| {
         rig.store.messages(session.id, 0).unwrap().iter().any(|m| m.rewound.is_some())
     });
     until(&mut h, "the refetched transcript", |h| h.state().transcript_len(session.id) >= 3);

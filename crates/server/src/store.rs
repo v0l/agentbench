@@ -4112,7 +4112,7 @@ mod tests {
             }
         };
         let call = s.add_message(sess.id, &said("c1")).unwrap();
-        let shown = agentbench_core::shown(&[call.clone()]);
+        let shown = agentbench_core::shown(std::slice::from_ref(&call));
         assert_eq!(shown.len(), 1, "the tool result folds into the tool row");
         let tool_id = shown[0].id;
         let found = s.message_row(sess.id, tool_id).unwrap();
