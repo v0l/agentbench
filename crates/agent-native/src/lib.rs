@@ -55,6 +55,7 @@ pub struct Context {
     pub automation: String,
     pub quota: String,
     pub vision: String,
+    pub on_node: bool,
 }
 
 /// A file the user sent with a message, written out where an agent can read it.
@@ -317,8 +318,16 @@ pub fn brief(c: &Context) -> String {
     out.push_str(FILE_TOOLS);
     out.push_str("\n\n");
     out.push_str(PLANNING);
+    if c.on_node {
+        out.push_str("\n\n");
+        out.push_str(NODE_MAIN);
+    }
     out
 }
+
+const NODE_MAIN: &str = "<node_main>\n\
+This worktree is on a worker node. The node's default branch (main or master) is a copy of the primary's, refreshed from it by agentbench before every turn: it equals the primary's default branch head at that moment. Only the primary commits to it, and you must never commit to it on the node. When you are told the default branch moved, `git merge <default>` inside this worktree takes the primary's current commits. A notice in the chat says each time the node's copy was refreshed.\n\
+</node_main>";
 
 pub fn standalone_brief(c: &Context) -> String {
     format!(
@@ -569,6 +578,7 @@ pub fn context() -> Context {
         automation: String::new(),
         quota: String::new(),
         vision: String::new(),
+        on_node: false,
     }
 }
 

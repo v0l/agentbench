@@ -1275,6 +1275,9 @@ impl Runner {
             return Ok(());
         }
         let Some(first) = make(false) else { return Ok(()) };
+        if !self.draining() {
+            self.refresh_node_main(session);
+        }
         if self.draining() {
             drop(all);
             if mode == Mode::Compact {
@@ -1630,7 +1633,9 @@ impl Runner {
         let base = self.base.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let home = project.as_ref().is_some_and(|p| p.home);
         let supervisor = project.as_ref().is_some_and(|p| p.supervisor);
+        let on_node = self.store.node_of_path(&session.cwd).ok().flatten().is_some();
         Context {
+            on_node,
             session: session.id,
             project_id: session.project_id,
             project: project.as_ref().map(|p| p.name.clone()).unwrap_or_default(),

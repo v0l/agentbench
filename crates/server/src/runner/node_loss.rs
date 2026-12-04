@@ -13,6 +13,20 @@ impl Runner {
         self.store.node_of_path(&s.cwd).ok().flatten()
     }
 
+    pub(super) fn refresh_node_main(&self, session: &Session) {
+        if self.node_of_session(session.id).is_none() {
+            return;
+        }
+        let Ok(tree) = self.store.worktree(session.worktree_id) else { return };
+        match crate::node_git::refresh_tree(&self.store, &tree) {
+            Ok(Some(r)) => {
+                let _ = self.store.add_message(session.id, &Entry::Notice { text: r.notice() });
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!("could not refresh the node's default branch for {}: {e}", session.id),
+        }
+    }
+
     pub fn node_lost_for(&self, session: SessionId) -> bool {
         match self.node_of_session(session) {
             Some(node) => !self.links.state(node).online,
