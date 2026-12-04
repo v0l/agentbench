@@ -385,6 +385,12 @@ pub enum NodesAction {
 }
 
 #[derive(Subcommand)]
+pub enum ProjectsAction {
+    /// Rename a project, by its current name.
+    Rename { project: String, name: String },
+}
+
+#[derive(Subcommand)]
 pub enum Command {
     Serve,
     /// Run as a worker node of a primary: dials out, hosts no supervisor, autopilot or listener.
@@ -412,6 +418,11 @@ pub enum Command {
     Nodes {
         #[command(subcommand)]
         action: Option<NodesAction>,
+    },
+    /// Rename a project.
+    Projects {
+        #[command(subcommand)]
+        action: ProjectsAction,
     },
     /// Create issues, set their model level, or show and set a project's level table.
     Issue {
@@ -1243,6 +1254,12 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", autopilot_text(&crate::autopilot::state(&store)));
             Ok(())
         }
+        Command::Projects { action } => {
+            let ProjectsAction::Rename { project, name } = action;
+            let p = rename_project(&store, &project, &name)?;
+            println!("{} is now {}", project, p.name);
+            Ok(())
+        }
         Command::Issue { action } => {
             let find = |name: &str| -> Result<agentbench_core::Project, String> {
                 store
@@ -1313,8 +1330,35 @@ pub async fn run(cli: Cli) -> Result<(), String> {
     }
 }
 
+pub fn rename_project(store: &Store, project: &str, name: &str) -> Result<agentbench_core::Project, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("the new name is empty".into());
+    }
+    let found = store
+        .projects()
+        .map_err(|e| e.0)?
+        .into_iter()
+        .find(|p| p.name == project)
+        .ok_or_else(|| format!("no project named {project}"))?;
+    store
+        .update_project(found.id, &agentbench_core::ProjectPatch { name: Some(name.to_string()), ..Default::default() })
+        .map_err(|e| e.0)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn projects_rename_changes_the_name_and_refuses_unknown_or_empty() {
+        let store = Store::memory().unwrap();
+        let (p, _) = crate::store::testing::project(&store, "/tmp/renamer");
+        let renamed = super::rename_project(&store, &p.name, " Billing ").unwrap();
+        assert_eq!(renamed.name, "Billing");
+        assert_eq!(store.project(p.id).unwrap().name, "Billing");
+        assert!(super::rename_project(&store, "nope", "x").is_err());
+        assert!(super::rename_project(&store, "Billing", "  ").is_err());
+    }
+
     #[test]
     fn the_primary_link_comes_from_the_value_or_a_file() {
         let dir = tempfile::tempdir().unwrap();

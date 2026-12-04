@@ -1,7 +1,7 @@
 //! The settings dialog and its tabs: server and pairing, speech, appearance.
 
 use super::*;
-use agentbench_core::{Automation, Risky};
+use agentbench_core::Automation;
 
 impl App {
     pub(super) fn open_settings(&mut self) {
@@ -14,9 +14,6 @@ impl App {
         let asking_agent = self.client.is_some() && !cfg!(target_os = "android");
         self.settings = Some(Settings {
             page: Page::General,
-            project_filter: String::new(),
-            renaming: None,
-            deploying: None,
             speech: self.speech.clone(),
             place: if self.remote || self.local.is_none() { Where::Remote } else { Where::Local },
             url,
@@ -141,24 +138,12 @@ impl App {
         let installed = self.installed.clone();
         let scanning = self.font_scan.is_some();
         let main_list = self.agent_models.get("native").cloned();
-        let lost_nodes = self.lost_node_names();
-        let project_rows: Vec<(agentbench_core::Project, Vec<Worktree>)> = self
-            .overview
-            .iter()
-            .flat_map(|o| &o.projects)
-            .filter(|p| !p.builtin())
-            .map(|p| {
-                let trees = self.overview.iter().flat_map(|o| &o.worktrees);
-                (p.clone(), trees.filter(|w| w.project_id == p.id).cloned().collect())
-            })
-            .collect();
-        let mut project_action: Option<ProjectAction> = None;
+        let mut autopilot_action: Option<AutopilotAction> = None;
         let default_level = self.default_level();
         let judge_default = self
             .autopilot()
             .filter(|_| self.client.as_ref().is_some_and(|h| h.server_has(h.focus().unwrap_or(0), agentbench_core::API_JUDGE_GOALS)))
             .map(|a| a.judge_unset_goals);
-        let server_work = self.client.as_ref().is_some_and(|h| h.server_has(h.focus().unwrap_or(0), agentbench_core::API_ISSUE_WORK));
         let m = egui::Modal::new(egui::Id::unique("settings"))
             .backdrop_color(egui::Color32::from_black_alpha(150))
             .show(ctx, |ui| {
@@ -172,7 +157,7 @@ impl App {
                     vec![
                         (Page::General, "general"),
                         (Page::Speech, "speech"),
-                        (Page::Projects, "projects"),
+                        (Page::Autopilot, "autopilot"),
                         (Page::Agent, "agent"),
                         (Page::Titles, "titles"),
                     ]
@@ -268,18 +253,8 @@ impl App {
                     }
                     ui.add_space(8.0);
                     speech_devices(ui, &st.speech, st.audio.as_ref(), can_close);
-                } else if st.page == Page::Projects {
-                    project_action = projects_section(
-                        ui,
-                        &project_rows,
-                        &mut st.project_filter,
-                        &mut st.renaming,
-                        &mut st.deploying,
-                        default_level,
-                        judge_default,
-                        server_work,
-                        &lost_nodes,
-                    );
+                } else if st.page == Page::Autopilot {
+                    autopilot_action = autopilot_section(ui, default_level, judge_default);
                 } else if !can_close && st.place == Where::Remote {
                     hint(ui, "Connect to a server to set up its agents.");
                 } else if let Some(e) = &st.agent_error {
@@ -523,45 +498,9 @@ impl App {
             let ctx = ctx.clone();
             self.scanner = Some(crate::scan::Scanner::start(move || ctx.request_repaint()));
         }
-        match project_action {
-            Some(ProjectAction::Remove(id, name)) => {
-                self.confirm = Some(Confirm::Project(id, name));
-            }
-            Some(ProjectAction::Rename(id, name)) => {
-                if let Some(c) = &mut self.client {
-                    c.update_project(
-                        id,
-                        &agentbench_core::ProjectPatch { name: Some(name), ..Default::default() },
-                    );
-                }
-            }
-            Some(ProjectAction::Vision(id)) => self.open_vision(id),
-            Some(ProjectAction::Work(id)) => self.open_work(id),
-            Some(ProjectAction::Notes(id)) => {
-                self.notes_view = Some((id, Vec::new()));
-                if let Some(c) = &mut self.client {
-                    c.notes(id);
-                }
-            }
-            Some(ProjectAction::Rescan(id)) => {
-                if let Some(c) = &mut self.client {
-                    c.sync_project(id);
-                }
-            }
-            Some(ProjectAction::NewWorktree(id)) => {
-                self.new_worktree = Some((id, String::new()));
-            }
-            Some(ProjectAction::RemoveWorktree(w)) => {
-                self.confirm = Some(Confirm::Worktree(w.id, w.label(), w.missing));
-            }
-            Some(ProjectAction::Level(id, level)) => self.set_project_level(id, level),
-            Some(ProjectAction::JudgeDefault(on)) => self.set_judge_unset_goals(on),
-            Some(ProjectAction::Judge(id, on)) => self.set_project_judge(id, on),
-            Some(ProjectAction::Risky(id, risky)) => self.set_project_risky(id, risky),
-            Some(ProjectAction::Deploy(id, deploy)) => {
-                self.patch_project(id, agentbench_core::ProjectPatch { deploy: Some(deploy), ..Default::default() });
-            }
-            Some(ProjectAction::DefaultLevel(level)) => self.set_default_level(level),
+        match autopilot_action {
+            Some(AutopilotAction::JudgeDefault(on)) => self.set_judge_unset_goals(on),
+            Some(AutopilotAction::DefaultLevel(level)) => self.set_default_level(level),
             None => {}
         }
         if restart_now
@@ -1689,146 +1628,12 @@ fn speech_devices(
     });
 }
 
-enum ProjectAction {
-    Remove(Id, String),
-    Rescan(Id),
-    Notes(Id),
-    Work(Id),
-    Vision(Id),
-    NewWorktree(Id),
-    RemoveWorktree(Worktree),
-    Rename(Id, String),
-    Level(Id, Option<Automation>),
-    Risky(Id, Vec<Risky>),
-    Deploy(Id, String),
+enum AutopilotAction {
     DefaultLevel(Automation),
     JudgeDefault(bool),
-    Judge(Id, Option<bool>),
 }
 
-fn automation_rows(
-    ui: &mut Ui,
-    p: &agentbench_core::Project,
-    default: Automation,
-    deploying: &mut Option<(Id, String)>,
-    action: &mut Option<ProjectAction>,
-) {
-    let level = p.level(default);
-    let inherited = p.automation.is_none();
-    let narrow = ui.ctx().content_rect().width() < 720.0;
-    let body = |ui: &mut Ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let width = if narrow { ui.available_width().clamp(100.0, 170.0) } else { 170.0 };
-        if let Some(l) = level_slider(ui, &format!("{} automation", p.name), level, inherited, width) {
-            *action = Some(ProjectAction::Level(p.id, Some(l)));
-        }
-        if narrow {
-            ui.end_row();
-        }
-        let word = if inherited { format!("{} (default)", level.label()) } else { level.label().to_string() };
-        Line::new().set(word).size(11.0).tint(if inherited { READOUT_DIM } else { READOUT }).show(ui);
-        if !inherited {
-            let k = ui.add(Key::new("use default").outline(VALUE).id_salt(("default", p.id)));
-            k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} use default", p.name)));
-            if k.clicked() {
-                *action = Some(ProjectAction::Level(p.id, None));
-            }
-        }
-    };
-    if narrow {
-        ui.add(egui::Label::new(egui_bench::text::legend("automation")).wrap());
-        ui.horizontal_wrapped(body);
-    } else {
-        row_help(ui, "automation", "What the supervisor may do here without asking. Above this it proposes instead.", body);
-    }
-    hint(ui, level.about());
-    row_help(
-        ui,
-        "risky actions",
-        "Only run at full auto, and only the ones switched on here. Off by default.",
-        |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for r in Risky::ALL {
-                    let on = p.risky.contains(&r);
-                    let t = tap_toggle(ui, r.label(), on);
-                    t.widget_info(|| {
-                        egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, format!("{} {}", p.name, r.label()))
-                    });
-                    if t.clicked() {
-                        let mut next: Vec<Risky> = p.risky.iter().copied().filter(|x| *x != r).collect();
-                        if !on {
-                            next.push(r);
-                        }
-                        *action = Some(ProjectAction::Risky(p.id, next));
-                    }
-                }
-            });
-        },
-    );
-    if level != Automation::FullAuto && !p.risky.is_empty() {
-        hint(ui, "These stay off until the project is at full auto.");
-    }
-    match deploying.as_mut().filter(|(id, _)| *id == p.id) {
-        Some((id, text)) => {
-            let id = *id;
-            let mut done = false;
-            let mut save = false;
-            row(ui, "deploy", |ui| {
-                field_then(ui, text, "command run from the main checkout", 150.0, |ui| {
-                    save = ui.add(Key::new("save").solid(READOUT).id_salt(("deploy-save", id))).clicked();
-                    if ui.add(Key::new("cancel").outline(VALUE).id_salt(("deploy-cancel", id))).clicked() {
-                        done = true;
-                    }
-                });
-            });
-            if save {
-                *action = Some(ProjectAction::Deploy(id, text.trim().to_string()));
-                done = true;
-            }
-            if done {
-                *deploying = None;
-            }
-        }
-        None => {
-            row(ui, "deploy", |ui| {
-                Line::new().set(p.deploy.as_deref().unwrap_or("not set")).size(11.0).tint(if p.deploy.is_some() { READOUT } else { LEGEND }).show(ui);
-                let k = ui.add(Key::new("edit").outline(VALUE).id_salt(("deploy-edit", p.id)));
-                if k.clicked() {
-                    *deploying = Some((p.id, p.deploy.clone().unwrap_or_default()));
-                }
-            });
-        }
-    }
-}
-
-fn judge_row(ui: &mut Ui, p: &agentbench_core::Project, global: bool, action: &mut Option<ProjectAction>) {
-    row_help(ui, "judge goalless", "Whether the supervisor judges this project's goalless issues against its vision.", |ui| {
-        ui.horizontal_wrapped(|ui| {
-            let choices = [(Some(true), "on".to_string()), (Some(false), "off".to_string()), (None, format!("default ({})", if global { "on" } else { "off" }))];
-            for (value, word) in choices {
-                let picked = p.judge_unset_goals == value;
-                let t = tap_toggle(ui, &word, picked);
-                t.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, picked, format!("{} judge goalless {word}", p.name)));
-                if t.clicked() && !picked {
-                    *action = Some(ProjectAction::Judge(p.id, value));
-                }
-            }
-        });
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
-fn projects_section(
-    ui: &mut Ui,
-    rows: &[(agentbench_core::Project, Vec<Worktree>)],
-    filter: &mut String,
-    renaming: &mut Option<(Id, String)>,
-    deploying: &mut Option<(Id, String)>,
-    default: Automation,
-    judge_default: Option<bool>,
-    server_work: bool,
-    lost: &std::collections::HashSet<String>,
-) -> Option<ProjectAction> {
+fn autopilot_section(ui: &mut Ui, default: Automation, judge_default: Option<bool>) -> Option<AutopilotAction> {
     let mut action = None;
     let phone = ui.ctx().content_rect().width() < 720.0;
     section(ui, "automation", "for projects with no level of their own", |ui| {
@@ -1836,7 +1641,7 @@ fn projects_section(
             ui.spacing_mut().item_spacing.x = 8.0;
             let width = if phone { (ui.available_width() - 110.0).clamp(60.0, 170.0) } else { 170.0 };
             if let Some(l) = level_slider(ui, "default automation", default, false, width) {
-                action = Some(ProjectAction::DefaultLevel(l));
+                action = Some(AutopilotAction::DefaultLevel(l));
             }
             Line::new().set(default.label()).size(11.0).show(ui);
         });
@@ -1846,127 +1651,10 @@ fn projects_section(
                 let t = tap_toggle(ui, if on { "on" } else { "off" }, on);
                 t.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, "judge goalless issues"));
                 if t.clicked() {
-                    action = Some(ProjectAction::JudgeDefault(!on));
+                    action = Some(AutopilotAction::JudgeDefault(!on));
                 }
             });
         }
     });
-    ui.add_space(8.0);
-    field(ui, filter, "filter projects");
-    ui.add_space(6.0);
-    let needle = filter.trim().to_lowercase();
-    for (p, trees) in rows {
-        if !needle.is_empty()
-            && !p.name.to_lowercase().contains(&needle)
-            && !p.path.to_lowercase().contains(&needle)
-        {
-            continue;
-        }
-        section(ui, &p.name, &short_path(&p.path), |ui| {
-            automation_rows(ui, p, default, deploying, &mut action);
-            if let Some(global) = judge_default {
-                judge_row(ui, p, global, &mut action);
-            }
-            ui.add_space(4.0);
-            for w in trees {
-                ui.horizontal(|ui| {
-                    let tint = if w.missing { FAULT } else { VALUE };
-                    Line::new().value(w.label()).tint(tint).size(11.5).show(ui);
-                    if w.main {
-                        chip(ui, "main", LEGEND, false);
-                    }
-                    if !w.node_name.is_empty() {
-                        let down = lost.contains(&w.node_name);
-                        let text = if down { format!("{} node lost", w.node_name) } else { w.node_name.clone() };
-                        chip(ui, &text, if down { FAULT } else { TRACE }, down).widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Label, true, format!("worktree {} on node {text}", w.label()))
-                        });
-                    }
-                    if w.missing {
-                        chip(ui, "gone", FAULT, true);
-                    }
-                    if !w.main && !phone {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let label = if w.missing { "forget" } else { "remove" };
-                            if ui.add(Key::new(label).outline(FAULT)).clicked() {
-                                action = Some(ProjectAction::RemoveWorktree(w.clone()));
-                            }
-                        });
-                    }
-                });
-                if !w.main && phone {
-                    let label = if w.missing { "forget" } else { "remove" };
-                    if ui.add(Key::new(label).outline(FAULT)).clicked() {
-                        action = Some(ProjectAction::RemoveWorktree(w.clone()));
-                    }
-                }
-            }
-            if let Some((id, text)) = renaming.as_mut().filter(|(id, _)| *id == p.id) {
-                let id = *id;
-                let mut done = false;
-                let mut save_clicked = false;
-                let r = ui
-                    .horizontal(|ui| {
-                        let w = (ui.available_width() - 220.0).max(120.0);
-                        let r = ui
-                            .allocate_ui(Vec2::new(w, KEY_H), |ui| field(ui, text, "project name"));
-                        let key = ui.add(Key::new("save name").solid(READOUT));
-                        key.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Button, true, "save name")
-                        });
-                        save_clicked = key.clicked();
-                        if ui.add(Key::new("cancel").outline(VALUE)).clicked() {
-                            done = true;
-                        }
-                        r.inner
-                    })
-                    .inner;
-                r.request_focus();
-                let enter = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (save_clicked || enter) && !text.trim().is_empty() {
-                    action = Some(ProjectAction::Rename(id, text.trim().to_string()));
-                    done = true;
-                }
-                if done {
-                    *renaming = None;
-                }
-            }
-            ui.horizontal_wrapped(|ui| {
-                let rename = ui.add(Key::new("rename").outline(VALUE));
-                rename.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, "rename project")
-                });
-                if rename.clicked() {
-                    *renaming = Some((p.id, p.name.clone()));
-                }
-                if ui.add(Key::new("new worktree").outline(VALUE)).clicked() {
-                    action = Some(ProjectAction::NewWorktree(p.id));
-                }
-                let vision = ui.add(Key::new("vision").outline(VALUE));
-                vision.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, "project vision")
-                });
-                if vision.clicked() {
-                    action = Some(ProjectAction::Vision(p.id));
-                }
-                if ui.add(Key::new("notes").outline(VALUE)).clicked() {
-                    action = Some(ProjectAction::Notes(p.id));
-                }
-                if server_work && ui.add(Key::new("work").outline(VALUE)).clicked() {
-                    action = Some(ProjectAction::Work(p.id));
-                }
-                if ui.add(Key::new("rescan").outline(VALUE)).clicked() {
-                    action = Some(ProjectAction::Rescan(p.id));
-                }
-                if ui.add(Key::new("remove project").outline(FAULT)).clicked() {
-                    action = Some(ProjectAction::Remove(p.id, p.name.clone()));
-                }
-            });
-        });
-        ui.add_space(8.0);
-    }
-    if rows.is_empty() {
-        hint(ui, "no projects yet, add one from the chat list");
-    }
     action
 }

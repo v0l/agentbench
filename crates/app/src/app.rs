@@ -457,16 +457,13 @@ struct Start {
 enum Page {
     General,
     Speech,
-    Projects,
+    Autopilot,
     Agent,
     Titles,
 }
 
 struct Settings {
     page: Page,
-    project_filter: String,
-    renaming: Option<(Id, String)>,
-    deploying: Option<(Id, String)>,
     speech: crate::voice::Settings,
     place: Where,
     url: String,
@@ -645,8 +642,6 @@ struct HandsFree {
 }
 
 enum Confirm {
-    Project(Id, String),
-    Worktree(Id, String, bool),
     Session(SessionId, String),
     Issue(Id, String),
     Merge(Id, i64, String),
@@ -776,6 +771,7 @@ pub struct App {
     vision_edit: Option<VisionEdit>,
     group: Group,
     rename_chat: Option<(SessionId, String)>,
+    rename_project: Option<(Id, String)>,
     viewer: Option<viewer::Viewer>,
     project: Option<Id>,
     session: Option<SessionId>,
@@ -1020,6 +1016,7 @@ impl App {
             vision_edit: None,
             group: Group::State,
             rename_chat: None,
+            rename_project: None,
             viewer: None,
             project: None,
             session: None,
@@ -1486,7 +1483,7 @@ impl App {
         if let Some(st) = &mut self.settings {
             st.page = match page {
                 "speech" => Page::Speech,
-                "projects" => Page::Projects,
+                "autopilot" | "projects" => Page::Autopilot,
                 "agent" => Page::Agent,
                 "titles" => Page::Titles,
                 _ => Page::General,
@@ -2898,11 +2895,11 @@ impl App {
             return;
         };
         let name = self.project_name(project);
-        self.open_settings();
-        if let Some(st) = &mut self.settings {
-            st.page = Page::Projects;
-            st.renaming = Some((project, name));
-        }
+        self.rename_project = Some((project, name));
+    }
+
+    pub fn rename_project_open(&self) -> bool {
+        self.rename_project.is_some()
     }
 
     pub fn start_rename_chat(&mut self, sid: SessionId) {
@@ -3642,15 +3639,6 @@ impl App {
         self.autopilot().map(|a| a.default_level).unwrap_or_default()
     }
 
-    pub fn project_level(&self, id: Id) -> Option<(agentbench_core::Automation, bool)> {
-        let p = self.overview.as_ref()?.projects.iter().find(|p| p.id == id)?;
-        Some((p.level(self.default_level()), p.automation.is_none()))
-    }
-
-    pub fn set_project_level(&mut self, id: Id, level: Option<agentbench_core::Automation>) {
-        self.patch_project(id, ProjectPatch { automation: Some(level), ..Default::default() });
-    }
-
     pub fn set_project_risky(&mut self, id: Id, risky: Vec<agentbench_core::Risky>) {
         self.patch_project(id, ProjectPatch { risky: Some(risky), ..Default::default() });
     }
@@ -3717,24 +3705,6 @@ impl App {
             if levels != *saved {
                 self.patch_project(project.id, ProjectPatch { model_levels: Some(levels), ..Default::default() });
             }
-        }
-    }
-
-    pub(super) fn level_row(&mut self, ui: &mut Ui, project: &Project, width: f32) {
-        let default = self.default_level();
-        let level = project.level(default);
-        let inherited = project.automation.is_none();
-        let label = format!("{} automation", project.name);
-        let mut picked = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let width = width.min((ui.available_width() - 100.0).max(60.0));
-            picked = level_slider(ui, &label, level, inherited, width);
-            let word = if inherited { format!("{} (default)", level.label()) } else { level.label().to_string() };
-            Line::new().set(word).size(11.0).tint(if inherited { READOUT_DIM } else { READOUT }).show(ui);
-        });
-        if let Some(l) = picked {
-            self.set_project_level(project.id, Some(l));
         }
     }
 
@@ -4056,39 +4026,17 @@ impl App {
     }
 
     fn board_levels(&mut self, ui: &mut Ui, projects: &[Project]) {
-        let open = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("board_levels"))).unwrap_or(false);
-        let mut flip = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let key = ui.add(Key::new(if open { "hide levels" } else { "levels" }).outline(VALUE));
-            key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "project levels"));
-            flip = key.clicked();
-            if !open {
-                let default = self.default_level();
-                for p in projects {
-                    let level = p.level(default);
-                    let tint = if p.automation.is_none() { READOUT_DIM } else { READOUT };
-                    let text = format!("{} {}", p.name, level.label());
-                    let c = chip(ui, &text, tint, p.automation.is_some()).on_hover_text(level.about());
-                    c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
-                }
+            let default = self.default_level();
+            for p in projects {
+                let level = p.level(default);
+                let tint = if p.automation.is_none() { READOUT_DIM } else { READOUT };
+                let text = format!("{} {}", p.name, level.label());
+                let c = chip(ui, &text, tint, p.automation.is_some()).on_hover_text(level.about());
+                c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
             }
         });
-        if open {
-            ui.add_space(4.0);
-            egui::ScrollArea::vertical().id_salt("board_levels").max_height(180.0).show(ui, |ui| {
-                for p in projects {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.allocate_ui(Vec2::new(140.0, 18.0), |ui| { ui.set_width(140.0); Line::new().value(&p.name).size(11.0).elided(ui); });
-                        self.level_row(ui, p, 160.0);
-                    });
-                }
-            });
-        }
-        if flip {
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("board_levels"), !open));
-        }
     }
 
     fn drop_on_column(&mut self, ui: &mut Ui, rect: egui::Rect, state: IssueState) {

@@ -4,7 +4,6 @@ use super::transcript::latest_plan;
 use agent_ui::transcript::plan_panel;
 use super::*;
 
-const PANEL_MAX_H: f32 = 120.0;
 
 impl App {
     pub(super) fn chat(&mut self, ui: &mut Ui) {
@@ -426,26 +425,6 @@ impl App {
                             )
                         });
                     }
-                    let focus = if supervisor { self.project } else { Some(s.project_id) };
-                    if let Some(pid) = focus.filter(|p| !self.is_home(*p))
-                        && let Some((level, inherited)) = self.project_level(pid)
-                    {
-                        let text = if supervisor {
-                            format!("{} {}", self.project_name(pid), level.label())
-                        } else {
-                            level.label().to_string()
-                        };
-                        let tint = READOUT;
-                        let c = chip(ui, &text, tint, !inherited).on_hover_text(format!(
-                            "automation {}{}: {}",
-                            level.label(),
-                            if inherited { ", the default" } else { "" },
-                            level.about()
-                        ));
-                        c.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Label, true, format!("automation level {}", level.label()))
-                        });
-                    }
                 });
             });
         });
@@ -465,15 +444,6 @@ impl App {
         let mut flip = false;
         let mut new_default = None;
         let mut new_close = None;
-        let projects: Vec<Project> = self
-            .overview
-            .iter()
-            .flat_map(|o| &o.projects)
-            .filter(|p| !p.builtin())
-            .cloned()
-            .collect();
-        let levels_open = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("levels_open"))).unwrap_or(false);
-        let mut toggle_levels = false;
         let open_id = egui::Id::unique("autopilot_open");
         let open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
         let mut toggle_open = false;
@@ -504,11 +474,6 @@ impl App {
                     egui::WidgetInfo::labeled(egui::Role::Button, true, "autopilot toggle")
                 });
                 flip = key.clicked();
-                let more = ui.add(Key::new(if levels_open { "hide levels" } else { "levels" }).outline(VALUE));
-                more.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, "automation levels")
-                });
-                toggle_levels = more.clicked();
                 if let Some(open_count) = log_count {
                     let text = match open_count {
                         0 => "log".to_string(),
@@ -541,35 +506,20 @@ impl App {
                     Line::new().legend("host").size(10.0).tint(LEGEND).gap(8.0).value(p).size(11.0).tint(FAULT).wrapped(ui);
                 }
             }
-            if open || levels_open {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let mut close = a.auto_close;
-                if ui.checkbox(&mut close, "close merged sessions").changed() {
-                    new_close = Some(close);
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.allocate_ui(Vec2::new(70.0, 18.0), |ui| { ui.set_width(70.0); Line::new().legend("default").size(10.0).tint(LEGEND).elided(ui); });
-                new_default = level_slider(ui, "default automation", a.default_level, false, 150.0f32.min((ui.available_width() - 100.0).max(60.0)));
-                Line::new().set(a.default_level.label()).size(11.0).show(ui);
-            });
-            }
-            if levels_open {
-                egui::ScrollArea::vertical()
-                    .id_salt("levels_scroll")
-                    .max_height(PANEL_MAX_H)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        for p in &projects {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.allocate_ui(Vec2::new(70.0, 18.0), |ui| { ui.set_width(70.0); Line::new().value(&p.name).size(11.0).elided(ui); });
-                                self.level_row(ui, p, 150.0);
-                            });
-                        }
-                    });
+            if open {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let mut close = a.auto_close;
+                    if ui.checkbox(&mut close, "close merged sessions").changed() {
+                        new_close = Some(close);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.allocate_ui(Vec2::new(70.0, 18.0), |ui| { ui.set_width(70.0); Line::new().legend("default").size(10.0).tint(LEGEND).elided(ui); });
+                    new_default = level_slider(ui, "default automation", a.default_level, false, 150.0f32.min((ui.available_width() - 100.0).max(60.0)));
+                    Line::new().set(a.default_level.label()).size(11.0).show(ui);
+                });
             }
             if open {
                 for line in a.activity.iter().take(4) {
@@ -581,9 +531,6 @@ impl App {
         ui.add_space(4.0);
         if toggle_open {
             ui.ctx().data_mut(|d| d.insert_temp(open_id, !open));
-        }
-        if toggle_levels {
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("levels_open"), !levels_open));
         }
         if toggle_log {
             self.toggle_questions();

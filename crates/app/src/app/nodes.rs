@@ -122,10 +122,6 @@ impl App {
         }
     }
 
-    pub(super) fn lost_node_names(&self) -> std::collections::HashSet<String> {
-        self.nodes.iter().flatten().filter(|n| n.lost || n.revoked).map(|n| n.name.clone()).collect()
-    }
-
     pub(super) fn node_reply(&mut self, list: Vec<Node>) {
         self.nodes = Some(list);
     }
