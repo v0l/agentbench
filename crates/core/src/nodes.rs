@@ -258,6 +258,26 @@ pub enum Wire {
         #[serde(default)]
         seen: u64,
     },
+    Proxy {
+        #[serde(default)]
+        id: u64,
+        #[serde(default)]
+        session: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        cwd: String,
+    },
+    ProxyDone {
+        #[serde(default)]
+        id: u64,
+        #[serde(default)]
+        exit: i32,
+        #[serde(default)]
+        err: String,
+    },
     Bye {
         #[serde(default)]
         reason: String,

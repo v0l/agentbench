@@ -1489,6 +1489,19 @@ pub fn system_in(turn: &Turn, base: &Model, mcp: &Mcp, scope: Scope) -> String {
     system_with(turn, base, prompt_files_in(turn.cwd, mcp), scope)
 }
 
+pub fn node_section(node: &str) -> String {
+    format!(
+        "\n\n<worker_node>\n\
+You are a worker. This session runs on the node {node}, not on the primary machine. Your files, builds and tests are on that node.\n\
+- gh, ssh, scp, kubectl, docker, helm and virsh run through a proxy on the primary. They see the primary's files and logins, not this node's worktree, so a path under your worktree does not exist for them. A command that names such a path is refused on the node with an explanation.\n\
+- There are no logins on this node. Never try to log in, never ask for a token or a key, and never copy credentials here. Git identity and secrets come with each call.\n\
+- To read a memory note kept on the primary, run `agent-memory <file>` (with no file it lists them). It is read only and credentials are scrubbed.\n\
+- Bring file content through a tool call (read_file, write_file) instead of passing a path to a proxied command.\n\
+- When a proxied command is refused or hits a limit, say so plainly in your reply.\n\
+</worker_node>"
+    )
+}
+
 fn system_with(turn: &Turn, base: &Model, files: PromptFiles, scope: Scope) -> String {
     let servers = if scope.mcp { files.mcp } else { None };
     let skills = if scope.skills { files.skills } else { Vec::new() };
@@ -2141,6 +2154,9 @@ impl Agent for Native {
         if !messages.first().is_some_and(|m| m["role"] == "system") {
             let mut prompt = system_with(turn, &base, prompt_files, self.scope);
             prompt.push_str(&code_section(&languages));
+            if let Some(node) = host.node() {
+                prompt.push_str(&node_section(node));
+            }
             if !turn.context.supervisor {
                 prompt.push_str(&model_levels_section(&base, &model));
             }
@@ -4917,6 +4933,34 @@ mod tests {
         );
         assert!(system.contains("- read_file: Read a file on this machine\n"), "{system}");
         assert!(!system.contains("<arg "), "{system}");
+    }
+
+    async fn system_prompt_for(host: Option<Arc<dyn ToolHost>>) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, asked) = stub(vec![vec![say("hi")]]);
+        let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        native.host = host;
+        let io = TestIo::new(Arc::new(FakeApi));
+        let c = context();
+        let turn = Turn { prompt: "x", files: &[], cwd: dir.path(), model: None, effort: None, resume: None, history: &[], context: &c };
+        native.run(&turn, &io).await.unwrap();
+        asked.recv().unwrap()["messages"][0]["content"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn the_worker_section_is_in_the_prompt_of_a_node_session_only_and_names_the_node() {
+        let (primary, far) = crate::remote::loopback();
+        tokio::spawn(crate::remote::Node::default().serve(far));
+        let remote: Arc<dyn ToolHost> = Arc::new(crate::remote::RemoteHost::new("i9box", primary));
+        let on_node = system_prompt_for(Some(remote)).await;
+        assert!(on_node.contains("<worker_node>") && on_node.contains("runs on the node i9box"), "{on_node}");
+        for needed in ["proxy on the primary", "agent-memory", "Never try to log in", "say so plainly in your reply"] {
+            assert!(on_node.contains(needed), "{needed}");
+        }
+        let section = node_section("i9box");
+        assert!(!section.contains('\u{2014}') && !section.contains('\u{2013}'), "no dashes in prompt text");
+        let here = system_prompt_for(None).await;
+        assert!(!here.contains("<worker_node>"), "{here}");
     }
 
     fn rows_from(io: &TestIo) -> Vec<Entry> {
