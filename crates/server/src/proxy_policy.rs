@@ -158,6 +158,8 @@ fn gh(args: &[String]) -> Result<Vec<String>, String> {
     };
     match top.as_str() {
         "auth" => only(&["status"])?,
+        "pr" => only(&["view", "list", "diff", "checks", "status"])?,
+        "issue" => only(&["view", "list", "status"])?,
         "run" => only(&["view", "list"])?,
         "workflow" => only(&["view", "list"])?,
         "release" => only(&["view", "list"])?,
@@ -518,6 +520,38 @@ mod tests {
             refused("gh", w);
         }
         for w in ["pr view 5", "run view 9", "auth status", "api /repos/a/b", "api -X GET /x", "api --method get /x", "issue list", "repo view a/b", "workflow list"] {
+            assert_eq!(class("gh", w), Class::Plain, "{w}");
+        }
+    }
+
+    #[test]
+    fn gh_pr_issue_and_label_writes_go_through_the_outbox_not_the_proxy() {
+        for w in [
+            "pr merge 1",
+            "pr create --title x",
+            "pr comment 1 -b x",
+            "pr close 1",
+            "pr review 1 --approve",
+            "pr edit 1 --title x",
+            "pr ready 1",
+            "pr checkout 1",
+            "issue create --title x",
+            "issue comment 1 -b x",
+            "issue close 1",
+            "issue edit 1",
+            "label create x",
+            "label delete x",
+            "label edit x",
+            "api graphql -f query=mutation",
+            "api repos/x/y/issues --method POST",
+            "api repos/x/y/issues --method=POST",
+            "api repos/x/y/issues -XPOST",
+            "api repos/x/y/issues -X POST",
+            "api repos/x/y/issues -X=DELETE",
+        ] {
+            refused("gh", w);
+        }
+        for w in ["pr view 1 --json title", "pr list", "pr diff 1", "pr checks 1", "pr status", "issue view 1", "issue list", "issue status", "search prs foo", "api graphql"] {
             assert_eq!(class("gh", w), Class::Plain, "{w}");
         }
     }
