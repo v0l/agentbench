@@ -410,6 +410,13 @@ pub enum Command {
     },
     #[command(about = "Show the autopilot loop state, with host pressure and the scaled worker cap.")]
     Autopilot,
+    /// Run a command on the primary through the node proxy; the shims in agents/bin call this.
+    #[command(hide = true)]
+    NodeProxy {
+        name: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// List worker nodes, make a pairing link, drain a node or revoke one.
     Nodes {
         #[command(subcommand)]
@@ -1027,6 +1034,21 @@ pub fn exit(result: Result<(), String>) -> ExitCode {
     }
 }
 
+pub async fn node_proxy_command(name: &str, args: Vec<String>) -> Result<i32, String> {
+    use std::io::{IsTerminal, Read, Write};
+    let sock = std::env::var(agent_native::proxy::ENV_SOCK).map_err(|_| "this is not a node: no proxy socket is set".to_string())?;
+    let session = std::env::var("AGENTBENCH_SESSION").map_err(|_| "no session id in the environment".to_string())?;
+    let mut stdin = Vec::new();
+    if !std::io::stdin().is_terminal() {
+        let _ = std::io::stdin().take(agent_native::proxy::STDIN_CAP as u64).read_to_end(&mut stdin);
+    }
+    let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let reply = agent_native::proxy::ask(std::path::Path::new(&sock), &session, name, args, &cwd, stdin).await?;
+    let _ = std::io::stdout().write_all(&reply.out);
+    let _ = std::io::stderr().write_all(reply.err.as_bytes());
+    Ok(reply.exit)
+}
+
 pub async fn run(cli: Cli) -> Result<(), String> {
     let home = cli.home.unwrap_or_else(home);
     crate::tui::set_pin(cli.fingerprint.clone());
@@ -1105,6 +1127,10 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         let out = restart_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), *drain_secs).await?;
         println!("{out}");
         return Ok(());
+    }
+    if let Some(Command::NodeProxy { name, args }) = &cli.command {
+        let code = node_proxy_command(name, args.clone()).await?;
+        std::process::exit(code);
     }
     if let Some(Command::Worker { primary, primary_file, name }) = &cli.command {
         let link = resolve_primary_link(primary.as_deref(), primary_file.as_deref())?;
@@ -1236,6 +1262,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Github { .. } => unreachable!("handled before the store opens"),
         Command::Worker { .. } => unreachable!("handled before the store opens"),
+        Command::NodeProxy { .. } => unreachable!("handled before the store opens"),
         Command::WorkerLink { name, url } => {
             let listen = cli.listen.or(config.listen).unwrap_or_else(|| DEFAULT_LISTEN.parse().expect("default listen address"));
             let found = crate::connect::url_for(url.as_deref(), listen, crate::connect::route_address, config.tls.enabled)?;

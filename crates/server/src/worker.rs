@@ -118,7 +118,7 @@ impl Worker {
                         Some(Err(e)) => return Err(e),
                         Some(Ok(Frame { head: Wire::Bye { reason }, .. })) => return Err(format!("the primary ended the link: {reason}")),
                         Some(Ok(Frame { head: Wire::Ping { id }, .. })) => link::send(ws, &Wire::Pong { id }, &[]).await?,
-                        Some(Ok(frame @ Frame { head: Wire::Call { .. } | Wire::Cancel { .. } | Wire::Sync { .. } | Wire::Git { .. } | Wire::Reattach { .. }, .. })) => {
+                        Some(Ok(frame @ Frame { head: Wire::Call { .. } | Wire::Cancel { .. } | Wire::Sync { .. } | Wire::Git { .. } | Wire::Reattach { .. } | Wire::ProxyDone { .. }, .. })) => {
                             let _ = to_node.send(frame);
                         }
                         Some(Ok(_)) => {}
