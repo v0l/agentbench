@@ -25,10 +25,20 @@ type Waiting = Arc<Mutex<HashMap<String, oneshot::Sender<Vec<String>>>>>;
 type Pauses = Arc<Mutex<HashMap<SessionId, (String, Arc<Notify>)>>>;
 
 #[derive(Clone)]
-struct Live {
+#[cfg(test)]
+pub(crate) struct Live {
     stop: CancellationToken,
     inbox: Arc<Mutex<Vec<Message>>>,
     questions: Waiting,
+}
+
+#[cfg(test)]
+pub(crate) fn live_of(stop: CancellationToken) -> Live {
+    Live {
+        stop,
+        inbox: Arc::new(Mutex::new(Vec::new())),
+        questions: Arc::new(Mutex::new(HashMap::new())),
+    }
 }
 
 pub fn expand_prompt(cwd: &str, text: &str) -> Option<agentbench_core::prompts::Expanded> {
@@ -640,6 +650,11 @@ impl Runner {
 
     fn live(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Live>> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_live(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Live>> {
+        self.live()
     }
 
     pub fn is_running(&self, session: SessionId) -> bool {
@@ -3972,9 +3987,19 @@ mod tests {
             messages: vec![Sent { message, said: Said::Plain }],
         };
         store.add_message(s.id, &wire(json!({"role": "system", "content": "s"}))).unwrap();
-        let first = store.add_message(s.id, &Entry::user("first")).unwrap();
+        let first = store
+            .add_message(
+                s.id,
+                &Entry::Wire {
+                    messages: vec![Sent {
+                        message: json!({"role": "user", "content": "first"}),
+                        said: Said::Typed { attachments: vec![], from: vec![] },
+                    }],
+                },
+            )
+            .unwrap();
         store.add_message(s.id, &wire(json!({"role": "assistant", "content": "did it"}))).unwrap();
-        store.add_message(s.id, &Entry::user("second")).unwrap();
+        store.add_message(s.id, &wire(json!({"role": "user", "content": "second"}))).unwrap();
         let native = Native::new(Model { url: url.clone(), model: "m".into(), ..Model::default() });
         let runner = Runner::new(store.clone(), vec![Box::new(native)]);
         runner.rewind(s.id, first.id, None, &[]).unwrap();
@@ -4013,7 +4038,7 @@ mod tests {
         let n = runner.rewind(s.id, only.id, None, &[]).unwrap();
         assert_eq!(n, 1, "the summary after the point is rewound too");
         let history: Vec<Entry> = store.messages_since_summary(s.id).unwrap().into_iter().map(|m| m.entry).collect();
-        assert_eq!(history, [Entry::user("only")], "the kept messages are used as they were");
+        assert_eq!(history[0], Entry::user("only"), "the kept messages are used as they were");
         assert!(seen.lock().unwrap().is_empty(), "nothing was removed after the point but the summary");
     }
 

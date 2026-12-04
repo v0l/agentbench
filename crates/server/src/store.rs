@@ -1029,6 +1029,14 @@ fn not_found(what: &str, id: impl std::fmt::Display) -> StoreError {
     StoreError(format!("{what} {id} not found"))
 }
 
+impl StoreError {
+    /// True for the one error shape [`not_found`] produces, the only place that
+    /// wording is written.
+    pub fn is_missing(&self) -> bool {
+        self.0.ends_with("not found")
+    }
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         let memory = path.parent().unwrap_or(Path::new(".")).join("memory");

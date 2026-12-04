@@ -35,11 +35,7 @@ impl IntoResponse for Failure {
 
 impl From<StoreError> for Failure {
     fn from(e: StoreError) -> Self {
-        let status = if e.0.ends_with("not found") {
-            StatusCode::NOT_FOUND
-        } else {
-            StatusCode::BAD_REQUEST
-        };
+        let status = if e.is_missing() { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST };
         Failure(status, e.0)
     }
 }
@@ -2056,8 +2052,7 @@ async fn rewind(
         .runner
         .rewind(id, req.message_id, req.text.as_deref(), &req.attachments)
         .map_err(|e| {
-            let status =
-                if e.0.ends_with("not found") { StatusCode::NOT_FOUND } else { StatusCode::CONFLICT };
+            let status = if e.is_missing() { StatusCode::NOT_FOUND } else { StatusCode::CONFLICT };
             Failure(status, e.0)
         })?;
     changed(&api);
@@ -4186,15 +4181,18 @@ mod tests {
         assert_eq!(rows.len(), 4, "nothing deleted: three plus the notice");
         let shown = agentbench_core::shown(&rows);
         let texts: Vec<String> = shown.iter().map(|m| m.entry.text().to_string()).collect();
-        assert_eq!(texts, ["one", "rewound 2 messages to this point. Edits and commands after this point were not undone."], "{texts:?}");
-        assert_eq!(rows[1].rewound.as_deref(), Some(agentbench_core::REWOUND_HEAD));
-        let history: Vec<String> = store
+        assert_eq!(
+            texts,
+            ["one", "two", "done", "Rewound 2 messages to this point. Edits and commands after this point were not undone."],
+            "every row stays visible, the app collapses the rewound ones"
+        );
+        let live: Vec<String> = store
             .messages_since_summary(s.id)
             .unwrap()
             .into_iter()
             .map(|m| m.entry.text().to_string())
             .collect();
-        assert_eq!(history, ["one", "rewound 2 messages to this point. Edits and commands after this point were not undone."]);
+        assert_eq!(live, ["one", "Rewound 2 messages to this point. Edits and commands after this point were not undone."]);
     }
 
     #[tokio::test]
@@ -4223,6 +4221,13 @@ mod tests {
         assert!(body["error"].as_str().unwrap().contains("cannot rewind"), "{body}");
         let (st, body) = call(&f.app, "POST", &uri(s.id), Some(ask(other_row.id)), T).await;
         assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+        store.set_status(s.id, agentbench_core::SessionStatus::Running).unwrap();
+        f.api.runner.test_live().insert(s.id, crate::runner::live_of(agent_native::CancellationToken::new()));
+        let (st, body) = call(&f.app, "POST", &uri(s.id), Some(ask(first.id)), T).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("running turn"), "{body}");
+        f.api.runner.test_live().remove(&s.id);
+        store.set_status(s.id, agentbench_core::SessionStatus::Idle).unwrap();
         let (st, body) = call(&f.app, "POST", &uri(s.id), Some(ask(tool.id)), T).await;
         assert_eq!(st, StatusCode::CONFLICT, "{body}");
         assert!(body["error"].as_str().unwrap().contains("only a user message"), "{body}");
