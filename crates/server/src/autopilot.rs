@@ -2290,6 +2290,12 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         return Err(fail(format!("could not fetch {branch} from its node: {}", clip(&e, 200))));
     }
     let main_name = crate::git::default_branch(main, project.branch.as_deref()).unwrap_or_default();
+    if tree.node != 0 {
+        let behind = crate::node_git::behind_primary_main(store, &tree);
+        if behind > 0 {
+            let _ = store.log_autopilot(Some(project.id), session.issue_id, &format!("{branch} is behind {main_name} by {behind} commits"));
+        }
+    }
     let on_default = crate::git::current_branch(main).as_deref() == Some(main_name.as_str());
     let Some(tip) = crate::git::branch_tip(main, &branch) else {
         return Err(Unshipped::MissingBranch(format!("the branch {branch} does not exist in {main_name}")));
