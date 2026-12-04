@@ -1,5 +1,7 @@
+#[cfg(unix)]
 use agentbench_core::nodes::{Frame, Wire, decode, encode};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub const STDIN_CAP: usize = 1024 * 1024;
@@ -89,7 +91,7 @@ pub async fn ask(sock: &Path, session: &str, name: &str, args: Vec<String>, cwd:
     #[cfg(not(unix))]
     {
         let _ = (sock, session, name, args, cwd);
-        return Err(unsupported_error());
+        Err(unsupported_error())
     }
     #[cfg(unix)]
     {
