@@ -2,6 +2,7 @@ use crate::store::Store;
 use crate::tools::StoreApi;
 use agentbench_core::nodes::{Frame, Wire};
 use agentbench_core::{Entry, Id, Risky, SessionStatus};
+use crate::proxy_policy::{Class, vet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -13,13 +14,6 @@ pub const MEMORY_SETTING: &str = "node_proxy_memory_dir";
 pub const OUT_CAP: usize = 256 * 1024;
 pub const TIMEOUT: Duration = Duration::from_secs(120);
 const REFUSED: i32 = 126;
-
-const MUTATING: &[(&str, &[&str])] = &[
-    ("kubectl", &["apply", "delete", "create", "patch", "replace", "scale", "rollout", "set", "edit", "label", "annotate", "drain", "cordon", "uncordon", "taint", "exec", "cp", "run", "expose", "autoscale"]),
-    ("docker", &["run", "rm", "rmi", "push", "stop", "kill", "restart", "exec", "prune", "compose", "create", "build", "cp", "tag"]),
-    ("helm", &["install", "upgrade", "uninstall", "rollback", "delete"]),
-    ("virsh", &["destroy", "undefine", "start", "shutdown", "reboot", "define", "create", "suspend", "resume", "reset"]),
-];
 
 const CREDENTIAL_WORDS: &[&str] = &["secret", "pw", "wallet", "token", "key", "password", "credential"];
 
@@ -78,11 +72,6 @@ fn quote(word: &str) -> String {
 
 pub fn command_line(name: &str, args: &[String]) -> String {
     std::iter::once(name).chain(args.iter().map(String::as_str)).map(quote).collect::<Vec<_>>().join(" ")
-}
-
-fn mutating(name: &str, args: &[String]) -> bool {
-    let Some((_, verbs)) = MUTATING.iter().find(|(n, _)| *n == name) else { return false };
-    args.iter().filter(|a| !a.starts_with('-')).take(2).any(|a| verbs.contains(&a.as_str()))
 }
 
 fn scrubbed(bytes: &[u8]) -> Vec<u8> {
@@ -205,7 +194,15 @@ pub async fn handle(store: &Store, node: Id, session: &str, name: &str, args: Ve
         }
         return Reply::refused(why);
     }
-    if mutating(name, &args) {
+    let (args, class) = if memory {
+        (args, Class::Plain)
+    } else {
+        match vet(name, &args) {
+            Ok(v) => (v.args, v.class),
+            Err(why) => return Reply::refused(why),
+        }
+    };
+    if class == Class::Mutating {
         let allowed = store
             .project(me.project_id)
             .map(|p| p.allows(crate::autopilot::default_level(store), Risky::Deploy))
@@ -324,14 +321,53 @@ mod tests {
     async fn a_command_off_the_allowlist_is_refused_with_the_reason() {
         let r = rig().await;
         script(&r.bin, "curl", "echo ran");
+        script(&r.bin, "gh", "echo ran");
         let got = r.ask("curl", &["http://example.com"]).await;
         assert_eq!(got.exit, REFUSED);
         assert!(got.out.is_empty());
         assert!(got.err.contains("not on the proxy allowlist") && got.err.contains("gh ssh"), "{}", got.err);
         assert_eq!(calls(&r.store, r.node), 0);
         r.store.set_setting(COMMANDS_SETTING, "gh curl").unwrap();
-        assert_eq!(r.ask("curl", &["x"]).await.exit, 0);
+        assert_eq!(r.ask("curl", &["x"]).await.exit, REFUSED);
+        r.store.set_setting(COMMANDS_SETTING, "gh").unwrap();
+        assert_eq!(r.ask("gh", &["pr", "view"]).await.exit, 0);
         assert_eq!(r.ask("ssh", &["host"]).await.exit, REFUSED);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_commands_the_issue_asks_for_run_and_the_holes_are_closed_end_to_end() {
+        let r = rig().await;
+        for n in ["gh", "kubectl", "ssh", "docker"] {
+            script(&r.bin, n, "echo \"$0 $*\"");
+        }
+        for (n, a) in [("gh", vec!["pr", "view", "5"]), ("gh", vec!["run", "view", "9"]), ("gh", vec!["auth", "status"]), ("kubectl", vec!["get", "pods", "-n", "x"]), ("ssh", vec!["host", "uptime"]), ("docker", vec!["ps"])] {
+            let got = r.ask(n, &a).await;
+            assert_eq!(got.exit, 0, "{n} {a:?}: {}", got.err);
+        }
+        for (n, a) in [("ssh", vec!["-oProxyCommand=touch /tmp/x", "host"]), ("kubectl", vec!["--kubeconfig", "/tmp/k", "get", "pods"]), ("gh", vec!["auth", "token"]), ("docker", vec!["-H", "tcp://evil", "ps"])] {
+            let got = r.ask(n, &a).await;
+            assert_eq!(got.exit, REFUSED, "{n} {a:?}");
+            assert!(got.out.is_empty());
+        }
+        let applied = r.ask("kubectl", &["--namespace", "a", "--context", "b", "apply", "-f", "x"]).await;
+        assert_eq!(applied.exit, REFUSED);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn token_shaped_output_comes_back_scrubbed_from_every_command() {
+        let r = rig().await;
+        let secrets = ["ghp_abcdefghijklmnopqrstuvwxyz0123456789", "github_pat_11ABCDEFG0abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQR", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9abc123XYZ.eyJzdWIiOiIxMjM0NTY3ODkwIn0abc.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV"];
+        let body = format!("token: {}\\nauth {}\\nuser-jwt {}\\n-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\\n-----END PRIVATE KEY-----\\n", secrets[0], secrets[1], secrets[2]);
+        for (name, args) in [("gh", vec!["auth", "status"]), ("kubectl", vec!["config", "view"]), ("docker", vec!["inspect", "c"])] {
+            script(&r.bin, name, &format!("printf '{body}'; printf '{body}' >&2"));
+            let got = r.ask(name, &args).await;
+            let all = format!("{}{}", String::from_utf8_lossy(&got.out), got.err);
+            assert_eq!(got.exit, 0, "{name}: {}", got.err);
+            for s in secrets {
+                assert!(!all.contains(s), "{name} leaked {s}: {all}");
+            }
+            assert!(!all.contains("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC") && !all.contains("-----BEGIN PRIVATE"), "{name}: {all}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
