@@ -758,6 +758,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn the_primary_runs_bash_on_a_linked_node_and_streams_its_output() {
         use agent_native::ToolHost;
         let (mut client, server) = pair().await;

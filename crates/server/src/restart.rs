@@ -168,7 +168,7 @@ pub fn relaunch() -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::agent::JsonCommand;

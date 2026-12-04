@@ -200,7 +200,7 @@ pub fn fetch_back(store: &Store, tree: &Worktree) -> Result<bool, String> {
     Ok(true)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::git::testing;

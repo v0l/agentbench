@@ -2452,7 +2452,7 @@ impl Io for Sink {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     #[test]
     fn the_voice_instruction_is_added_only_for_a_spoken_supervisor_turn() {
@@ -5015,7 +5015,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod deferred_tests {
     use super::*;
 

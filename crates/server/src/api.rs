@@ -2080,7 +2080,7 @@ pub fn watch_worktrees(api: Api, every: Duration) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::agent::JsonCommand;

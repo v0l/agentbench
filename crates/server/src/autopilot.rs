@@ -2416,7 +2416,7 @@ pub fn spawn(runner: Runner) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     #[test]
     fn the_worker_brief_carries_the_api_rule() {

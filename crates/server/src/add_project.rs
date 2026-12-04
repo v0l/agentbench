@@ -23,7 +23,7 @@ fn text(args: &Value, key: &str) -> Option<String> {
 }
 
 fn resolve(home: &Path, raw: &str) -> Result<PathBuf, String> {
-    let home = home.canonicalize().map_err(|e| format!("{}: {e}", home.display()))?;
+    let home = dunce::canonicalize(home).map_err(|e| format!("{}: {e}", home.display()))?;
     let expanded = match raw.strip_prefix("~/") {
         Some(rest) => home.join(rest),
         None if raw == "~" => home.clone(),
@@ -44,7 +44,7 @@ fn resolve(home: &Path, raw: &str) -> Result<PathBuf, String> {
         rest.push(name.to_os_string());
         existing = existing.parent().ok_or_else(|| format!("{raw} does not exist"))?;
     }
-    let mut full = existing.canonicalize().map_err(|e| format!("{raw}: {e}"))?;
+    let mut full = dunce::canonicalize(existing).map_err(|e| format!("{raw}: {e}"))?;
     for part in rest.into_iter().rev() {
         full.push(part);
     }
@@ -160,8 +160,8 @@ fn build(store: &Store, home: &Path, args: &Value, requester: SessionId) -> Resu
         return Err(format!("{} is not a folder", dir.display()));
     }
     let main = git::main_worktree(&dir).map_err(|e| format!("{} is not a git checkout: {e}", dir.display()))?;
-    let main_path = main.path.canonicalize().unwrap_or(main.path.clone());
-    if !main_path.starts_with(home.canonicalize().unwrap_or(home.to_path_buf())) {
+    let main_path = dunce::canonicalize(&main.path).unwrap_or(main.path.clone());
+    if !main_path.starts_with(dunce::canonicalize(home).unwrap_or(home.to_path_buf())) {
         return Err(format!("{} is outside the home folder", main_path.display()));
     }
     if let Some(p) = existing(store, &main_path)? {
@@ -455,7 +455,7 @@ mod tests {
         assert!(!dest.exists(), "nothing is cloned before the user accepts");
         let Outcome::Added(p) = decide(&r.store, r.home.path(), id, true).unwrap() else { panic!() };
         assert!(dest.join(".git").exists());
-        assert_eq!(Path::new(&p.path), dest.canonicalize().unwrap());
+        assert_eq!(Path::new(&p.path), dunce::canonicalize(&dest).unwrap());
     }
 
     #[test]
@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(req.remote.as_deref(), Some("https://github.com/v0l/nostr-ssr"));
         assert_eq!(
             Path::new(&req.path),
-            r.home.path().canonicalize().unwrap().join("git").join("nostr-ssr")
+            dunce::canonicalize(r.home.path()).unwrap().join("git").join("nostr-ssr")
         );
         assert!(req.free_bytes.is_some());
         assert!(!r.home.path().join("git").exists());

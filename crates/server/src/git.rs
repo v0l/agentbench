@@ -518,10 +518,7 @@ pub fn clone(remote: &str, dest: &Path) -> Result<(), String> {
 }
 
 pub fn free_bytes(dir: &Path) -> Option<u64> {
-    let out = Command::new("df").args(["-Pk"]).arg(dir).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let kb: u64 = text.lines().nth(1)?.split_whitespace().nth(3)?.parse().ok()?;
-    Some(kb * 1024)
+    crate::target_dirs::free_space(dir).map(|(free, _)| free)
 }
 
 pub fn diff_patch(dir: &Path, base: &str, tip: &str) -> Result<String, String> {

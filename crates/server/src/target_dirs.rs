@@ -219,7 +219,7 @@ pub fn done_names(store: &Store) -> Vec<String> {
 }
 
 pub fn free_space(path: &Path) -> Option<(u64, u64)> {
-    let path = path.canonicalize().ok()?;
+    let path = dunce::canonicalize(path).ok()?;
     let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
     disks
         .iter()
@@ -351,6 +351,7 @@ mod tests {
         assert!(mine.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_real_child_process_with_the_dir_in_its_environment_keeps_it() {
         let s = scratch();
