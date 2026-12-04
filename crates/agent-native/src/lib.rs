@@ -134,6 +134,7 @@ pub enum Event {
     Paused { until: i64, text: String, long: bool, model: String },
     Resumed,
     Warning(String),
+    Looping(String),
     Outage(String),
     Unavailable,
     PicturesRemoved,

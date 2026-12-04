@@ -308,7 +308,7 @@ impl Io for Sink {
             Event::Notice(text) => {
                 chat.entry(Entry::Notice { text });
             }
-            Event::Warning(text) | Event::Outage(text) => {
+            Event::Warning(text) | Event::Looping(text) | Event::Outage(text) => {
                 chat.entry(Entry::Warning { text });
             }
             Event::Paused { text, .. } => {

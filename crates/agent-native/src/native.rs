@@ -1460,8 +1460,10 @@ fn summary(about: &str) -> String {
 fn tool_section(tools: &[Spec]) -> String {
     let lines: Vec<String> =
         tools.iter().map(|t| format!("- {}: {}", t.name, summary(&t.about))).collect();
-    section("tools", &lines.join("\n"))
+    section("tools", &format!("{}\n\n{LOOP_RULE}", lines.join("\n")))
 }
+
+const LOOP_RULE: &str = "Repeating an identical call that returns an identical result is stopped: the third time in a row is not run, and a fourth ends the turn. Change the command or the approach instead.";
 
 fn section(tag: &str, body: &str) -> String {
     format!("<{tag}>\n{}\n</{tag}>\n\n", body.trim())
@@ -1602,8 +1604,45 @@ struct Repeats {
     warned: bool,
 }
 
+struct Streak {
+    key: String,
+    count: usize,
+    hash: u64,
+    first_line: String,
+    warned: bool,
+}
+
 fn call_key(name: &str, input: &Value) -> String {
     format!("{name} {input}")
+}
+
+fn first_line_of(text: &str) -> String {
+    text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no output").chars().take(200).collect()
+}
+
+fn result_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn waits_for_change(name: &str, input: &Value) -> bool {
+    match name {
+        "wait_for_session" => true,
+        "bash_output" => input.get("until").is_some() || input.get("wait_s").is_some(),
+        _ => false,
+    }
+}
+
+fn looping_message(name: &str, input: &Value, count: usize, first_line: &str) -> String {
+    format!(
+        "you are looping: you have run this exact call {count} times in a row with no thinking or other output between them and it returned the same result; stop, think about why, and change the command or the approach, or tell the user what is blocking you\ncall: {name} {input}\nresult: {first_line}"
+    )
+}
+
+fn looping_ending(name: &str, input: &Value, count: usize, first_line: &str) -> String {
+    format!("I stopped because I was looping: {name} {input} ran {count} times in a row with the same result: {first_line}")
 }
 
 fn last_line(error: &str) -> &str {
@@ -2007,6 +2046,7 @@ struct Reply {
     cache_write: u64,
     finish: Option<String>,
     refusal: String,
+    thought: bool,
 }
 
 #[async_trait]
@@ -2176,6 +2216,7 @@ impl Agent for Native {
         let mut nudged = false;
         let mut cut_short = 0u32;
         let mut repeats: Option<Repeats> = None;
+        let mut streak: Option<Streak> = None;
         let mut last_error = String::new();
         if !turn.prompt.is_empty() || !turn.files.is_empty() {
             messages.prompt(Some(user_message(turn.prompt, turn.files).await));
@@ -2283,6 +2324,9 @@ impl Agent for Native {
                 continue;
             }
             cut_short = 0;
+            if reply.thought || !reply.text.trim().is_empty() {
+                streak = None;
+            }
             let mut message = json!({ "role": "assistant", "content": reply.text });
             if !reply.calls.is_empty() {
                 message["tool_calls"] = Value::Array(
@@ -2319,6 +2363,20 @@ impl Agent for Native {
                     Some(PARKED_CALL.to_string())
                 } else if ending.is_some() {
                     Some("not run: the turn ended because this call kept failing".to_string())
+                } else if let Some(s) = streak.as_mut().filter(|s| {
+                    base.loop_guard > 0
+                        && s.key == key
+                        && s.count >= base.loop_guard.saturating_sub(1).max(1)
+                }) {
+                    let count = s.count + 1;
+                    if s.warned {
+                        ending = Some(looping_ending(name, &input, count, &s.first_line));
+                        io.emit(Event::Looping(format!(
+                            "the model was looping on {name} {input}: {count} identical calls with the same result, the turn was ended"
+                        )));
+                    }
+                    s.warned = true;
+                    Some(looping_message(name, &input, count, &s.first_line))
                 } else {
                     match repeats.as_mut() {
                         Some(r) if base.loop_guard > 0 && r.key == key && r.failed >= base.loop_guard => {
@@ -2400,6 +2458,24 @@ impl Agent for Native {
                     .map(|o| self.secrets.scrub(&session_key, &o))
                     .map_err(|e| self.secrets.scrub(&session_key, &e));
                 if blocked.is_none() {
+                    match &result {
+                        Ok(out) if !waits_for_change(name, &input) => {
+                            let hash = result_hash(out);
+                            match streak.as_mut() {
+                                Some(s) if s.key == key && s.hash == hash => s.count += 1,
+                                _ => {
+                                    streak = Some(Streak {
+                                        key: key.clone(),
+                                        count: 1,
+                                        hash,
+                                        first_line: first_line_of(out),
+                                        warned: false,
+                                    })
+                                }
+                            }
+                        }
+                        _ => streak = None,
+                    }
                     match (&result, repeats.as_mut()) {
                         (Err(e), Some(r)) if r.key == key => {
                             r.failed += 1;
@@ -3875,6 +3951,7 @@ fn take(v: &Value, reply: &mut Reply, io: &dyn Io) {
     }
     for key in ["reasoning_content", "reasoning"] {
         if let Some(t) = delta.get(key).and_then(Value::as_str).filter(|t| !t.is_empty()) {
+            reply.thought = true;
             io.emit(Event::Thinking { text: t.to_string() });
         }
     }
@@ -7427,10 +7504,10 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn the_same_call_succeeding_ten_times_is_never_stopped() {
+    async fn the_same_call_with_the_same_result_ten_times_is_stopped_at_the_third() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("poll.txt"), "same").unwrap();
-        let mut replies: Vec<Vec<Value>> = (1..=10)
+        std::fs::write(dir.path().join("poll.txt"), "same\nmore").unwrap();
+        let mut replies: Vec<Vec<Value>> = (1..=4)
             .map(|i| vec![call(&format!("c{i}"), "read_file", json!({"path": "poll.txt"}))])
             .collect();
         replies.push(vec![say("done")]);
@@ -7439,8 +7516,140 @@ for line in sys.stdin:
         let io = TestIo::new(Arc::new(FakeApi));
         run(&native, dir.path(), "go", &io).await.unwrap();
         let last = all_results(&asked).pop().unwrap();
-        assert_eq!(last.len(), 10);
-        assert!(last.iter().all(|r| !r.contains("exact") && !r.contains("error")), "{last:?}");
+        assert_eq!(asked.try_iter().count(), 0);
+        assert!(last.len() >= 3, "{last:?}");
+        assert!(!last[0].contains("looping") && !last[1].contains("looping"), "{last:?}");
+        assert!(last[2].contains("you are looping") && last[2].contains("3 times in a row"), "{last:?}");
+        assert!(last[2].contains("read_file") && last[2].contains("poll.txt") && last[2].contains("same"), "{last:?}");
+        assert!(!last[2].contains("more"), "only the first line of the result: {last:?}");
+        let ends: Vec<bool> = io
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::ToolEnd { error, .. } => Some(*error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, vec![false, false, false, false], "{ends:?}");
+    }
+
+    #[tokio::test]
+    async fn a_fourth_identical_call_after_the_looping_notice_ends_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("poll.txt"), "same").unwrap();
+        let replies = (1..=6)
+            .map(|i| vec![call(&format!("c{i}"), "read_file", json!({"path": "poll.txt"}))])
+            .collect();
+        let (url, asked) = stub(replies);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        assert_eq!(asked.try_iter().count(), 4);
+        let said: String = io
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Text { delta } => Some(delta.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(said.contains("looping") && said.contains("read_file") && said.contains("poll.txt"), "{said}");
+        assert!(io.events().iter().any(|e| matches!(e, Event::Looping(t) if t.contains("read_file"))));
+        assert!(io.events().contains(&Event::Done));
+    }
+
+    #[tokio::test]
+    async fn text_between_identical_calls_resets_the_count() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("poll.txt"), "same").unwrap();
+        let c = |i: usize| call(&format!("c{i}"), "read_file", json!({"path": "poll.txt"}));
+        let mut replies = vec![vec![c(1)], vec![say("checking again"), c(2)], vec![c(3)], vec![c(4)]];
+        replies.push(vec![say("done")]);
+        let (url, asked) = stub(replies);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let last = all_results(&asked).pop().unwrap();
+        assert_eq!(last.len(), 4);
+        assert!(last[..3].iter().all(|r| !r.contains("looping")), "{last:?}");
+        assert!(last[3].contains("you are looping"), "{last:?}");
+    }
+
+    #[tokio::test]
+    async fn thinking_between_identical_calls_resets_the_count() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("poll.txt"), "same").unwrap();
+        let c = |i: usize| call(&format!("c{i}"), "read_file", json!({"path": "poll.txt"}));
+        let think = json!({"choices":[{"delta":{"reasoning_content":"hmm"}}]});
+        let replies = vec![vec![c(1)], vec![c(2)], vec![think, c(3)], vec![say("done")]];
+        let (url, asked) = stub(replies);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let last = all_results(&asked).pop().unwrap();
+        assert_eq!(last.len(), 3);
+        assert!(last.iter().all(|r| !r.contains("looping")), "{last:?}");
+    }
+
+    #[tokio::test]
+    async fn a_poll_whose_output_changes_is_not_a_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut replies: Vec<Vec<Value>> = (1..=5)
+            .map(|i| vec![call(&format!("c{i}"), "bash", json!({"command": "date +%s%N"}))])
+            .collect();
+        replies.push(vec![say("done")]);
+        let (url, asked) = stub(replies);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let last = all_results(&asked).pop().unwrap();
+        assert_eq!(last.len(), 5);
+        assert!(last.iter().all(|r| !r.contains("looping")), "{last:?}");
+    }
+
+    #[tokio::test]
+    async fn a_different_argument_resets_the_count() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "a").unwrap();
+        let a = |i: usize| call(&format!("c{i}"), "read_file", json!({"path": "a.txt"}));
+        let b = call("c3", "read_file", json!({"path": "b.txt"}));
+        let replies = vec![vec![a(1)], vec![a(2)], vec![b], vec![a(4)], vec![say("done")]];
+        let (url, asked) = stub(replies);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let last = all_results(&asked).pop().unwrap();
+        assert_eq!(last.len(), 4);
+        assert!(last.iter().all(|r| !r.contains("looping")), "{last:?}");
+    }
+
+    #[tokio::test]
+    async fn a_bash_output_wait_on_a_running_job_is_not_a_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut replies = vec![vec![call("c0", "bash", json!({"command": "sleep 30", "background": true}))]];
+        for i in 1..=4 {
+            replies.push(vec![call(&format!("c{i}"), "bash_output", json!({"handle": "job-1", "wait_s": 1}))]);
+        }
+        replies.push(vec![call("k", "bash_kill", json!({"handle": "job-1"}))]);
+        replies.push(vec![say("done")]);
+        let (url, asked) = stub(replies);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let last = all_results(&asked).pop().unwrap();
+        assert!(last.iter().all(|r| !r.contains("looping")), "{last:?}");
+    }
+
+    #[tokio::test]
+    async fn the_system_prompt_names_the_loop_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, asked) = stub(vec![vec![say("hi")]]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let first = asked.recv().unwrap();
+        assert!(first["messages"][0]["content"].as_str().unwrap().contains("identical call that returns an identical result"));
     }
 
     #[tokio::test]
