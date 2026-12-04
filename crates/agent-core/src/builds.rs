@@ -3,7 +3,7 @@ use std::path::Path;
 pub const STALE_MS: i64 = 6 * 3_600_000;
 
 pub fn under(value: &str, path: &str) -> bool {
-    value == path || value.strip_prefix(path).is_some_and(|r| r.starts_with('/'))
+    value == path || value.strip_prefix(path).is_some_and(|r| r.starts_with(['/', '\\']))
 }
 
 fn link_under(link: &Path, path: &str) -> bool {
@@ -11,7 +11,7 @@ fn link_under(link: &Path, path: &str) -> bool {
 }
 
 pub fn used_by(proc: &Path, path: &Path) -> Option<u32> {
-    let path = path.to_string_lossy().trim_end_matches('/').to_string();
+    let path = path.to_string_lossy().trim_end_matches(['/', '\\']).to_string();
     for entry in std::fs::read_dir(proc).ok()?.flatten() {
         let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
         let dir = entry.path();
@@ -20,7 +20,7 @@ pub fn used_by(proc: &Path, path: &Path) -> Option<u32> {
                 .split(|b| *b == 0)
                 .filter_map(|kv| std::str::from_utf8(kv).ok())
                 .filter_map(|kv| kv.split_once('=').map(|(_, v)| v))
-                .any(|v| v.split(':').any(|part| under(part.trim_end_matches('/'), &path)));
+                .any(|v| v.split(if cfg!(windows) { ';' } else { ':' }).any(|part| under(part.trim_end_matches(['/', '\\']), &path)));
             if named {
                 return Some(pid);
             }

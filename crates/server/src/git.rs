@@ -64,6 +64,11 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
+pub fn native_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) { text.replace('/', "\\") } else { text.into_owned() }
+}
+
 pub fn parse_worktrees(porcelain: &str) -> Vec<Tree> {
     let mut trees = Vec::new();
     let mut current: Option<Tree> = None;
@@ -77,7 +82,7 @@ pub fn parse_worktrees(porcelain: &str) -> Vec<Tree> {
             "worktree" => {
                 trees.extend(current.take());
                 current = Some(Tree {
-                    path: PathBuf::from(value),
+                    path: PathBuf::from(native_path(Path::new(value))),
                     head: None,
                     branch: None,
                     bare: false,

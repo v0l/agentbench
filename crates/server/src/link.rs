@@ -546,6 +546,10 @@ pub(crate) mod tests {
     use super::*;
     use tokio_tungstenite::tungstenite::protocol::Role;
 
+    fn shell() -> agent_core::shell::Shell {
+        if cfg!(windows) { agent_core::shell::Shell::GitBash } else { agent_core::shell::Shell::Posix }
+    }
+
     pub(crate) async fn pair() -> (Link<tokio::net::TcpStream>, Link<tokio::net::TcpStream>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -623,7 +627,7 @@ pub(crate) mod tests {
                         "echo one; sleep 1; echo two",
                         Duration::from_secs(30),
                         Default::default(),
-                        agent_core::shell::Shell::Posix,
+                        shell(),
                         &move |c| {
                             if let agent_native::Chunk::Out(s) = c {
                                 seen.lock().unwrap().push_str(&s);
@@ -683,7 +687,7 @@ pub(crate) mod tests {
         assert!(until(|| links.remote(w.node_id).is_some()).await);
         let at = agent_native::Place { session: Default::default(), root: dir.path().to_path_buf(), env: Vec::new() };
         let remote = links.remote(w.node_id).unwrap();
-        let handle = remote.job_start(&at, "echo started; sleep 30", Default::default(), agent_core::shell::Shell::Posix).await.unwrap();
+        let handle = remote.job_start(&at, "echo started; sleep 30", Default::default(), shell()).await.unwrap();
 
         first.abort();
         let ended = tokio::time::timeout(Duration::from_secs(5), beating).await.expect("the node noticed").unwrap();
@@ -740,7 +744,7 @@ pub(crate) mod tests {
         assert!(until(|| links.remote(w.node_id).is_some()).await);
         let at = agent_native::Place { session: "00000000-0000-4000-8000-0000000000cc".parse().unwrap(), root: dir.path().to_path_buf(), env: Vec::new() };
         let remote = links.remote(w.node_id).unwrap();
-        let handle = remote.job_start(&at, "sleep 30", Default::default(), agent_core::shell::Shell::Posix).await.unwrap();
+        let handle = remote.job_start(&at, "sleep 30", Default::default(), shell()).await.unwrap();
         assert!(until(|| futures_util::FutureExt::now_or_never(remote.jobs(at.session)).is_some_and(|j| j.iter().any(|j| j.running))).await);
         first.abort();
         let _ = tokio::time::timeout(Duration::from_secs(5), beating).await;
