@@ -7594,8 +7594,9 @@ for line in sys.stdin:
     #[tokio::test]
     async fn a_poll_whose_output_changes_is_not_a_loop() {
         let dir = tempfile::tempdir().unwrap();
+        let command = if cfg!(windows) { "[DateTime]::Now.Ticks" } else { "date +%s%N" };
         let mut replies: Vec<Vec<Value>> = (1..=5)
-            .map(|i| vec![call(&format!("c{i}"), "bash", json!({"command": "date +%s%N"}))])
+            .map(|i| vec![call(&format!("c{i}"), "bash", json!({"command": command}))])
             .collect();
         replies.push(vec![say("done")]);
         let (url, asked) = stub(replies);
