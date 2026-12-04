@@ -154,7 +154,7 @@ async fn the_nodes_command_lists_drains_links_and_revokes_against_a_primary() {
     assert!(nodes[0].drained && !nodes[1].drained);
     assert!(nodes[0].disk_free > 0 && !nodes[0].reason.is_empty());
 
-    let link = run(Some(crate::cli::NodesAction::Link { name: Some("gamma".into()) })).await.unwrap();
+    let link = run(Some(crate::cli::NodesAction::Link { name: Some("gamma".into()), url: None })).await.unwrap();
     assert!(link.starts_with("agentbench://pair?") && link.contains("gamma"), "{link}");
 
     assert!(run(Some(crate::cli::NodesAction::Revoke { node: "nope".into() })).await.unwrap_err().contains("no node named nope"));

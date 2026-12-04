@@ -179,6 +179,8 @@ struct Routed {
 pub struct Base {
     pub url: String,
     pub token: String,
+    pub listen: Option<std::net::SocketAddr>,
+    pub tls: bool,
 }
 
 pub fn attachment_dir(session: SessionId) -> std::path::PathBuf {

@@ -31,6 +31,7 @@ impl App {
             alerts: self.alerts,
             alerts_managed: self.alerts_managed,
             issues_first: self.issues_first,
+            frame_stats: self.frame_stats,
             scan: false,
             pair_token: self.client.as_ref().map(|c| c.server.token.clone()).unwrap_or_default(),
             pair_url: self.client.as_ref().map(|c| c.server.url.clone()).unwrap_or_default(),
@@ -251,6 +252,12 @@ impl App {
                                 st.thinking = !st.thinking;
                             }
                         });
+                        toggle_row(
+                            ui,
+                            "show frame stats",
+                            "Draw fps, frame time and texture uploads in the top corner, for finding what makes scrolling slow.",
+                            &mut st.frame_stats,
+                        );
                     });
                     if let Some(r) = st.restart.as_mut() {
                         ui.add_space(14.0);
@@ -603,6 +610,10 @@ impl App {
         // Only this device uses it, so it is kept as it is typed rather than on save.
         self.thinking = st.thinking;
         self.issues_first = st.issues_first;
+        if self.frame_stats != st.frame_stats {
+            self.frame_stats = st.frame_stats;
+            crate::probe::enable(st.frame_stats);
+        }
         if self.alerts != st.alerts || self.alerts_managed != st.alerts_managed {
             self.alerts = st.alerts;
             self.alerts_managed = st.alerts_managed;

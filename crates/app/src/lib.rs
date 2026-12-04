@@ -94,14 +94,24 @@ fn android_main(app: android_activity::AndroidApp) {
     let pairing_file = app.internal_data_path().map(|d| d.join("pairing.json"));
     if app.internal_data_path().is_some_and(|d| d.join("probe").exists()) {
         probe::enable(true);
+        let backend = app
+            .internal_data_path()
+            .and_then(|d| std::fs::read_to_string(d.join("probe")).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(backend) = backend {
+            unsafe { std::env::set_var("WGPU_BACKEND", backend) };
+        }
     }
     let opts =
         eframe::NativeOptions { android_app: Some(app), persistence_path, ..Default::default() };
+    let renderer_opts = opts.clone();
     let result = eframe::run_native(
         "agentbench",
         opts,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             log::info!("agentbench frame loop started");
+            probe::log_renderer(cc, &renderer_opts);
             Ok(Box::new(App::with_pairing(&cc.egui_ctx, cc.storage, None, None, pairing_file)))
         }),
     );

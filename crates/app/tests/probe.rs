@@ -78,6 +78,19 @@ fn probe_dragging_a_long_chat() {
 }
 
 #[test]
+#[ignore]
+fn serve_a_long_chat_for_the_emulator() {
+    let rig = rig();
+    let s = long_chat(&rig, 120);
+    let port = rig.url.rsplit(':').next().unwrap().to_string();
+    std::fs::write("/tmp/probe-port", &port).unwrap();
+    println!("PROBE serving session {} on port {port}", s.id);
+    std::thread::sleep(Duration::from_secs(
+        std::env::var("SERVE_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(1800),
+    ));
+}
+
+#[test]
 fn an_idle_chat_does_not_keep_repainting() {
     probe::enable(true);
     let (_rig, mut h) = open_long([412.0, 900.0], 20);
