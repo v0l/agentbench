@@ -330,7 +330,7 @@ impl RemoteHost {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (to, mut from) = unbounded_channel();
         lock(&self.routes).insert(id, to);
-        if matches!(tool, "bash" | "job_start") {
+        if tracked(tool) {
             lock(&self.pending).insert(id, (at.session.to_string(), tool.to_string()));
         }
         let head = Wire::Call {
@@ -803,7 +803,7 @@ struct Hub {
 }
 
 fn tracked(tool: &str) -> bool {
-    matches!(tool, "bash" | "job_start")
+    matches!(tool, "bash" | "job_start" | "job_output")
 }
 
 impl Hub {
