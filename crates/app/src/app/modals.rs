@@ -956,6 +956,15 @@ impl App {
                 "The node and its leftover worktree rows are removed from this server. Pair it again to bring it back.",
                 "forget",
             ),
+            Confirm::Rewind(_, _, _, edit) => (
+                "Rewind to here?".to_string(),
+                if *edit {
+                    "The agent carries on from this message with your new text. Everything after it leaves what the model sees but stays in the transcript. Edits and commands after this point were not undone."
+                } else {
+                    "The agent carries on from this message. Everything after it leaves what the model sees but stays in the transcript. Edits and commands after this point were not undone."
+                },
+                "rewind",
+            ),
         };
         let mut done = false;
         let mut gone = None;
@@ -977,6 +986,9 @@ impl App {
                                 Confirm::Issue(id, _) => client.delete_issue(*id),
                                 Confirm::Merge(pid, n, _) => client.pull_merge(*pid, *n),
                                 Confirm::Node(id, _) => client.forget_node(*id),
+                                Confirm::Rewind(session, at, text, _) => {
+                                    client.rewind(*session, *at, Some(text));
+                                }
                             }
                         }
                         done = true;

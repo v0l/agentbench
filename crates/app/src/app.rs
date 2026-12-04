@@ -647,6 +647,7 @@ enum Confirm {
     Issue(Id, String),
     Merge(Id, i64, String),
     Node(Id, String),
+    Rewind(SessionId, Id, String, bool),
 }
 
 #[derive(Default)]
@@ -664,6 +665,10 @@ struct Transcript {
     shift: Option<f32>,
     seek: Option<i64>,
     sought: Option<Id>,
+    /// Rows a rewind cut: the head row of each run, oldest first.
+    rewound: Vec<Id>,
+    /// Rewound runs shown expanded.
+    open_rewound: HashSet<Id>,
     /// How tall each message was when last laid out, so the ones scrolled out of sight are not
     /// laid out again, only given their room. Thrown away when the width or the look changes.
     heights: Heights,
@@ -872,6 +877,8 @@ pub struct App {
     detail: Option<Id>,
     /// Put the cursor back in this tile's composer: set when speech lands in its draft.
     refocus: Option<Tile>,
+    /// Edit and resend: the row a send rewinds to, with the text put in the composer.
+    rewind_to: Option<(SessionId, Id)>,
     /// How tall each tile's composer was when last drawn, so the transcript leaves it room.
     composer_h: HashMap<Option<Tile>, f32>,
     /// The tile being drawn, so a key pressed in it knows whose draft it works on.
@@ -1110,6 +1117,7 @@ impl App {
             awaiting: None,
             title_sent: String::new(),
             refocus: None,
+            rewind_to: None,
             composer_h: HashMap::new(),
             drawing: None,
             speaking_in: None,
@@ -1730,8 +1738,48 @@ impl App {
     }
 
     /// Read a reply aloud with the connected server's voice, or stop if that reply is being read.
-    pub(super) fn toggle_reading(&mut self, ctx: &egui::Context, id: Id, text: &str) {
-        if self.reading == Some(id) && self.reader.busy() {
+    /// The rewind state for a session's transcript rows: shown, or hidden with the reason.
+    fn rewindable(&self, session: SessionId) -> Option<Option<&'static str>> {
+        let s = self.session_by_id(session)?;
+        if self.server_has(s.project_id, agentbench_core::API_REWIND) == false {
+            return Some(Some("the server is older than this feature"));
+        }
+        if s.status.busy() {
+            return Some(Some("stop the agent first"));
+        }
+        let agent = self
+            .overview
+            .as_ref()
+            .and_then(|o| o.agents.iter().find(|a| a.name == s.agent));
+        let can = agent.is_none_or(|a| {
+            a.name == "native"
+                || s.agent_session.is_none()
+                || a.resumable
+        });
+        if !can {
+            return Some(Some("this agent carries its own conversation"));
+        }
+        Some(None)
+    }
+
+    fn rewound_seen(&mut self, session: SessionId, id: Id, kind: &str) {
+        let t = self.transcripts.entry(session).or_default();
+        match kind {
+            agentbench_core::REWOUND_HEAD => {
+                t.rewound.push(id);
+            }
+            agentbench_core::REWOUND_OPEN => {}
+            _ => {}
+        }
+    }
+
+    fn rewound_open(&self, session: SessionId, id: Id) -> bool {
+        self.transcripts
+            .get(&session)
+            .is_some_and(|t| t.open_rewound.contains(&id))
+    }
+
+    pub(super) fn toggle_reading(&mut self, ctx: &egui::Context, id: Id, text: &str) {        if self.reading == Some(id) && self.reader.busy() {
             self.reader.stop();
             self.reading = None;
             return;
@@ -3180,6 +3228,18 @@ impl App {
                 self.notice = Some((true, "stopping".into()));
                 self.restore_queued(sid, &queued);
             }
+            Reply::Rewound(sid, n) => {
+                self.notice = Some((true, format!("rewound {n} message{} to here", if n == 1 { "" } else { "s" })));
+                if let Some(t) = self.transcripts.get_mut(&sid) {
+                    t.rows.clear();
+                    t.messages.clear();
+                    t.last = 0;
+                    t.complete = false;
+                    t.rewound.clear();
+                    t.open_rewound.clear();
+                }
+                self.fetch_messages(sid);
+            }
             Reply::Screen(sid, screen) => {
                 if let Some(t) = self.terminal.as_mut().filter(|t| t.session == sid) {
                     t.screen = Some(screen);
@@ -3761,6 +3821,7 @@ impl App {
     }
 
     pub fn open_session(&mut self, sid: SessionId, project: Id) {
+        self.rewind_to = None;
         self.session = Some(sid);
         self.project = Some(project);
         self.opened.insert(project);

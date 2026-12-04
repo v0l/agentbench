@@ -67,6 +67,7 @@ pub enum Reply {
     Messages(SessionId, Vec<Message>),
     Older(SessionId, Vec<Message>, usize),
     Interrupted(SessionId, Vec<String>),
+    Rewound(SessionId, usize),
     Jobs(SessionId, Vec<agentbench_core::Job>),
     Screen(SessionId, agentbench_core::Screen),
     Comments(Id, Vec<Comment>),
@@ -914,6 +915,18 @@ impl Client {
         let req = self.request(Method::POST, &format!("/api/sessions/{session}/interrupt"), None);
         self.send(req, move |r: agentbench_core::Interrupted| {
             Reply::Interrupted(session, r.queued)
+        });
+    }
+
+    pub fn rewind(&mut self, session: SessionId, message_id: Id, text: Option<&str>) {
+        let body = serde_json::json!({
+            "message_id": message_id,
+            "text": text.map(str::to_string),
+            "attachments": [],
+        });
+        let req = self.request(Method::POST, &format!("/api/sessions/{session}/rewind"), Self::json(&body));
+        self.send(req, move |r: serde_json::Value| {
+            Reply::Rewound(session, r["rewound"].as_u64().unwrap_or_default() as usize)
         });
     }
 

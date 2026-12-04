@@ -771,6 +771,12 @@ impl App {
                 }
             }
             for (i, m) in messages.iter().enumerate() {
+                if m.rewound.as_deref() == Some(agentbench_core::REWOUND_HEAD)
+                    && !self.rewound_open(s.id, m.id)
+                {
+                    self.rewound_line(ui, s.id, m.id);
+                    continue;
+                }
                 let until = messages.get(i + 1).map_or(i64::MAX, |n| n.created_at);
                 let spoken: Vec<&str> = haru
                     .iter()
@@ -913,7 +919,12 @@ impl App {
                     let talking = self.speech.converse
                         && files.is_empty()
                         && self.supervisor_chat() == Some(s.id);
-                    if let Some(c) = &mut self.client {
+                    if let Some((_, row)) = self.rewind_to.filter(|(sid, _)| *sid == s.id) {
+                        if let Some(c) = &mut self.client {
+                            c.rewind(s.id, row, Some(&text));
+                        }
+                        self.rewind_to = None;
+                    } else if let Some(c) = &mut self.client {
                         if talking {
                             c.send_spoken(s.id, &text);
                         } else {
@@ -922,6 +933,52 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// The collapsed line standing for a rewound run: how many rows it holds, click to expand.
+    fn rewound_line(&mut self, ui: &mut Ui, session: SessionId, head: Id) {
+        let count = self
+            .transcripts
+            .get(&session)
+            .and_then(|t| {
+                t.messages.iter().position(|m| m.id == head).map(|at| {
+                    let mut n = 0;
+                    for m in &t.messages[at..] {
+                        match m.rewound.as_deref() {
+                            Some(agentbench_core::REWOUND_HEAD) if m.id != head => break,
+                            Some(_) => n += 1,
+                            None => break,
+                        }
+                    }
+                    n
+                })
+            })
+            .unwrap_or(0);
+        let label = format!("rewound, {count} messages");
+        let r = ui
+            .horizontal(|ui| {
+                ui.add_space(13.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("▸ {label}"))
+                            .font(egui_bench::theme::legend_font(10.0))
+                            .color(LEGEND),
+                    )
+                    .sense(egui::Sense::click()),
+                )
+            })
+            .inner
+            .clone();
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if r.clicked() {
+            if let Some(t) = self.transcripts.get_mut(&session) {
+                t.open_rewound.insert(head);
+            }
+            ui.ctx().request_repaint();
         }
     }
 

@@ -769,6 +769,10 @@ impl Hub {
         self.by_session(session).interrupt(session);
     }
 
+    pub fn rewind(&mut self, session: SessionId, message_id: Id, text: Option<&str>) {
+        self.by_session(session).rewind(session, message_id, text);
+    }
+
     pub fn jobs(&mut self, session: SessionId) {
         self.by_session(session).jobs(session);
     }

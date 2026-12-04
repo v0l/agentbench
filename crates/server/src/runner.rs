@@ -25,8 +25,7 @@ type Waiting = Arc<Mutex<HashMap<String, oneshot::Sender<Vec<String>>>>>;
 type Pauses = Arc<Mutex<HashMap<SessionId, (String, Arc<Notify>)>>>;
 
 #[derive(Clone)]
-#[cfg(test)]
-pub(crate) struct Live {
+struct Live {
     stop: CancellationToken,
     inbox: Arc<Mutex<Vec<Message>>>,
     questions: Waiting,
@@ -38,6 +37,13 @@ pub(crate) fn live_of(stop: CancellationToken) -> Live {
         stop,
         inbox: Arc::new(Mutex::new(Vec::new())),
         questions: Arc::new(Mutex::new(HashMap::new())),
+    }
+}
+
+#[cfg(test)]
+impl Runner {
+    pub(crate) fn test_live(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Live>> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
