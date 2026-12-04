@@ -3985,6 +3985,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_resumed_brief_carries_the_answer_and_later_ticks_send_it_only_once() {
+        let (r, a, sid) = finished_worker(r#"read p; echo '{"text":"Which vendor key should I use?"}'"#).await;
+        r.ap.tick();
+        judge(&r, sid, "waiting_on_user", None).unwrap();
+        r.ap.tick();
+        let tools = r.ap.runner.tools();
+        tools.call("comment_on_issue", &serde_json::json!({"id": a, "body": "Use the staging key."}), r.boss.unwrap()).unwrap();
+        for _ in 0..3 {
+            r.ap.tick();
+            settle(&r).await;
+        }
+        let told = agentbench_core::shown(&r.store.messages(sid, 0).unwrap())
+            .into_iter()
+            .filter(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("The user answered your question") && text.contains("Use the staging key.")))
+            .count();
+        assert_eq!(told, 1);
+    }
+
+    #[tokio::test]
+    async fn start_worker_refuses_an_issue_with_an_idle_session_unless_forced() {
+        let r = rig(r#"read p; echo '{"text":"ok"}'"#);
+        let a = todo(&r, "a", 0, &[]);
+        let mine = r
+            .ap
+            .runner
+            .start_session(NewSession {
+                project_id: r.project,
+                agent: "echo".into(),
+                place: Place::New { branch: String::new() },
+                issue_id: Some(a),
+                prompt: Some("go".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        settle(&r).await;
+        for _ in 0..200 {
+            if !r.ap.runner.is_running(mine.id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!r.ap.runner.is_running(mine.id));
+        let late = || NewSession {
+            project_id: r.project,
+            agent: "echo".into(),
+            place: Place::New { branch: "second".into() },
+            issue_id: Some(a),
+            prompt: Some("go".into()),
+            ..Default::default()
+        };
+        assert!(matches!(r.ap.runner.start_worker(late(), false).unwrap(), crate::runner::Claim::Taken(s) if s == mine.id));
+        assert!(matches!(r.ap.runner.start_worker(late(), true).unwrap(), crate::runner::Claim::Started(_)));
+    }
+
+    #[tokio::test]
     async fn a_stopped_session_is_replaced_after_the_answer_comment() {
         let (r, a, sid) = finished_worker(r#"read p; echo '{"text":"Which vendor key should I use?"}'"#).await;
         r.ap.tick();
