@@ -3836,19 +3836,18 @@ impl App {
         let text = crate::probe::last()
             .map(|r| r.short())
             .unwrap_or_else(|| "measuring frames".to_string());
-        let top = ctx.content_rect().top();
         egui::Area::new(egui::Id::new("frame-stats"))
             .order(egui::Order::Foreground)
             .interactable(false)
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-4.0, top + 2.0))
+            .anchor(egui::Align2::LEFT_TOP, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 egui::Frame::NONE
                     .fill(egui::Color32::from_black_alpha(190))
-                    .inner_margin(Margin::symmetric(4, 1))
+                    .inner_margin(Margin::symmetric(3, 0))
                     .show(ui, |ui| {
                         ui.add(egui::Label::new(
-                            egui::RichText::new(text).monospace().size(9.0).color(egui::Color32::WHITE),
-                        ));
+                            egui::RichText::new(text).monospace().size(8.0).color(egui::Color32::WHITE),
+                        ).extend());
                     });
             });
     }

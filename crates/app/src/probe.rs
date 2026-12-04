@@ -47,7 +47,7 @@ impl Window {
 impl Report {
     pub fn short(&self) -> String {
         format!(
-            "{:.0} fps  mean {:.1} ms  worst1% {:.1} ms  {:.0} repaints/s  {:.0} kB/s up",
+            "{:.0} fps  {:.1} ms mean  {:.1} ms worst  {:.0} rp/s  {:.0} kB/s",
             self.fps,
             self.mean_ms,
             self.worst_1pct_ms,
