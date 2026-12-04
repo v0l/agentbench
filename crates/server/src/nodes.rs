@@ -160,6 +160,44 @@ impl Store {
         Ok(())
     }
 
+    pub fn remove_node(&self, id: Id, online: bool) -> Result<agentbench_core::nodes::NodeForgotten> {
+        let node = self.node(id).map_err(|_| StoreError(format!("node {id} is not known to this primary")))?;
+        if online && !node.revoked {
+            return Err(StoreError(format!("node {} is online and not revoked; revoke it first", node.name)));
+        }
+        let paths: Vec<String> = {
+            let db = self.db();
+            let mut stmt = db.prepare("SELECT path FROM worktree_nodes WHERE node_id = ?1")?;
+            let rows = stmt.query_map([id], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for s in self.sessions()? {
+            if matches!(s.status, agentbench_core::SessionStatus::Running | agentbench_core::SessionStatus::Waiting) && paths.contains(&s.cwd) {
+                return Err(StoreError(format!("node {} holds a worktree with a live session: session {} ({}); stop it first", node.name, s.id, s.cwd)));
+            }
+        }
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let kept: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM worktree_nodes n JOIN worktrees w ON w.path = n.path WHERE n.node_id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        let removed = tx.execute("DELETE FROM worktree_nodes WHERE node_id = ?1", [id])?;
+        tx.execute("DELETE FROM nodes WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(agentbench_core::nodes::NodeForgotten {
+            id,
+            name: node.name,
+            placements_removed: removed as u32,
+            orphans_removed: (removed as i64 - kept).max(0) as u32,
+        })
+    }
+
+    pub fn clear_orphan_placements(&self) -> Result<usize> {
+        Ok(self.db().execute("DELETE FROM worktree_nodes WHERE node_id NOT IN (SELECT id FROM nodes)", [])?)
+    }
+
     pub fn place_worktree(&self, path: &str, node: Option<Id>) -> Result<()> {
         match node {
             Some(n) => self.db().execute(
@@ -242,5 +280,78 @@ mod tests {
         s.drain_node(id).unwrap();
         assert!(s.node(id).unwrap().drained);
         assert!(s.revoke_node(99).is_err());
+    }
+
+    fn paired(s: &Store) -> Id {
+        let (token, _) = s.new_node_link("box").unwrap();
+        let Pair::Paired { id, .. } = s.pair_node(&token, "", &seen()).unwrap() else { panic!() };
+        id
+    }
+
+    fn project(s: &Store) -> (tempfile::TempDir, Id) {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("proj");
+        crate::git::testing::repo(&main);
+        let p = crate::projects::add(s, &main, None, false).unwrap();
+        (dir, p.id)
+    }
+
+    #[test]
+    fn removing_a_revoked_node_deletes_its_row_and_orphan_placements_but_keeps_fetched_worktrees() {
+        let s = Store::memory().unwrap();
+        let (_dir, project) = project(&s);
+        let id = paired(&s);
+        s.place_worktree("/Users/k/orphan-a", Some(id)).unwrap();
+        s.place_worktree("/Users/k/orphan-b", Some(id)).unwrap();
+        let tree = s.add_node_worktree(project, "/Users/k/fetched", Some("feat"), None, id).unwrap();
+        s.revoke_node(id).unwrap();
+        let done = s.remove_node(id, false).unwrap();
+        assert_eq!((done.name.as_str(), done.placements_removed, done.orphans_removed), ("box", 3, 2));
+        assert!(s.node(id).is_err());
+        assert_eq!(s.node_of_path("/Users/k/orphan-a").unwrap(), None);
+        assert_eq!(s.node_of_path("/Users/k/orphan-b").unwrap(), None);
+        assert!(s.worktree(tree.id).is_ok());
+        assert_eq!(s.worktree(tree.id).unwrap().node, 0);
+    }
+
+    #[test]
+    fn removing_a_node_with_a_live_session_is_refused_and_names_the_session() {
+        let s = Store::memory().unwrap();
+        let (_dir, project) = project(&s);
+        let id = paired(&s);
+        let tree = s.add_node_worktree(project, "/Users/k/live", Some("feat"), None, id).unwrap();
+        let session = s.add_session(tree.id, "x", "w", None, None).unwrap();
+        s.set_status(session.id, agentbench_core::SessionStatus::Running).unwrap();
+        s.revoke_node(id).unwrap();
+        let why = s.remove_node(id, false).unwrap_err().0;
+        assert!(why.contains(&format!("session {}", session.id)), "{why}");
+        assert!(s.node(id).is_ok());
+    }
+
+    #[test]
+    fn removing_an_online_unrevoked_node_is_refused_with_the_reason() {
+        let s = Store::memory().unwrap();
+        let id = paired(&s);
+        let why = s.remove_node(id, true).unwrap_err().0;
+        assert!(why.contains("online and not revoked"), "{why}");
+        assert!(s.remove_node(id, false).is_ok());
+    }
+
+    #[test]
+    fn removing_an_unknown_node_says_so() {
+        let s = Store::memory().unwrap();
+        let why = s.remove_node(42, false).unwrap_err().0;
+        assert!(why.contains("node 42 is not known"), "{why}");
+    }
+
+    #[test]
+    fn orphan_placements_of_a_missing_node_are_cleared() {
+        let s = Store::memory().unwrap();
+        let id = paired(&s);
+        s.place_worktree("/a", Some(id)).unwrap();
+        s.place_worktree("/b", Some(99)).unwrap();
+        assert_eq!(s.clear_orphan_placements().unwrap(), 1);
+        assert_eq!(s.node_of_path("/a").unwrap(), Some(id));
+        assert_eq!(s.node_of_path("/b").unwrap(), None);
     }
 }

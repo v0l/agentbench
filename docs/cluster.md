@@ -160,6 +160,8 @@ Either side may start a request; `id` is unique per direction. Messages:
 | `drain` | primary to node | take no new sessions |
 | `inventory` | node to primary, after reconnect | running calls and jobs by `id` and session, worktrees with heads |
 | `bye` | both | `reason` |
+| `proxy` | node to primary | `id`, `session`, `name`, `args`, `cwd`, stdin as the byte tail |
+| `proxy_done` | primary to node | `id`, `exit`, `err`, stdout as the byte tail |
 
 ## 2. Code and worktrees
 
@@ -174,9 +176,9 @@ Either side may start a request; `id` is unique per direction. Messages:
 |---|---|---|
 | Notes, global notes, vision, issues | primary database | never copied; the system prompt is built on the primary |
 | Skills (`~/.agents/skills`) | primary | mirrored read only, version stamped (content hash), refreshed on change; a node never edits them |
-| `~/.agents/bin` (`gpu-run`, `hsway`) | primary | mirrored read only, version stamped, put first on the node's `PATH` |
+| `~/.agents/bin` (`gpu-run`, `hsway`) | primary | mirrored read only, version stamped, put first on the node's `PATH`; the mirror also gets one shim per proxied command and `agent-memory`, added at sync time |
 | `~/.agents/AGENTS.md` (user instructions) | primary | read on the primary into the prompt; not copied |
-| The memory index files | primary | read through the primary's file tools only when the session is on the primary; a node session gets them through the mirror if the user turns that on |
+| The memory index files | primary | a node session reads them with `agent-memory <file>` (no file lists them), which asks the primary to read `~/.agents/memory/<file>` read only with the secret scrub applied; credential files are never served |
 | MCP servers config | per project, in the repo | comes with the checkout; the MCP processes run on the node |
 | Language servers | node | the node's own installs, reported in `hello` capacity; a missing one shows as Missing as today |
 | GPU locks `/tmp/gpu<N>.lock` | node | per machine by nature; `gpu-run` on the node takes the node's locks |
@@ -186,6 +188,20 @@ Either side may start a request; `id` is unique per direction. Messages:
 The standing rules keep holding because they are enforced where they are today: the guard rules and the brief are checked and built on the primary for every call; `gpu-run` is the same script, mirrored; the node's own `hello` lists its GPUs, and a node with no GPU label is never given a `needs gpu` issue. The rule "never the Spark" is a node exclusion list in settings, checked at placement. Private project names stay out of public repos because the commits are made in the same worktrees by the same agent with the same brief.
 
 The mirror, as built in slice 6: while a node is linked and not excluded, the primary packs `~/.agents/skills` and `~/.agents/bin` every 30 s (files in `.gitignore`, `secrets`, `.git`, `.env*`, `*.pem`, `*.key` and ssh key names are skipped) and takes the SHA-256 of the archive as the version. It sends a `sync` frame (kind, version, archive as the byte tail) only when the node's held version differs; the node answers `synced`, unpacks into `<node home>/agents/<kind>`, marks the files read only and swaps the folder in one rename. A node reports what it holds in `hello` (`capacity.held`) and its GPU names in `capacity.gpus`, empty when it has none. Commands on a node get `<node home>/agents/bin` first on `PATH`, and `skillset::roots` reads `<node home>/agents/skills`. The setting `node_exclude` (comma or newline separated node names) stops the mirror to those nodes. It is unset by default, so every linked node gets the mirror. A symlink in either folder is followed, but one whose real path has a secret named part or lies under `~/.agents/secrets` is skipped and logged.
+
+The command proxy: the node has no logins, so `gh`, `ssh`, `scp`, `kubectl`, `docker`, `helm` and `virsh` are shims in `<node home>/agents/bin`, written at sync time from the setting `node_proxy_commands` (comma or newline separated, default exactly those seven; there is no `git push` shim, workers never push). Each shim runs `agentbench-server node-proxy <name> <args>`, which sends the arguments, its stdin (capped at 1 MiB) and the working directory to the node service over a unix socket at `<node home>/proxy.sock` (mode 600), which forwards them as a `proxy` frame. Before it leaves the node, a call whose arguments name a file that exists only on the node (under the worktree or the working directory) is refused with the reason, because the primary cannot see it; the agent is told to bring file content through a tool call. On the primary the session must be live and placed on the node that asked, the command must be on the allowlist, and the command line goes through the same guard rules as a local `bash` call. Mutating `kubectl`, `docker`, `helm` and `virsh` verbs also need the project to allow the deploy risky action. The command then runs as the primary's user with the primary's logins in a scratch directory (`<tmp>/agentbench-proxy/<session>`), never another session's worktree, with a 120 second limit, stdout and stderr capped at 256 KiB each with a truncation note, and the secret scrub applied. Each call is logged in the session transcript as a notice naming the node and the exit code, and counted in the setting `node_proxy_calls:<node id>`. `PATH` for these commands can be extended with `node_proxy_path`.
+
+The proxy runs programs on the primary with its logins, so arguments are vetted by an allowlist (`crates/server/src/proxy_policy.rs`) after the guard rules, and anything not listed is refused with the reason, never guessed at.
+
+- **ssh**: `ssh host <command>` reaches every host the primary's key reaches, which is the same trust as the primary's own bash. The proxy never edits `~/.ssh/config` or the known hosts file (`UserKnownHostsFile`, `-F` and `-i` are refused). Remove `ssh` and `scp` from the setting `node_proxy_commands` to turn them off for nodes, and any other command the same way. Options: `-p`, `-l`, `-4`, `-6`, `-q`, `-T`, `-n`, and `-o` only for `StrictHostKeyChecking`, `ConnectTimeout` and `BatchMode`, in any spelling or case (`-oX=y`, `-o x=y`, `-vvo...`). Refused: `-F`, `-S`, `-E`, `-i`, `-J`, `-W`, `-w`, `-L`, `-R`, `-D`, `-v`, every other `-o` (`ProxyCommand`, `LocalCommand`, `Include`, `UserKnownHostsFile`). The remote command is passed as one argument.
+- **scp**: `-P`, `-4`, `-6`, `-q`, `-r`, `-p`, and exactly one remote side and one plain file name in the proxy scratch directory. Refused: `-S`, `-F`, `-i`, `-J`, `-o`, remote to remote copies, any path.
+- **gh**: `search`, `status`, `api`, plus `pr view|list|diff|checks|status`, `issue view|list|status`, `run view|list`, `workflow view|list`, `release view|list`, `repo view|list`, `label list` and `auth status` (no options, so no `--show-token`). Refused: `alias`, `extension`, `config`, `codespace`, `ssh-key`, `gpg-key`, `secret`, `variable`, `auth token|login|refresh`, `workflow run`, `repo delete`, `release delete`, every `pr`, `issue` and `label` write (create, merge, comment, review, edit, close, ready; GitHub writes go through the outbox with `github_post`, never the proxy), any `api` method other than GET, any `api` field or `--input`, `--body-file`, `--notes-file`, `--config`, `--hostname`.
+- **kubectl**: read verbs `get describe logs top version api-resources explain cluster-info config` (`config` only `current-context`, `view`, `get-contexts`; no `--raw` or `--flatten`). Global flags with a value (`-n`, `--context`, `--cluster`, `-o`, `-l`, and a few more) are skipped before the verb is read, so they cannot hide it. Refused: `--kubeconfig`, `--server`, `--token`, `--as`, certificate flags, `-f`, `-k`, anything touching `secrets`, `-o` formats that read files, unknown flags and unknown verbs (a plugin would run `kubectl-<name>` on the primary).
+- **docker**: read verbs `ps images logs inspect version info stats top`. Refused before the verb: every flag (`-H`, `--host`, `--context`, `--config`, `--tls*`). Other known verbs (`run`, `exec`, `rm`, `compose` and so on) follow the deploy risky action rule; unknown verbs are refused.
+- **helm**: read verbs `list status get history version show search` and `repo list`. Refused: `--kubeconfig`, `--kube-apiserver` and the other connection flags, `-f`, `--values`, `--post-renderer`. `install`, `upgrade`, `uninstall`, `rollback`, `delete` follow the deploy risky action rule.
+- **virsh**: read verbs `list dominfo domstate dumpxml domifaddr version nodeinfo`, always run with `--readonly`. Refused: `-c` and `--connect`, `-e`, `-d`, `-l`, `-k`. `destroy`, `start`, `qemu-agent-command` and the like follow the deploy risky action rule.
+
+A mutating verb that passes the policy still needs the project to allow the deploy risky action, and is refused otherwise. Output of every proxied command, stdout and stderr, goes through the secret scrub (GitHub tokens, JWTs, bearer values, private key blocks, labelled passwords and long mixed case strings). The system prompt of a node session carries a `worker_node` section: the node's name, that files and builds are there, that the proxied commands see the primary's files and logins, that no logins exist on the node, and that a proxy limit must be reported in the reply.
 
 ## 4. Placement and scheduling
 
@@ -213,14 +229,14 @@ As built in slice 7: `Links` keeps one `pressure::Monitor` per node, fed by its 
 ## 6. Security
 
 - **Pairing** reuses the workspace pairing link from `crates/core/src/pairing.rs` with the `fp` field: `agentbench-server worker-link` on the primary prints `agentbench://pair?url=...&token=<one time node token>&fp=<sha256>&name=<node>`. The node stores the primary URL, the pinned fingerprint and a per node secret it receives on first connect. The one time token works once.
-- **Per node token** authenticates the WebSocket. **Revoke** deletes it and closes the link; the node's sessions show `node revoked`.
+- **Per node token** authenticates the WebSocket. **Revoke** deletes it and closes the link; the node's sessions show `node revoked`. **Forget** (`agentbench nodes forget <node>`, `POST /api/nodes/{id}/forget`, API 28) then removes a revoked or offline node and its leftover worktree rows, and refuses while a live session runs on it.
 - **Per session token**: commands on a node see an `AGENTBENCH_TOKEN` scoped to that session (its project, the worker tool list, no supervisor tools, no settings), valid while the session lives. This replaces the full server token in `Context::env()` for every session, local ones included.
-- **What a compromised node can do:** run commands as its own user in its own worktrees, read the secrets filled into calls placed on it while it is compromised, and use the scoped session tokens of its own live sessions. It cannot read the primary's database, keys, other projects or other nodes.
+- **What a compromised node can do:** run commands as its own user in its own worktrees, read the secrets filled into calls placed on it while it is compromised, and use the scoped session tokens of its own live sessions. It can also ask the primary to run the allowlisted proxy commands (by default `gh`, `ssh`, `scp`, `kubectl`, `docker`, `helm`, `virsh`) and to read memory notes, but only for its own live sessions, only past the guard rules and risky action rules, and with output scrubbed. Every such call is in that session's transcript with the node and exit code, and counted per node. It cannot read the primary's database, keys, other projects or other nodes, and no credential is ever copied to it.
 - **What the primary can do to a node:** anything its user can. Pair a node only with a primary you control.
 
 ## 7. Install and operate
 
-- `agentbench-server worker --primary <pairing link>` runs a node. It shares the binary and starts no supervisor, autopilot, triage, quota poll, speech or HTTP listener.
+- `agentbench-server worker --primary <pairing link>` runs a node. It shares the binary and starts no supervisor, autopilot, triage, quota poll, speech or HTTP listener. Nothing else is installed by hand: the shims and `agent-memory` arrive with the `bin` mirror under `<node home>/agents/bin`, so nothing sits outside `.agents`, and no login, key or kubeconfig is set up on the node.
 - The Docker image from #1522 runs a node with `command: worker`. A systemd user unit template and a Windows service and macOS LaunchAgent follow the server's existing units. Adding by SSH was dropped by the user on 22 Nov (#690), so the install step is: run the image or the binary, paste the link.
 - A node on a different version than the primary is refused with a clear line. `hello` carries `version` and `api_version`; one more check in the version guard.
 - `agentbench nodes` (list, link, drain, revoke), `GET /api/nodes`, `POST /api/nodes/link`, `POST /api/nodes/{id}/drain`, `DELETE /api/nodes/{id}`; `list_nodes` and a `node` argument on `start_session` and `file_issue` for the supervisor. All additive under `API_RULE`, with a capability constant.
@@ -266,6 +282,39 @@ Screenshots of the Nodes view with the real node: `cluster-nodes-1280x800.png` a
 ![Nodes at 1280x800](cluster-nodes-1280x800.png)
 
 ![Nodes at 390x844](cluster-nodes-390x844.png)
+
+## Linux worker node
+
+Written from the first Linux node, set up by hand on 4 Dec: a Debian 13 box with an i9-14900K, 32 threads (`nproc` 32) and 62 GB. These are the steps that worked, in order.
+
+1. Make a user for the worker, here `agentbench`, and run `loginctl enable-linger agentbench` so its user manager runs without a login.
+2. As root, install the packages: `build-essential pkg-config libssl-dev ca-certificates git rsync unzip jq ripgrep`. As the worker user, install Rust through rustup (profile minimal, with `clippy` and `rustfmt`) and bun.
+3. Put the binary at `~/.cargo/bin/agentbench-server`. It must be the same version as the primary, the link refuses a different one.
+4. On the primary run `agentbench nodes link --name <node>`. The link carries `url=http://127.0.0.1:7420`, which a node cannot reach. Replace the url value with the primary's LAN address, URL encoded, and keep the scheme the primary serves (https, with the pinned fingerprint in `fp=`). Save it as `~/.config/agentbench/primary-link` with mode 600.
+5. Copy `packaging/linux/agentbench-worker.service` to `~/.config/systemd/user/`, then run `systemctl --user daemon-reload && systemctl --user enable --now agentbench-worker.service`.
+6. Add the drop-in `~/.config/systemd/user/agentbench-worker.service.d/path.conf`:
+
+```ini
+[Service]
+Environment=PATH=%h/.cargo/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Environment=CARGO_BUILD_JOBS=16
+```
+
+   Git identity needs no setting on the node. The primary sends `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` with each call, read from `git config user.name` and `user.email` in that worktree's project on the primary (the global config when the project sets none), and signing is turned off on the node. A commit made on a node carries the primary's user, and the node needs no gitconfig.
+
+   A systemd user service starts with a bare PATH, so without this a tool call cannot find cargo or bun. Run `systemctl --user daemon-reload && systemctl --user restart agentbench-worker.service` after writing it.
+7. On the primary, `agentbench nodes` shows the node `ok` with load, sessions and disk free.
+
+**Traps**
+
+- The link url is `127.0.0.1` because the primary builds it from its own listen address. Edit it by hand as in step 4.
+- The node needs the primary's version exactly. After the primary is upgraded, install the same version on the node.
+- The unit has `Restart=always`, so a restarted worker shows `offline` on the primary for about a second.
+- A stale `~/git/<project>` folder on the node that is not a git checkout makes the first placement fail with `destination path ... already exists` (see section 8). Move it away.
+
+**Proof on this node**
+
+`cargo test -p agentbench-server --lib link::` built cold and passed (15 tests) in 57 s on this node, including the crate downloads, against 172 s on the Mac under its load in section 8. `nproc` is 32.
 
 ## 9. Out of scope
 

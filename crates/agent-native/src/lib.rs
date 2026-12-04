@@ -12,6 +12,7 @@ pub mod media;
 pub mod native;
 mod process;
 pub mod progress;
+pub mod proxy;
 pub mod quota;
 pub mod remote;
 pub mod replace;

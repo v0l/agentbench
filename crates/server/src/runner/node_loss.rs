@@ -127,6 +127,14 @@ impl Runner {
         Ok(ended)
     }
 
+    pub fn forget_node(&self, node: Id) -> Result<agentbench_core::nodes::NodeForgotten, StoreError> {
+        let online = self.links.state(node).online;
+        let done = self.store.remove_node(node, online)?;
+        self.links.forget(node);
+        self.changed.notify_waiters();
+        Ok(done)
+    }
+
     pub fn refuse_busy_worktree(&self, worktree_id: Id) -> Result<(), StoreError> {
         let busy = self.store.sessions()?.into_iter().any(|s| s.worktree_id == worktree_id && (self.is_running(s.id) || self.node_parked().contains(&s.id)));
         if busy {

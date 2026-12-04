@@ -36,6 +36,8 @@ pub mod parking;
 pub mod placement;
 pub mod placing;
 pub mod process;
+pub mod proxy;
+pub mod proxy_policy;
 pub mod projects;
 pub mod quota;
 pub mod pressure;

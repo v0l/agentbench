@@ -261,6 +261,7 @@ pub fn router(api: Api) -> Router {
         .route("/api/nodes", get(list_nodes))
         .route("/api/nodes/link", post(make_node_link))
         .route("/api/nodes/{id}", delete(revoke_node))
+        .route("/api/nodes/{id}/forget", post(forget_node))
         .route("/api/nodes/{id}/drain", post(drain_node))
         .route("/api/work/summary", get(work_summary))
         .route("/api/work/estimate", post(work_estimate))
@@ -1391,6 +1392,12 @@ async fn revoke_node(State(api): State<Api>, Path(id): Path<Id>) -> Result<Statu
     api.runner.remove_node(id).await?;
     changed(&api);
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn forget_node(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::nodes::NodeForgotten> {
+    let done = api.runner.forget_node(id)?;
+    changed(&api);
+    Ok(Json(done))
 }
 
 async fn drain_node(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::nodes::Node> {
@@ -3869,7 +3876,37 @@ mod tests {
         keep("supervisor_log_settings", &json!(agentbench_core::LogSettings { days: 90 }));
         keep("request_new_node_link", &json!(agentbench_core::nodes::NewNodeLink { name: Some("builder".into()), url: None }));
         keep("node_link", &json!(agentbench_core::nodes::NodeLinkMade { link: "agentbench://pair?url=https%3A%2F%2Fa&token=t".into(), name: "builder".into(), expires_at: 1_764_158_400_000 }));
+        keep("node_forgotten", &json!(agentbench_core::nodes::NodeForgotten { id: 1, name: "builder".into(), placements_removed: 2, orphans_removed: 2 }));
         keep("nodes", &json!([agentbench_core::nodes::Node { id: 1, name: "builder".into(), created_at: 1, last_seen: 2, version: "0.1.0".into(), api_version: 24, os: "linux".into(), arch: "x86_64".into(), ..Default::default() }]));
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_node_removes_it_while_the_old_revoke_call_still_only_revokes() {
+        let f = fixture();
+        let store = f.api.runner.store().clone();
+        let pair = |name: &str| {
+            let (token, _) = store.new_node_link(name).unwrap();
+            match store.pair_node(&token, name, &crate::nodes::Seen { version: "1".into(), api_version: 27, os: "linux".into(), arch: "x86_64".into() }).unwrap() {
+                crate::nodes::Pair::Paired { id, .. } => id,
+                other => panic!("{other:?}"),
+            }
+        };
+        let id = pair("mac");
+        store.place_worktree("/Users/k/orphan", Some(id)).unwrap();
+        let (s, body) = call(&f.app, "POST", &format!("/api/nodes/{id}/forget"), None, T).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(body["name"], "mac");
+        assert_eq!(body["orphans_removed"], 1);
+        assert!(store.nodes().unwrap().is_empty());
+        assert_eq!(store.node_of_path("/Users/k/orphan").unwrap(), None);
+        let (s, body) = call(&f.app, "POST", "/api/nodes/99/forget", None, T).await;
+        assert_ne!(s, StatusCode::OK);
+        assert!(body.to_string().contains("node 99 is not known"), "{body}");
+
+        let old = pair("old");
+        let (s, _) = call(&f.app, "DELETE", &format!("/api/nodes/{old}"), None, T).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert!(store.node(old).unwrap().revoked);
     }
 
     #[tokio::test]

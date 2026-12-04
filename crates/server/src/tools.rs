@@ -70,7 +70,6 @@ fn proposal(what: &str, tool: &str, project: Option<&Project>, needs: &str, leve
 }
 
 impl StoreApi {
-    #[cfg(test)]
     pub fn new(store: Store) -> StoreApi {
         StoreApi {
             store,
@@ -730,6 +729,17 @@ impl StoreApi {
                 busy.join(", ")
             ),
         })
+    }
+}
+
+impl StoreApi {
+    pub fn bash_hit(&self, me: &agentbench_core::Session, command: &str) -> Option<crate::guards::Hit> {
+        let call = json!({
+            "command": command,
+            "_brief": self.brief_of(me),
+            "_untrusted": if self.on_untrusted_issue(me) { "yes" } else { "no" },
+        });
+        crate::guards::hit(&self.store, "bash", &call).or_else(|| self.restart_hit(me, "bash", &call))
     }
 }
 
