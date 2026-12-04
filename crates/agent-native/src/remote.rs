@@ -1097,14 +1097,16 @@ impl Node {
         let epoch = node.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         node.hub.attach(way.tx.clone());
         if let Some(agents) = node.agents.clone() {
-            node.listening.get_or_init(|| {
-                let (path, me) = (crate::proxy::socket_for(&agents), node.clone());
-                tokio::spawn(async move {
-                    if let Err(e) = crate::proxy::listen(path, me).await {
-                        eprintln!("proxy socket: {e}");
-                    }
+            if crate::proxy::supported() {
+                node.listening.get_or_init(|| {
+                    let (path, me) = (crate::proxy::socket_for(&agents), node.clone());
+                    tokio::spawn(async move {
+                        if let Err(e) = crate::proxy::listen(path, me).await {
+                            eprintln!("proxy socket: {e}");
+                        }
+                    });
                 });
-            });
+            }
         }
         node.hub.live(Frame::new(node.inventory()));
         node.resend_jobs();

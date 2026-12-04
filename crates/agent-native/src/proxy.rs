@@ -25,6 +25,20 @@ fn local_path(arg: &str) -> &str {
     }
 }
 
+#[cfg(unix)]
+pub fn supported() -> bool {
+    true
+}
+
+#[cfg(not(unix))]
+pub fn supported() -> bool {
+    false
+}
+
+pub fn unsupported_error() -> String {
+    "the command proxy is not available on this platform".into()
+}
+
 pub fn node_path_refusal(name: &str, args: &[String], cwd: &Path, root: &Path) -> Option<String> {
     let cwd_real = cwd.canonicalize().ok();
     for arg in args {
@@ -69,22 +83,30 @@ async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R) -> Result<Frame, String>
 
 pub async fn ask(sock: &Path, session: &str, name: &str, args: Vec<String>, cwd: &str, mut stdin: Vec<u8>) -> Result<Reply, String> {
     stdin.truncate(STDIN_CAP);
-    let mut stream = tokio::net::UnixStream::connect(sock)
-        .await
-        .map_err(|e| format!("the node proxy is not running at {}: {e}", sock.display()))?;
-    let head = Wire::Proxy { id: 0, session: session.to_string(), name: name.to_string(), args, cwd: cwd.to_string() };
-    write_frame(&mut stream, &head, &stdin).await.map_err(|e| e.to_string())?;
-    let frame = read_frame(&mut stream).await?;
-    match frame.head {
-        Wire::ProxyDone { exit, err, .. } => Ok(Reply { exit, err, out: frame.tail }),
-        _ => Err("the node proxy answered with something else".into()),
+    #[cfg(not(unix))]
+    {
+        let _ = (sock, session, name, args, cwd);
+        return Err(unsupported_error());
+    }
+    #[cfg(unix)]
+    {
+        let mut stream = tokio::net::UnixStream::connect(sock)
+            .await
+            .map_err(|e| format!("the node proxy is not running at {}: {e}", sock.display()))?;
+        let head = Wire::Proxy { id: 0, session: session.to_string(), name: name.to_string(), args, cwd: cwd.to_string() };
+        write_frame(&mut stream, &head, &stdin).await.map_err(|e| e.to_string())?;
+        let frame = read_frame(&mut stream).await?;
+        match frame.head {
+            Wire::ProxyDone { exit, err, .. } => Ok(Reply { exit, err, out: frame.tail }),
+            _ => Err("the node proxy answered with something else".into()),
+        }
     }
 }
 
+#[cfg(unix)]
 pub(crate) async fn listen(path: PathBuf, node: std::sync::Arc<crate::remote::Node>) -> std::io::Result<()> {
     let _ = std::fs::remove_file(&path);
     let listener = tokio::net::UnixListener::bind(&path)?;
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
@@ -123,5 +145,15 @@ mod tests {
         assert!(node_path_refusal("gh", &args(&["api", "repos/a/b"]), &root_path, &root_path).is_none());
         assert!(node_path_refusal("gh", &args(&["pr", "view"]), &root_path, Path::new("")).is_none());
         assert!(node_path_refusal("kubectl", &args(&["apply", "-f", "./a.yaml"]), &root_path, Path::new("")).is_some(), "the working directory counts as node only when no root is known");
+    }
+
+    #[tokio::test]
+    async fn an_ask_off_the_socket_reports_the_platform_error_on_any_platform() {
+        let reply = ask(Path::new("/nowhere/missing.sock"), "s", "kubectl", vec!["get".into()], ".", Vec::new()).await;
+        if supported() {
+            assert!(reply.is_err() && !reply.unwrap_err().is_empty());
+        } else {
+            assert_eq!(reply.unwrap_err(), unsupported_error());
+        }
     }
 }
