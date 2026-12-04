@@ -165,8 +165,10 @@ impl App {
             }
             (Action::Edit, Entry::User { text, .. }) => {
                 self.rewind_to = Some((session, m.id));
-                if let Some(p) = self.panes.get_mut(&session) {
-                    p.draft = text.clone();
+                if self.drawing == Some(Tile::Chat(session)) {
+                    self.draft = text.clone();
+                } else {
+                    self.panes.entry(session).or_default().draft = text.clone();
                 }
                 self.refocus = Some(Tile::Chat(session));
                 self.notice = Some((true, "editing: sending this rewinds to the message".into()));
