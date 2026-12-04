@@ -5,6 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub const STDIN_CAP: usize = 1024 * 1024;
 pub const ENV_SOCK: &str = "AGENTBENCH_PROXY_SOCK";
 pub const ENV_BIN: &str = "AGENTBENCH_PROXY_BIN";
+#[cfg(unix)]
 const FRAME_CAP: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -62,6 +63,7 @@ pub fn node_path_refusal(name: &str, args: &[String], cwd: &Path, root: &Path) -
     None
 }
 
+#[cfg(unix)]
 async fn write_frame<W: AsyncWriteExt + Unpin>(w: &mut W, head: &Wire, tail: &[u8]) -> std::io::Result<()> {
     let body = encode(head, tail);
     w.write_all(&(body.len() as u32).to_be_bytes()).await?;
@@ -69,6 +71,7 @@ async fn write_frame<W: AsyncWriteExt + Unpin>(w: &mut W, head: &Wire, tail: &[u
     w.flush().await
 }
 
+#[cfg(unix)]
 async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R) -> Result<Frame, String> {
     let mut len = [0u8; 4];
     r.read_exact(&mut len).await.map_err(|e| e.to_string())?;
