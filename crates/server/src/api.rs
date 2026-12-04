@@ -4240,6 +4240,7 @@ mod tests {
     async fn edit_and_resend_replaces_the_message_text_and_the_next_request_keeps_the_prefix() {
         use crate::agent::native::{Model, Native};
         use crate::titles::fake::{server, streamed};
+        use agentbench_core::{Said, Sent};
         let f = fixture();
         let pid = project(&f).await;
         let (url, seen) = server(vec![(200, streamed(json!({"content": "redone"})))]) ;
@@ -4248,13 +4249,26 @@ mod tests {
         let native = Native::new(Model { url: url.clone(), model: "m".into(), ..Model::default() });
         let runner = Runner::new(store.clone(), vec![Box::new(native)]);
         let s = store.add_session(tree.id, "native", "t", None, None).unwrap();
-        let first = store.add_message(s.id, &Entry::user("orig")).unwrap();
-        store.add_message(s.id, &Entry::Assistant { text: "work".into() }).unwrap();
+        let wire = |message: serde_json::Value, said: Said| Entry::Wire {
+            messages: vec![Sent { message, said }],
+        };
+        let first = store
+            .add_message(
+                s.id,
+                &wire(
+                    json!({"role": "user", "content": "orig-ask"}),
+                    Said::Typed { attachments: vec![], from: vec![] },
+                ),
+            )
+            .unwrap();
+        store
+            .add_message(s.id, &wire(json!({"role": "assistant", "content": "reply-to-drop"}), Said::Plain))
+            .unwrap();
         runner
-            .rewind(s.id, first.id, Some("changed"), &[])
+            .rewind(s.id, first.id, Some("changed-ask"), &[])
             .unwrap();
         let rows = store.messages(s.id, 0).unwrap();
-        assert_eq!(rows[0].entry.text(), "changed");
+        assert_eq!(rows[0].entry.text(), "changed-ask");
         assert_eq!(rows[0].rewound.as_deref(), Some(agentbench_core::REWOUND_HEAD));
         for _ in 0..200 {
             if !runner.is_running(s.id) {
@@ -4264,13 +4278,33 @@ mod tests {
         }
         let asked = seen.lock().unwrap().clone();
         assert!(!asked.is_empty(), "the agent was sent again");
-        let messages = asked[0]["messages"].as_array().unwrap();
+        let turn = asked
+            .iter()
+            .find(|r| {
+                r["messages"].as_array().is_some_and(|m| {
+                    m.iter().any(|x| x["content"].as_str().is_some_and(|c| c.contains("changed-ask")))
+                })
+            })
+            .unwrap_or_else(|| {
+                let shown: Vec<serde_json::Value> = asked
+                    .iter()
+                    .map(|r| r["messages"].clone())
+                    .collect();
+                panic!("{} requests, messages per request: {shown:?}", asked.len());
+            });
+        let messages = turn["messages"].as_array().unwrap();
         let texts: Vec<&str> = messages
             .iter()
             .filter_map(|m| m["content"].as_str())
             .collect();
-        assert!(texts.iter().any(|t| t.contains("changed")), "{texts:?}");
-        assert!(texts.iter().all(|t| !t.contains("work")), "the rewound reply is not in the request: {texts:?}");
+        assert!(
+            texts.iter().all(|t| !t.contains("reply-to-drop")),
+            "the rewound reply is not in the request: {texts:?}"
+        );
         assert!(messages.iter().any(|m| m["role"] == "system"), "the system prompt leads");
+        let user = messages.iter().find(|m| m["content"].as_str().is_some_and(|c| c.contains("changed-ask"))).unwrap();
+        assert_eq!(user["role"], "user");
+        let at = messages.iter().position(|m| m == user).unwrap();
+        assert_eq!(messages[..at].iter().filter(|m| m["role"] == "system").count(), 1, "the prefix up to the point is the system prompt only");
     }
 }

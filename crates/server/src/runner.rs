@@ -937,7 +937,19 @@ impl Runner {
                     .unwrap_or("application/octet-stream");
                 kept.push(self.store.add_attachment(session_id, &name, mime, &data)?);
             }
-            let entry = Entry::User { text: body, attachments: kept, from: Vec::new() };
+            let entry = match &row.entry {
+                Entry::Wire { messages } => {
+                    let mut messages = messages.clone();
+                    let at = messages
+                        .iter()
+                        .position(|s| matches!(s.said, agentbench_core::Said::Typed { .. }))
+                        .unwrap_or(0);
+                    messages[at].message["content"] = serde_json::json!(body);
+                    messages[at].said = agentbench_core::Said::Typed { attachments: kept, from: Vec::new() };
+                    Entry::Wire { messages }
+                }
+                _ => Entry::User { text: body, attachments: kept, from: Vec::new() },
+            };
             self.store.update_message(row.id, &entry)?;
         }
         let count = self.store.rewind_after(session_id, row.id, &Runner::rewind_id(row.id))?;        self.store.set_title_auto(session_id, true)?;
