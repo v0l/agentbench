@@ -105,11 +105,13 @@ fn android_main(app: android_activity::AndroidApp) {
     }
     let opts =
         eframe::NativeOptions { android_app: Some(app), persistence_path, ..Default::default() };
+    let renderer_opts = opts.clone();
     let result = eframe::run_native(
         "agentbench",
         opts,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             log::info!("agentbench frame loop started");
+            probe::log_renderer(cc, &renderer_opts);
             Ok(Box::new(App::with_pairing(&cc.egui_ctx, cc.storage, None, None, pairing_file)))
         }),
     );

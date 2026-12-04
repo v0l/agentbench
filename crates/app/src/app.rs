@@ -933,6 +933,7 @@ impl App {
         install(ctx);
         crate::probe::from_env();
         crate::probe::count_repaints(ctx);
+        crate::probe::count_uploads(ctx);
         agent_ui::form::set_hooks(agent_ui::form::Hooks {
             drawn: crate::system::ime_field,
             owns_clipboard: crate::system::owns_clipboard,
@@ -4774,6 +4775,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let begin = crate::probe::frame_begin();
+        crate::probe::log_surface(ui.ctx());
         self.frame(ui);
         crate::probe::frame_end(begin);
     }
