@@ -4040,6 +4040,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_running_session_and_an_answer_comment_start_and_send_nothing_extra() {
+        let (r, a, sid) = finished_worker(r#"read p; case "$p" in *hold*) sleep 30;; *) echo '{"text":"Which vendor key should I use?"}';; esac"#).await;
+        r.ap.tick();
+        judge(&r, sid, "waiting_on_user", None).unwrap();
+        r.ap.tick();
+        let session = r.store.session(sid).unwrap();
+        r.ap.runner.send(&session, "hold on").unwrap();
+        for _ in 0..200 {
+            if r.ap.runner.is_running(sid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(r.ap.runner.is_running(sid));
+        let tools = r.ap.runner.tools();
+        tools.call("comment_on_issue", &serde_json::json!({"id": a, "body": "Use the staging key."}), r.boss.unwrap()).unwrap();
+        for _ in 0..3 {
+            r.ap.tick();
+        }
+        assert_eq!(r.store.sessions().unwrap().iter().filter(|s| s.issue_id == Some(a)).count(), 1);
+        let told = agentbench_core::shown(&r.store.messages(sid, 0).unwrap())
+            .into_iter()
+            .filter(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("The user answered your question")))
+            .count();
+        assert_eq!(told, 0);
+        let _ = r.ap.runner.interrupt(sid);
+    }
+
+    #[tokio::test]
+    async fn an_idle_session_on_a_todo_issue_still_gets_its_followup_and_no_second_worker_starts() {
+        let (r, a, sid) = finished_worker(LOOSE).await;
+        r.ap.tick();
+        judge(&r, sid, "needs_followup", Some("Add X yourself, it is in scope.")).unwrap();
+        r.store.update_issue(a, &agentbench_core::IssuePatch { state: Some(IssueState::Todo), ..Default::default() }).unwrap();
+        for _ in 0..3 {
+            r.ap.tick();
+        }
+        settle(&r).await;
+        assert_eq!(r.store.sessions().unwrap().iter().filter(|s| s.issue_id == Some(a)).count(), 1);
+        let got = agentbench_core::shown(&r.store.messages(sid, 0).unwrap())
+            .into_iter()
+            .filter(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("Add X yourself")))
+            .count();
+        assert_eq!(got, 1);
+    }
+
+    #[tokio::test]
     async fn a_stopped_session_is_replaced_after_the_answer_comment() {
         let (r, a, sid) = finished_worker(r#"read p; echo '{"text":"Which vendor key should I use?"}'"#).await;
         r.ap.tick();
