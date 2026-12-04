@@ -923,6 +923,11 @@ impl App {
                 "GitHub merges it with the project's merge method. The server checks first that the checks pass and that you approved its review; branch protection still applies.",
                 "merge",
             ),
+            Confirm::Node(_, name) => (
+                format!("Forget {name}?"),
+                "The node and its leftover worktree rows are removed from this server. Pair it again to bring it back.",
+                "forget",
+            ),
         };
         let mut done = false;
         let mut gone = None;
@@ -945,6 +950,7 @@ impl App {
                                 }
                                 Confirm::Issue(id, _) => client.delete_issue(*id),
                                 Confirm::Merge(pid, n, _) => client.pull_merge(*pid, *n),
+                                Confirm::Node(id, _) => client.forget_node(*id),
                             }
                         }
                         done = true;

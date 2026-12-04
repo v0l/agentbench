@@ -709,6 +709,7 @@ const DIRTY_USER_MS: i64 = 30 * 60_000;
 
 impl Autopilot {
     pub fn new(runner: Runner) -> Autopilot {
+        let _ = runner.store().clear_orphan_placements();
         Autopilot {
             runner,
             said: Default::default(),
@@ -1311,7 +1312,14 @@ impl Autopilot {
 
     fn close_finished(&self, s: &Session, reason: &str) {
         let store = self.store();
-        let Ok(tree) = store.worktree(s.worktree_id) else { return };
+        let Ok(mut tree) = store.worktree(s.worktree_id) else { return };
+        if tree.node != 0 && store.node(tree.node).is_err() {
+            let _ = store.place_worktree(&tree.path, None);
+            match store.worktree(s.worktree_id) {
+                Ok(t) => tree = t,
+                Err(_) => return,
+            }
+        }
         let others_busy = store
             .sessions()
             .unwrap_or_default()
@@ -3239,6 +3247,14 @@ mod tests {
         let st = state_for(&r.ap.runner);
         assert_eq!(st.nodes.len(), 1);
         assert_eq!((st.nodes[0].name.as_str(), st.nodes[0].online, st.nodes[0].reason.as_str()), ("builder", false, "offline"));
+    }
+
+    #[tokio::test]
+    async fn the_autopilot_start_clears_placements_of_nodes_that_no_longer_exist() {
+        let r = rig(LONG);
+        r.store.place_worktree("/Users/k/gone", Some(77)).unwrap();
+        let _ = Autopilot::new(r.ap.runner.clone());
+        assert_eq!(r.store.node_of_path("/Users/k/gone").unwrap(), None);
     }
 
     #[tokio::test]

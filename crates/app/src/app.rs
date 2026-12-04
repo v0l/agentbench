@@ -650,6 +650,7 @@ enum Confirm {
     Session(SessionId, String),
     Issue(Id, String),
     Merge(Id, i64, String),
+    Node(Id, String),
 }
 
 #[derive(Default)]
@@ -3318,6 +3319,7 @@ impl App {
                 }
             }
             Reply::Done(said) => {
+                self.nodes_asked = None;
                 self.github_stale();
                 if !said.is_empty() {
                     self.notice = Some((true, said));

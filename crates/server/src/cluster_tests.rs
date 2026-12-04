@@ -162,6 +162,14 @@ async fn the_nodes_command_lists_drains_links_and_revokes_against_a_primary() {
     assert!(until(|| async { !p.nodes().await[1].online }).await);
     let listed = run(None).await.unwrap();
     assert!(listed.lines().nth(2).unwrap().contains("revoked"), "{listed}");
+    let refused = run(Some(crate::cli::NodesAction::Forget { node: "alpha".into() })).await.unwrap_err();
+    assert!(refused.contains("online and not revoked"), "{refused}");
+    p.store.place_worktree("/Users/k/orphan", Some(p.nodes().await[1].id)).unwrap();
+    let said = run(Some(crate::cli::NodesAction::Forget { node: "beta".into() })).await.unwrap();
+    assert!(said.contains("beta forgotten") && said.contains("1 worktree placements (1 orphans"), "{said}");
+    let listed = run(None).await.unwrap();
+    assert_eq!(listed.lines().count(), 2, "{listed}");
+    assert!(!listed.contains("beta"), "{listed}");
     for r in runs {
         r.abort();
     }

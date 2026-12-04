@@ -213,7 +213,7 @@ As built in slice 7: `Links` keeps one `pressure::Monitor` per node, fed by its 
 ## 6. Security
 
 - **Pairing** reuses the workspace pairing link from `crates/core/src/pairing.rs` with the `fp` field: `agentbench-server worker-link` on the primary prints `agentbench://pair?url=...&token=<one time node token>&fp=<sha256>&name=<node>`. The node stores the primary URL, the pinned fingerprint and a per node secret it receives on first connect. The one time token works once.
-- **Per node token** authenticates the WebSocket. **Revoke** deletes it and closes the link; the node's sessions show `node revoked`.
+- **Per node token** authenticates the WebSocket. **Revoke** deletes it and closes the link; the node's sessions show `node revoked`. **Forget** (`agentbench nodes forget <node>`, `POST /api/nodes/{id}/forget`, API 28) then removes a revoked or offline node and its leftover worktree rows, and refuses while a live session runs on it.
 - **Per session token**: commands on a node see an `AGENTBENCH_TOKEN` scoped to that session (its project, the worker tool list, no supervisor tools, no settings), valid while the session lives. This replaces the full server token in `Context::env()` for every session, local ones included.
 - **What a compromised node can do:** run commands as its own user in its own worktrees, read the secrets filled into calls placed on it while it is compromised, and use the scoped session tokens of its own live sessions. It cannot read the primary's database, keys, other projects or other nodes.
 - **What the primary can do to a node:** anything its user can. Pair a node only with a primary you control.
