@@ -28,7 +28,46 @@ pub fn make_link(store: &Store, url: &str, name: &str) -> Result<agentbench_core
     let (token, expires_at) = store.new_node_link(name)?;
     let fp = store.setting("tls_fingerprint")?.unwrap_or_default();
     let link = agentbench_core::pairing::Pairing { url: url.to_string(), token, name: name.to_string(), fp }.link();
-    Ok(agentbench_core::nodes::NodeLinkMade { link, name: name.to_string(), expires_at })
+    Ok(agentbench_core::nodes::NodeLinkMade { link, name: name.to_string(), expires_at, url: url.to_string(), source: String::new() })
+}
+
+pub struct Chosen {
+    pub url: String,
+    pub source: String,
+}
+
+pub fn choose_url(
+    given: Option<&str>,
+    public: Option<&str>,
+    listen: Option<std::net::SocketAddr>,
+    tls: bool,
+    route: impl FnOnce() -> Option<std::net::IpAddr>,
+) -> std::result::Result<Chosen, String> {
+    if let Some(url) = given.map(str::trim).filter(|u| !u.is_empty()) {
+        let found = crate::connect::url_for(Some(url), "0.0.0.0:0".parse().expect("address"), route, tls)?;
+        return Ok(Chosen { url: found.url, source: "the --url you gave".into() });
+    }
+    if let Some(url) = public.map(str::trim).filter(|u| !u.is_empty()) {
+        let found = crate::connect::url_for(Some(url), "0.0.0.0:0".parse().expect("address"), route, tls)?;
+        return Ok(Chosen { url: found.url, source: "the public url in the server settings (node_link_url)".into() });
+    }
+    let listen = listen.ok_or("the server does not know which address it listens on; pass --url")?;
+    let scheme = if tls { "https" } else { "http" };
+    if listen.ip().is_loopback() {
+        return Ok(match route() {
+            Some(ip) => Chosen {
+                url: format!("{scheme}://{}", std::net::SocketAddr::new(ip, listen.port())),
+                source: format!("this machine's address {ip}, though the server listens on {listen} and only answers on this machine"),
+            },
+            None => Chosen {
+                url: format!("{scheme}://{listen}"),
+                source: format!("the listen address {listen}, which a node on another machine cannot reach; pass --url"),
+            },
+        });
+    }
+    let found = crate::connect::url_for(None, listen, route, tls)?;
+    let source = if found.guessed { "this machine's own network address" } else { "the address the server listens on" };
+    Ok(Chosen { url: found.url, source: source.into() })
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -257,6 +296,41 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(s.node_login(id, &secret, &seen()).unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_link_for_a_wildcard_listener_carries_the_lan_address_and_https() {
+        let lan = || Some("10.100.2.73".parse().unwrap());
+        let listen = Some("0.0.0.0:7420".parse().unwrap());
+        let c = choose_url(None, None, listen, true, lan).unwrap();
+        assert_eq!(c.url, "https://10.100.2.73:7420");
+        let c = choose_url(None, None, Some("127.0.0.1:7420".parse().unwrap()), true, lan).unwrap();
+        assert_eq!(c.url, "https://10.100.2.73:7420");
+        let c = choose_url(None, None, listen, false, lan).unwrap();
+        assert_eq!(c.url, "http://10.100.2.73:7420");
+        let c = choose_url(None, Some("https://ab.example.com/"), listen, true, lan).unwrap();
+        assert_eq!(c.url, "https://ab.example.com");
+    }
+
+    #[test]
+    fn url_overrides_and_the_link_reads_back_in_the_worker() {
+        let lan = || Some("10.100.2.73".parse().unwrap());
+        let listen = Some("0.0.0.0:7420".parse().unwrap());
+        let c = choose_url(Some("https://10.9.9.9:7420"), Some("https://pub.example"), listen, true, lan).unwrap();
+        assert_eq!(c.url, "https://10.9.9.9:7420");
+        let store = Store::memory().unwrap();
+        store.set_setting("tls_fingerprint", "AB:CD").unwrap();
+        let made = make_link(&store, &c.url, "i9").unwrap();
+        assert_eq!(made.url, "https://10.9.9.9:7420");
+        let dir = tempfile::tempdir().unwrap();
+        let w = crate::worker::Worker::from_link(dir.path(), &made.link, None).unwrap();
+        assert_eq!(w.saved.url, "https://10.9.9.9:7420");
+        assert_eq!(w.saved.fp, "AB:CD");
+    }
+
+    #[test]
+    fn a_link_with_a_bare_url_is_refused() {
+        assert!(choose_url(Some("10.0.0.2:7420"), None, None, true, || None).is_err());
     }
 
     #[test]

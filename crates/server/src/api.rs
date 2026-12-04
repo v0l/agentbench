@@ -1380,10 +1380,13 @@ async fn make_node_link(
     body: Option<Json<agentbench_core::nodes::NewNodeLink>>,
 ) -> Reply<agentbench_core::nodes::NodeLinkMade> {
     let ask = body.map(|b| b.0).unwrap_or_default();
-    let url = ask.url.filter(|u| !u.trim().is_empty()).or_else(|| api.runner.store().setting("node_link_url").ok().flatten());
-    let url = url.unwrap_or_else(|| api.runner.base.lock().unwrap_or_else(|e| e.into_inner()).url.clone());
+    let public = api.runner.store().setting("node_link_url").ok().flatten();
+    let base = api.runner.base.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let chosen = crate::nodes::choose_url(ask.url.as_deref(), public.as_deref(), base.listen, base.tls, crate::connect::route_address).map_err(bad)?;
     let name = ask.name.unwrap_or_default();
-    Ok(Json(crate::nodes::make_link(api.runner.store(), &url, name.trim())?))
+    let mut made = crate::nodes::make_link(api.runner.store(), &chosen.url, name.trim())?;
+    made.source = chosen.source;
+    Ok(Json(made))
 }
 
 async fn revoke_node(State(api): State<Api>, Path(id): Path<Id>) -> Result<StatusCode, Failure> {
@@ -3873,7 +3876,7 @@ mod tests {
         let _: agentbench_core::SupervisorLog = serde_json::from_value(log).unwrap();
         keep("supervisor_log_settings", &json!(agentbench_core::LogSettings { days: 90 }));
         keep("request_new_node_link", &json!(agentbench_core::nodes::NewNodeLink { name: Some("builder".into()), url: None }));
-        keep("node_link", &json!(agentbench_core::nodes::NodeLinkMade { link: "agentbench://pair?url=https%3A%2F%2Fa&token=t".into(), name: "builder".into(), expires_at: 1_764_158_400_000 }));
+        keep("node_link", &json!(agentbench_core::nodes::NodeLinkMade { link: "agentbench://pair?url=https%3A%2F%2Fa&token=t".into(), name: "builder".into(), expires_at: 1_764_158_400_000, url: "https://a".into(), source: "the --url you gave".into() }));
         keep("node_forgotten", &json!(agentbench_core::nodes::NodeForgotten { id: 1, name: "builder".into(), placements_removed: 2, orphans_removed: 2 }));
         keep("nodes", &json!([agentbench_core::nodes::Node { id: 1, name: "builder".into(), created_at: 1, last_seen: 2, version: "0.1.0".into(), api_version: 24, os: "linux".into(), arch: "x86_64".into(), ..Default::default() }]));
     }

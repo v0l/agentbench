@@ -91,6 +91,10 @@ pub struct NodeLinkMade {
     pub name: String,
     #[serde(default)]
     pub expires_at: i64,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub source: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
