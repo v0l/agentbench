@@ -28,7 +28,54 @@ impl File<'_> {
     pub fn is_markdown(&self) -> bool {
         self.mime == "text/markdown"
     }
+
+    pub fn copy_plan(&self) -> CopyPlan {
+        copy_plan(self.name, self.mime, self.size)
+    }
 }
+
+pub const BINDER_VM_SIZE: u64 = (1 << 20) - 2 * 4096;
+pub const PARCEL_BYTES_PER_CHAR: u64 = 2;
+pub const CLIPBOARD_TEXT_MAX: u64 = BINDER_VM_SIZE / PARCEL_BYTES_PER_CHAR - 4096;
+pub const CLIPBOARD_IMAGE_MAX: u64 = 20 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyPlan {
+    Text,
+    Image,
+    TooLarge,
+    Nothing,
+}
+
+const TEXT_EXTENSIONS: &[&str] = &[
+    "txt", "log", "md", "markdown", "csv", "json", "html", "htm", "svg", "rs", "py", "js", "ts",
+    "toml", "yaml", "yml", "sh", "c", "h", "cpp", "go", "java", "kt", "css", "xml", "sql", "diff",
+    "patch",
+];
+
+pub fn copy_plan(name: &str, mime: &str, size: u64) -> CopyPlan {
+    let mime = mime.trim().to_ascii_lowercase();
+    let ext = name.rsplit_once('.').map(|(_, e)| e.trim().to_ascii_lowercase());
+    let svg = mime == "image/svg+xml" || ext.as_deref() == Some("svg");
+    let image = mime.starts_with("image/") && !svg;
+    let text = svg
+        || mime.starts_with("text/")
+        || mime == "application/json"
+        || mime.ends_with("+json")
+        || mime.ends_with("+xml")
+        || (!image
+            && (mime.is_empty() || mime == "application/octet-stream")
+            && ext.as_deref().is_some_and(|e| TEXT_EXTENSIONS.contains(&e)));
+    if image {
+        return if size > CLIPBOARD_IMAGE_MAX { CopyPlan::TooLarge } else { CopyPlan::Image };
+    }
+    if text {
+        return if size > CLIPBOARD_TEXT_MAX { CopyPlan::TooLarge } else { CopyPlan::Text };
+    }
+    CopyPlan::Nothing
+}
+
+pub const TOO_LARGE_TO_COPY: &str = "Too large to copy, use Download";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Question<'a> {
@@ -70,6 +117,7 @@ pub enum Action {
     Answer(Vec<String>),
     Read,
     Save,
+    Copy,
     Open,
     Rewind,
     Edit,
@@ -385,10 +433,21 @@ fn sent_file(ui: &mut Ui, show: &mut Show, id: i64, caption: &str, file: &File) 
             text_preview(ui, show, id, file);
         }
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if show.save {
                 if press(ui, "save", true, Key::new("save").outline(VALUE)) {
                     action = Some(Action::Save);
+                }
+                match file.copy_plan() {
+                    CopyPlan::Text | CopyPlan::Image => {
+                        if press(ui, "copy", true, Key::new("copy").outline(VALUE)) {
+                            action = Some(Action::Copy);
+                        }
+                    }
+                    CopyPlan::TooLarge => {
+                        Line::new().note(TOO_LARGE_TO_COPY).size(10.0).show(ui);
+                    }
+                    CopyPlan::Nothing => {}
                 }
                 if press(ui, "open", true, Key::new("open").outline(VALUE)) {
                     action = Some(Action::Open);

@@ -160,6 +160,7 @@ impl App {
             (Action::Read, Entry::Assistant { text }) => self.toggle_reading(ui.ctx(), m.id, text),
             (Action::Open, Entry::File { file, .. }) => self.open_viewer(ui.ctx(), session, file),
             (Action::Save, Entry::File { file, .. }) => self.save_file(ui.ctx(), session, file),
+            (Action::Copy, Entry::File { file, .. }) => self.copy_file(ui.ctx(), session, file),
             (Action::Rewind, Entry::User { text, .. }) => {
                 self.confirm = Some(Confirm::Rewind(session, m.id, text.clone(), false));
             }
@@ -188,6 +189,29 @@ impl App {
                 let _ = tx.send(crate::attach::Arrived::Failed(format!("could not download {name}")));
                 ctx.request_repaint();
             }
+        });
+    }
+
+    fn copy_file(&mut self, ctx: &egui::Context, session: SessionId, file: &agentbench_core::Attachment) {
+        use shared::CopyPlan;
+        let Some(c) = &self.client else { return };
+        let (tx, ctx) = (self.tray.sender(), ctx.clone());
+        let (name, mime) = (file.name.clone(), file.mime.clone());
+        let plan = shared::copy_plan(&name, &mime, file.size);
+        c.attachment(session, file.id, move |bytes| {
+            let told = match (bytes, plan) {
+                (Some(data), CopyPlan::Text) => match String::from_utf8(data) {
+                    Ok(text) => crate::attach::Arrived::CopiedText { name, text },
+                    Err(_) => crate::attach::Arrived::Failed(format!("{name} is not text it can copy")),
+                },
+                (Some(data), CopyPlan::Image) => {
+                    return crate::attach::copy_image(tx, ctx, name, mime, data);
+                }
+                (Some(_), _) => crate::attach::Arrived::Failed(shared::TOO_LARGE_TO_COPY.into()),
+                (None, _) => crate::attach::Arrived::Failed(format!("could not download {name}")),
+            };
+            let _ = tx.send(told);
+            ctx.request_repaint();
         });
     }
 

@@ -39,6 +39,12 @@
             </intent-filter>
         </activity>
 
+        <provider
+            android:name="io.v0l.agentbench.ClipFiles"
+            android:authorities="io.v0l.agentbench.clip"
+            android:exported="false"
+            android:grantUriPermissions="true"/>
+
         <service
             android:name="io.v0l.agentbench.WatchService"
             android:process=":watch"

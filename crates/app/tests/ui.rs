@@ -3741,7 +3741,7 @@ fn the_open_key_shows_a_text_file_and_marks_a_big_one_truncated() {
     open_key(&mut h);
     until(&mut h, "the viewer", |h| h.state().viewer_open() && h.state().viewer_ready());
     assert!(!h.state().viewer_truncated());
-    h.get_by_label("copy");
+    assert!(h.get_all_by_label("copy").count() >= 1);
     shot(&mut h, "viewer-code");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
@@ -3756,6 +3756,27 @@ fn the_open_key_shows_a_text_file_and_marks_a_big_one_truncated() {
     until(&mut h, "the viewer", |h| h.state().viewer_open() && h.state().viewer_ready());
     assert!(h.state().viewer_truncated());
     h.get_by_label_contains("truncated");
+}
+
+#[test]
+fn copy_on_a_sent_text_file_puts_its_text_on_the_clipboard() {
+    let _guard = clipboard_lock();
+    let rig = rig();
+    let id = send_file(&rig, "notes.txt", b"hello from a file");
+    agentbench::system::stand_in_clipboard(Some(""));
+    let mut h = harness_at(rig.url.clone(), [390.0, 844.0]);
+    show_chat(&mut h, &rig, id);
+    h.get_by_label("copy").click();
+    let start = Instant::now();
+    while agentbench::system::read_clipboard().as_deref() != Some("hello from a file") {
+        assert!(start.elapsed() < Duration::from_secs(20), "nothing was copied");
+        h.step();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    h.run_steps(3);
+    assert!(h.state().notice().is_some_and(|(_, n)| n.contains("Copied notes.txt")), "{:?}", h.state().notice());
+    shot(&mut h, "copied-phone");
+    agentbench::system::stand_in_clipboard(None);
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
