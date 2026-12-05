@@ -499,3 +499,19 @@ async fn the_git_frame_refuses_what_could_run_a_command_or_leave_the_home() {
     assert!(allowed.is_err(), "not a repo yet: {allowed:?}");
     assert_eq!(host.git(Path::new(""), &s(&["@home"])).await.unwrap(), home.path().to_string_lossy());
 }
+
+#[tokio::test]
+async fn a_placed_bash_call_gets_a_tmpdir_under_the_node_home_and_the_primary_does_not() {
+    let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (primary, far) = loopback();
+    tokio::spawn(Node::at_home(home.path().to_path_buf()).serve(far));
+    let placed = RemoteHost::new("home", primary);
+    let out = bash(&placed, root.path(), "echo $TMPDIR", Duration::from_secs(20)).await;
+    let want = home.path().join(".cache/agentbench/tmp").join(session().to_string());
+    assert!(out.contains(&want.to_string_lossy().to_string()), "{out}");
+    assert!(want.is_dir());
+
+    let plain_node = node();
+    let out = bash(&plain_node, root.path(), "echo \"[$TMPDIR]\"", Duration::from_secs(20)).await;
+    assert!(!out.contains(".cache/agentbench"), "{out}");
+}

@@ -76,6 +76,7 @@ pub fn node_list(runner: &Runner) -> Vec<agentbench_core::nodes::Node> {
         n.held = s.held;
         n.sessions = s.sessions;
         n.disk_free = s.disk_free;
+        n.disks = s.disks;
         n.state = s.pressure;
         n.reason = if n.revoked {
             "revoked".into()

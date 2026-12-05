@@ -58,6 +58,7 @@ struct Live {
     held: std::collections::BTreeMap<String, String>,
     os: String,
     disk_free: u64,
+    disks: Vec<agentbench_core::nodes::DiskRow>,
     version: String,
     caps: Vec<String>,
 }
@@ -83,6 +84,7 @@ impl Sources {
 }
 
 pub const MIRROR_EVERY: Duration = Duration::from_secs(30);
+pub const LIVE_EVERY: Duration = Duration::from_secs(3600);
 pub const EXCLUDED_SETTING: &str = "node_exclude";
 
 pub fn excluded(store: &crate::store::Store, name: &str) -> bool {
@@ -143,6 +145,7 @@ pub struct State {
     pub cap: u32,
     pub os: String,
     pub disk_free: u64,
+    pub disks: Vec<agentbench_core::nodes::DiskRow>,
     pub version: String,
     pub caps: Vec<String>,
 }
@@ -214,7 +217,7 @@ impl Links {
             }
             None => Arc::new(agent_native::remote::RemoteHost::new(name, way)),
         };
-        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote, gpus, held, os: os.to_string(), disk_free, version: String::new(), caps: Vec::new() };
+        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote, gpus, held, os: os.to_string(), disk_free, disks: Vec::new(), version: String::new(), caps: Vec::new() };
         if let Some(old) = g.1.insert(id, live) {
             let _ = old.commands.send(Frame::new(Wire::Bye { reason: "replaced by a newer connection".into() }));
         }
@@ -222,6 +225,13 @@ impl Links {
         self.notify.notify_one();
         (conn, rx)
     }
+    pub(crate) fn note_disks(&self, id: Id, conn: u64, disks: Vec<agentbench_core::nodes::DiskRow>) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
+            l.disks = disks;
+        }
+    }
+
     fn mirrored(&self, id: Id, conn: u64, sent: Vec<(String, String)>) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
@@ -306,6 +316,7 @@ impl Links {
                 cap: l.cap,
                 os: l.os.clone(),
                 disk_free: l.disk_free,
+                disks: l.disks.clone(),
                 version: l.version.clone(),
                 caps: l.caps.clone(),
             })
@@ -363,6 +374,7 @@ where
     links.note_build(id, conn, &node_version, caps);
     let barred = excluded(&store, &name);
     let mut mirror = tokio::time::interval(links.mirror_every);
+    let mut live = tokio::time::interval(LIVE_EVERY);
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<(String, String)>>();
     let mut mirroring = false;
     let (proxy_tx, mut proxy_rx) = tokio::sync::mpsc::unbounded_channel::<Frame>();
@@ -381,6 +393,12 @@ where
                     tokio::spawn(async move {
                         let _ = done.send(mirror_once(&remote, &sources, &held, &shims).await);
                     });
+                }
+            }
+            _ = live.tick() => {
+                let sessions = store.sessions().unwrap_or_default().into_iter().map(|s| s.id.to_string()).collect();
+                if send(&mut ws, &Wire::Live { sessions }, &[]).await.is_err() {
+                    break;
                 }
             }
             Some(reply) = proxy_rx.recv() => {
@@ -413,7 +431,8 @@ where
                             let _ = out.send(reply.frame(call));
                         });
                     }
-                    Wire::Readings { readings, sessions } => {
+                    Wire::Readings { readings, sessions, disks } => {
+                        links.note_disks(id, conn, disks);
                         let limits = crate::pressure::limits(&store);
                         let configured = crate::placing::node_cap(&store);
                         links.note(id, conn, readings, sessions, &limits, configured, crate::store::now());

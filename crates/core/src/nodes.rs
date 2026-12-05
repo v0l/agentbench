@@ -7,6 +7,7 @@ pub const API_NODE_CONTROL: u32 = 26;
 pub const API_NODE_LOST: u32 = 27;
 pub const API_NODE_FORGET: u32 = 28;
 pub const API_NODE_UPDATE: u32 = 28;
+pub const API_NODE_DISKS: u32 = 31;
 
 pub const CAP_PROXY: &str = "node-proxy";
 pub const CAP_UPDATE: &str = "update";
@@ -64,6 +65,8 @@ pub struct Node {
     #[serde(default)]
     pub disk_free: u64,
     #[serde(default)]
+    pub disks: Vec<DiskRow>,
+    #[serde(default)]
     pub gpus: Vec<String>,
     #[serde(default)]
     pub held: std::collections::BTreeMap<String, String>,
@@ -71,6 +74,18 @@ pub struct Node {
     pub caps: Vec<String>,
     #[serde(default)]
     pub outdated: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DiskRow {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub free: u64,
+    #[serde(default)]
+    pub total: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -187,6 +202,12 @@ pub enum Wire {
         readings: PressureReadings,
         #[serde(default)]
         sessions: u32,
+        #[serde(default)]
+        disks: Vec<DiskRow>,
+    },
+    Live {
+        #[serde(default)]
+        sessions: Vec<String>,
     },
     Ping {
         #[serde(default)]

@@ -75,6 +75,10 @@ async fn a_node_pairs_sends_readings_and_is_cut_off_when_revoked() {
     let nodes = p.nodes().await;
     assert_eq!(nodes[0].name, "builder");
     assert_eq!(nodes[0].version, env!("CARGO_PKG_VERSION"));
+    let labels: Vec<&str> = nodes[0].disks.iter().map(|d| d.label.as_str()).collect();
+    assert_eq!(labels, ["temp", "target"]);
+    let table = crate::cli::nodes_text(&nodes);
+    assert!(table.contains(", temp ") && table.contains(", target "), "{table}");
     let saved = crate::worker::load(home.path()).unwrap();
     assert_eq!(saved.node_id, nodes[0].id);
     assert!(!saved.secret.is_empty());
@@ -187,7 +191,7 @@ async fn old_node(p: &Primary, name: &str, sessions: u32, caps: Vec<String>) -> 
     };
     crate::link::greet(&mut ws, hello).await.unwrap();
     let readings = agentbench_core::PressureReadings::default();
-    crate::link::send(&mut ws, &agentbench_core::nodes::Wire::Readings { readings, sessions }, &[]).await.unwrap();
+    crate::link::send(&mut ws, &agentbench_core::nodes::Wire::Readings { readings, sessions, disks: Vec::new() }, &[]).await.unwrap();
     ws
 }
 

@@ -910,8 +910,12 @@ pub fn nodes_text(nodes: &[agentbench_core::nodes::Node]) -> String {
                 n.state.as_str().to_string()
             };
             let load = n.readings.as_ref().and_then(|r| r.load_per_core).map_or("-".to_string(), |v| format!("{v:.2}"));
-            let disk = if n.online { gb(n.disk_free) } else { "-".into() };
-            [n.name.clone(), state, load, n.sessions.to_string(), disk, n.version.clone(), n.reason.clone()]
+            let mut disk = if n.online { gb(n.disk_free) } else { "-".into() };
+            if n.online {
+                for d in &n.disks {
+                    disk.push_str(&format!(", {} {} of {}", d.label, gb(d.free), gb(d.total)));
+                }
+            }            [n.name.clone(), state, load, n.sessions.to_string(), disk, n.version.clone(), n.reason.clone()]
         })
         .collect();
     let head = ["NODE", "STATE", "LOAD", "SESSIONS", "DISK FREE", "VERSION", "REASON"].map(String::from);

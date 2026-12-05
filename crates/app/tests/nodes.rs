@@ -20,6 +20,9 @@ const GB: u64 = 1 << 30;
 
 fn nodes_body(forgotten: bool, api: u32) -> String {
     let mut all = nodes_json();
+    if api == 27 {
+        all[0]["disks"] = serde_json::json!([{"label": "temp", "path": "/home/b/.cache/agentbench/tmp", "free": 31 * GB, "total": 100 * GB}]);
+    }
     if api >= 28 {
         all.as_array_mut().unwrap().push(serde_json::json!({
             "id": 4, "name": "old-mac", "version": "0.11.0", "os": "macos", "arch": "aarch64",
@@ -138,7 +141,7 @@ fn sideways(h: &Harness<'_, App>, size: [f32; 2]) -> Vec<String> {
 
 #[test]
 fn two_nodes_and_a_lost_one_show_their_state_and_readings() {
-    let f = fake(26, true);
+    let f = fake(27, true);
     let mut h = open([1280.0, 800.0], &f);
     shot(&mut h, "nodes-1280");
     h.get_by_label("build-1 ok");
@@ -147,6 +150,7 @@ fn two_nodes_and_a_lost_one_show_their_state_and_readings() {
     h.get_by_label("gpu-box reason memory pressure 31% over 60 s");
     h.get_by_label("gpu-box ram free 6.0 GB");
     h.get_by_label("build-1 disk free 312 GB");
+    h.get_by_label("build-1 temp free 31 GB / 100 GB");
     h.get_by_label("build-1 swap 0.0 GB / 8.0 GB");
     h.get_by_label("build-1 load 0.4 / core");
     h.get_by_label("node session Fix the login loop");

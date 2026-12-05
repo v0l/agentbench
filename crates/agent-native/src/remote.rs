@@ -1146,6 +1146,12 @@ impl Node {
                         hub.live(reply);
                     });
                 }
+                Wire::Live { sessions } => {
+                    if let Some(home) = node.tree_home.clone() {
+                        let keep: std::collections::HashSet<String> = sessions.into_iter().collect();
+                        tokio::task::spawn_blocking(move || crate::node_area::sweep(&home, &keep, crate::node_area::GRACE));
+                    }
+                }
                 Wire::Call { id, session, root, tool, args, env, .. } => {
                     if !Node::held_root(&root) {
                         let text = format!("this node does not hold {root}");
@@ -1202,6 +1208,10 @@ impl Node {
         };
         let env = match &self.agents {
             Some(agents) => path_env(agents, env),
+            None => env,
+        };
+        let env = match &self.tree_home {
+            Some(home) => crate::node_area::prepare(home, session, crate::node_area::shared_targets_here(), env),
             None => env,
         };
         let at = Place { session: sid, root: PathBuf::from(root), env };

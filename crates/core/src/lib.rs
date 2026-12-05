@@ -3022,7 +3022,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 30;
+pub const API_VERSION: u32 = 31;
+pub const API_NODE_DISKS: u32 = nodes::API_NODE_DISKS;
 pub const API_WORKER_CAP: u32 = 30;
 pub const API_REWIND: u32 = 29;
 pub const API_NODE_UPDATE: u32 = nodes::API_NODE_UPDATE;

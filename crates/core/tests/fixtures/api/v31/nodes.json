@@ -1,0 +1,26 @@
+[
+  {
+    "api_version": 24,
+    "arch": "x86_64",
+    "caps": [],
+    "created_at": 1,
+    "disk_free": 0,
+    "disks": [],
+    "drained": false,
+    "gpus": [],
+    "held": {},
+    "id": 1,
+    "last_seen": 2,
+    "lost": false,
+    "name": "builder",
+    "online": false,
+    "os": "linux",
+    "outdated": "",
+    "readings": null,
+    "reason": "",
+    "revoked": false,
+    "sessions": 0,
+    "state": "ok",
+    "version": "0.1.0"
+  }
+]

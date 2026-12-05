@@ -124,6 +124,7 @@ impl Worker {
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
         let mut reader = crate::host::Reader::system();
+        let area_home = PathBuf::from(agent_native::remote::node_home());
         let devices = crate::host::default_devices();
         let mut tick = tokio::time::interval(self.every);
         let (mine, theirs) = agent_native::remote::loopback();
@@ -139,14 +140,15 @@ impl Worker {
                     },
                     _ = tick.tick() => {
                         let readings = reader.sample(&devices);
-                        link::send(ws, &Wire::Readings { readings, sessions: 0 }, &[]).await?;
+                        let disks = agent_native::node_area::disks(&area_home);
+                        link::send(ws, &Wire::Readings { readings, sessions: 0, disks }, &[]).await?;
                     }
                     got = link::recv(ws) => match got {
                         None => return Err("the primary closed the link".into()),
                         Some(Err(e)) => return Err(e),
                         Some(Ok(Frame { head: Wire::Bye { reason }, .. })) => return Err(format!("the primary ended the link: {reason}")),
                         Some(Ok(Frame { head: Wire::Ping { id }, .. })) => link::send(ws, &Wire::Pong { id }, &[]).await?,
-                        Some(Ok(frame @ Frame { head: Wire::Call { .. } | Wire::Cancel { .. } | Wire::Sync { .. } | Wire::Git { .. } | Wire::Reattach { .. } | Wire::ProxyDone { .. }, .. })) => {
+                        Some(Ok(frame @ Frame { head: Wire::Call { .. } | Wire::Live { .. } | Wire::Cancel { .. } | Wire::Sync { .. } | Wire::Git { .. } | Wire::Reattach { .. } | Wire::ProxyDone { .. }, .. })) => {
                             let _ = to_node.send(frame);
                         }
                         Some(Ok(Frame { head: Wire::Update { sha256, .. }, tail })) => {

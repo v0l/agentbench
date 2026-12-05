@@ -367,6 +367,11 @@ fn node_card(
             } else if n.disk_free > 0 {
                 meter_row(ui, who, "disk free", None, &gb(n.disk_free));
             }
+            if n.online && !n.lost {
+                for d in &n.disks {
+                    meter_row(ui, who, &format!("{} free", d.label), None, &format!("{} / {}", gb(d.free), gb(d.total)));
+                }
+            }
             if !n.gpus.is_empty() {
                 meter_row(ui, who, "gpu", None, &n.gpus.join(", "));
             }
