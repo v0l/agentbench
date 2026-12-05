@@ -9,7 +9,12 @@ pub fn default_floor(store: &Store) -> u64 {
 }
 
 pub fn floors(store: &Store) -> HashMap<String, u64> {
-    store.setting(FLOORS).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    store
+        .setting(FLOORS)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
 }
 
 pub fn set_floor(store: &Store, session: &str, mb: u64) -> Result<(), String> {
@@ -19,7 +24,9 @@ pub fn set_floor(store: &Store, session: &str, mb: u64) -> Result<(), String> {
     } else {
         all.insert(session.to_string(), mb);
     }
-    store.set_setting(FLOORS, &serde_json::to_string(&all).map_err(|e| e.to_string())?).map_err(|e| e.0)?;
+    store
+        .set_setting(FLOORS, &serde_json::to_string(&all).map_err(|e| e.to_string())?)
+        .map_err(|e| e.0)?;
     agent_core::cap::set_floors(&all);
     Ok(())
 }
@@ -41,12 +48,18 @@ pub fn table(store: &Store, rows: &[agent_core::cap::Usage]) -> String {
 }
 
 pub fn table_for(sessions: &[agentbench_core::Session], rows: &[agent_core::cap::Usage]) -> String {
-    let mut out = vec![format!("{:<38} {:>9} {:>9} {:>9} {:>9}", "SESSION", "CAP MB", "FLOOR MB", "NOW MB", "PEAK MB")];
+    let mut out = vec![format!(
+        "{:<38} {:>9} {:>9} {:>9} {:>9}",
+        "SESSION", "CAP MB", "FLOOR MB", "NOW MB", "PEAK MB"
+    )];
     for s in sessions {
         let key: String = s.id.to_string().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
         let row = rows.iter().find(|r| r.session == key).cloned().unwrap_or_default();
         let cap = row.cap_mb.map(|c| c.to_string()).unwrap_or_else(|| "-".into());
-        out.push(format!("{:<38} {:>9} {:>9} {:>9} {:>9}", s.id, cap, row.floor_mb, row.current_mb, row.peak_mb));
+        out.push(format!(
+            "{:<38} {:>9} {:>9} {:>9} {:>9}",
+            s.id, cap, row.floor_mb, row.current_mb, row.peak_mb
+        ));
     }
     out.join("\n")
 }

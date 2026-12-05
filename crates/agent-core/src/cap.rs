@@ -5,7 +5,8 @@ const DEFAULT_ROOT_SLICE: &str = "agentbench-workers";
 pub const ROOT_SLICE_ENV: &str = "AGENTBENCH_WORKERS_SLICE";
 
 pub fn root_slice_from(env: Option<&str>) -> String {
-    let clean: String = env.unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+    let clean: String =
+        env.unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
     if clean.is_empty() { DEFAULT_ROOT_SLICE.to_string() } else { clean }
 }
 
@@ -86,7 +87,12 @@ pub fn set_floors(by_session: &HashMap<String, u64>) {
 }
 
 pub fn floor_mb(session: &str) -> u64 {
-    let own = floors().lock().unwrap_or_else(|e| e.into_inner()).get(&slice_name(session)).copied().unwrap_or(0);
+    let own = floors()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&slice_name(session))
+        .copied()
+        .unwrap_or(0);
     own.max(default_floor_mb())
 }
 
@@ -101,7 +107,11 @@ pub fn effective_mb(asked: Option<u64>) -> Option<u64> {
 pub fn decide(ceiling_mb: u64, floor_mb: u64, current_bytes: u64) -> Decision {
     let want = ceiling_mb.max(floor_mb);
     let in_use = current_bytes.div_ceil(MB);
-    Decision { mb: want.max(in_use), held_for_use: in_use > want, under_floor: ceiling_mb < floor_mb }
+    Decision {
+        mb: want.max(in_use),
+        held_for_use: in_use > want,
+        under_floor: ceiling_mb < floor_mb,
+    }
 }
 
 fn changed_enough(applied: Option<u64>, mb: u64) -> bool {
@@ -118,11 +128,18 @@ pub fn reconcile(
 ) -> Vec<String> {
     let root = format!("{}.slice", root_slice());
     all.entry(root.clone()).or_default();
-    let child_floor = all.keys().filter(|n| **n != root).map(|n| floors.get(n).copied().unwrap_or(0)).max().unwrap_or(0);
+    let child_floor = all
+        .keys()
+        .filter(|n| **n != root)
+        .map(|n| floors.get(n).copied().unwrap_or(0))
+        .max()
+        .unwrap_or(0);
     let mut notes = Vec::new();
     let mut gone = Vec::new();
     for (name, s) in all.iter_mut() {
-        let floor = if *name == root { child_floor } else { floors.get(name).copied().unwrap_or(0) }.max(default_floor_mb);
+        let floor =
+            if *name == root { child_floor } else { floors.get(name).copied().unwrap_or(0) }
+                .max(default_floor_mb);
         let usage = read(name);
         if usage.is_none() && s.applied_mb.is_some() && *name != root {
             gone.push(name.clone());
@@ -181,10 +198,15 @@ fn own_cgroup_current() -> Option<u64> {
     let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
     let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
     let current = |p: String| -> Option<u64> {
-        std::fs::read_to_string(format!("/sys/fs/cgroup{p}/memory.current")).ok()?.trim().parse().ok()
+        std::fs::read_to_string(format!("/sys/fs/cgroup{p}/memory.current"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
     };
     let own = current(path.to_string())?;
-    let workers = manager_path().and_then(|m| current(format!("{m}/{}.slice", root_slice()))).unwrap_or(0);
+    let workers =
+        manager_path().and_then(|m| current(format!("{m}/{}.slice", root_slice()))).unwrap_or(0);
     Some(own + workers)
 }
 
@@ -227,7 +249,19 @@ fn set_max(_slice: &str, _mb: u64) {}
 #[cfg(target_os = "linux")]
 fn slice_usage(slice: &str) -> Option<(u64, u64)> {
     let out = std::process::Command::new("systemctl")
-        .args(["--user", "show", slice, "-p", "LoadState", "-p", "ActiveState", "-p", "MemoryCurrent", "-p", "MemoryPeak"])
+        .args([
+            "--user",
+            "show",
+            slice,
+            "-p",
+            "LoadState",
+            "-p",
+            "ActiveState",
+            "-p",
+            "MemoryCurrent",
+            "-p",
+            "MemoryPeak",
+        ])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
@@ -236,7 +270,9 @@ fn slice_usage(slice: &str) -> Option<(u64, u64)> {
 }
 
 pub fn parse_usage(text: &str) -> Option<(u64, u64)> {
-    let get = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(str::trim);
+    let get = |key: &str| {
+        text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(str::trim)
+    };
     if get("ActiveState") != Some("active") {
         return None;
     }
@@ -253,7 +289,9 @@ fn slice_usage(_slice: &str) -> Option<(u64, u64)> {
 fn run_reconcile(ceiling: u64) -> Vec<String> {
     let by_slice = floors().lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut all = slices().lock().unwrap_or_else(|e| e.into_inner());
-    reconcile(&mut all, &by_slice, ceiling, default_floor_mb(), &slice_usage, &mut |n, mb| set_max(n, mb))
+    reconcile(&mut all, &by_slice, ceiling, default_floor_mb(), &slice_usage, &mut |n, mb| {
+        set_max(n, mb)
+    })
 }
 
 pub fn refresh() -> Vec<String> {
@@ -270,7 +308,10 @@ pub fn usage() -> Vec<Usage> {
         .iter()
         .filter(|(n, _)| **n != format!("{}.slice", root_slice()))
         .map(|(n, s)| Usage {
-            session: n.trim_start_matches(&format!("{}-", root_slice())).trim_end_matches(".slice").to_string(),
+            session: n
+                .trim_start_matches(&format!("{}-", root_slice()))
+                .trim_end_matches(".slice")
+                .to_string(),
             cap_mb: s.applied_mb,
             floor_mb: by_slice.get(n).copied().unwrap_or(0).max(default_floor_mb()),
             current_mb: s.current_bytes >> 20,
@@ -333,7 +374,12 @@ mod tests {
 
     impl Host {
         fn new() -> Self {
-            Host { all: HashMap::new(), floors: HashMap::new(), use_bytes: HashMap::new(), set: Vec::new() }
+            Host {
+                all: HashMap::new(),
+                floors: HashMap::new(),
+                use_bytes: HashMap::new(),
+                set: Vec::new(),
+            }
         }
 
         fn tick(&mut self, ceiling_mb: u64, default_floor: u64) -> Vec<String> {
@@ -362,8 +408,14 @@ mod tests {
 
     #[test]
     fn systemctl_usage_reads_current_and_peak_and_an_inactive_slice_is_gone() {
-        assert_eq!(parse_usage("ActiveState=active\nMemoryCurrent=100\nMemoryPeak=300\n"), Some((100, 300)));
-        assert_eq!(parse_usage("ActiveState=active\nMemoryCurrent=[not set]\nMemoryPeak=[not set]\n"), Some((0, 0)));
+        assert_eq!(
+            parse_usage("ActiveState=active\nMemoryCurrent=100\nMemoryPeak=300\n"),
+            Some((100, 300))
+        );
+        assert_eq!(
+            parse_usage("ActiveState=active\nMemoryCurrent=[not set]\nMemoryPeak=[not set]\n"),
+            Some((0, 0))
+        );
         assert_eq!(parse_usage("ActiveState=inactive\nMemoryCurrent=[not set]\n"), None);
     }
 
@@ -383,7 +435,11 @@ mod tests {
         h.tick(40_000, 0);
         assert_eq!(h.cap(&s), Some(40_000), "raised once the desktop is quiet");
         h.tick(10_000, 0);
-        assert_eq!(h.cap(&s), Some(10_000), "lowered when the desktop grows and the slice is small");
+        assert_eq!(
+            h.cap(&s),
+            Some(10_000),
+            "lowered when the desktop grows and the slice is small"
+        );
     }
 
     #[test]
@@ -424,7 +480,11 @@ mod tests {
         let notes = h.tick(3584, 0);
         assert_eq!(h.cap(&s), Some(16_000));
         assert!(notes.iter().any(|n| n.contains("floor of 16000 MB")), "{notes:?}");
-        assert_eq!(h.cap("agentbench-workers.slice"), Some(16_000), "the root slice never caps a child below its floor");
+        assert_eq!(
+            h.cap("agentbench-workers.slice"),
+            Some(16_000),
+            "the root slice never caps a child below its floor"
+        );
     }
 
     #[test]
@@ -466,7 +526,11 @@ mod tests {
     fn a_command_scope_is_not_capped_by_the_ceiling_it_started_under() {
         set_ceiling_mb(Some(3584));
         set_total_mb(Some(62_000));
-        assert_eq!(effective_mb(None), Some(62_000), "the slice is the guard, not a snapshot on the scope");
+        assert_eq!(
+            effective_mb(None),
+            Some(62_000),
+            "the slice is the guard, not a snapshot on the scope"
+        );
         assert_eq!(effective_mb(Some(500)), Some(500));
         set_total_mb(None);
         set_ceiling_mb(None);
