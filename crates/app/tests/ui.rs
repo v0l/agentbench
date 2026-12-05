@@ -5262,3 +5262,28 @@ fn a_resize_keeps_following_the_bottom() {
         assert!(h.state().follows(s.id), "at width {w} the chat left the bottom");
     }
 }
+
+#[test]
+fn a_session_row_shows_its_memory_cap_and_peak() {
+    let rig = rig();
+    let session = rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
+    for (name, size) in [("memory-cap", [1280.0, 800.0]), ("memory-cap-phone", [390.0, 844.0])] {
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.run_steps(10);
+        h.state_mut().set_memory(vec![agentbench_core::SessionMemory {
+            session: agentbench_core::SessionMemory::key(session.id),
+            cap_mb: Some(22_528),
+            floor_mb: 16_384,
+            current_mb: 900,
+            peak_mb: 8_192,
+        }]);
+        h.run_steps(3);
+        if size[0] < 500.0 {
+            h.get_by_label("projects").click();
+            h.run_steps(3);
+        }
+        assert_eq!(h.state().memory_note(session.id), "cap 22.0 GB, peak 8.0 GB, floor 16.0 GB", "{name}");
+        shot(&mut h, name);
+    }
+}

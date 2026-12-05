@@ -768,6 +768,8 @@ pub struct App {
     prompts_asked: HashMap<Id, Instant>,
     nodes: Option<Vec<agentbench_core::nodes::Node>>,
     nodes_asked: Option<Instant>,
+    memory: Vec<agentbench_core::SessionMemory>,
+    memory_asked: Option<Instant>,
     node_link: Option<nodes::NodeLink>,
     tag_filter: String,
     edit_tags: Option<(Id, String)>,
@@ -1018,6 +1020,8 @@ impl App {
             prompts_asked: HashMap::new(),
             nodes: None,
             nodes_asked: None,
+            memory: Vec::new(),
+            memory_asked: None,
             node_link: None,
             tag_filter: String::new(),
             edit_tags: None,
@@ -3193,6 +3197,7 @@ impl App {
                 }
             }
             Reply::Nodes(list) => self.node_reply(list),
+            Reply::Caps(rows) => self.memory = rows,
             Reply::NodeDrained(node) => self.node_drained(node),
             Reply::NodeLink(made) => self.node_link_reply(made),
             Reply::Prompts(pid, p) => {
@@ -4733,6 +4738,7 @@ impl App {
         }
         self.compat_banner(ui);
         self.ask_nodes_for_badges();
+        self.ask_memory();
         self.workspace_bar(ui);
         if narrow {
             self.drawer_panel(&ctx);

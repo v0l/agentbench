@@ -1151,6 +1151,35 @@ fn is_zero(n: &usize) -> bool {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionMemory {
+    pub session: String,
+    #[serde(default)]
+    pub cap_mb: Option<u64>,
+    #[serde(default)]
+    pub floor_mb: u64,
+    #[serde(default)]
+    pub current_mb: u64,
+    #[serde(default)]
+    pub peak_mb: u64,
+}
+
+impl SessionMemory {
+    pub fn key(id: SessionId) -> String {
+        id.to_string().chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+    }
+
+    pub fn note(&self) -> Option<String> {
+        let cap = self.cap_mb?;
+        let gb = |mb: u64| format!("{:.1} GB", mb as f64 / 1024.0);
+        let mut out = format!("cap {}, peak {}", gb(cap), gb(self.peak_mb));
+        if self.floor_mb > 0 {
+            out.push_str(&format!(", floor {}", gb(self.floor_mb)));
+        }
+        Some(out)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -2993,7 +3022,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 29;
+pub const API_VERSION: u32 = 30;
+pub const API_WORKER_CAP: u32 = 30;
 pub const API_REWIND: u32 = 29;
 pub const API_NODE_UPDATE: u32 = nodes::API_NODE_UPDATE;
 pub const API_NODE_LOST: u32 = nodes::API_NODE_LOST;
@@ -3157,6 +3187,21 @@ pub fn branch_slug(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_memory_note_names_cap_peak_and_floor() {
+        let m = SessionMemory { session: "a".into(), cap_mb: Some(3584), floor_mb: 0, current_mb: 100, peak_mb: 2048 };
+        assert_eq!(m.note().as_deref(), Some("cap 3.5 GB, peak 2.0 GB"));
+        let m = SessionMemory { floor_mb: 16384, ..m };
+        assert_eq!(m.note().as_deref(), Some("cap 3.5 GB, peak 2.0 GB, floor 16.0 GB"));
+        assert_eq!(SessionMemory::default().note(), None);
+    }
+
+    #[test]
+    fn the_memory_key_matches_the_slice_name_id() {
+        let id = SessionId(uuid::Uuid::parse_str("d49a5fe6-be51-469b-8000-000000000000").unwrap());
+        assert_eq!(SessionMemory::key(id), "d49a5fe6be51469b8000000000000000");
+    }
 
     #[test]
     fn a_trim_rewrites_only_the_picture_and_tool_result_it_names() {

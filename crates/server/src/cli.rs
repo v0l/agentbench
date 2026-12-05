@@ -441,16 +441,13 @@ pub enum ProjectsAction {
 
 #[derive(Subcommand)]
 pub enum SessionAction {
-    /// List sessions with their memory cap, floor, current use and peak.
     List,
-    /// Set the least memory a session's slice may be capped at, in MB; 0 clears it.
     Cap { id: String, mb: u64 },
 }
 
 #[derive(Subcommand)]
 pub enum Command {
     Serve,
-    /// List sessions with their memory use, or raise a session's memory floor.
     Session {
         #[command(subcommand)]
         action: SessionAction,

@@ -76,6 +76,7 @@ pub enum Reply {
     Notes(Id, Vec<agentbench_core::NoteHistory>),
     Prompts(Id, Vec<agentbench_core::prompts::Template>),
     Nodes(Vec<agentbench_core::nodes::Node>),
+    Caps(Vec<agentbench_core::SessionMemory>),
     NodeDrained(agentbench_core::nodes::Node),
     NodeLink(agentbench_core::nodes::NodeLinkMade),
     VisionVersions(Id, Vec<agentbench_core::Vision>),
@@ -368,6 +369,11 @@ impl Client {
     pub fn notes(&mut self, project: Id) {
         let req = self.request(Method::GET, &format!("/api/projects/{project}/notes"), None);
         self.send(req, move |n| Reply::Notes(project, n));
+    }
+
+    pub fn caps(&mut self) {
+        let req = self.request(Method::GET, "/api/caps", None);
+        self.send(req, Reply::Caps);
     }
 
     pub fn nodes(&mut self) {

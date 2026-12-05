@@ -1,7 +1,18 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, RwLock};
 
-const ROOT_SLICE: &str = "agentbench-workers";
+const DEFAULT_ROOT_SLICE: &str = "agentbench-workers";
+pub const ROOT_SLICE_ENV: &str = "AGENTBENCH_WORKERS_SLICE";
+
+pub fn root_slice_from(env: Option<&str>) -> String {
+    let clean: String = env.unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+    if clean.is_empty() { DEFAULT_ROOT_SLICE.to_string() } else { clean }
+}
+
+pub fn root_slice() -> &'static str {
+    static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| root_slice_from(std::env::var(ROOT_SLICE_ENV).ok().as_deref()))
+}
 pub const NOISE_MB: u64 = 256;
 const MB: u64 = 1 << 20;
 
@@ -105,7 +116,7 @@ pub fn reconcile(
     read: &dyn Fn(&str) -> Option<(u64, u64)>,
     set: &mut dyn FnMut(&str, u64),
 ) -> Vec<String> {
-    let root = format!("{ROOT_SLICE}.slice");
+    let root = format!("{}.slice", root_slice());
     all.entry(root.clone()).or_default();
     let child_floor = all.keys().filter(|n| **n != root).map(|n| floors.get(n).copied().unwrap_or(0)).max().unwrap_or(0);
     let mut notes = Vec::new();
@@ -173,7 +184,7 @@ fn own_cgroup_current() -> Option<u64> {
         std::fs::read_to_string(format!("/sys/fs/cgroup{p}/memory.current")).ok()?.trim().parse().ok()
     };
     let own = current(path.to_string())?;
-    let workers = manager_path().and_then(|m| current(format!("{m}/{ROOT_SLICE}.slice"))).unwrap_or(0);
+    let workers = manager_path().and_then(|m| current(format!("{m}/{}.slice", root_slice()))).unwrap_or(0);
     Some(own + workers)
 }
 
@@ -195,7 +206,7 @@ pub fn host_ceiling_mb() -> Option<u64> {
 
 pub fn slice_name(session: &str) -> String {
     let id: String = session.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    format!("{ROOT_SLICE}-{id}.slice")
+    format!("{}-{id}.slice", root_slice())
 }
 
 #[cfg(target_os = "linux")]
@@ -257,9 +268,9 @@ pub fn usage() -> Vec<Usage> {
     let all = slices().lock().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<Usage> = all
         .iter()
-        .filter(|(n, _)| **n != format!("{ROOT_SLICE}.slice"))
+        .filter(|(n, _)| **n != format!("{}.slice", root_slice()))
         .map(|(n, s)| Usage {
-            session: n.trim_start_matches(&format!("{ROOT_SLICE}-")).trim_end_matches(".slice").to_string(),
+            session: n.trim_start_matches(&format!("{}-", root_slice())).trim_end_matches(".slice").to_string(),
             cap_mb: s.applied_mb,
             floor_mb: by_slice.get(n).copied().unwrap_or(0).max(default_floor_mb()),
             current_mb: s.current_bytes >> 20,
@@ -284,6 +295,14 @@ mod tests {
 
     const MEMINFO: &str = "MemTotal:       65000000 kB\nMemAvailable:   40000000 kB\n";
     const GB: u64 = 1 << 30;
+
+    #[test]
+    fn a_test_server_names_its_own_root_slice() {
+        assert_eq!(root_slice_from(None), "agentbench-workers");
+        assert_eq!(root_slice_from(Some("")), "agentbench-workers");
+        assert_eq!(root_slice_from(Some("ab-test_1")), "abtest_1");
+        assert_eq!(root_slice_from(Some("../x")), "x");
+    }
 
     #[test]
     fn the_desktop_is_what_the_host_uses_beyond_the_server_cgroup() {

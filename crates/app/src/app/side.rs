@@ -287,6 +287,10 @@ impl App {
         };
         let when = if s.status.busy() { word.to_string() } else { ago(s.updated_at) };
         let on_server = self.server_note(s.project_id);
+        let memory = match self.memory_note(s.id) {
+            m if m.is_empty() => m,
+            m => format!("  {m}"),
+        };
         let (parent, children) = self.family_of(s);
         let kin = match (parent, children) {
             _ if s.released => "  user controlled".to_string(),
@@ -302,7 +306,7 @@ impl App {
             let (word, tint) = if node_lost { (format!("{} node lost", s.node), FAULT) } else { (s.node.clone(), TRACE) };
             line = line.value(word).size(10.0).tint(tint);
         }
-        let line = line.note(format!("{place}  {when}{kin}{on_server}")).size(10.0);
+        let line = line.note(format!("{place}  {when}{kin}{on_server}{memory}")).size(10.0);
         let r = line.elided(&mut inner);
         if down {
             r.widget_info(|| {

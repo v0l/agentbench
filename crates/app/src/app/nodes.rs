@@ -96,6 +96,30 @@ impl App {
         }
     }
 
+    pub(super) fn ask_memory(&mut self) {
+        let supported = self.overview.is_some()
+            && self
+                .client
+                .as_ref()
+                .is_some_and(|h| h.server_has(h.focus().unwrap_or(0), agentbench_core::API_WORKER_CAP));
+        if !supported || self.memory_asked.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            return;
+        }
+        self.memory_asked = Some(Instant::now());
+        if let Some(c) = &mut self.client {
+            c.caps();
+        }
+    }
+
+    pub fn set_memory(&mut self, rows: Vec<agentbench_core::SessionMemory>) {
+        self.memory = rows;
+    }
+
+    pub fn memory_note(&self, session: SessionId) -> String {
+        let key = agentbench_core::SessionMemory::key(session);
+        self.memory.iter().find(|m| m.session == key).and_then(|m| m.note()).unwrap_or_default()
+    }
+
     pub fn open_nodes(&mut self) {
         self.tab = Tab::Nodes;
     }
