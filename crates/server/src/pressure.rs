@@ -8,7 +8,7 @@ pub const DEVICES: &str = "autopilot_pressure_devices";
 pub const SAMPLE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
-pub const PAUSE_TEXT: &str = "the host is under heavy IO or memory pressure: keep editing, committing and reading, and hold only the heavy build and test commands. Check /proc/pressure/io and free -g before each one, and continue by yourself when the numbers recover. Do not end your turn or report BLOCKED because of this";
+pub const PAUSE_MARK: &str = "hold only the heavy build and test commands";
 pub const RESUME_TEXT: &str = "the host pressure has eased: carry on with your task, including build and test runs";
 
 pub const NOTICEABLE_STALL_PCT: f32 = 5.0;
@@ -427,6 +427,51 @@ impl Monitor {
         self.state == PressureState::Critical
             || (self.state == PressureState::Pressure
                 && Stall::ALL.into_iter().filter(|s| s.is_memory()).any(|s| self.held.contains_key(s.key())))
+    }
+
+    pub fn pause_notice(&self, host: &str, l: &Limits) -> Option<String> {
+        if !matches!(self.state, PressureState::Pressure | PressureState::Critical) {
+            return None;
+        }
+        let r = &self.readings;
+        let source = if l.stall_pct > 0.0 {
+            "the stall percent limit set in settings"
+        } else {
+            "the larger of 5 percent and this host's own 95th percentile over its history"
+        };
+        let mut causes = Vec::new();
+        let (mut memory, mut io) = (false, false);
+        for s in Stall::ALL.into_iter().filter(|s| self.held.contains_key(s.key())) {
+            let (Some(ten), Some(sixty)) = s.some(r) else { continue };
+            let line = self.stall_line(s.key(), l, self.last_at);
+            causes.push(format!(
+                "{} {ten:.1} percent over 10 seconds and {sixty:.1} percent over 60 seconds, above the {line:.1} percent line ({source})",
+                s.label()
+            ));
+            memory |= s.is_memory();
+            io |= !s.is_memory();
+        }
+        if self.state == PressureState::Critical {
+            for h in self.critical_hits(r, l).into_iter().filter(|h| self.held.contains_key(h.key)) {
+                causes.push(h.text);
+                memory = true;
+            }
+        }
+        if causes.is_empty() {
+            return None;
+        }
+        if memory && let Some(s) = r.swap_used.filter(|s| *s > 0) {
+            causes.push(format!("{} of swap in use", gb_text(s)));
+        }
+        let (kind, files) = match (memory, io) {
+            (true, true) => ("memory and io", "/proc/pressure/memory, /proc/pressure/io and free -g"),
+            (true, false) => ("memory", "/proc/pressure/memory and free -g"),
+            _ => ("io", "/proc/pressure/io"),
+        };
+        Some(format!(
+            "{host} is under heavy {kind} pressure: {}. Keep editing, committing and reading, and {PAUSE_MARK} on {host}. Check {files} on {host} itself, not on another machine, before each one, and continue by yourself when the numbers recover. Do not end your turn or report BLOCKED because of this",
+            causes.join(", ")
+        ))
     }
 
     pub fn cap(&self, configured: u32, l: &Limits) -> u32 {

@@ -122,10 +122,6 @@ impl App {
         }
     }
 
-    pub(super) fn lost_node_names(&self) -> std::collections::HashSet<String> {
-        self.nodes.iter().flatten().filter(|n| n.lost || n.revoked).map(|n| n.name.clone()).collect()
-    }
-
     pub(super) fn node_reply(&mut self, list: Vec<Node>) {
         self.nodes = Some(list);
     }
@@ -160,6 +156,8 @@ impl App {
         let phone = ui.available_width() < 560.0;
         let mut pair = false;
         let mut drain: Option<Id> = None;
+        let mut forget: Option<(Id, String)> = None;
+        let can_forget = self.client.as_ref().is_some_and(|h| h.server_has(h.focus().unwrap_or(0), agentbench_core::API_NODE_FORGET));
         let mut open: Option<(SessionId, Id)> = None;
         ui.horizontal(|ui| {
             let count = nodes.as_ref().map_or(0, |n| n.len());
@@ -191,7 +189,7 @@ impl App {
                         ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
                             ui.set_width(width);
                             let mine: Vec<&Session> = sessions.iter().filter(|s| s.node == n.name).collect();
-                            node_card(ui, n, &mine, &mut drain, &mut open);
+                            node_card(ui, n, &mine, &mut drain, &mut forget, can_forget, &mut open);
                         });
                     }
                 });
@@ -204,6 +202,9 @@ impl App {
             && let Some(c) = &mut self.client
         {
             c.drain_node(id);
+        }
+        if let Some((id, name)) = forget {
+            self.confirm = Some(Confirm::Node(id, name));
         }
         if let Some((sid, pid)) = open {
             self.tab = Tab::Chat;
@@ -280,6 +281,8 @@ fn node_card(
     n: &Node,
     sessions: &[&Session],
     drain: &mut Option<Id>,
+    forget: &mut Option<(Id, String)>,
+    can_forget: bool,
     open: &mut Option<(SessionId, Id)>,
 ) {
     let (tint, word) = node_look(n);
@@ -297,6 +300,13 @@ fn node_card(
                 key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can, format!("drain {}", n.name)));
                 if key.clicked() {
                     *drain = Some(n.id);
+                }
+                if can_forget && (n.revoked || !n.online) {
+                    let gone = ui.add(Key::new("forget").outline(FAULT));
+                    gone.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("forget {}", n.name)));
+                    if gone.clicked() {
+                        *forget = Some((n.id, n.name.clone()));
+                    }
                 }
             });
         },

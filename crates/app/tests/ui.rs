@@ -3,7 +3,6 @@ use agentbench_core::{Entry, NewIssue};
 use agentbench_server::agent::JsonCommand;
 use eframe::Storage as _;
 use egui_kittest::Harness;
-use egui_kittest::kittest::NodeT as _;
 use egui_kittest::kittest::Queryable;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -2783,7 +2782,7 @@ fn the_supervisor_chat_shows_the_autopilot_and_pauses_it_with_one_click() {
 }
 
 #[test]
-fn the_autopilot_panel_is_collapsed_by_default_and_hides_an_empty_triage() {
+fn the_autopilot_panel_is_collapsed_by_default_and_has_no_levels_key() {
     let rig = rig();
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
@@ -2792,15 +2791,16 @@ fn the_autopilot_panel_is_collapsed_by_default_and_hides_an_empty_triage() {
     h.run_steps(3);
     assert!(h.query_by_label("autopilot toggle").is_some(), "the one-line summary shows");
     assert!(h.query_by_label("default automation").is_none(), "details are collapsed");
-    assert!(h.query_by_label("triage run").is_none(), "an empty triage is hidden");
+    assert!(h.query_by_label("automation levels").is_none(), "there is no levels key");
+    assert!(h.query_by_label("triage run").is_none(), "there is no triage panel");
     h.get_by_label("expand supervisor panels").click();
     h.run_steps(3);
     assert!(h.query_by_label("default automation").is_some(), "details expand on click");
-    assert!(h.query_by_label("triage run").is_some(), "triage shows when expanded");
+    assert!(h.query_by_label("triage run").is_none());
+    assert!(h.query_by_label("automation levels").is_none());
     h.get_by_label("expand supervisor panels").click();
     h.run_steps(3);
     assert!(h.query_by_label("default automation").is_none(), "collapses again");
-    assert!(h.query_by_label("triage run").is_none());
 }
 
 #[test]
@@ -2926,44 +2926,24 @@ fn open_crowded_supervisor(h: &mut Harness<'_, App>) -> agentbench_core::Session
     until(h, "the overview", |h| h.state().overview().is_some_and(|o| o.projects.len() >= 24));
     h.get_by_label("supervisor").click();
     until(h, "the supervisor chat", |h| h.state().supervisor_chat().is_some());
-    until(h, "the triage", |h| {
-        h.state().overview().and_then(|o| o.triage.as_ref()).is_some_and(|t| t.proposals.len() == 5)
-    });
     h.run_steps(5);
     h.state().supervisor_chat().unwrap()
 }
 
 #[test]
-fn the_supervisor_transcript_keeps_half_the_window_with_24_projects_and_proposals() {
+fn the_supervisor_transcript_keeps_half_the_window_with_24_projects() {
     let rig = rig();
     crowd_the_supervisor(&rig);
     let mut h = harness(rig.url.clone());
     let sid = open_crowded_supervisor(&mut h);
     shot(&mut h, "supervisor-crowded");
-    assert!(!h.state().triage_open(), "collapsed by default");
     let view = h.state().transcript_view_height(sid);
     assert!(view >= 400.0, "transcript is {view}px of an 800px window");
-    assert!(h.query_by_label("triage run").is_some(), "run now stays on the one line");
-    assert!(h.query_by_label_contains("triage details, 5 proposals").is_some(), "the count shows");
-}
-
-#[test]
-fn an_expanded_triage_panel_scrolls_and_leaves_the_transcript_visible() {
-    let rig = rig();
-    crowd_the_supervisor(&rig);
-    let mut h = harness(rig.url.clone());
-    let sid = open_crowded_supervisor(&mut h);
-    h.get_by_label_contains("triage details").click();
+    h.get_by_label("expand supervisor panels").click();
     h.run_steps(5);
-    assert!(h.state().triage_open());
     shot(&mut h, "supervisor-crowded-open");
     let view = h.state().transcript_view_height(sid);
     assert!(view >= 250.0, "transcript is {view}px with the panel open");
-    h.get_by_label("automation levels").click();
-    h.run_steps(5);
-    let view = h.state().transcript_view_height(sid);
-    assert!(view >= 150.0, "transcript is {view}px with both open");
-    assert!(h.query_by_label("message").is_some() || view > 0.0);
 }
 
 #[test]
@@ -2986,18 +2966,16 @@ fn a_logo_in_the_repo_becomes_the_projects_icon() {
 }
 
 #[test]
-fn a_project_is_renamed_from_the_settings_projects_page() {
+fn a_project_is_renamed_from_the_chat_menu_modal() {
     let rig = rig();
     let project = rig.store.projects().unwrap().into_iter().find(|p| !p.builtin()).unwrap();
+    let sid = rig.store.sessions().unwrap().into_iter().find(|s| s.project_id == project.id).unwrap().id;
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
-    h.get_by_label("settings").click();
+    h.state_mut().rename_project_from_chat(sid);
     h.run_steps(3);
-    h.state_mut().settings_page("projects");
-    h.run_steps(3);
-    shot(&mut h, "projects-page");
-    h.get_by_label("rename project").click();
-    h.run_steps(3);
+    assert!(h.state().rename_project_open());
+    shot(&mut h, "projects-rename");
     h.event(egui::Event::Key {
         key: egui::Key::A,
         physical_key: None,
@@ -3009,85 +2987,46 @@ fn a_project_is_renamed_from_the_settings_projects_page() {
     h.run_steps(2);
     h.get_by_label("save name").click();
     until(&mut h, "the new name", |_| rig.store.project(project.id).unwrap().name == "Billing");
+    until(&mut h, "the modal closes", |h| !h.state().rename_project_open());
 }
 
 #[test]
-fn the_settings_projects_page_sets_a_level_and_risky_toggles_that_persist() {
-    use agentbench_core::{Automation, Risky};
-    let rig = rig();
-    let project = rig.store.projects().unwrap().into_iter().find(|p| !p.builtin()).unwrap();
-    let mut h = harness(rig.url.clone());
-    until(&mut h, "the overview", |h| h.state().overview().is_some());
-    h.get_by_label("settings").click();
-    h.run_steps(3);
-    h.state_mut().settings_page("projects");
-    h.run_steps(3);
-    assert_eq!(h.state().project_level(project.id), Some((Automation::Delegate, true)));
-    h.get_by_label(&format!("{} automation", project.name)).set_value_accesskit(4.0);
-    until(&mut h, "ship saved", |_| rig.store.project(project.id).unwrap().automation == Some(Automation::Ship));
-    h.get_by_label(&format!("{} deploy to production", project.name)).click();
-    until(&mut h, "deploy on", |_| rig.store.project(project.id).unwrap().risky == [Risky::Deploy]);
-    h.get_by_label(&format!("{} automation", project.name)).increment_accesskit();
-    until(&mut h, "full auto", |_| rig.store.project(project.id).unwrap().automation == Some(Automation::FullAuto));
-    h.run_steps(3);
-    shot(&mut h, "automation-settings");
-    h.get_by_label("default automation").set_value_accesskit(1.0);
-    until(&mut h, "default assist", |h| h.state().autopilot().is_some_and(|a| a.default_level == Automation::Assist));
-    h.get_by_label(&format!("{} use default", project.name)).click();
-    until(&mut h, "back to default", |_| rig.store.project(project.id).unwrap().automation.is_none());
-    until(&mut h, "follows assist", |h| h.state().project_level(project.id) == Some((Automation::Assist, true)));
-    assert_eq!(rig.store.project(project.id).unwrap().risky, [Risky::Deploy], "toggles are kept");
-}
-
-#[test]
-fn the_settings_projects_page_switches_judging_goalless_issues_at_desktop_and_phone_width() {
+fn the_settings_dialog_has_no_project_rows_and_an_autopilot_page_with_the_defaults() {
+    use agentbench_core::Automation;
     for (size, tag) in [([1280.0, 800.0], "desktop"), ([390.0, 844.0], "phone"), ([412.0, 900.0], "phone412")] {
         let rig = rig();
         let project = rig.store.projects().unwrap().into_iter().find(|p| !p.builtin()).unwrap();
         let mut h = harness_at(rig.url.clone(), size);
         until(&mut h, "the overview", |h| h.state().overview().is_some());
-        h.state_mut().open_settings_page("projects");
-        h.run_steps(3);
-        shot(&mut h, &format!("judge-goalless-{tag}"));
-        {
-            let label = "judge goalless issues".to_string();
-            until_label(&mut h, &label);
-            let r = h.get_by_label(&label).rect();
-            assert!(r.min.x >= 0.0 && r.max.x <= size[0], "{label} at {size:?}: {r:?}");
-        }
+        h.state_mut().open_settings_page("autopilot");
+        h.run_steps(4);
+        shot(&mut h, &format!("settings-autopilot-{tag}"));
+        assert!(h.query_by_label("filter projects").is_none());
+        assert!(h.query_by_label("rename project").is_none());
+        assert!(h.query_by_label(&format!("{} automation", project.name)).is_none());
+        assert!(h.query_by_label(&format!("{} deploy to production", project.name)).is_none());
+        let r = h.get_by_label("default automation").rect();
+        assert!(r.min.x >= 0.0 && r.max.x <= size[0], "default slider at {size:?}: {r:?}");
+        h.get_by_label("default automation").set_value_accesskit(1.0);
+        until(&mut h, "default assist", |h| h.state().autopilot().is_some_and(|a| a.default_level == Automation::Assist));
+        until_label(&mut h, "judge goalless issues");
+        let r = h.get_by_label("judge goalless issues").rect();
+        assert!(r.min.x >= 0.0 && r.max.x <= size[0], "judge goalless at {size:?}: {r:?}");
         until(&mut h, "autopilot", |h| h.state().autopilot().is_some_and(|a| a.judge_unset_goals));
-        let on_label = format!("{} judge goalless on", project.name);
-        let default_label = format!("{} judge goalless default (off)", project.name);
         click_until(&mut h, "judge goalless issues", "global default", || rig.store.setting("autopilot_judge_unset_goals").unwrap().as_deref() == Some("0"));
-        until_label(&mut h, &on_label);
-        h.get_by_label(&on_label).scroll_to_me();
-        h.run_steps(3);
-        shot(&mut h, &format!("judge-goalless-{tag}-project"));
-        until_label(&mut h, &default_label);
-        let r = h.get_by_label(&default_label).rect();
-        assert!(r.min.x >= 0.0 && r.max.x <= size[0], "project row at {size:?}: {r:?}");
-        click_until(&mut h, &on_label, "project on", || rig.store.project(project.id).unwrap().judge_unset_goals == Some(true));
-        until(&mut h, "the on row selected", |h| h.query_by_label(&on_label).is_some_and(|n| n.accesskit_node().toggled().map(|t| format!("{t:?}")).as_deref() == Some("True")));
-        click_until(&mut h, &default_label, "project default", || rig.store.project(project.id).unwrap().judge_unset_goals.is_none());
     }
 }
 
 #[test]
-fn the_supervisor_chat_shows_and_sets_the_levels() {
-    use agentbench_core::Automation;
+fn the_supervisor_header_has_no_level_chip_and_the_panel_no_levels_key() {
     let rig = rig();
-    let project = rig.store.projects().unwrap().into_iter().find(|p| !p.builtin()).unwrap();
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.get_by_label("supervisor").click();
     until(&mut h, "the supervisor chat", |h| h.state().supervisor_chat().is_some());
     h.run_steps(3);
-    assert!(h.query_by_label("automation level delegate").is_some(), "the header names the focused project's level");
-    h.get_by_label("automation levels").click();
-    h.run_steps(3);
-    h.get_by_label(&format!("{} automation", project.name)).set_value_accesskit(0.0);
-    until(&mut h, "manual", |_| rig.store.project(project.id).unwrap().automation == Some(Automation::Manual));
-    until(&mut h, "header follows", |h| h.query_by_label("automation level manual").is_some());
+    assert!(h.query_by_label("automation level delegate").is_none());
+    assert!(h.query_by_label("automation levels").is_none());
     shot(&mut h, "automation-supervisor");
 }
 
@@ -3105,25 +3044,7 @@ fn the_all_projects_board_shows_each_projects_level() {
     h.run_steps(3);
     shot(&mut h, "automation-board-chips");
     assert!(h.query_by_label_contains(&format!("{} autowork", project.name)).is_some(), "the board shows the level");
-    h.get_by_label("project levels").click();
-    h.run_steps(3);
-    h.get_by_label(&format!("{} automation", project.name)).decrement_accesskit();
-    until(&mut h, "delegate", |_| rig.store.project(project.id).unwrap().automation == Some(Automation::Delegate));
-    shot(&mut h, "automation-board");
-}
-
-#[test]
-fn rename_project_from_a_chats_menu_opens_the_name_field() {
-    let rig = rig();
-    let sid =
-        rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap().id;
-    let mut h = harness(rig.url.clone());
-    until(&mut h, "the overview", |h| h.state().overview().is_some());
-    h.run_steps(3);
-    h.state_mut().rename_project_from_chat(sid);
-    h.run_steps(3);
-    shot(&mut h, "rename-from-chat");
-    h.get_by_label("save name");
+    assert!(h.query_by_label("project levels").is_none(), "the board has no sliders");
 }
 
 #[test]
@@ -3868,16 +3789,13 @@ fn open_externally_downloads_the_file_and_calls_the_opener() {
 }
 
 #[test]
-fn the_vision_panel_draws_saves_and_restores_from_the_projects_page() {
+fn the_vision_panel_draws_saves_and_restores() {
     let rig = rig();
     let project = rig.store.projects().unwrap().into_iter().find(|p| !p.builtin()).unwrap();
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
-    h.get_by_label("settings").click();
+    h.state_mut().open_vision(project.id);
     h.run_steps(3);
-    h.state_mut().settings_page("projects");
-    h.run_steps(3);
-    h.get_by_label("project vision").click();
     until(&mut h, "the panel", |h| h.state().vision_open() == Some(project.id));
     h.get_by_label("add goal").click();
     h.run_steps(3);
@@ -4616,6 +4534,10 @@ fn the_autopilot_status_line_shows_the_host_pressure_at_desktop_and_phone_width(
         let sid: agentbench_core::SessionId = serde_json::from_value(sid).unwrap();
         h.state_mut().open_supervisor_chat(sid);
         h.run_steps(5);
+        if size[0] < 720.0 {
+            h.get_by_label("status").click();
+            h.run_steps(5);
+        }
         shot(&mut h, &format!("pressure-{tag}"));
         let line = "running, 2 of 8 workers; scaled to 4 of 8: io full 22%, swap 19 GB (swap on nvme1n1p1)";
         assert_eq!(h.state().autopilot().unwrap().status_line(), line);

@@ -21,7 +21,12 @@ fn reads_a_variant(line: &str) -> bool {
 }
 
 fn production_part(text: &str) -> &str {
-    text.split("\n#[cfg(test)]\n").next().unwrap_or(text)
+    let end = ["\n#[cfg(test)]\n", "\n#[cfg(all(test, unix))]\n"]
+        .iter()
+        .filter_map(|m| text.find(m))
+        .min()
+        .unwrap_or(text.len());
+    &text[..end]
 }
 
 fn offenders(file: &str, text: &str) -> Vec<(usize, String)> {

@@ -246,17 +246,12 @@ impl App {
         let enter = agent_ui::composer::entered(ui, &edit, &mut self.draft);
         let fire = self.auto_send_step(ui, &edit, ready && !speaking);
         let mut out = None;
-        // A phone has no room beside the keys, so the status line gets a row of its own.
-        if narrow && let Some(session) = session {
-            let (lean, short) = status_form(compact, narrow);
-            status_line(ui, session, lean, short);
-        }
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let sending = self.focused && !self.tray.files.is_empty();
                 let can = ready && !speaking && (!self.draft.trim().is_empty() || sending);
                 let label = if busy { "steer" } else { "send" };
-                let width = if compact { 64.0 } else { 100.0 };
+                let width = if compact || narrow { 64.0 } else { 100.0 };
                 if (agent_ui::composer::send_key(ui, label, can, width) || ((enter || fire) && can)) && can {
                     let files = if self.focused { self.tray.take() } else { Vec::new() };
                     out = Some((self.draft.trim().to_string(), files));
@@ -268,7 +263,8 @@ impl App {
                     self.speak_key(ui);
                 }
                 if crate::attach::can_pick() && !compact && ui.available_width() >= 80.0 {
-                    let key = ui.add(Key::new("attach").outline(VALUE).min_width(76.0));
+                    let (label, width) = if narrow { ("+", 40.0) } else { ("attach", 76.0) };
+                    let key = ui.add(Key::new(label).outline(VALUE).min_width(width));
                     key.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, "attach")
                     });
@@ -277,7 +273,7 @@ impl App {
                     }
                 }
                 // Whatever room the keys leave holds the agent's status line.
-                if let Some(session) = session.filter(|_| !narrow) {
+                if let Some(session) = session {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         let (lean, short) = status_form(compact, narrow);
                         status_line(ui, session, lean, short);
@@ -285,7 +281,7 @@ impl App {
                 }
             });
         });
-        let bottom = if narrow { ui.cursor().min.y.max(ui.min_rect().bottom()) } else { ui.cursor().min.y };
+        let bottom = ui.cursor().min.y;
         let height = bottom - top;
         let before = self.composer_h.insert(self.drawing, height);
         if before.is_none_or(|b| (b - height).abs() > 0.5) {
@@ -376,6 +372,7 @@ impl App {
             move || ctx.request_repaint()
         };
         let (listening, reading) = (self.voice.listening(), self.voice.reading());
+        let narrow = self.narrow;
         if self.voice.open() {
             let key = ui.add(Key::new("stop listening").solid(OK));
             key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "speak"));
@@ -398,7 +395,7 @@ impl App {
             let w = self.voice.status.clone();
             if w.is_empty() { "reading".to_string() } else { w }
         } else {
-            "speak".to_string()
+            if narrow { "mic" } else { "speak" }.to_string()
         };
         let key = if listening && hold_mode && self.hold.off_button() {
             Key::new(&label).outline(FAULT)
@@ -478,7 +475,16 @@ pub(super) fn status_line(ui: &mut Ui, s: &Session, lean: bool, short: bool) {
     let (line, tip) = build(s, chosen, short);
     if let Some(line) = line.into_option() {
         let r = ui.scope(|ui| line.elided(ui)).inner;
-        r.on_hover_text(tip);
+        if short {
+            let r = r.interact(Sense::click());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "full status"));
+            egui::Popup::from_toggle_button_response(&r).show(|ui| {
+                ui.set_max_width(ui.ctx().content_rect().width() - 40.0);
+                ui.label(&tip);
+            });
+        } else {
+            r.on_hover_text(tip);
+        }
     }
 }
 

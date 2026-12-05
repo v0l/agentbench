@@ -36,6 +36,8 @@ pub mod parking;
 pub mod placement;
 pub mod placing;
 pub mod process;
+pub mod proxy;
+pub mod proxy_policy;
 pub mod projects;
 pub mod quota;
 pub mod pressure;
@@ -51,7 +53,6 @@ pub mod terminal;
 pub mod tls;
 pub mod titles;
 pub mod tools;
-pub mod triage;
 pub mod tui;
 pub mod web_search;
 pub mod worktree_sweep;
@@ -409,7 +410,7 @@ async fn serve_inner(
         runner = runner.with_titles(titles);
     }
     *runner.base.lock().unwrap_or_else(|e| e.into_inner()) =
-        runner::Base { url: local_url(listen), token: token.clone() };
+        runner::Base { url: local_url(listen), token: token.clone(), listen: Some(listen), tls: secure.is_some() };
     let api = api::Api { runner, token, model, engines };
     web_search::spawn_alerts(api.runner.store().clone());
     api.runner.resume(&stale);
@@ -422,7 +423,6 @@ async fn serve_inner(
     if let Some(m) = api.model.clone() {
         quota::spawn_poll(api.runner.clone(), m);
     }
-    triage::spawn(api.runner.clone());
     github::spawn(api.runner.clone());
     github::review::spawn(api.runner.clone());
     process::spawn(api.runner.clone());

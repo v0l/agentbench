@@ -240,7 +240,7 @@ mod tests {
 
         crate::projects::sync(&store, project.id, None).unwrap();
         let by_path = |p: &Path| {
-            store.worktrees(Some(project.id)).unwrap().into_iter().find(|w| Path::new(&w.path) == p.canonicalize().unwrap_or(p.to_path_buf())).unwrap()
+            store.worktrees(Some(project.id)).unwrap().into_iter().find(|w| Path::new(&w.path) == dunce::canonicalize(p).unwrap_or(p.to_path_buf())).unwrap()
         };
         let busy_tree = by_path(&busy);
         let worker = store.add_session(busy_tree.id, "echo", "busy", None, None).unwrap();
@@ -264,7 +264,7 @@ mod tests {
         }
         assert!(store.session(worker.id).is_ok());
         let why = |p: &Path| {
-            let p = p.canonicalize().unwrap().to_string_lossy().into_owned();
+            let p = dunce::canonicalize(p).unwrap().to_string_lossy().into_owned();
             done.kept.iter().find(|k| k.path == p).map(|k| k.why.clone()).unwrap_or_default()
         };
         assert!(why(&dirty).contains("uncommitted changes: dirty.txt"), "{:?}", done.kept);

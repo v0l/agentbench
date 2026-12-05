@@ -64,6 +64,11 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
+pub fn native_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) { text.replace('/', "\\") } else { text.into_owned() }
+}
+
 pub fn parse_worktrees(porcelain: &str) -> Vec<Tree> {
     let mut trees = Vec::new();
     let mut current: Option<Tree> = None;
@@ -77,7 +82,7 @@ pub fn parse_worktrees(porcelain: &str) -> Vec<Tree> {
             "worktree" => {
                 trees.extend(current.take());
                 current = Some(Tree {
-                    path: PathBuf::from(value),
+                    path: PathBuf::from(native_path(Path::new(value))),
                     head: None,
                     branch: None,
                     bare: false,
@@ -518,10 +523,7 @@ pub fn clone(remote: &str, dest: &Path) -> Result<(), String> {
 }
 
 pub fn free_bytes(dir: &Path) -> Option<u64> {
-    let out = Command::new("df").args(["-Pk"]).arg(dir).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let kb: u64 = text.lines().nth(1)?.split_whitespace().nth(3)?.parse().ok()?;
-    Some(kb * 1024)
+    crate::target_dirs::free_space(dir).map(|(free, _)| free)
 }
 
 pub fn diff_patch(dir: &Path, base: &str, tip: &str) -> Result<String, String> {

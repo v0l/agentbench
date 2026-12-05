@@ -308,7 +308,7 @@ impl Io for Sink {
             Event::Notice(text) => {
                 chat.entry(Entry::Notice { text });
             }
-            Event::Warning(text) | Event::Outage(text) => {
+            Event::Warning(text) | Event::Looping(text) | Event::Outage(text) => {
                 chat.entry(Entry::Warning { text });
             }
             Event::Paused { text, .. } => {
@@ -785,6 +785,7 @@ mod tests {
             automation: String::new(),
             quota: String::new(),
             vision: String::new(),
+            on_node: false,
         };
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let solo = Solo::new(Arc::new(native), context, cwd.to_path_buf(), tx, save);

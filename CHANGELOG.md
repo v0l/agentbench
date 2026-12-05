@@ -36,6 +36,7 @@ All notable changes to Agentbench are listed here. The format follows
 - Language servers start lazily under a host cap and stop when the host is under pressure; MCP and LSP children are tracked in the job objects.
 - Merged and clean worktrees are swept, a worker's build dir is deleted with its worktree, and a project start holds when disk is low.
 - A tool call that fails the same way again and again is stopped by a loop guard.
+- An identical tool call that returns the same result three times in a row, with no text or thinking between, is not run the third time and gets a looping notice; a fourth ends the turn and the check_in and judge request say the session was looping.
 
 ### Removed
 - Candle, Kokoro and the in-process Whisper and Phonon, with the `cuda`, `metal` and `local-speech` features and the CUDA toolkit in the release builds. `speech.backend = "candle"` is refused with a message.

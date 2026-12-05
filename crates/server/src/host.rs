@@ -532,6 +532,7 @@ pub(crate) mod tests {
         assert!(r.mem_available.is_some_and(|m| m > 0));
     }
 
+    #[cfg(unix)]
     #[test]
     fn sysinfo_readings_carry_memory_swap_and_load() {
         let r = sysinfo_readings();
@@ -539,6 +540,15 @@ pub(crate) mod tests {
         assert!(r.mem_available.is_some_and(|m| m > 0));
         assert!(r.swap_total.is_some() && r.swap_used.is_some());
         assert!(r.load_per_core.is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sysinfo_readings_carry_memory_swap_on_windows() {
+        let r = sysinfo_readings();
+        assert!(r.known);
+        assert!(r.mem_available.is_some_and(|m| m > 0));
+        assert!(r.swap_total.is_some() && r.swap_used.is_some());
     }
 
     #[test]
