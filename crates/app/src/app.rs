@@ -663,6 +663,8 @@ struct Transcript {
     content_h: f32,
     view_h: f32,
     shift: Option<f32>,
+    top: Option<(Id, f32)>,
+    holding: Option<(Id, f32, u8)>,
     seek: Option<i64>,
     sought: Option<Id>,
     rewound: Vec<Id>,
@@ -685,9 +687,9 @@ struct Heights {
 
 impl Heights {
     /// Move to a new width and look: measured heights turn into guesses.
-    fn keep_for(&mut self, key: (u32, u32, u32), width: f32) {
+    fn keep_for(&mut self, key: (u32, u32, u32), width: f32) -> bool {
         if self.key == key {
-            return;
+            return false;
         }
         // Text wraps about in proportion to the width; a different text size or font changes
         // heights in ways not worth guessing, but a stale guess is still better than none.
@@ -701,6 +703,7 @@ impl Heights {
         }
         self.key = key;
         self.width = width;
+        true
     }
 
     /// The height of an entry, measured if possible, else guessed.
@@ -716,6 +719,26 @@ impl Heights {
     fn forget(&mut self, id: Id) {
         self.of.remove(&id);
         self.guess.remove(&id);
+    }
+}
+
+#[derive(Default)]
+struct TopTracker {
+    view_top: f32,
+    origin: f32,
+    top: Option<(Id, f32)>,
+    wanted: Option<Id>,
+    wanted_y: Option<f32>,
+}
+
+impl TopTracker {
+    fn see(&mut self, id: Id, y: f32, h: f32) {
+        if self.top.is_none() && y + h > self.view_top {
+            self.top = Some((id, self.view_top - y));
+        }
+        if self.wanted == Some(id) {
+            self.wanted_y = Some(y - self.origin);
+        }
     }
 }
 
@@ -2647,6 +2670,10 @@ impl App {
 
     pub fn transcript_len(&self, session: SessionId) -> usize {
         self.transcripts.get(&session).map_or(0, |t| t.messages.len())
+    }
+
+    pub fn transcript_top(&self, session: SessionId) -> Option<(Id, f32)> {
+        self.transcripts.get(&session).and_then(|t| t.top)
     }
 
     pub fn transcript_view_height(&self, session: SessionId) -> f32 {

@@ -5127,3 +5127,72 @@ fn a_session_that_cannot_rewind_shows_the_reason() {
     let edit = h.get_by_label("edit and resend, not possible: this agent carries its own conversation");
     assert!(!edit.rect().is_negative(), "the disabled edit key is drawn");
 }
+
+fn wheel_at(h: &mut Harness<'_, App>, at: egui::Pos2, dy: f32) {
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        source: egui::MouseWheelSource::Unknown,
+        delta: egui::vec2(0.0, dy),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    });
+    h.run_steps(3);
+}
+
+fn reading_in_the_middle(size: [f32; 2]) -> (Rig, agentbench_core::SessionId, Harness<'static, App>) {
+    let rig = rig();
+    let s = long_chat(&rig, 30);
+    let mut h = harness_at(rig.url.clone(), size);
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    h.state_mut().open_session(s.id, s.project_id);
+    until(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 150);
+    h.run_steps(4);
+    for _ in 0..12 {
+        wheel_at(&mut h, egui::pos2(size[0] * 0.6, size[1] * 0.4), 1500.0);
+    }
+    h.run_steps(4);
+    assert!(!h.state().follows(s.id), "scrolled up");
+    (rig, s.id, h)
+}
+
+#[test]
+fn a_width_change_keeps_the_reader_on_the_same_message() {
+    let (_rig, sid, mut h) = reading_in_the_middle([1280.0, 800.0]);
+    let (id, offset) = h.state().transcript_top(sid).expect("a message at the top");
+    for w in [900.0, 600.0, 390.0, 600.0, 900.0, 1280.0] {
+        h.set_size(egui::vec2(w, 800.0));
+        h.run_steps(40);
+        let (now, inside) = h.state().transcript_top(sid).unwrap();
+        assert_eq!(now, id, "at width {w} the reader is on another message");
+        assert!((inside - offset).abs() < 20.0, "at width {w} the reader is {inside} into it, was {offset}");
+    }
+}
+
+#[test]
+fn a_height_change_keeps_the_reader_on_the_same_message() {
+    let (_rig, sid, mut h) = reading_in_the_middle([1280.0, 800.0]);
+    let (id, _) = h.state().transcript_top(sid).unwrap();
+    for hh in [500.0, 900.0, 650.0] {
+        h.set_size(egui::vec2(1280.0, hh));
+        h.run_steps(20);
+        let (now, _) = h.state().transcript_top(sid).unwrap();
+        assert_eq!(now, id, "at height {hh} the reader moved");
+    }
+}
+
+#[test]
+fn a_resize_keeps_following_the_bottom() {
+    let rig = rig();
+    let s = long_chat(&rig, 30);
+    let mut h = harness(rig.url.clone());
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    h.state_mut().open_session(s.id, s.project_id);
+    until(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 150);
+    h.run_steps(4);
+    for w in [900.0, 600.0, 390.0, 1280.0] {
+        h.set_size(egui::vec2(w, 800.0));
+        h.run_steps(40);
+        assert!(h.state().follows(s.id), "at width {w} the chat left the bottom");
+    }
+}
