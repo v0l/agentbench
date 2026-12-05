@@ -34,6 +34,7 @@ pub enum Arrived {
     File { name: String, mime: String, data: Vec<u8>, preview: Option<egui::ColorImage> },
     Failed(String),
     Saved(String),
+    CopiedText { name: String, text: String },
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     SavedTo { key: (SessionId, agentbench_core::Id), path: std::path::PathBuf, told: String },
 }
@@ -118,6 +119,15 @@ impl Tray {
                 }
                 Arrived::Failed(e) => problem = Some((false, e)),
                 Arrived::Saved(e) => problem = Some((true, e)),
+                Arrived::CopiedText { name, text } => {
+                    problem = Some(match crate::system::write_clipboard_checked(&text) {
+                        Ok(()) => {
+                            ctx.copy_text(text);
+                            (true, format!("Copied {name}"))
+                        }
+                        Err(e) => (false, format!("could not copy {name}: {e}")),
+                    });
+                }
                 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
                 Arrived::SavedTo { key, path, told } => {
                     self.saved.insert(key, path);
@@ -560,6 +570,17 @@ pub fn reveal(tx: Sender<Arrived>, ctx: egui::Context, path: std::path::PathBuf)
             let _ = tx.send(Arrived::Failed(format!("could not open the folder: {e}")));
             ctx.request_repaint();
         }
+    });
+}
+
+pub fn copy_image(tx: Sender<Arrived>, ctx: egui::Context, name: String, mime: String, data: Vec<u8>) {
+    crate::spawn_blocking(move || {
+        let told = match crate::system::write_clipboard_image(&name, &mime, &data) {
+            Ok(()) => Arrived::Saved(format!("Copied {name}")),
+            Err(e) => Arrived::Failed(format!("could not copy {name}: {e}")),
+        };
+        let _ = tx.send(told);
+        ctx.request_repaint();
     });
 }
 

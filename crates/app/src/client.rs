@@ -67,6 +67,7 @@ pub enum Reply {
     Messages(SessionId, Vec<Message>),
     Older(SessionId, Vec<Message>, usize),
     Interrupted(SessionId, Vec<String>),
+    Rewound(SessionId, usize),
     Jobs(SessionId, Vec<agentbench_core::Job>),
     Screen(SessionId, agentbench_core::Screen),
     Comments(Id, Vec<Comment>),
@@ -379,6 +380,10 @@ impl Client {
         self.send(req, Reply::NodeDrained);
     }
 
+    pub fn forget_node(&mut self, id: Id) {
+        self.act::<()>(Method::POST, &format!("/api/nodes/{id}/forget"), None, "node forgotten");
+    }
+
     pub fn node_link(&mut self, name: Option<String>) {
         let body = agentbench_core::nodes::NewNodeLink { name, url: None };
         let req = self.request(Method::POST, "/api/nodes/link", Self::json(&body));
@@ -571,17 +576,9 @@ impl Client {
         self.act(Method::PATCH, "/api/autopilot", Some(patch), "");
     }
 
-    pub fn triage_run(&mut self) {
-        self.act::<()>(Method::POST, "/api/triage/run", None, "triage started");
-    }
-
     pub fn triage_decide(&mut self, id: Id, accept: bool) {
         let verb = if accept { "accept" } else { "reject" };
         self.act::<()>(Method::POST, &format!("/api/triage/{id}/{verb}"), None, "");
-    }
-
-    pub fn triage_patch(&mut self, patch: &agentbench_core::TriagePatch) {
-        self.act(Method::PATCH, "/api/triage", Some(patch), "");
     }
 
     pub fn send_message(&mut self, session: SessionId, text: &str) {
@@ -918,6 +915,18 @@ impl Client {
         let req = self.request(Method::POST, &format!("/api/sessions/{session}/interrupt"), None);
         self.send(req, move |r: agentbench_core::Interrupted| {
             Reply::Interrupted(session, r.queued)
+        });
+    }
+
+    pub fn rewind(&mut self, session: SessionId, message_id: Id, text: Option<&str>) {
+        let body = serde_json::json!({
+            "message_id": message_id,
+            "text": text.map(str::to_string),
+            "attachments": [],
+        });
+        let req = self.request(Method::POST, &format!("/api/sessions/{session}/rewind"), Self::json(&body));
+        self.send(req, move |r: serde_json::Value| {
+            Reply::Rewound(session, r["rewound"].as_u64().unwrap_or_default() as usize)
         });
     }
 

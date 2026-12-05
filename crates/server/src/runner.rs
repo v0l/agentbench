@@ -25,10 +25,26 @@ type Waiting = Arc<Mutex<HashMap<String, oneshot::Sender<Vec<String>>>>>;
 type Pauses = Arc<Mutex<HashMap<SessionId, (String, Arc<Notify>)>>>;
 
 #[derive(Clone)]
-struct Live {
+pub(crate) struct Live {
     stop: CancellationToken,
     inbox: Arc<Mutex<Vec<Message>>>,
     questions: Waiting,
+}
+
+#[cfg(test)]
+pub(crate) fn live_of(stop: CancellationToken) -> Live {
+    Live {
+        stop,
+        inbox: Arc::new(Mutex::new(Vec::new())),
+        questions: Arc::new(Mutex::new(HashMap::new())),
+    }
+}
+
+#[cfg(test)]
+impl Runner {
+    pub(crate) fn test_live(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Live>> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 pub fn expand_prompt(cwd: &str, text: &str) -> Option<agentbench_core::prompts::Expanded> {
@@ -179,6 +195,8 @@ struct Routed {
 pub struct Base {
     pub url: String,
     pub token: String,
+    pub listen: Option<std::net::SocketAddr>,
+    pub tls: bool,
 }
 
 pub fn attachment_dir(session: SessionId) -> std::path::PathBuf {
@@ -644,6 +662,30 @@ impl Runner {
         self.live().contains_key(&session)
     }
 
+    #[cfg(test)]
+    pub(crate) fn mark_live(&self, session: SessionId) {
+        self.live().insert(
+            session,
+            Live {
+                stop: CancellationToken::new(),
+                inbox: Arc::new(Mutex::new(Vec::new())),
+                questions: Arc::new(Mutex::new(HashMap::new())),
+            },
+        );
+    }
+
+    pub fn superseded(&self, session: &Session) -> bool {
+        let Some(issue) = session.issue_id else { return false };
+        if holds_the_issue(session) {
+            return false;
+        }
+        self.store
+            .sessions()
+            .unwrap_or_default()
+            .iter()
+            .any(|o| o.id != session.id && o.issue_id == Some(issue) && holds_the_issue(o))
+    }
+
     pub fn running_turns(&self) -> Vec<SessionId> {
         self.live().keys().copied().collect()
     }
@@ -696,7 +738,17 @@ impl Runner {
     /// steered with it as with any message.
     pub fn tell(&self, session: &Session, text: &str, origin: Origin) -> Result<(), StoreError> {
         if !self.queues_system(session) {
-            return self.send(session, text);
+            let text = text.trim();
+            if text.is_empty() {
+                return Err(StoreError("nothing to send".into()));
+            }
+            let msg = Message {
+                text: text.to_string(),
+                attachments: Vec::new(),
+                from: vec![origin.source.to_string()],
+                voice: false,
+            };
+            return self.send_text(session, msg, Mode::Chat);
         }
         let text = text.trim();
         if text.is_empty() {
@@ -845,6 +897,121 @@ impl Runner {
         l.questions.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let dropped = l.inbox.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
         Some(dropped)
+    }
+
+    pub fn rewind(
+        &self,
+        session_id: SessionId,
+        at: Id,
+        text: Option<&str>,
+        attachments: &[Upload],
+    ) -> Result<usize, StoreError> {
+        if self.is_running(session_id) {
+            return Err(StoreError(
+                "the session has a running turn, stop it before rewinding".into(),
+            ));
+        }
+        let session = self.store.session(session_id)?;
+        self.check_session_dir(&session)?;
+        let agent = self
+            .agent(&session.agent)
+            .ok_or_else(|| StoreError(format!("no agent named {}", session.agent)))?;
+        if !agent.rewinds() {
+            return Err(StoreError(format!(
+                "{} cannot rewind: it carries its own conversation",
+                agent.label()
+            )));
+        }
+        let row = self.store.message_row(session_id, at)?;
+        let shown = agentbench_core::shown(std::slice::from_ref(&row));
+        if !shown
+            .iter()
+            .any(|m| matches!(&m.entry, Entry::User { from, .. } if from.is_empty()))
+        {
+            return Err(StoreError("only a user message of this session can be rewound to".into()));
+        }
+        let old_text = shown.first().map(|m| m.entry.text().to_string()).unwrap_or_default();
+        let edit = text.is_some_and(|t| !t.trim().is_empty()) || !attachments.is_empty();
+        let body = text.unwrap_or_default().trim().to_string();
+        if edit {
+            let decoded = attachments
+                .iter()
+                .map(|u| {
+                    use base64::Engine;
+                    let data = base64::engine::general_purpose::STANDARD
+                        .decode(u.data.trim())
+                        .map_err(|e| StoreError(format!("{} is not base64: {e}", u.name)))?;
+                    if data.len() > agentbench_core::ATTACHMENT_MAX {
+                        return Err(StoreError(format!(
+                            "{} is over {} MB",
+                            u.name,
+                            agentbench_core::ATTACHMENT_MAX >> 20
+                        )));
+                    }
+                    Ok((u, data))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut kept = Vec::new();
+            for (u, data) in decoded {
+                let name = file_name(&u.name);
+                let mime = Some(u.mime.trim())
+                    .filter(|m| !m.is_empty())
+                    .or_else(|| agentbench_core::mime_for(&name))
+                    .unwrap_or("application/octet-stream");
+                kept.push(self.store.add_attachment(session_id, &name, mime, &data)?);
+            }
+            let entry = match &row.entry {
+                Entry::Wire { messages } => {
+                    let mut messages = messages.clone();
+                    let at = messages
+                        .iter()
+                        .position(|s| matches!(s.said, agentbench_core::Said::Typed { .. }))
+                        .unwrap_or(0);
+                    messages[at].message["content"] = serde_json::json!(body);
+                    messages[at].said = agentbench_core::Said::Typed { attachments: kept, from: Vec::new() };
+                    Entry::Wire { messages }
+                }
+                _ => Entry::User { text: body, attachments: kept, from: Vec::new() },
+            };
+            self.store.update_message(row.id, &entry)?;
+        }
+        let count = self.store.rewind_after(session_id, row.id, &Runner::rewind_id(row.id))?;
+        self.store.set_title_auto(session_id, true)?;
+        let notice = format!(
+            "Rewound {} message{} to this point{}. Edits and commands after this point were not undone.",
+            count.saturating_sub(1),
+            if count > 2 { "s" } else { "" },
+            if edit { ", with this message edited" } else { "" },
+        );
+        self.store.add_message(session_id, &Entry::Notice { text: notice })?;
+        self.record_rewind(&session, row.id, count.saturating_sub(1), &old_text);
+        if self.is_supervisor(&session) {
+            crate::ledger::rewound(&self.store, session_id, row.created_at);
+        }
+        if count > 1 {
+            self.carry_on(&self.store.session(session_id)?)?;
+        }
+        Ok(count.saturating_sub(1))
+    }
+
+    fn record_rewind(&self, session: &Session, at: Id, rewound: usize, old_text: &str) {
+        let line = format!(
+            "the user rewound session {} to message {at}, {rewound} message{} rewound; the old text was: {}",
+            session.id,
+            if rewound == 1 { "" } else { "s" },
+            old_text.trim()
+        );
+        let _ = self.store.log_autopilot(Some(session.project_id), session.issue_id, &line);
+        if let Some(issue) = session.issue_id {
+            let _ = self.store.add_comment_local(
+                issue,
+                &agentbench_core::NewComment { author: Some("agentbench".into()), body: line },
+            );
+        }
+    }
+
+    fn rewind_id(id: Id) -> String {
+        format!("r{id}")
     }
 
     pub fn answer(
@@ -1118,6 +1285,9 @@ impl Runner {
         let note = restart_note(crate::store::now());
         for id in &all {
             let Ok(session) = self.store.session(*id) else { continue };
+            if self.superseded(&session) {
+                continue;
+            }
             let note = match crate::restart::report_for(&self.store, *id) {
                 Some(report) => format!("{note} The restart you asked for {report}."),
                 None => note.clone(),
@@ -1275,6 +1445,9 @@ impl Runner {
             return Ok(());
         }
         let Some(first) = make(false) else { return Ok(()) };
+        if !self.draining() {
+            self.refresh_node_main(session);
+        }
         if self.draining() {
             drop(all);
             if mode == Mode::Compact {
@@ -1630,7 +1803,9 @@ impl Runner {
         let base = self.base.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let home = project.as_ref().is_some_and(|p| p.home);
         let supervisor = project.as_ref().is_some_and(|p| p.supervisor);
+        let on_node = self.store.node_of_path(&session.cwd).ok().flatten().is_some();
         Context {
+            on_node,
             session: session.id,
             project_id: session.project_id,
             project: project.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
@@ -1758,6 +1933,7 @@ impl Runner {
             history: &history,
             context: &context,
         };
+        let _ = self.store.delete_setting(&crate::checkin::looping_key(session.id));
         let sink = Sink {
             store: self.store.clone(),
             session: session.id,
@@ -2360,6 +2536,14 @@ impl Io for Sink {
             Event::Warning(text) => {
                 self.entry(Entry::Warning { text });
             }
+            Event::Looping(text) => {
+                let _ = self.store.set_setting(&crate::checkin::looping_key(self.session), &text);
+                if let Ok(me) = self.store.session(self.session) {
+                    let issue = me.issue_id;
+                    let _ = self.store.log_autopilot(Some(me.project_id), issue, &format!("session {} is looping: {}", self.session, text));
+                }
+                self.entry(Entry::Warning { text });
+            }
             Event::Outage(text) => self.outage(text),
             Event::Unavailable => self.lock().unavailable = true,
             Event::PicturesRemoved => self.pictures_removed(),
@@ -2452,7 +2636,7 @@ impl Io for Sink {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     #[test]
     fn the_voice_instruction_is_added_only_for_a_spoken_supervisor_turn() {
@@ -3631,6 +3815,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stopped_turn_leaves_no_live_entry_behind_an_idle_status() {
+        let mut agent = Foldy::new(600, 0, &[400]);
+        agent.delay = 300;
+        let (runner, s) = idle_chat(&agent).await;
+        assert_eq!(runner.fold_idle(s.updated_at + 240_000), 1);
+        assert!(runner.is_running(s.id));
+        assert!(runner.interrupt(s.id));
+        wait_idle(&runner, s.id).await;
+        assert_eq!(runner.store().session(s.id).unwrap().status, SessionStatus::Idle);
+        assert!(!runner.is_running(s.id));
+    }
+
+    #[tokio::test]
     async fn a_full_chat_is_folded_before_it_is_compacted() {
         let agent = Foldy::new(900, 80, &[400]);
         let (runner, s) = setup(Box::new(agent.clone()));
@@ -3775,6 +3972,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stopped_session_is_not_resumed_on_restart_next_to_its_replacement() {
+        let script = r#"read p; echo "{\"text\":\"resumed: $p\"}""#;
+        let store = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&store, "/tmp");
+        let issue = store
+            .add_issue(&agentbench_core::NewIssue { project_id: main.project_id, title: "t".into(), ..Default::default() })
+            .unwrap()
+            .id;
+        let old = store.add_session(main.id, "echo", "old", None, Some(issue)).unwrap();
+        let new = store.add_session(main.id, "echo", "new", None, Some(issue)).unwrap();
+        store.set_status(old.id, SessionStatus::Running).unwrap();
+        let stale = store.reset_running().unwrap();
+        let runner = Runner::new(store, vec![script_agent("echo", script)]);
+        runner.resume(&stale);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(runner.store().messages(old.id, 0).unwrap().is_empty());
+        assert!(runner.store().messages(new.id, 0).unwrap().is_empty());
+        assert_eq!(runner.store().session(old.id).unwrap().status, SessionStatus::Stopped);
+    }
+
+    #[tokio::test]
     async fn sessions_cut_off_by_a_restart_are_resumed() {
         let script = r#"read p; echo "{\"text\":\"resumed: $p\"}""#;
         let store = Store::memory().unwrap();
@@ -3839,6 +4057,106 @@ mod tests {
         let want = ["system", "user", "assistant", "tool", "user"];
         assert_eq!(roles(&asked[0]), want);
         assert_eq!(roles(&asked[1])[..5], want, "the replay keeps the answer before the prompt");
+    }
+
+    #[tokio::test]
+    async fn a_rewind_resumes_from_the_kept_messages_and_the_prefix_stays() {
+        use crate::agent::native::{Model, Native};
+        use crate::titles::fake::{server, streamed};
+        use agentbench_core::{Said, Sent};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let (url, seen) = server(vec![
+            (200, streamed(json!({"content": "after the rewind"}))),
+            (200, streamed(json!({"content": "next turn"}))),
+        ]);
+        let store = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&store, dir.path().to_str().unwrap());
+        let s = store.add_session(main.id, "native", "t", None, None).unwrap();
+        let wire = |message: serde_json::Value| Entry::Wire {
+            messages: vec![Sent { message, said: Said::Plain }],
+        };
+        store.add_message(s.id, &wire(json!({"role": "system", "content": "s"}))).unwrap();
+        let first = store
+            .add_message(
+                s.id,
+                &Entry::Wire {
+                    messages: vec![Sent {
+                        message: json!({"role": "user", "content": "first"}),
+                        said: Said::Typed { attachments: vec![], from: vec![] },
+                    }],
+                },
+            )
+            .unwrap();
+        store.add_message(s.id, &wire(json!({"role": "assistant", "content": "did it"}))).unwrap();
+        store.add_message(s.id, &wire(json!({"role": "user", "content": "second"}))).unwrap();
+        let native = Native::new(Model { url: url.clone(), model: "m".into(), ..Model::default() });
+        let runner = Runner::new(store.clone(), vec![Box::new(native)]);
+        runner.rewind(s.id, first.id, None, &[]).unwrap();
+        wait_idle(&runner, s.id).await;
+        let asked = seen.lock().unwrap().clone();
+        assert!(!asked.is_empty(), "a rewind with removed messages runs the agent again");
+        let messages = asked[0]["messages"].as_array().unwrap();
+        let texts: Vec<String> = messages
+            .iter()
+            .map(|m| m["content"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert!(texts.iter().any(|t| t.contains("first")), "{texts:?}");
+        assert!(texts.iter().all(|t| !t.contains("second") && !t.contains("did it")), "{texts:?}");
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[1]["content"], json!("first"), "the kept message is replayed as it was");
+        let next = store.messages(s.id, 0).unwrap();
+        let head = next.iter().find(|m| m.id == first.id).unwrap();
+        assert_eq!(head.rewound.as_deref(), Some(agentbench_core::REWOUND_HEAD));
+        assert_eq!(next[2].rewound.as_deref(), Some(agentbench_core::REWOUND_OPEN));
+    }
+
+    #[tokio::test]
+    async fn a_rewind_past_nothing_is_accepted_and_a_rewind_after_a_summary_keeps_the_summary_hidden() {
+        use crate::agent::native::{Model, Native};
+        use crate::titles::fake::{server, streamed};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let (url, seen) = server(vec![(200, streamed(json!({"content": "ok"})))]);
+        let store = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&store, dir.path().to_str().unwrap());
+        let s = store.add_session(main.id, "native", "t", None, None).unwrap();
+        let only = store.add_message(s.id, &Entry::user("only")).unwrap();
+        store.add_message(s.id, &Entry::Summary { text: "folded".into() }).unwrap();
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let runner = Runner::new(store.clone(), vec![Box::new(native)]);
+        let n = runner.rewind(s.id, only.id, None, &[]).unwrap();
+        assert_eq!(n, 1, "the summary after the point is rewound too");
+        let history: Vec<Entry> = store.messages_since_summary(s.id).unwrap().into_iter().map(|m| m.entry).collect();
+        assert_eq!(history[0], Entry::user("only"), "the kept messages are used as they were");
+        assert!(seen.lock().unwrap().is_empty(), "nothing was removed after the point but the summary");
+    }
+
+    #[tokio::test]
+    async fn a_rewind_writes_an_audit_record_with_the_old_text() {
+        use crate::agent::native::{Model, Native};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::memory().unwrap();
+        let (project, main) = crate::store::testing::project(&store, dir.path().to_str().unwrap());
+        let issue = store
+            .add_issue(&agentbench_core::NewIssue { project_id: project.id, title: "t".into(), ..Default::default() })
+            .unwrap()
+            .id;
+        let s = store.add_session(main.id, "native", "t", None, Some(issue)).unwrap();
+        let first = store.add_message(s.id, &Entry::user("refused ask")).unwrap();
+        store.add_message(s.id, &Entry::Assistant { text: "no".into() }).unwrap();
+        store.add_message(s.id, &Entry::user("later")).unwrap();
+        let native = Native::new(Model { url: "http://127.0.0.1:9/v1".into(), model: "m".into(), ..Model::default() });
+        let runner = Runner::new(store.clone(), vec![Box::new(native)]);
+        let n = runner.rewind(s.id, first.id, Some("reworded ask"), &[]).unwrap();
+        assert_eq!(n, 2);
+        let comments = store.comments(issue).unwrap();
+        assert!(
+            comments.iter().any(|c| c.body.contains("rewound") && c.body.contains("2 messages") && c.body.contains("refused ask")),
+            "{comments:?}"
+        );
+        let feed = store.autopilot_log(10).unwrap();
+        assert!(feed.iter().any(|a| a.text.contains("refused ask")), "{feed:?}");
     }
 
     struct Pacer(Arc<tokio::sync::Notify>);
@@ -5015,7 +5333,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod deferred_tests {
     use super::*;
 
@@ -5506,6 +5824,65 @@ mod deferred_tests {
         let from = said_to(&r, r.boss.id).pop().unwrap().1;
         assert_eq!(from, [format!("watch {}", r.worker.id)]);
     }
+    #[tokio::test]
+    async fn a_turn_the_user_started_is_not_sent_for_judging() {
+        let r = rig();
+        r.runner.send(&r.worker, "fix the car test").unwrap();
+        idle(&r.runner, r.worker.id).await;
+        idle(&r.runner, r.boss.id).await;
+        let before = said_to(&r, r.boss.id).len();
+        crate::autopilot::mark_human(&r.store, &r.worker);
+        r.runner.send(&r.worker, "here is my answer").unwrap();
+        idle(&r.runner, r.worker.id).await;
+        idle(&r.runner, r.boss.id).await;
+        assert_eq!(said_to(&r, r.boss.id).len(), before, "{:?}", said_to(&r, r.boss.id));
+    }
+
+    #[tokio::test]
+    async fn a_supervisor_message_to_a_judged_session_does_not_rearm_judging() {
+        let r = rig();
+        let head = crate::autopilot::head_of(&r.store, &r.worker);
+        r.store.add_verdict(r.worker.id, None, head.as_deref(), "waiting_on_user", "needs the car", None, "ask", r.boss.id).unwrap();
+        let args = serde_json::json!({"id": r.worker.id.to_string(), "text": "carry on"});
+        r.runner.api.call("send_message", &args, r.boss.id).unwrap();
+        idle(&r.runner, r.worker.id).await;
+        idle(&r.runner, r.boss.id).await;
+        assert!(said_to(&r, r.boss.id).iter().all(|(_, f)| f != &[format!("judge {}", r.worker.id)]), "{:?}", said_to(&r, r.boss.id));
+    }
+
+    #[tokio::test]
+    async fn a_new_commit_after_a_verdict_is_sent_for_judging_once() {
+        let r = rig();
+        let head = crate::autopilot::head_of(&r.store, &r.worker);
+        r.store.add_verdict(r.worker.id, None, head.as_deref(), "waiting_on_user", "needs the car", None, "ask", r.boss.id).unwrap();
+        let tree = r.store.worktree(r.worker.worktree_id).unwrap();
+        let committed = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&tree.path)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "more"])
+            .status()
+            .unwrap();
+        assert!(committed.success());
+        let args = serde_json::json!({"id": r.worker.id.to_string(), "text": "carry on"});
+        r.runner.api.call("send_message", &args, r.boss.id).unwrap();
+        idle(&r.runner, r.worker.id).await;
+        idle(&r.runner, r.boss.id).await;
+        let told: Vec<_> = said_to(&r, r.boss.id).into_iter().filter(|(_, f)| f == &[format!("judge {}", r.worker.id)]).collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+    }
+
+    #[tokio::test]
+    async fn the_supervisor_cannot_message_a_session_the_user_just_wrote_to() {
+        let r = rig();
+        crate::autopilot::mark_human(&r.store, &r.worker);
+        let args = serde_json::json!({"id": r.worker.id.to_string(), "text": "do this instead"});
+        let refused = r.runner.api.call("send_message", &args, r.boss.id).unwrap_err();
+        assert!(refused.contains("driving"), "{refused}");
+        let args = serde_json::json!({"id": r.worker.id.to_string(), "text": "Answering the user: do this"});
+        r.runner.api.call("send_message", &args, r.boss.id).unwrap();
+        idle(&r.runner, r.worker.id).await;
+    }
+
     #[tokio::test]
     async fn a_judged_head_is_not_sent_for_judging_again_until_the_worker_hears_something_new() {
         let r = rig();

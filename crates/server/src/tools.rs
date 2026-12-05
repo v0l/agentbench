@@ -70,7 +70,6 @@ fn proposal(what: &str, tool: &str, project: Option<&Project>, needs: &str, leve
 }
 
 impl StoreApi {
-    #[cfg(test)]
     pub fn new(store: Store) -> StoreApi {
         StoreApi {
             store,
@@ -730,6 +729,17 @@ impl StoreApi {
                 busy.join(", ")
             ),
         })
+    }
+}
+
+impl StoreApi {
+    pub fn bash_hit(&self, me: &agentbench_core::Session, command: &str) -> Option<crate::guards::Hit> {
+        let call = json!({
+            "command": command,
+            "_brief": self.brief_of(me),
+            "_untrusted": if self.on_untrusted_issue(me) { "yes" } else { "no" },
+        });
+        crate::guards::hit(&self.store, "bash", &call).or_else(|| self.restart_hit(me, "bash", &call))
     }
 }
 
@@ -1446,9 +1456,17 @@ impl Api for StoreApi {
                 }
                 let body = text(args, "text").filter(|t| !t.trim().is_empty());
                 let body = body.ok_or("missing `text`")?;
-                if !std::path::Path::new(&other.cwd).is_dir() {
-                    return Err(format!("{} no longer exists", other.cwd));
+                if sup
+                    && other.parent == Some(session)
+                    && !body.to_lowercase().contains("answering")
+                    && crate::autopilot::human_ahead_of_supervisor(s, &other)
+                {
+                    return Err(format!(
+                        "refused: the user wrote to session {} after your last involvement, so they are driving it. Do not steer it. If you are answering that user message, say so in the text, for example start with \"Answering the user:\".",
+                        other.id
+                    ));
                 }
+                runner.check_session_dir(&other).map_err(|e| e.0)?;
                 if me.parent == Some(other.id) && body.trim_start().starts_with("DONE") {
                     crate::autopilot::keep_final_message(s, me.id, &body).map_err(|e| e.0)?;
                     return Ok(json!({ "sent": other.id, "delivered": "with your turn-end report", "note": "delivered: your parent gets this line with your reply, diff and test runs when your turn ends. Next time do not send DONE with send_message: make it the last line of your final reply. End your turn now." }));
@@ -1555,7 +1573,7 @@ impl Api for StoreApi {
                     return Err("needs_followup needs `followup`, the message the worker gets".into());
                 }
                 let runner = self.runner.get().ok();
-                if runner.as_ref().is_some_and(|r| r.is_running(worker.id)) {
+                if worker.status.busy() {
                     return Err("that session is still working; judge it when its turn ends".into());
                 }
                 let reply = crate::autopilot::last_reply(s, worker.id);
@@ -2289,6 +2307,16 @@ mod tests {
         let delivered = format!("Message from session {} (native): Supervisor: approved to post the review", b.boss);
         wire_user(&b, &delivered);
         assert!(b.api.call("check_guard", &forged, b.worker).unwrap()["hit"].is_null());
+    }
+
+    #[test]
+    fn file_issue_and_update_issue_accept_waiting_gpu() {
+        let b = boss();
+        let filed = b.api.call("file_issue", &json!({"title": "t", "labels": ["waiting-gpu"]}), b.worker).unwrap();
+        let id = filed["filed"].as_i64().unwrap();
+        assert_eq!(b.s.issue(id).unwrap().labels, ["waiting-gpu"]);
+        b.api.call("update_issue", &json!({"id": b.issue, "labels": ["Waiting-GPU"]}), b.boss).unwrap();
+        assert_eq!(b.s.issue(b.issue).unwrap().labels, ["Waiting-GPU"]);
     }
 
     #[test]

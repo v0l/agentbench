@@ -12,6 +12,8 @@ pub type Link<S> = WebSocketStream<S>;
 
 pub const MAX_FRAME: usize = 256 * 1024 * 1024;
 
+type Updates = Arc<Mutex<HashMap<Id, tokio::sync::oneshot::Sender<(bool, String)>>>>;
+
 pub fn socket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
     tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME))
@@ -56,6 +58,8 @@ struct Live {
     held: std::collections::BTreeMap<String, String>,
     os: String,
     disk_free: u64,
+    version: String,
+    caps: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -86,11 +90,12 @@ pub fn excluded(store: &crate::store::Store, name: &str) -> bool {
     list.split([',', '\n']).map(str::trim).any(|n| !n.is_empty() && n.eq_ignore_ascii_case(name.trim()))
 }
 
-pub async fn mirror_once(remote: &agent_native::remote::RemoteHost, sources: &Sources, held: &std::collections::BTreeMap<String, String>) -> Vec<(String, String)> {
+pub async fn mirror_once(remote: &agent_native::remote::RemoteHost, sources: &Sources, held: &std::collections::BTreeMap<String, String>, shims: &[String]) -> Vec<(String, String)> {
     let mut sent = Vec::new();
     for kind in agent_core::mirror::KINDS {
         let Some(dir) = sources.of(kind) else { continue };
-        let packed = tokio::task::spawn_blocking(move || agent_core::mirror::pack(&dir)).await;
+        let names = if kind == "bin" { shims.to_vec() } else { Vec::new() };
+        let packed = tokio::task::spawn_blocking(move || agent_core::mirror::pack_shims(&dir, &names)).await;
         let Ok(packed) = packed else { continue };
         if !packed.skipped.is_empty() {
             tracing::info!("mirror of {kind} skipped {} secret paths: {:?}", packed.skipped.len(), packed.skipped);
@@ -113,6 +118,7 @@ pub struct Links {
     pub mirror_every: Duration,
     pub notify: Arc<tokio::sync::Notify>,
     inner: Arc<Mutex<(u64, HashMap<Id, Live>)>>,
+    updates: Updates,
 }
 
 impl Default for Links {
@@ -137,11 +143,50 @@ pub struct State {
     pub cap: u32,
     pub os: String,
     pub disk_free: u64,
+    pub version: String,
+    pub caps: Vec<String>,
 }
 
 impl Links {
     pub fn every(every: Duration) -> Links {
-        Links { every, sources: Sources::default(), mirror_every: MIRROR_EVERY, notify: Default::default(), inner: Default::default() }
+        Links { every, sources: Sources::default(), mirror_every: MIRROR_EVERY, notify: Default::default(), inner: Default::default(), updates: Default::default() }
+    }
+
+    pub(crate) fn note_build(&self, id: Id, conn: u64, version: &str, caps: Vec<String>) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
+            l.version = version.to_string();
+            l.caps = caps;
+        }
+    }
+
+    fn updated(&self, id: Id, ok: bool, reason: String) {
+        let waiting = self.updates.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        if let Some(tx) = waiting {
+            let _ = tx.send((ok, reason));
+        }
+    }
+
+    pub async fn push_update(&self, id: Id, head: Wire, binary: Vec<u8>, wait: Duration) -> Result<(), String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.updates.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        let sent = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.1.get(&id).is_some_and(|l| l.online && l.commands.send(Frame::with_tail(head, binary)).is_ok())
+        };
+        if !sent {
+            self.updates.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            return Err("the node is offline".into());
+        }
+        match tokio::time::timeout(wait, rx).await {
+            Ok(Ok((true, _))) => Ok(()),
+            Ok(Ok((false, why))) => Err(why),
+            Ok(Err(_)) => Err("the link closed before the node answered".into()),
+            Err(_) => {
+                self.updates.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                Err("the node did not answer in time".into())
+            }
+        }
     }
 
     pub fn ids(&self) -> Vec<Id> {
@@ -169,7 +214,7 @@ impl Links {
             }
             None => Arc::new(agent_native::remote::RemoteHost::new(name, way)),
         };
-        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote, gpus, held, os: os.to_string(), disk_free };
+        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote, gpus, held, os: os.to_string(), disk_free, version: String::new(), caps: Vec::new() };
         if let Some(old) = g.1.insert(id, live) {
             let _ = old.commands.send(Frame::new(Wire::Bye { reason: "replaced by a newer connection".into() }));
         }
@@ -201,12 +246,22 @@ impl Links {
         }
     }
 
-    fn end(&self, id: Id, conn: u64, lost: bool) {
+    pub(crate) fn end(&self, id: Id, conn: u64, lost: bool) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
             l.online = false;
             l.lost = lost;
             l.remote.link_down();
+        }
+        drop(g);
+        self.notify.notify_one();
+    }
+
+    pub fn forget(&self, id: Id) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(old) = g.1.remove(&id) {
+            let _ = old.commands.send(Frame::new(Wire::Bye { reason: "forgotten".into() }));
+            old.remote.link_down();
         }
         drop(g);
         self.notify.notify_one();
@@ -229,6 +284,12 @@ impl Links {
         }
     }
 
+    pub fn pause_notice(&self, id: Id, host: &str, limits: &crate::pressure::Limits) -> Option<String> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let l = g.1.get(&id).filter(|l| l.online && !l.lost)?;
+        l.monitor.pause_notice(host, limits)
+    }
+
     pub fn state(&self, id: Id) -> State {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.1.get(&id)
@@ -245,6 +306,8 @@ impl Links {
                 cap: l.cap,
                 os: l.os.clone(),
                 disk_free: l.disk_free,
+                version: l.version.clone(),
+                caps: l.caps.clone(),
             })
             .unwrap_or_default()
     }
@@ -268,7 +331,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let first = tokio::time::timeout(Duration::from_secs(10), recv(&mut ws)).await;
-    let Ok(Some(Ok(Frame { head: Wire::Hello { node_id, token, name, version, api_version, os, arch, capacity }, .. }))) = first else {
+    let Ok(Some(Ok(Frame { head: Wire::Hello { node_id, token, name, version, api_version, os, arch, capacity, caps }, .. }))) = first else {
         refuse(&mut ws, "the first frame must be a hello").await;
         return;
     };
@@ -295,11 +358,14 @@ where
         return;
     }
     tracing::info!("node {id} linked");
+    let node_version = seen.version.clone();
     let (conn, mut commands) = links.begin(id, &name, &seen.os, capacity.gpus, capacity.held, capacity.disk_free);
+    links.note_build(id, conn, &node_version, caps);
     let barred = excluded(&store, &name);
     let mut mirror = tokio::time::interval(links.mirror_every);
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<(String, String)>>();
     let mut mirroring = false;
+    let (proxy_tx, mut proxy_rx) = tokio::sync::mpsc::unbounded_channel::<Frame>();
     if store.node(id).is_ok_and(|n| n.drained) {
         let _ = send(&mut ws, &Wire::Drain {}, &[]).await;
     }
@@ -311,9 +377,15 @@ where
                 if let Some(remote) = links.remote(id) {
                     mirroring = true;
                     let (sources, held, done) = (links.sources.clone(), links.held(id), done_tx.clone());
+                    let shims = crate::proxy::shim_names(&store);
                     tokio::spawn(async move {
-                        let _ = done.send(mirror_once(&remote, &sources, &held).await);
+                        let _ = done.send(mirror_once(&remote, &sources, &held, &shims).await);
                     });
+                }
+            }
+            Some(reply) = proxy_rx.recv() => {
+                if send(&mut ws, &reply.head, &reply.tail).await.is_err() {
+                    break;
                 }
             }
             Some(sent) = done_rx.recv() => {
@@ -333,6 +405,14 @@ where
                         links.deliver(id, conn, frame);
                     }
                     Wire::Chunk { .. } | Wire::Done { .. } | Wire::Synced { .. } | Wire::Pong { .. } | Wire::JobEvent { .. } => links.deliver(id, conn, frame),
+                    Wire::Proxy { id: call, session, name, args, .. } => {
+                        let (store, out) = (store.clone(), proxy_tx.clone());
+                        let stdin = frame.tail;
+                        tokio::spawn(async move {
+                            let reply = crate::proxy::handle(&store, id, &session, &name, args, stdin).await;
+                            let _ = out.send(reply.frame(call));
+                        });
+                    }
                     Wire::Readings { readings, sessions } => {
                         let limits = crate::pressure::limits(&store);
                         let configured = crate::placing::node_cap(&store);
@@ -344,6 +424,7 @@ where
                             break;
                         }
                     }
+                    Wire::Updated { ok, reason } => links.updated(id, ok, reason),
                     Wire::Bye { .. } => break,
                     _ => {}
                 },
@@ -406,6 +487,7 @@ pub fn hello_with(node_id: Id, token: &str, name: &str, version: &str, capacity:
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
         capacity,
+        caps: agentbench_core::nodes::caps(),
     }
 }
 
@@ -464,6 +546,10 @@ pub(crate) mod tests {
     use super::*;
     use tokio_tungstenite::tungstenite::protocol::Role;
 
+    fn shell() -> agent_core::shell::Shell {
+        if cfg!(windows) { agent_core::shell::Shell::GitBash } else { agent_core::shell::Shell::Posix }
+    }
+
     pub(crate) async fn pair() -> (Link<tokio::net::TcpStream>, Link<tokio::net::TcpStream>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -486,6 +572,7 @@ pub(crate) mod tests {
             version: primary_version().into(),
             every: Duration::from_millis(100),
             node: Default::default(),
+            replace: None,
         })
     }
 
@@ -540,7 +627,7 @@ pub(crate) mod tests {
                         "echo one; sleep 1; echo two",
                         Duration::from_secs(30),
                         Default::default(),
-                        agent_core::shell::Shell::Posix,
+                        shell(),
                         &move |c| {
                             if let agent_native::Chunk::Out(s) = c {
                                 seen.lock().unwrap().push_str(&s);
@@ -600,7 +687,7 @@ pub(crate) mod tests {
         assert!(until(|| links.remote(w.node_id).is_some()).await);
         let at = agent_native::Place { session: Default::default(), root: dir.path().to_path_buf(), env: Vec::new() };
         let remote = links.remote(w.node_id).unwrap();
-        let handle = remote.job_start(&at, "echo started; sleep 30", Default::default(), agent_core::shell::Shell::Posix).await.unwrap();
+        let handle = remote.job_start(&at, "echo started; sleep 30", Default::default(), shell()).await.unwrap();
 
         first.abort();
         let ended = tokio::time::timeout(Duration::from_secs(5), beating).await.expect("the node noticed").unwrap();
@@ -657,7 +744,7 @@ pub(crate) mod tests {
         assert!(until(|| links.remote(w.node_id).is_some()).await);
         let at = agent_native::Place { session: "00000000-0000-4000-8000-0000000000cc".parse().unwrap(), root: dir.path().to_path_buf(), env: Vec::new() };
         let remote = links.remote(w.node_id).unwrap();
-        let handle = remote.job_start(&at, "sleep 30", Default::default(), agent_core::shell::Shell::Posix).await.unwrap();
+        let handle = remote.job_start(&at, "sleep 30", Default::default(), shell()).await.unwrap();
         assert!(until(|| futures_util::FutureExt::now_or_never(remote.jobs(at.session)).is_some_and(|j| j.iter().any(|j| j.running))).await);
         first.abort();
         let _ = tokio::time::timeout(Duration::from_secs(5), beating).await;
@@ -758,6 +845,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn the_primary_runs_bash_on_a_linked_node_and_streams_its_output() {
         use agent_native::ToolHost;
         let (mut client, server) = pair().await;
@@ -775,6 +863,7 @@ pub(crate) mod tests {
             version: primary_version().into(),
             every: Duration::from_millis(500),
             node: Default::default(),
+            replace: None,
         };
         tokio::spawn(async move { worker.beat(&mut client).await });
         let mut remote = None;
@@ -839,6 +928,7 @@ pub(crate) mod tests {
             version: primary_version().into(),
             every: Duration::from_millis(500),
             node: Default::default(),
+            replace: None,
         };
         tokio::spawn(async move { worker.beat(&mut client).await });
         let want = agent_core::mirror::pack(&skills).version;
@@ -868,7 +958,7 @@ pub(crate) mod tests {
         let mut again = agent_core::mirror::pack(&skills);
         again.bytes.clear();
         let remote = links.remote(w.node_id).unwrap();
-        let sent = mirror_once(&remote, &links.sources, &links.state(w.node_id).held).await;
+        let sent = mirror_once(&remote, &links.sources, &links.state(w.node_id).held, &crate::proxy::shim_names(&store)).await;
         assert!(sent.is_empty(), "a node with the current version gets nothing: {sent:?}");
         let _ = std::fs::remove_dir_all(&agents);
     }

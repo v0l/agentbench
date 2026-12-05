@@ -176,7 +176,16 @@ pub fn write_clipboard(text: &str) {
     if stand_in().is_some() {
         stand_in_clipboard(Some(text));
     }
-    set_system_clipboard_text(text);
+    if let Err(e) = set_system_clipboard_text(text) {
+        log::warn!("copy: {e}");
+    }
+}
+
+pub fn write_clipboard_checked(text: &str) -> Result<(), String> {
+    if stand_in().is_some() {
+        stand_in_clipboard(Some(text));
+    }
+    set_system_clipboard_text(text)
 }
 
 pub fn queue_paste(ctx: &egui::Context) {
@@ -283,9 +292,9 @@ fn system_clipboard_text() -> Option<String> {
 }
 
 #[cfg(target_os = "android")]
-fn set_system_clipboard_text(text: &str) {
+fn set_system_clipboard_text(text: &str) -> Result<(), String> {
     use jni::{jni_sig, jni_str};
-    let result = crate::voice::android::with_activity(|env, activity| {
+    crate::voice::android::with_activity(|env, activity| {
         let manager = clipboard_manager(env, activity)?;
         let label = env.new_string("agentbench")?;
         let body = env.new_string(text)?;
@@ -304,14 +313,66 @@ fn set_system_clipboard_text(text: &str) {
             &[(&clip).into()],
         )?;
         Ok(())
-    });
-    if let Err(e) = result {
-        log::warn!("copy: {e}");
-    }
+    })
 }
 
-#[cfg(not(target_os = "android"))]
-fn set_system_clipboard_text(_text: &str) {}
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn set_system_clipboard_text(text: &str) -> Result<(), String> {
+    let mut held = PICTURE_CLIPBOARD.lock().map_err(|e| e.to_string())?;
+    if held.is_none() {
+        *held = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+    }
+    held.as_mut().ok_or("no clipboard")?.set_text(text).map_err(|e| e.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn set_system_clipboard_text(_text: &str) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+static PICTURE_CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub fn write_clipboard_image(_name: &str, _mime: &str, data: &[u8]) -> Result<(), String> {
+    let img = image::load_from_memory(data).map_err(|e| format!("not a picture it can read: {e}"))?;
+    let rgba = img.to_rgba8();
+    let picture = arboard::ImageData {
+        width: rgba.width() as usize,
+        height: rgba.height() as usize,
+        bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+    };
+    let mut held = PICTURE_CLIPBOARD.lock().map_err(|e| e.to_string())?;
+    if held.is_none() {
+        *held = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+    }
+    held.as_mut().ok_or("no clipboard")?.set_image(picture).map_err(|e| e.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn write_clipboard_image(_name: &str, _mime: &str, _data: &[u8]) -> Result<(), String> {
+    Err("pictures cannot be copied from the browser app".into())
+}
+
+#[cfg(target_os = "android")]
+pub fn write_clipboard_image(name: &str, mime: &str, data: &[u8]) -> Result<(), String> {
+    use jni::{jni_sig, jni_str};
+    let failure = crate::voice::android::with_activity(|env, activity| {
+        let name = env.new_string(name)?;
+        let mime = env.new_string(mime)?;
+        let bytes = env.byte_array_from_slice(data)?;
+        let out = env
+            .call_method(
+                activity,
+                jni_str!("copyImage"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;[B)Ljava/lang/String;"),
+                &[(&name).into(), (&mime).into(), (&bytes).into()],
+            )?
+            .l()?;
+        env.cast_local::<jni::objects::JString>(out)?.try_to_string(env)
+    })?;
+    if failure.is_empty() { Ok(()) } else { Err(failure) }
+}
 
 /// What the app asked of the on screen keyboard, kept for tests.
 #[derive(Clone, Copy, Debug, PartialEq)]

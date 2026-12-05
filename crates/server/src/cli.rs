@@ -126,6 +126,12 @@ pub enum IssueAction {
     Work {
         id: i64,
     },
+    List {
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long, help = "Include done issues.")]
+        all: bool,
+    },
     Levels {
         project: String,
         #[arg(long)]
@@ -303,6 +309,42 @@ async fn project_id_remote(server: &crate::tui::Server, name: &str) -> Result<i6
         .ok_or_else(|| format!("no project named {name}"))
 }
 
+pub fn issue_list_text(issues: &[agentbench_core::Issue], label: Option<&str>, all: bool) -> String {
+    let mut rows: Vec<&agentbench_core::Issue> = issues
+        .iter()
+        .filter(|i| all || i.state != agentbench_core::IssueState::Done)
+        .filter(|i| label.is_none_or(|l| crate::api::has_label(i, l)))
+        .collect();
+    rows.sort_by_key(|i| i.id);
+    if rows.is_empty() {
+        return "no issues".to_string();
+    }
+    rows.iter()
+        .map(|i| format!("#{} {} {}{}", i.id, i.state.as_str(), i.title, if i.labels.is_empty() { String::new() } else { format!(" [{}]", i.labels.join(", ")) }))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub async fn issue_list_command(
+    home: &std::path::Path,
+    url: Option<String>,
+    token: Option<String>,
+    label: Option<String>,
+    all: bool,
+) -> Result<String, String> {
+    let issues: Vec<agentbench_core::Issue> = match resolve_target(home, url, token)? {
+        Target::Remote(server) => {
+            let v = remote_call(&server, reqwest::Method::GET, "/api/issues", None).await?;
+            serde_json::from_value(v).map_err(|e| e.to_string())?
+        }
+        Target::Local(home) => {
+            let store = Store::open_with_memory(&home.join("agentbench.db"), crate::memory::default_root()).map_err(|e| e.0)?;
+            store.issues().map_err(|e| e.0)?
+        }
+    };
+    Ok(issue_list_text(&issues, label.as_deref(), all))
+}
+
 pub async fn issue_work_command(
     home: &std::path::Path,
     url: Option<String>,
@@ -377,11 +419,24 @@ pub enum NodesAction {
     Link {
         #[arg(long)]
         name: Option<String>,
+        /// The address the node reaches the primary at, like https://10.0.0.2:7420.
+        #[arg(long)]
+        url: Option<String>,
     },
     /// Stop placing new sessions on a node; its running ones finish.
     Drain { node: String },
     /// Cut a node off for good.
     Revoke { node: String },
+    /// Send the primary's binary to a node, which verifies it, replaces itself and restarts.
+    Update { node: String },
+    /// Remove a revoked or offline node and its leftover worktree rows.
+    Forget { node: String },
+}
+
+#[derive(Subcommand)]
+pub enum ProjectsAction {
+    /// Rename a project, by its current name.
+    Rename { project: String, name: String },
 }
 
 #[derive(Subcommand)]
@@ -421,10 +476,22 @@ pub enum Command {
     },
     #[command(about = "Show the autopilot loop state, with host pressure and the scaled worker cap.")]
     Autopilot,
+    /// Run a command on the primary through the node proxy; the shims in agents/bin call this.
+    #[command(hide = true)]
+    NodeProxy {
+        name: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// List worker nodes, make a pairing link, drain a node or revoke one.
     Nodes {
         #[command(subcommand)]
         action: Option<NodesAction>,
+    },
+    /// Rename a project.
+    Projects {
+        #[command(subcommand)]
+        action: ProjectsAction,
     },
     /// Create issues, set their model level, or show and set a project's level table.
     Issue {
@@ -864,6 +931,13 @@ pub fn nodes_text(nodes: &[agentbench_core::nodes::Node]) -> String {
     std::iter::once(&head).chain(rows.iter()).map(line).collect::<Vec<_>>().join("\n")
 }
 
+pub fn forgotten_text(done: &agentbench_core::nodes::NodeForgotten) -> String {
+    format!(
+        "node {} forgotten: removed its node row and {} worktree placements ({} orphans with no worktree)",
+        done.name, done.placements_removed, done.orphans_removed
+    )
+}
+
 pub async fn nodes_command(
     home: &std::path::Path,
     url: Option<String>,
@@ -887,10 +961,13 @@ pub async fn nodes_command(
     };
     match action {
         None => Ok(nodes_text(&all().await?)),
-        Some(NodesAction::Link { name }) => {
-            let body = serde_json::json!({ "name": name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) });
+        Some(NodesAction::Link { name, url }) => {
+            let body = serde_json::json!({ "name": name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()), "url": url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()) });
             let v = remote_call(&server, Method::POST, "/api/nodes/link", Some(body)).await?;
             let made: agentbench_core::nodes::NodeLinkMade = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            if !made.source.is_empty() {
+                eprintln!("link url {} from {}", made.url, made.source);
+            }
             Ok(made.link)
         }
         Some(NodesAction::Drain { node }) => {
@@ -898,10 +975,21 @@ pub async fn nodes_command(
             remote_call(&server, Method::POST, &format!("/api/nodes/{id}/drain"), None).await?;
             Ok(format!("node {node} is drained: it takes no new sessions and finishes its running ones"))
         }
+        Some(NodesAction::Update { node }) => {
+            let id = find(&all().await?, &node)?;
+            remote_call(&server, Method::POST, &format!("/api/nodes/{id}/update"), None).await?;
+            Ok(format!("node {node} has the primary's binary and is restarting under its service"))
+        }
         Some(NodesAction::Revoke { node }) => {
             let id = find(&all().await?, &node)?;
             remote_call(&server, Method::DELETE, &format!("/api/nodes/{id}"), None).await?;
             Ok(format!("node {node} is revoked and its link is closed"))
+        }
+        Some(NodesAction::Forget { node }) => {
+            let id = find(&all().await?, &node)?;
+            let v = remote_call(&server, Method::POST, &format!("/api/nodes/{id}/forget"), None).await?;
+            let done: agentbench_core::nodes::NodeForgotten = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            Ok(forgotten_text(&done))
         }
     }
 }
@@ -1053,6 +1141,21 @@ pub fn exit(result: Result<(), String>) -> ExitCode {
     }
 }
 
+pub async fn node_proxy_command(name: &str, args: Vec<String>) -> Result<i32, String> {
+    use std::io::{IsTerminal, Read, Write};
+    let sock = std::env::var(agent_native::proxy::ENV_SOCK).map_err(|_| "this is not a node: no proxy socket is set".to_string())?;
+    let session = std::env::var("AGENTBENCH_SESSION").map_err(|_| "no session id in the environment".to_string())?;
+    let mut stdin = Vec::new();
+    if !std::io::stdin().is_terminal() {
+        let _ = std::io::stdin().take(agent_native::proxy::STDIN_CAP as u64).read_to_end(&mut stdin);
+    }
+    let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let reply = agent_native::proxy::ask(std::path::Path::new(&sock), &session, name, args, &cwd, stdin).await?;
+    let _ = std::io::stdout().write_all(&reply.out);
+    let _ = std::io::stderr().write_all(reply.err.as_bytes());
+    Ok(reply.exit)
+}
+
 pub async fn run(cli: Cli) -> Result<(), String> {
     let home = cli.home.unwrap_or_else(home);
     crate::tui::set_pin(cli.fingerprint.clone());
@@ -1110,6 +1213,11 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
+    if let Some(Command::Issue { action: IssueAction::List { label, all } }) = &cli.command {
+        let out = issue_list_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), label.clone(), *all).await?;
+        println!("{out}");
+        return Ok(());
+    }
     if let Some(Command::Issue { action: IssueAction::Work { id } }) = &cli.command {
         let out = issue_work_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), *id).await?;
         println!("{out}");
@@ -1137,6 +1245,10 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         let out = restart_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), *drain_secs).await?;
         println!("{out}");
         return Ok(());
+    }
+    if let Some(Command::NodeProxy { name, args }) = &cli.command {
+        let code = node_proxy_command(name, args.clone()).await?;
+        std::process::exit(code);
     }
     if let Some(Command::Worker { primary, primary_file, name }) = &cli.command {
         let link = resolve_primary_link(primary.as_deref(), primary_file.as_deref())?;
@@ -1268,6 +1380,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Github { .. } => unreachable!("handled before the store opens"),
         Command::Worker { .. } => unreachable!("handled before the store opens"),
+        Command::NodeProxy { .. } => unreachable!("handled before the store opens"),
         Command::WorkerLink { name, url } => {
             let listen = cli.listen.or(config.listen).unwrap_or_else(|| DEFAULT_LISTEN.parse().expect("default listen address"));
             let found = crate::connect::url_for(url.as_deref(), listen, crate::connect::route_address, config.tls.enabled)?;
@@ -1289,6 +1402,12 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Work { .. } => unreachable!("handled before the store opens"),
         Command::Autopilot => {
             println!("{}", autopilot_text(&crate::autopilot::state(&store)));
+            Ok(())
+        }
+        Command::Projects { action } => {
+            let ProjectsAction::Rename { project, name } = action;
+            let p = rename_project(&store, &project, &name)?;
+            println!("{} is now {}", project, p.name);
             Ok(())
         }
         Command::Issue { action } => {
@@ -1315,7 +1434,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                     println!("#{} {} model {}", i.id, i.title, i.model_level.map_or("default", |l| l.as_str()));
                     Ok(())
                 }
-                IssueAction::Work { .. } => unreachable!("handled before the store opens"),
+                IssueAction::Work { .. } | IssueAction::List { .. } => unreachable!("handled before the store opens"),
                 IssueAction::Set { id, model } => {
                     let patch = agentbench_core::IssuePatch { model_level: Some(level_flag(&model)?), ..Default::default() };
                     let i = store.update_issue(id, &patch).map_err(|e| e.0)?;
@@ -1361,8 +1480,55 @@ pub async fn run(cli: Cli) -> Result<(), String> {
     }
 }
 
+pub fn rename_project(store: &Store, project: &str, name: &str) -> Result<agentbench_core::Project, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("the new name is empty".into());
+    }
+    let found = store
+        .projects()
+        .map_err(|e| e.0)?
+        .into_iter()
+        .find(|p| p.name == project)
+        .ok_or_else(|| format!("no project named {project}"))?;
+    store
+        .update_project(found.id, &agentbench_core::ProjectPatch { name: Some(name.to_string()), ..Default::default() })
+        .map_err(|e| e.0)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn issue_list_filters_by_label_and_hides_done() {
+        let store = Store::memory().unwrap();
+        let (p, _) = crate::store::testing::project(&store, "/tmp/lister");
+        let mk = |title: &str, labels: &[&str]| {
+            store
+                .add_issue(&agentbench_core::NewIssue { project_id: p.id, title: title.into(), labels: labels.iter().map(|l| l.to_string()).collect(), ..Default::default() })
+                .unwrap()
+        };
+        mk("one", &["waiting-gpu"]);
+        mk("two", &["bug"]);
+        let gone = mk("three", &["waiting-gpu"]);
+        store.update_issue(gone.id, &agentbench_core::IssuePatch { state: Some(agentbench_core::IssueState::Done), ..Default::default() }).unwrap();
+        let issues = store.issues().unwrap();
+        let text = super::issue_list_text(&issues, Some("waiting-gpu"), false);
+        assert!(text.contains("one") && !text.contains("two") && !text.contains("three"), "{text}");
+        assert!(super::issue_list_text(&issues, Some("waiting-gpu"), true).contains("three"));
+        assert_eq!(super::issue_list_text(&issues, Some("nope"), false), "no issues");
+    }
+
+    #[test]
+    fn projects_rename_changes_the_name_and_refuses_unknown_or_empty() {
+        let store = Store::memory().unwrap();
+        let (p, _) = crate::store::testing::project(&store, "/tmp/renamer");
+        let renamed = super::rename_project(&store, &p.name, " Billing ").unwrap();
+        assert_eq!(renamed.name, "Billing");
+        assert_eq!(store.project(p.id).unwrap().name, "Billing");
+        assert!(super::rename_project(&store, "nope", "x").is_err());
+        assert!(super::rename_project(&store, "Billing", "  ").is_err());
+    }
+
     #[test]
     fn the_primary_link_comes_from_the_value_or_a_file() {
         let dir = tempfile::tempdir().unwrap();

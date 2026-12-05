@@ -20,6 +20,32 @@ pub fn goal_counts(issues: &[Issue], project: Id, goal: &str) -> [usize; 5] {
     issue_counts(&mine, project)
 }
 
+pub fn waiting_gpu_count(issues: &[Issue]) -> usize {
+    issues.iter().filter(|i| i.state != IssueState::Done && has_waiting_gpu_label(&i.labels)).count()
+}
+
+pub fn has_waiting_gpu_label(labels: &[String]) -> bool {
+    labels.iter().any(|l| l.trim().eq_ignore_ascii_case("waiting-gpu"))
+}
+
+pub fn waiting_gpu_header(count: usize) -> Option<String> {
+    (count > 0).then(|| format!("{count} waiting for the GPUs"))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct LabelChip {
+    pub text: &'static str,
+    pub hover: &'static str,
+}
+
+pub fn label_chips(issue: &Issue) -> Vec<LabelChip> {
+    let mut out = Vec::new();
+    if issue.state != IssueState::Done && has_waiting_gpu_label(&issue.labels) {
+        out.push(LabelChip { text: "waiting gpu", hover: "waiting for the GPUs" });
+    }
+    out
+}
+
 pub fn last_activity(project: &Project, issues: &[Issue], sessions: &[Session]) -> i64 {
     let issue = issues.iter().filter(|i| i.project_id == project.id).map(|i| i.updated_at).max();
     let session = sessions.iter().filter(|s| s.project_id == project.id).map(|s| s.updated_at).max();
@@ -166,6 +192,11 @@ impl App {
             });
         }
         let ids = self.listed_projects();
+        let waiting_gpu = self.overview.as_ref().map_or(0, |o| waiting_gpu_count(&o.issues));
+        if let Some(text) = waiting_gpu_header(waiting_gpu) {
+            let c = chip(ui, &text, WARN, true).on_hover_text("issues labelled waiting-gpu");
+            c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+        }
         let rows: Vec<Row> = {
             let o = self.overview.as_ref().unwrap();
             let default = self.default_level();
@@ -307,8 +338,6 @@ impl App {
                     resume = true;
                 }
             }
-            Line::new().legend("automation").size(10.0).show(ui);
-            self.level_row(ui, &p, if phone { 150.0 } else { 220.0 });
             if self.server_has(id, agentbench_core::API_MODEL_LEVEL) {
                 self.model_levels_row(ui, &p);
             }

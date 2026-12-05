@@ -141,28 +141,127 @@ async fn the_nodes_command_lists_drains_links_and_revokes_against_a_primary() {
     for col in ["NODE", "STATE", "LOAD", "SESSIONS", "DISK FREE", "VERSION"] {
         assert!(lines[0].contains(col), "{listed}");
     }
-    for (line, name) in [(lines[1], "alpha"), (lines[2], "beta")] {
-        assert!(line.starts_with(name) && line.contains(env!("CARGO_PKG_VERSION")) && line.contains(" GB"), "{listed}");
+    let line_for = |name: &str| lines.iter().find(|l| l.starts_with(name)).unwrap_or_else(|| panic!("no row for {name}: {listed}"));
+    for name in ["alpha", "beta"] {
+        assert!(line_for(name).contains(env!("CARGO_PKG_VERSION")) && line_for(name).contains(" GB"), "{listed}");
     }
 
     let said = run(Some(crate::cli::NodesAction::Drain { node: "alpha".into() })).await.unwrap();
     assert!(said.contains("alpha") && said.contains("finishes its running ones"), "{said}");
     let listed = run(None).await.unwrap();
-    assert!(listed.lines().nth(1).unwrap().contains("drained"), "{listed}");
-    assert!(!listed.lines().nth(2).unwrap().contains("drained"), "{listed}");
+    assert!(listed.lines().find(|l| l.starts_with("alpha")).unwrap().contains("drained"), "{listed}");
+    assert!(!listed.lines().find(|l| l.starts_with("beta")).unwrap().contains("drained"), "{listed}");
     let nodes = p.nodes().await;
-    assert!(nodes[0].drained && !nodes[1].drained);
+    assert!(nodes.iter().all(|n| if n.name == "alpha" { n.drained } else { !n.drained }), "{nodes:?}");
     assert!(nodes[0].disk_free > 0 && !nodes[0].reason.is_empty());
 
-    let link = run(Some(crate::cli::NodesAction::Link { name: Some("gamma".into()) })).await.unwrap();
+    let link = run(Some(crate::cli::NodesAction::Link { name: Some("gamma".into()), url: None })).await.unwrap();
     assert!(link.starts_with("agentbench://pair?") && link.contains("gamma"), "{link}");
 
     assert!(run(Some(crate::cli::NodesAction::Revoke { node: "nope".into() })).await.unwrap_err().contains("no node named nope"));
     run(Some(crate::cli::NodesAction::Revoke { node: "beta".into() })).await.unwrap();
-    assert!(until(|| async { !p.nodes().await[1].online }).await);
+    assert!(until(|| async { !p.nodes().await.iter().find(|n| n.name == "beta").unwrap().online }).await);
     let listed = run(None).await.unwrap();
-    assert!(listed.lines().nth(2).unwrap().contains("revoked"), "{listed}");
+    assert!(listed.lines().find(|l| l.starts_with("beta")).unwrap().contains("revoked"), "{listed}");
+    let refused = run(Some(crate::cli::NodesAction::Forget { node: "alpha".into() })).await.unwrap_err();
+    assert!(refused.contains("online and not revoked"), "{refused}");
+    p.store.place_worktree("/Users/k/orphan", Some(p.nodes().await.iter().find(|n| n.name == "beta").unwrap().id)).unwrap();
+    let said = run(Some(crate::cli::NodesAction::Forget { node: "beta".into() })).await.unwrap();
+    assert!(said.contains("beta forgotten") && said.contains("1 worktree placements (1 orphans"), "{said}");
+    let listed = run(None).await.unwrap();
+    assert_eq!(listed.lines().count(), 2, "{listed}");
+    assert!(!listed.contains("beta"), "{listed}");
     for r in runs {
         r.abort();
     }
+}
+
+async fn old_node(p: &Primary, name: &str, sessions: u32, caps: Vec<String>) -> crate::link::Link<crate::link::Tls> {
+    let mut ws = crate::link::dial(&p.url, &p.fp).await.unwrap();
+    let token = agentbench_core::pairing::Pairing::parse(&p.link(name)).unwrap().token;
+    let hello = match crate::link::hello_with(0, &token, name, crate::link::primary_version(), crate::link::capacity()) {
+        agentbench_core::nodes::Wire::Hello { node_id, token, name, version, api_version, os, arch, capacity, .. } => {
+            agentbench_core::nodes::Wire::Hello { node_id, token, name, version, api_version, os, arch, capacity, caps }
+        }
+        other => other,
+    };
+    crate::link::greet(&mut ws, hello).await.unwrap();
+    let readings = agentbench_core::PressureReadings::default();
+    crate::link::send(&mut ws, &agentbench_core::nodes::Wire::Readings { readings, sessions }, &[]).await.unwrap();
+    ws
+}
+
+fn target(p: &Primary) -> String {
+    agentbench_core::pairing::Pairing { url: p.url.clone(), token: "secret".into(), name: String::new(), fp: p.fp.clone() }.link()
+}
+
+#[tokio::test]
+async fn a_node_without_the_proxy_shows_why_and_refuses_an_update_it_cannot_take() {
+    let p = primary().await;
+    let _old = old_node(&p, "i9", 0, Vec::new()).await;
+    assert!(until(|| async { p.nodes().await.first().is_some_and(|n| n.online && n.readings.is_some()) }).await);
+    let n = p.nodes().await.remove(0);
+    assert!(n.outdated.contains("node i9 is on") && n.outdated.contains("without node-proxy"), "{}", n.outdated);
+    assert_eq!(n.reason, n.outdated);
+    assert!(n.caps.is_empty());
+
+    let home = tempfile::tempdir().unwrap();
+    let listed = crate::cli::nodes_command(home.path(), Some(target(&p)), None, None).await.unwrap();
+    assert!(listed.contains("without node-proxy"), "{listed}");
+    let refused = crate::cli::nodes_command(home.path(), Some(target(&p)), None, Some(crate::cli::NodesAction::Update { node: "i9".into() })).await.unwrap_err();
+    assert!(refused.contains("without node-proxy") && refused.contains("by hand"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_node_with_a_live_session_is_not_updated() {
+    let p = primary().await;
+    let _busy = old_node(&p, "busy", 1, agentbench_core::nodes::caps()).await;
+    assert!(until(|| async { p.nodes().await.first().is_some_and(|n| n.sessions == 1) }).await);
+    let home = tempfile::tempdir().unwrap();
+    let refused = crate::cli::nodes_command(home.path(), Some(target(&p)), None, Some(crate::cli::NodesAction::Update { node: "busy".into() })).await.unwrap_err();
+    assert!(refused.contains("live session"), "{refused}");
+}
+
+#[tokio::test]
+async fn nodes_update_sends_the_binary_the_node_verifies_and_installs() {
+    let p = primary().await;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("primary-binary");
+    std::fs::write(&source, b"#!/bin/sh\necho new build\n").unwrap();
+    p.store.set_setting("node_update_binary", source.to_str().unwrap()).unwrap();
+    let installed = dir.path().join("installed-binary");
+    std::fs::write(&installed, b"old build").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut w = worker(home.path(), &p.link("fresh"));
+    w.replace = Some(installed.clone());
+    let run = tokio::spawn(async move { w.session_once().await });
+    assert!(until(|| async { p.nodes().await.first().is_some_and(|n| n.online && n.readings.is_some()) }).await);
+    let n = p.nodes().await.remove(0);
+    assert!(n.outdated.is_empty() && n.caps.contains(&"update".to_string()));
+
+    let said = crate::cli::nodes_command(home.path(), Some(target(&p)), None, Some(crate::cli::NodesAction::Update { node: "fresh".into() })).await.unwrap();
+    assert!(said.contains("fresh"), "{said}");
+    assert_eq!(std::fs::read(&installed).unwrap(), std::fs::read(&source).unwrap());
+    run.abort();
+}
+
+#[test]
+fn the_worker_unit_restarts_on_the_update_exit_code() {
+    let unit = include_str!("../../../packaging/linux/agentbench-worker.service");
+    let value = |key: &str| unit.lines().find_map(|l| l.strip_prefix(key)).map(str::trim);
+    assert_eq!(value("Restart="), Some("always"));
+    let success = value("SuccessExitStatus=").unwrap_or_default();
+    assert!(!success.split_whitespace().any(|c| c == crate::restart::SYSTEMD_RESTART.to_string()), "{success}");
+}
+
+#[test]
+fn a_binary_with_the_wrong_hash_is_not_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bin");
+    std::fs::write(&file, b"old").unwrap();
+    let err = crate::worker::install_binary(&file, &crate::worker::sha256_hex(b"other"), b"new").unwrap_err();
+    assert!(err.contains("nothing was replaced"), "{err}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"old");
+    crate::worker::install_binary(&file, &crate::worker::sha256_hex(b"new"), b"new").unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"new");
 }

@@ -149,6 +149,8 @@ pub fn action_label(action: &str, detail: &str) -> String {
         "stale" => "left open, gave up",
         "superseded" => "superseded",
         "settled" => "settled",
+        "resumed" => "resumed",
+        "rewound" => "rewound",
         "no_action_needed" => "no action needed",
         "groom_done" => "groomed",
         "pause_project" => "paused the project",

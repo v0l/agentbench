@@ -330,7 +330,7 @@ impl RemoteHost {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (to, mut from) = unbounded_channel();
         lock(&self.routes).insert(id, to);
-        if matches!(tool, "bash" | "job_start") {
+        if tracked(tool) {
             lock(&self.pending).insert(id, (at.session.to_string(), tool.to_string()));
         }
         let head = Wire::Call {
@@ -339,7 +339,7 @@ impl RemoteHost {
             root: at.root.to_string_lossy().into_owned(),
             tool: tool.to_string(),
             args,
-            env: at.env.clone(),
+            env: node_env(&at.env, &at.root),
             deadline_ms: deadline.as_millis() as u64,
         };
         if self.send(Frame::with_tail(head, tail)).is_err() {
@@ -391,6 +391,39 @@ impl RemoteHost {
             _ => T::default(),
         }
     }
+}
+
+pub fn git_identity_env(dir: &Path) -> Vec<(String, String)> {
+    let read = |key: &str| {
+        let mut cmd = std::process::Command::new("git");
+        if dir.is_dir() {
+            cmd.arg("-C").arg(dir);
+        }
+        let out = cmd.args(["config", key]).output().ok()?;
+        let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.success() && !value.is_empty()).then_some(value)
+    };
+    let mut env = Vec::new();
+    if let Some(name) = read("user.name") {
+        env.push(("GIT_AUTHOR_NAME".to_string(), name.clone()));
+        env.push(("GIT_COMMITTER_NAME".to_string(), name));
+    }
+    if let Some(email) = read("user.email") {
+        env.push(("GIT_AUTHOR_EMAIL".to_string(), email.clone()));
+        env.push(("GIT_COMMITTER_EMAIL".to_string(), email));
+    }
+    env
+}
+
+fn node_env(env: &[(String, String)], root: &Path) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = env.to_vec();
+    let identity = git_identity_env(root);
+    out.retain(|(k, _)| !identity.iter().any(|(i, _)| i == k));
+    out.extend(identity);
+    if !out.iter().any(|(k, _)| k == "GIT_CONFIG_COUNT") {
+        out.extend(crate::unsigned_git_env());
+    }
+    out
 }
 
 fn sink_of(out: &(dyn Fn(Chunk) + Send + Sync)) -> impl Fn(&str, &[u8]) + Send + Sync + '_ {
@@ -770,7 +803,7 @@ struct Hub {
 }
 
 fn tracked(tool: &str) -> bool {
-    matches!(tool, "bash" | "job_start")
+    matches!(tool, "bash" | "job_start" | "job_output")
 }
 
 impl Hub {
@@ -864,6 +897,9 @@ pub struct Node {
     hub: Arc<Hub>,
     running: Arc<Mutex<HashMap<u64, CancellationToken>>>,
     epoch: AtomicU64,
+    listening: std::sync::OnceLock<()>,
+    proxied: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Frame>>>,
+    proxy_ids: AtomicU64,
     hold: Mutex<Duration>,
 }
 
@@ -877,6 +913,9 @@ impl Node {
             hub: Arc::default(),
             running: Arc::default(),
             epoch: AtomicU64::new(0),
+            listening: Default::default(),
+            proxied: Mutex::default(),
+            proxy_ids: AtomicU64::new(1),
             hold: Mutex::new(HOLD_DEFAULT),
         }
     }
@@ -888,6 +927,28 @@ impl Node {
     pub fn listing(mut self, home: PathBuf) -> Node {
         self.tree_home = Some(home);
         self
+    }
+
+    pub async fn forward_proxy(&self, session: String, name: String, args: Vec<String>, cwd: String, stdin: Vec<u8>) -> crate::proxy::Reply {
+        let id = self.proxy_ids.fetch_add(1, Ordering::SeqCst);
+        let cwd_path = PathBuf::from(&cwd);
+        let root = self.tree_home.clone().unwrap_or_default();
+        if let Some(why) = crate::proxy::node_path_refusal(&name, &args, &cwd_path, &root) {
+            return crate::proxy::Reply { exit: 126, err: why, out: Vec::new() };
+        }
+        if lock(&self.hub.out).is_none() {
+            return crate::proxy::Reply { exit: 125, err: "the link to the primary is down, so the proxy cannot run this command".into(), out: Vec::new() };
+        }
+        let (to, from) = tokio::sync::oneshot::channel();
+        lock(&self.proxied).insert(id, to);
+        self.hub.live(Frame::with_tail(Wire::Proxy { id, session, name, args, cwd }, stdin));
+        match from.await {
+            Ok(f) => match f.head {
+                Wire::ProxyDone { exit, err, .. } => crate::proxy::Reply { exit, err, out: f.tail },
+                _ => crate::proxy::Reply { exit: 125, err: "bad proxy reply".into(), out: Vec::new() },
+            },
+            Err(_) => crate::proxy::Reply { exit: 125, err: "the proxy call was dropped".into(), out: Vec::new() },
+        }
     }
 
     pub fn hold(&self) -> Duration {
@@ -907,6 +968,10 @@ impl Default for Node {
 
 fn path_env(agents: &Path, mut env: Vec<(String, String)>) -> Vec<(String, String)> {
     let bin = agents.join("bin");
+    env.push((crate::proxy::ENV_SOCK.into(), crate::proxy::socket_for(agents).to_string_lossy().into_owned()));
+    if let Ok(me) = std::env::current_exe() {
+        env.push((crate::proxy::ENV_BIN.into(), me.to_string_lossy().into_owned()));
+    }
     if bin.is_dir() {
         let path = agent_core::mirror::path_with(&bin, std::env::var_os("PATH"));
         env.retain(|(k, _)| k != "PATH");
@@ -1031,6 +1096,18 @@ impl Node {
         let node = self.clone();
         let epoch = node.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         node.hub.attach(way.tx.clone());
+        if let Some(agents) = node.agents.clone()
+            && crate::proxy::supported()
+        {
+            node.listening.get_or_init(|| {
+                let (path, me) = (crate::proxy::socket_for(&agents), node.clone());
+                tokio::spawn(async move {
+                    if let Err(e) = crate::proxy::listen(path, me).await {
+                        eprintln!("proxy socket: {e}");
+                    }
+                });
+            });
+        }
         node.hub.live(Frame::new(node.inventory()));
         node.resend_jobs();
         let running = node.running.clone();
@@ -1045,6 +1122,11 @@ impl Node {
                     }
                 }
                 Wire::Reattach { id, .. } => node.hub.replay(id),
+                Wire::ProxyDone { id, .. } => {
+                    if let Some(to) = lock(&node.proxied).remove(&id) {
+                        let _ = to.send(frame);
+                    }
+                }
                 Wire::Sync { id, kind, version } => {
                     let (node, tail) = (node.clone(), frame.tail);
                     tokio::spawn(async move {

@@ -144,8 +144,70 @@ pub fn onboard(host: &Arc<RemoteHost>, project: &Project) -> Result<(PathBuf, On
     Ok((dest, Onboarded::Bundled))
 }
 
+const PRIMARY_REF: &str = "refs/agentbench/primary";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Refreshed {
+    pub default: String,
+    pub head: String,
+}
+
+impl Refreshed {
+    pub fn notice(&self) -> String {
+        format!(
+            "main moved on the primary: this node's {} is now {}. `git merge {}` in this worktree takes it.",
+            self.default,
+            &self.head[..self.head.len().min(9)],
+            self.default
+        )
+    }
+}
+
+pub fn refresh_default(host: &RemoteHost, dest: &Path, project: &Project) -> Result<Option<Refreshed>, String> {
+    let main = Path::new(&project.path);
+    let default = default_of(project)?;
+    let branch_ref = format!("refs/heads/{default}");
+    let primary = String::from_utf8_lossy(&local(main, &["rev-parse", "--verify", &branch_ref])?).trim().to_string();
+    let node_head = run_text(host, dest, &["rev-parse", "--verify", "--quiet", &branch_ref]).ok().map(|s| s.trim().to_string());
+    if node_head.as_deref() == Some(primary.as_str()) {
+        return Ok(None);
+    }
+    let basis = node_head.as_deref().filter(|h| local(main, &["merge-base", "--is-ancestor", h, &primary]).is_ok());
+    let mut create = vec!["bundle", "create", "-", branch_ref.as_str()];
+    let exclude = basis.map(|h| format!("^{h}"));
+    if let Some(x) = &exclude {
+        create.push(x);
+    }
+    let bundle = local(main, &create)?;
+    let spec = format!("+{branch_ref}:{PRIMARY_REF}");
+    let args = ["fetch", "-q", "@TAIL", spec.as_str()].iter().map(|s| s.to_string()).collect();
+    run(host, dest, args, bundle, false)?;
+    let on_default = run_text(host, dest, &["symbolic-ref", "-q", "HEAD"]).is_ok_and(|h| h.trim() == branch_ref);
+    let moved = if on_default {
+        run_text(host, dest, &["merge", "-q", "--ff-only", PRIMARY_REF])
+    } else {
+        run_text(host, dest, &["branch", "-f", &default, PRIMARY_REF])
+    };
+    moved.map_err(|e| format!("the node's {default} could not follow the primary's (only the primary commits there): {e}"))?;
+    Ok(Some(Refreshed { default, head: primary }))
+}
+
+pub fn refresh_tree(store: &Store, tree: &Worktree) -> Result<Option<Refreshed>, String> {
+    let Some(host) = remote(Path::new(&tree.path)) else { return Ok(None) };
+    let project = store.project(tree.project_id).map_err(|e| e.0)?;
+    let dest = main_of(Path::new(&tree.path)).ok_or_else(|| "bad worktree path".to_string())?;
+    refresh_default(&host, &dest, &project)
+}
+
+pub fn behind_primary_main(store: &Store, tree: &Worktree) -> usize {
+    let (Some(branch), Ok(project)) = (tree.branch.as_deref(), store.project(tree.project_id)) else { return 0 };
+    let Some(default) = default_of(&project).ok() else { return 0 };
+    crate::git::commits_ahead(Path::new(&project.path), &format!("refs/heads/{default}"), branch)
+}
+
 pub fn add_worktree(store: &Store, host: &Arc<RemoteHost>, node: Id, project: &Project, branch: &str, base: Option<&str>) -> Result<Worktree, String> {
     let (dest, _) = onboard(host, project)?;
+    refresh_default(host, &dest, project)?;
     let path = crate::git::sibling_path(&dest, branch);
     let target = path.to_string_lossy().into_owned();
     let exists = run_text(host, &dest, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok();
@@ -200,7 +262,7 @@ pub fn fetch_back(store: &Store, tree: &Worktree) -> Result<bool, String> {
     Ok(true)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::git::testing;
@@ -301,6 +363,84 @@ mod tests {
         assert_eq!(crate::git::commits_ahead(rp, "HEAD", "main"), crate::git::commits_ahead(lp, "HEAD", "main"));
         assert!(crate::git::newest_dirty_edit(rp) > 0);
         assert!(!crate::git::dirty_files(rp, 10).is_empty());
+    }
+
+    fn primary_commit(r: &Rig, file: &str) -> String {
+        std::fs::write(r.main.join(file), "x\n").unwrap();
+        sh(&r.main, &["add", file]);
+        sh(&r.main, &["commit", "-q", "-m", file]);
+        crate::git::branch_tip(&r.main, "main").unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stale_node_clone_is_refreshed_before_the_worktree_is_made() {
+        let r = rig().await;
+        let node = node_id(&r);
+        let (dest, _) = onboard(&r.host, &r.project).unwrap();
+        let tip = primary_commit(&r, "b.txt");
+        assert!(run_text(&r.host, &dest, &["cat-file", "-t", &tip]).is_err());
+        let wt = add_worktree(&r.store, &r.host, node, &r.project, "feat", None).unwrap();
+        assert_eq!(run_text(&r.host, Path::new(&wt.path), &["rev-parse", "HEAD"]).unwrap().trim(), tip);
+        assert_eq!(run_text(&r.host, &dest, &["rev-parse", "main"]).unwrap().trim(), tip);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_later_primary_commit_merges_into_the_node_worktree_after_a_refresh() {
+        let r = rig().await;
+        let node = node_id(&r);
+        let wt = add_worktree(&r.store, &r.host, node, &r.project, "feat", None).unwrap();
+        let at = Path::new(&wt.path);
+        let before = run_text(&r.host, at, &["rev-parse", "HEAD"]).unwrap();
+        let tip = primary_commit(&r, "later.txt");
+        assert!(run_text(&r.host, at, &["merge", "main"]).unwrap().contains("Already up to date"));
+        let refreshed = refresh_tree(&r.store, &wt).unwrap().unwrap();
+        assert_eq!(refreshed.head, tip);
+        assert!(refreshed.notice().contains("git merge main"));
+        run_text(&r.host, at, &["merge", "-q", "main"]).unwrap();
+        assert_eq!(run_text(&r.host, at, &["rev-parse", "HEAD"]).unwrap().trim(), tip);
+        assert_ne!(before.trim(), tip);
+        assert_eq!(refresh_tree(&r.store, &wt).unwrap(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refresh_leaves_another_sessions_branch_alone() {
+        let r = rig().await;
+        let node = node_id(&r);
+        let one = add_worktree(&r.store, &r.host, node, &r.project, "one", None).unwrap();
+        let two = add_worktree(&r.store, &r.host, node, &r.project, "two", None).unwrap();
+        let at = Path::new(&one.path);
+        std::fs::write(at.join("mine.txt"), "m\n").unwrap();
+        sh(at, &["add", "mine.txt"]);
+        sh(at, &["commit", "-q", "-m", "mine"]);
+        let mine = run_text(&r.host, at, &["rev-parse", "HEAD"]).unwrap();
+        let other = run_text(&r.host, Path::new(&two.path), &["rev-parse", "HEAD"]).unwrap();
+        primary_commit(&r, "c.txt");
+        refresh_tree(&r.store, &two).unwrap().unwrap();
+        assert_eq!(run_text(&r.host, at, &["rev-parse", "HEAD"]).unwrap(), mine);
+        assert_eq!(run_text(&r.host, Path::new(&two.path), &["rev-parse", "HEAD"]).unwrap(), other);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_offline_node_is_refused_cleanly() {
+        let r = rig().await;
+        let node = node_id(&r);
+        let (mine, theirs) = agent_native::remote::loopback();
+        drop(theirs);
+        let host = Arc::new(RemoteHost::new("gone", mine));
+        let err = add_worktree(&r.store, &host, node, &r.project, "feat", None).unwrap_err();
+        assert!(err.contains("lost"), "{err}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_branch_behind_main_is_counted() {
+        let r = rig().await;
+        let node = node_id(&r);
+        let wt = add_worktree(&r.store, &r.host, node, &r.project, "feat", None).unwrap();
+        assert_eq!(behind_primary_main(&r.store, &wt), 0);
+        fetch_back(&r.store, &wt).unwrap();
+        primary_commit(&r, "d.txt");
+        sh(&r.main, &["branch", "-f", "feat", &wt.head.clone().unwrap()]);
+        assert_eq!(behind_primary_main(&r.store, &wt), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]

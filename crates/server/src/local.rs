@@ -142,6 +142,7 @@ mod tests {
         assert!(!gone.running(), "nothing listens on port 1");
     }
 
+    #[cfg(unix)]
     #[test]
     fn ensure_starts_a_daemon_and_leaves_a_running_one_alone() {
         let dir = tempfile::tempdir().unwrap();
@@ -159,6 +160,7 @@ mod tests {
         let _ = Command::new("kill").arg(pid.to_string()).status();
     }
 
+    #[cfg(unix)]
     #[test]
     fn ensure_reports_a_daemon_that_dies() {
         let start = Instant::now();

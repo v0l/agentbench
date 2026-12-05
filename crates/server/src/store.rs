@@ -403,6 +403,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("projects", "paused_by", "TEXT NOT NULL DEFAULT ''"),
     ("issues", "judge_state", "TEXT NOT NULL DEFAULT ''"),
     ("issues", "judge_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("messages", "rewound", "TEXT"),
 ];
 
 const LATE_COLUMNS: &[(&str, &str, &str)] = &[
@@ -1020,11 +1021,18 @@ fn message_row(row: &Row) -> rusqlite::Result<Message> {
         entry: serde_json::from_str(&entry)
             .unwrap_or(Entry::Error { text: format!("unreadable entry: {entry}") }),
         created_at: row.get("created_at")?,
+        rewound: row.get("rewound")?,
     })
 }
 
 fn not_found(what: &str, id: impl std::fmt::Display) -> StoreError {
     StoreError(format!("{what} {id} not found"))
+}
+
+impl StoreError {
+    pub fn is_missing(&self) -> bool {
+        self.0.ends_with("not found")
+    }
 }
 
 impl Store {
@@ -1725,8 +1733,15 @@ impl Store {
             rows.collect::<rusqlite::Result<_>>()?
         };
         for d in dependents {
-            let issue = self.issue(d)?;
-            if issue.state == IssueState::Done || !issue.waiting_on.is_empty() {
+            let mut issue = self.issue(d)?;
+            if issue.state == IssueState::Done {
+                continue;
+            }
+            let was_waiting_gpu = crate::parking::has_waiting_gpu(&issue.labels);
+            if was_waiting_gpu && !self.waits_for_gpus(&issue)? {
+                issue = self.set_waiting_gpu(&issue, false)?;
+            }
+            if !issue.waiting_on.is_empty() {
                 continue;
             }
             let mut note = format!("unblocked by #{done}");
@@ -1738,11 +1753,49 @@ impl Store {
                 note.push_str("; moved to todo");
             }
             self.add_comment_local(d, &NewComment { author: Some("agentbench".into()), body: note })?;
-            self.log_autopilot(
-                Some(issue.project_id),
-                Some(d),
-                &format!("unblocked #{d} (all dependencies done)"),
-            )?;
+            let line = if was_waiting_gpu {
+                format!("unblocked #{d}, was waiting for the GPUs")
+            } else {
+                format!("unblocked #{d} (all dependencies done)")
+            };
+            self.log_autopilot(Some(issue.project_id), Some(d), &line)?;
+        }
+        Ok(())
+    }
+
+    fn waits_for_gpus(&self, issue: &Issue) -> Result<bool> {
+        if issue.state == IssueState::Done {
+            return Ok(false);
+        }
+        if crate::parking::needs_gpu_window(&issue.title, &issue.body, &issue.labels)
+            && (issue.depends_on.is_empty() || !issue.waiting_on.is_empty())
+        {
+            return Ok(true);
+        }
+        for on in &issue.waiting_on {
+            if crate::parking::is_gate(&self.issue(*on)?.labels) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn set_waiting_gpu(&self, issue: &Issue, on: bool) -> Result<Issue> {
+        let mut labels: Vec<String> = issue.labels.iter().filter(|l| !crate::parking::is_waiting_gpu(l)).cloned().collect();
+        if on {
+            labels.push(crate::parking::WAITING_GPU.to_string());
+        }
+        self.update_issue(issue.id, &IssuePatch { labels: Some(labels), ..Default::default() })
+    }
+
+    fn sync_waiting_gpu(&self, id: Id) -> Result<()> {
+        let issue = self.issue(id)?;
+        let has = crate::parking::has_waiting_gpu(&issue.labels);
+        let wants = self.waits_for_gpus(&issue)?;
+        if wants && !has {
+            self.set_waiting_gpu(&issue, true)?;
+        } else if has && !wants && !issue.depends_on.is_empty() {
+            self.set_waiting_gpu(&issue, false)?;
         }
         Ok(())
     }
@@ -1783,6 +1836,7 @@ impl Store {
             let _ = self.delete_issue(id);
             return Err(e);
         }
+        self.sync_waiting_gpu(id)?;
         if new.state.unwrap_or(IssueState::Todo) == IssueState::Todo {
             self.resume_project(new.project_id, &format!("todo issue #{id} filed"))?;
         }
@@ -1866,6 +1920,9 @@ impl Store {
         }
         if was_done && issue.state != IssueState::Done {
             let _ = self.work_reopen(id);
+        }
+        if patch.depends_on.is_some() || patch.body.is_some() || patch.title.is_some() {
+            self.sync_waiting_gpu(id)?;
         }
         let waiting = |i: &Issue| matches!(i.state, IssueState::Backlog | IssueState::Todo) && i.goal.is_none() && !i.off_vision;
         if waiting(&issue) && !waiting(&before) || issue.project_id != before.project_id {
@@ -3325,7 +3382,51 @@ impl Store {
         let id = db.last_insert_rowid();
         db.execute("UPDATE sessions SET updated_at = ?1 WHERE id = ?2", params![t, session_id])?;
         Store::changed(&db, "message", session_id)?;
-        Ok(Message { id, session_id, entry: entry.clone(), created_at: t })
+        Ok(Message { id, session_id, entry: entry.clone(), created_at: t, rewound: None })
+    }
+
+    pub fn message_row(&self, session_id: SessionId, id: Id) -> Result<Message> {
+        let db = self.db();
+        for row_id in [id.div_euclid(agentbench_core::SHOWN_PER_ROW), id] {
+            let row = db
+                .query_row(
+                    "SELECT * FROM messages WHERE session_id = ?1 AND id = ?2",
+                    params![session_id, row_id],
+                    message_row,
+                )
+                .optional()?;
+            if let Some(row) = row {
+                let shown = agentbench_core::shown(std::slice::from_ref(&row));
+                if row.id == id || shown.iter().any(|m| m.id == id) {
+                    return Ok(row);
+                }
+            }
+        }
+        Err(not_found("message", id))
+    }
+
+    pub fn rewind_after(&self, session_id: SessionId, at: Id, _rewind: &str) -> Result<usize> {
+        let db = self.db();
+        db.execute(
+            "UPDATE messages SET rewound = NULL WHERE session_id = ?1 AND rewound IS NOT NULL",
+            params![session_id],
+        )?;
+        let head = db.execute(
+            "UPDATE messages SET rewound = ?2 WHERE session_id = ?1 AND id = ?3",
+            params![session_id, agentbench_core::REWOUND_HEAD, at],
+        )?;
+        let n = db.execute(
+            "UPDATE messages SET rewound = ?2 WHERE session_id = ?1 AND id > ?3 AND rewound IS NULL",
+            params![session_id, agentbench_core::REWOUND_OPEN, at],
+        )?;
+        if head + n > 0 {
+            db.execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![now(), session_id],
+            )?;
+            Store::changed(&db, "message", session_id)?;
+        }
+        Ok(head + n)
     }
 
     /// Keep a file sent with a message. It goes when the session does.
@@ -3417,19 +3518,22 @@ impl Store {
 
     pub fn messages_since_summary(&self, session_id: SessionId) -> Result<Vec<Message>> {
         let db = self.db();
-        let from: Id = db
-            .query_row(
-                "SELECT id FROM messages WHERE session_id = ?1 AND entry LIKE '{\"kind\":\"summary\"%' \
-                 ORDER BY id DESC LIMIT 1",
-                [session_id],
-                |r| r.get(0),
-            )
-            .optional()?
+        let rows: Vec<Message> = {
+            let mut stmt =
+                db.prepare("SELECT * FROM messages WHERE session_id = ?1 ORDER BY id")?;
+            let rows = stmt.query_map(params![session_id], message_row)?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let kept: Vec<&Message> = rows
+            .iter()
+            .filter(|m| agentbench_core::rewound_live(m.rewound.as_deref()))
+            .collect();
+        let kept: Vec<Message> = kept.into_iter().cloned().collect();
+        let from = kept
+            .iter()
+            .rposition(|m| matches!(m.entry, Entry::Summary { .. }))
             .unwrap_or(0);
-        let mut stmt =
-            db.prepare("SELECT * FROM messages WHERE session_id = ?1 AND id >= ?2 ORDER BY id")?;
-        let rows = stmt.query_map(params![session_id, from], message_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(kept[from..].to_vec())
     }
 
     pub fn messages(&self, session_id: SessionId, after: Id) -> Result<Vec<Message>> {
@@ -3650,6 +3754,40 @@ mod tests {
         assert_eq!(versions[1], a);
         assert!(s.set_vision(p.id, vision_body(&[("a", "1"), ("a", "2")]), "user").is_err());
         assert_eq!(s.vision_versions(p.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn waiting_gpu_is_added_on_a_gate_dependency_and_cleared_when_the_gate_closes() {
+        let s = Store::memory().unwrap();
+        let (p, _) = project(&s, "/g1");
+        let gate = s
+            .add_issue(&NewIssue { project_id: p.id, title: "gate".into(), labels: vec!["gate".into()], ..Default::default() })
+            .unwrap();
+        let plain = issue(&s, p.id, "plain");
+        let behind_plain = s
+            .add_issue(&NewIssue { project_id: p.id, title: "b".into(), depends_on: vec![plain.id], ..Default::default() })
+            .unwrap();
+        assert!(!behind_plain.labels.iter().any(|l| l == "waiting-gpu"));
+        let behind_gate = s
+            .add_issue(&NewIssue { project_id: p.id, title: "c".into(), depends_on: vec![gate.id], ..Default::default() })
+            .unwrap();
+        assert!(behind_gate.labels.iter().any(|l| l == "waiting-gpu"), "{:?}", behind_gate.labels);
+        let by_text = s
+            .add_issue(&NewIssue { project_id: p.id, title: "d".into(), body: "Needs a GPU window on the desktop".into(), depends_on: vec![plain.id], ..Default::default() })
+            .unwrap();
+        assert!(by_text.labels.iter().any(|l| l == "waiting-gpu"));
+        s.update_issue(gate.id, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+        let after = s.issue(behind_gate.id).unwrap();
+        assert!(after.labels.is_empty(), "{:?}", after.labels);
+        assert!(s.issue(by_text.id).unwrap().labels.iter().any(|l| l == "waiting-gpu"));
+        let log: Vec<String> = s.autopilot_log(50).unwrap().into_iter().map(|a| a.text).collect();
+        assert!(log.contains(&format!("unblocked #{}, was waiting for the GPUs", behind_gate.id)), "{log:?}");
+        s.update_issue(plain.id, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+        assert!(s.issue(by_text.id).unwrap().labels.is_empty());
+        let alone = s
+            .add_issue(&NewIssue { project_id: p.id, title: "f".into(), body: "Needs a GPU window".into(), ..Default::default() })
+            .unwrap();
+        assert!(alone.labels.iter().any(|l| l == "waiting-gpu"));
     }
 
     #[test]
@@ -3950,6 +4088,114 @@ mod tests {
         assert_eq!(rows, vec![Entry::Summary { text: "second".into() }, Entry::user("new")]);
         let all: Vec<Entry> = s.messages(sess.id, 0).unwrap().into_iter().map(|m| m.entry).collect();
         assert_eq!(agentbench_core::since_summary(&all), &rows[..]);
+    }
+
+    #[test]
+    fn a_rewind_marks_the_later_rows_and_hides_them_from_the_model() {
+        let s = Store::memory().unwrap();
+        let (_, main) = project(&s, "/r");
+        let sess = s.add_session(main.id, "native", "t", None, None).unwrap();
+        let said = |text: &str| {
+            Entry::Wire {
+                messages: vec![agentbench_core::Sent {
+                    message: serde_json::json!({ "role": "assistant", "content": text }),
+                    said: agentbench_core::Said::Plain,
+                }],
+            }
+        };
+        let one = s.add_message(sess.id, &Entry::user("first")).unwrap();
+        let _ = one;
+        let two = s.add_message(sess.id, &Entry::user("second")).unwrap();
+        let three = s.add_message(sess.id, &said("work")).unwrap();
+        s.add_message(sess.id, &Entry::user("third")).unwrap();
+
+        let history = |s: &Store| -> Vec<Entry> {
+            s.messages_since_summary(sess.id).unwrap().into_iter().map(|m| m.entry).collect()
+        };
+        assert_eq!(history(&s).len(), 4);
+
+        s.rewind_after(sess.id, two.id, "r1").unwrap();
+        assert_eq!(history(&s), vec![Entry::user("first"), Entry::user("second")]);
+        let rows = s.messages(sess.id, 0).unwrap();
+        assert_eq!(rows.len(), 4, "nothing is deleted");
+        assert_eq!(rows[1].rewound.as_deref(), Some(agentbench_core::REWOUND_HEAD));
+        assert!(rows[2].rewound.is_some());
+        assert!(rows[3].rewound.is_some());
+        assert!(rows[0].rewound.is_none());
+
+        let after = s.messages(sess.id, three.id).unwrap();
+        assert!(after.iter().all(|m| m.rewound.is_some()));
+    }
+
+    #[test]
+    fn a_second_rewind_and_a_rewind_of_a_rewind_point_keep_the_live_prefix() {
+        let s = Store::memory().unwrap();
+        let (_, main) = project(&s, "/r");
+        let sess = s.add_session(main.id, "native", "t", None, None).unwrap();
+        let one = s.add_message(sess.id, &Entry::user("one")).unwrap();
+        let _ = one;
+        s.add_message(sess.id, &Entry::user("two")).unwrap();
+        let three = s.add_message(sess.id, &Entry::user("three")).unwrap();
+        let four = s.add_message(sess.id, &Entry::user("four")).unwrap();
+        let history = |s: &Store| -> Vec<String> {
+            s.messages_since_summary(sess.id)
+                .unwrap()
+                .into_iter()
+                .map(|m| m.entry.text().to_string())
+                .collect()
+        };
+        s.rewind_after(sess.id, four.id, "r1").unwrap();
+        assert_eq!(history(&s), ["one", "two", "three", "four"]);
+        s.add_message(sess.id, &Entry::user("five")).unwrap();
+        s.rewind_after(sess.id, three.id, "r2").unwrap();
+        assert_eq!(history(&s), ["one", "two", "three"], "four is behind r2's head now");
+        s.add_message(sess.id, &Entry::user("again")).unwrap();
+        s.rewind_after(sess.id, one.id, "r3").unwrap();
+        assert_eq!(history(&s), ["one"], "a rewind of an earlier point still works");
+    }
+
+    #[test]
+    fn a_rewound_run_survives_a_summary_landing_after_it() {
+        let s = Store::memory().unwrap();
+        let (_, main) = project(&s, "/r");
+        let sess = s.add_session(main.id, "native", "t", None, None).unwrap();
+        let two = s.add_message(sess.id, &Entry::user("two")).unwrap();
+        s.add_message(sess.id, &Entry::user("three")).unwrap();
+        s.rewind_after(sess.id, two.id, "r1").unwrap();
+        s.add_message(sess.id, &Entry::Summary { text: "fresh start".into() }).unwrap();
+        s.add_message(sess.id, &Entry::user("new")).unwrap();
+        let rows: Vec<Entry> = s.messages_since_summary(sess.id).unwrap().into_iter().map(|m| m.entry).collect();
+        assert_eq!(rows, vec![Entry::Summary { text: "fresh start".into() }, Entry::user("new")]);
+    }
+
+    #[test]
+    fn a_message_row_is_found_by_its_shown_id_and_refuses_another_sessions() {
+        let s = Store::memory().unwrap();
+        let (_, main) = project(&s, "/r");
+        let sess = s.add_session(main.id, "native", "t", None, None).unwrap();
+        let other = s.add_session(main.id, "native", "o", None, None).unwrap();
+        let said = |call: &str| {
+            Entry::Wire {
+                messages: vec![
+                    agentbench_core::Sent {
+                        message: serde_json::json!({"role": "assistant", "content": "", "tool_calls": [{"id": call, "type": "function", "function": {"name": "bash", "arguments": "{}"}}]}),
+                        said: agentbench_core::Said::Plain,
+                    },
+                    agentbench_core::Sent {
+                        message: serde_json::json!({"role": "tool", "tool_call_id": call, "content": "out"}),
+                        said: agentbench_core::Said::Plain,
+                    },
+                ],
+            }
+        };
+        let call = s.add_message(sess.id, &said("c1")).unwrap();
+        let shown = agentbench_core::shown(std::slice::from_ref(&call));
+        assert_eq!(shown.len(), 1, "the tool result folds into the tool row");
+        let tool_id = shown[0].id;
+        let found = s.message_row(sess.id, tool_id).unwrap();
+        assert_eq!(found.id, call.id);
+        assert!(s.message_row(other.id, call.id).is_err(), "another session's message is refused");
+        assert!(s.message_row(sess.id, 999_999).is_err());
     }
 
     #[test]

@@ -21,6 +21,7 @@ impl App {
         self.scan_modal(ctx);
         self.help_modal(ctx);
         self.rename_chat_modal(ctx);
+        self.rename_project_modal(ctx);
         self.viewer_modal(ctx);
     }
 
@@ -630,6 +631,47 @@ impl App {
         }
     }
 
+    pub(super) fn rename_project_modal(&mut self, ctx: &egui::Context) {
+        let Some((pid, text)) = &mut self.rename_project else {
+            return;
+        };
+        let (mut go, mut close) = (false, false);
+        let m = egui::Modal::new(egui::Id::unique("rename-project"))
+            .backdrop_color(egui::Color32::from_black_alpha(150))
+            .show(ctx, |ui| {
+                ui.set_width(modal_width(ctx, 460.0));
+                modal_title(ui, "Rename project");
+                section(ui, "name", "the name shown in the project list", |ui| {
+                    let r = field(ui, text, "project name");
+                    r.request_focus();
+                    go |= r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                });
+                footer(ui, |ui| {
+                    let ready = !text.trim().is_empty();
+                    let key = ui.add(Key::new("save name").solid(READOUT).enabled(ready).min_width(100.0));
+                    key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "save name"));
+                    if key.clicked() {
+                        go = true;
+                    }
+                    if ui.add(Key::new("cancel").outline(VALUE).min_width(100.0)).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if m.should_close() {
+            close = true;
+        }
+        if go && !text.trim().is_empty() {
+            let (pid, name) = (*pid, text.trim().to_string());
+            if let Some(c) = &mut self.client {
+                c.update_project(pid, &agentbench_core::ProjectPatch { name: Some(name), ..Default::default() });
+            }
+            self.rename_project = None;
+        } else if close {
+            self.rename_project = None;
+        }
+    }
+
     pub(super) fn help_modal(&mut self, ctx: &egui::Context) {
         if !self.help {
             return;
@@ -894,20 +936,6 @@ impl App {
             return;
         };
         let (title, body, key) = match c {
-            Confirm::Project(_, name) => (
-                format!("Remove {name}?"),
-                "Its issues, sessions and transcripts are deleted from agentbench. The repository and its worktrees stay on disk.",
-                "remove",
-            ),
-            Confirm::Worktree(_, name, missing) => (
-                format!("Remove the {name} worktree?"),
-                if *missing {
-                    "It is already gone from disk. Its sessions and their transcripts are deleted."
-                } else {
-                    "The checkout is deleted, uncommitted changes with it. The branch is kept. Its sessions and transcripts are deleted."
-                },
-                "remove",
-            ),
             Confirm::Session(_, name) => (
                 format!("Close {name}?"),
                 "The agent is stopped if it is working and the conversation is deleted. When it is the last chat in its worktree and nothing is uncommitted, the worktree is removed too, and its branch if merged.",
@@ -923,6 +951,20 @@ impl App {
                 "GitHub merges it with the project's merge method. The server checks first that the checks pass and that you approved its review; branch protection still applies.",
                 "merge",
             ),
+            Confirm::Node(_, name) => (
+                format!("Forget {name}?"),
+                "The node and its leftover worktree rows are removed from this server. Pair it again to bring it back.",
+                "forget",
+            ),
+            Confirm::Rewind(_, _, _, edit) => (
+                "Rewind to here?".to_string(),
+                if *edit {
+                    "The agent carries on from this message with your new text. Everything after it leaves what the model sees but stays in the transcript. Edits and commands after this point were not undone."
+                } else {
+                    "The agent carries on from this message. Everything after it leaves what the model sees but stays in the transcript. Edits and commands after this point were not undone."
+                },
+                "rewind",
+            ),
         };
         let mut done = false;
         let mut gone = None;
@@ -937,14 +979,16 @@ impl App {
                     if ui.add(Key::new(key).solid(tint).min_width(100.0)).clicked() {
                         if let Some(client) = &mut self.client {
                             match c {
-                                Confirm::Project(id, _) => client.remove_project(*id),
-                                Confirm::Worktree(id, _, _) => client.remove_worktree(*id, true),
                                 Confirm::Session(id, _) => {
                                     client.delete_session(*id);
                                     gone = Some(*id);
                                 }
                                 Confirm::Issue(id, _) => client.delete_issue(*id),
                                 Confirm::Merge(pid, n, _) => client.pull_merge(*pid, *n),
+                                Confirm::Node(id, _) => client.forget_node(*id),
+                                Confirm::Rewind(session, at, text, edit) => {
+                                    client.rewind(*session, *at, edit.then_some(text.as_str()));
+                                }
                             }
                         }
                         done = true;

@@ -50,7 +50,20 @@ fn secret_target(real: &Path, vault: Option<&Path>) -> bool {
         || real.components().any(|c| matches!(c, Component::Normal(n) if secret_name(&n.to_string_lossy())))
 }
 
+pub const PROXY_DEFAULT: [&str; 7] = ["gh", "ssh", "scp", "kubectl", "docker", "helm", "virsh"];
+pub const MEMORY_SHIM: &str = "agent-memory";
+pub const SHIM: &str = "#!/bin/sh\nexec \"${AGENTBENCH_PROXY_BIN:-agentbench-server}\" node-proxy \"${0##*/}\" \"$@\"\n";
+
 pub fn pack(dir: &Path) -> Packed {
+    pack_with(dir, &[])
+}
+
+pub fn pack_shims(dir: &Path, names: &[String]) -> Packed {
+    let extra: Vec<(String, Vec<u8>)> = names.iter().map(|n| (n.clone(), SHIM.as_bytes().to_vec())).collect();
+    pack_with(dir, &extra)
+}
+
+pub fn pack_with(dir: &Path, extra: &[(String, Vec<u8>)]) -> Packed {
     let mut bytes = Vec::new();
     let mut files = Vec::new();
     let skipped: std::sync::Arc<Mutex<Vec<String>>> = Default::default();
@@ -86,16 +99,29 @@ pub fn pack(dir: &Path) -> Packed {
         let Ok(rel) = entry.path().strip_prefix(dir) else { continue };
         let Ok(body) = fs::read(entry.path()) else { continue };
         let name = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        if extra.iter().any(|(n, _)| *n == name) {
+            continue;
+        }
         let exec = executable(entry.path());
-        bytes.extend_from_slice(&(name.len() as u32).to_be_bytes());
-        bytes.extend_from_slice(name.as_bytes());
-        bytes.push(exec as u8);
-        bytes.extend_from_slice(&(body.len() as u64).to_be_bytes());
-        bytes.extend_from_slice(&body);
+        add_entry(&mut bytes, &name, exec, &body);
         files.push(name);
+    }
+    let mut extra: Vec<&(String, Vec<u8>)> = extra.iter().collect();
+    extra.sort();
+    for (name, body) in extra {
+        add_entry(&mut bytes, name, true, body);
+        files.push(name.clone());
     }
     let skipped = skipped.lock().unwrap_or_else(|x| x.into_inner()).clone();
     Packed { version: version_of(&bytes), bytes, files, skipped }
+}
+
+fn add_entry(bytes: &mut Vec<u8>, name: &str, exec: bool, body: &[u8]) {
+    bytes.extend_from_slice(&(name.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(name.as_bytes());
+    bytes.push(exec as u8);
+    bytes.extend_from_slice(&(body.len() as u64).to_be_bytes());
+    bytes.extend_from_slice(body);
 }
 
 #[cfg(unix)]
@@ -265,6 +291,24 @@ mod tests {
         assert!(!p.files.iter().any(|f| f.starts_with("notes") || f.starts_with("docs")), "{:?}", p.files);
         assert!(!String::from_utf8_lossy(&p.bytes).contains("hunter2"));
         assert!(p.skipped.iter().any(|s| s.contains("notes")) && p.skipped.iter().any(|s| s.contains("docs")), "{:?}", p.skipped);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shims_are_added_as_executables_and_win_over_a_real_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("gh"), "real").unwrap();
+        fs::write(d.path().join("keep"), "x").unwrap();
+        let p = pack_shims(d.path(), &["gh".to_string(), "ssh".to_string()]);
+        assert_eq!(p.files, vec!["keep", "gh", "ssh"]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("bin");
+        unpack(&to, &p.version, &p.bytes).unwrap();
+        assert_eq!(fs::read_to_string(to.join("gh")).unwrap(), SHIM);
+        assert_eq!(fs::read_to_string(to.join("ssh")).unwrap(), SHIM);
+        assert_eq!(fs::metadata(to.join("ssh")).unwrap().permissions().mode() & 0o111, 0o111);
+        unlock(out.path());
     }
 
     #[test]

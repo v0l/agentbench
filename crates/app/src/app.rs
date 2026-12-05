@@ -457,16 +457,13 @@ struct Start {
 enum Page {
     General,
     Speech,
-    Projects,
+    Autopilot,
     Agent,
     Titles,
 }
 
 struct Settings {
     page: Page,
-    project_filter: String,
-    renaming: Option<(Id, String)>,
-    deploying: Option<(Id, String)>,
     speech: crate::voice::Settings,
     place: Where,
     url: String,
@@ -484,6 +481,7 @@ struct Settings {
     alerts: bool,
     alerts_managed: bool,
     issues_first: bool,
+    frame_stats: bool,
     /// Set by the scan key, for the window to open the camera.
     scan: bool,
     /// The token of the server this window is connected to, which the code carries.
@@ -645,11 +643,11 @@ struct HandsFree {
 }
 
 enum Confirm {
-    Project(Id, String),
-    Worktree(Id, String, bool),
     Session(SessionId, String),
     Issue(Id, String),
     Merge(Id, i64, String),
+    Node(Id, String),
+    Rewind(SessionId, Id, String, bool),
 }
 
 #[derive(Default)]
@@ -665,8 +663,11 @@ struct Transcript {
     content_h: f32,
     view_h: f32,
     shift: Option<f32>,
+    place: agent_ui::anchor::Anchor,
     seek: Option<i64>,
     sought: Option<Id>,
+    rewound: Vec<Id>,
+    open_rewound: HashSet<Id>,
     /// How tall each message was when last laid out, so the ones scrolled out of sight are not
     /// laid out again, only given their room. Thrown away when the width or the look changes.
     heights: Heights,
@@ -685,9 +686,9 @@ struct Heights {
 
 impl Heights {
     /// Move to a new width and look: measured heights turn into guesses.
-    fn keep_for(&mut self, key: (u32, u32, u32), width: f32) {
+    fn keep_for(&mut self, key: (u32, u32, u32), width: f32) -> bool {
         if self.key == key {
-            return;
+            return false;
         }
         // Text wraps about in proportion to the width; a different text size or font changes
         // heights in ways not worth guessing, but a stale guess is still better than none.
@@ -701,6 +702,7 @@ impl Heights {
         }
         self.key = key;
         self.width = width;
+        true
     }
 
     /// The height of an entry, measured if possible, else guessed.
@@ -776,6 +778,7 @@ pub struct App {
     vision_edit: Option<VisionEdit>,
     group: Group,
     rename_chat: Option<(SessionId, String)>,
+    rename_project: Option<(Id, String)>,
     viewer: Option<viewer::Viewer>,
     project: Option<Id>,
     session: Option<SessionId>,
@@ -860,13 +863,13 @@ pub struct App {
     awaiting: Option<Id>,
     title_sent: String,
     thinking: bool,
+    frame_stats: bool,
     /// How many times the fonts were swapped, so measured transcript heights are dropped.
     fonts_loaded: u32,
     /// Whether a phone tells you in the background when a chat needs you or finishes.
     alerts: bool,
     alerts_managed: bool,
     issues_first: bool,
-    triage_open: bool,
     questions: questions::QuestionsLog,
     github: HashMap<Id, github::GithubView>,
     gh_tab: github::GhTab,
@@ -874,6 +877,7 @@ pub struct App {
     detail: Option<Id>,
     /// Put the cursor back in this tile's composer: set when speech lands in its draft.
     refocus: Option<Tile>,
+    rewind_to: Option<(SessionId, Id)>,
     /// How tall each tile's composer was when last drawn, so the transcript leaves it room.
     composer_h: HashMap<Option<Tile>, f32>,
     /// The tile being drawn, so a key pressed in it knows whose draft it works on.
@@ -930,6 +934,9 @@ impl App {
         pairing_file: Option<std::path::PathBuf>,
     ) -> App {
         install(ctx);
+        crate::probe::from_env();
+        crate::probe::count_repaints(ctx);
+        crate::probe::count_uploads(ctx);
         agent_ui::form::set_hooks(agent_ui::form::Hooks {
             drawn: crate::system::ime_field,
             owns_clipboard: crate::system::owns_clipboard,
@@ -1021,6 +1028,7 @@ impl App {
             vision_edit: None,
             group: Group::State,
             rename_chat: None,
+            rename_project: None,
             viewer: None,
             project: None,
             session: None,
@@ -1108,6 +1116,7 @@ impl App {
             awaiting: None,
             title_sent: String::new(),
             refocus: None,
+            rewind_to: None,
             composer_h: HashMap::new(),
             drawing: None,
             speaking_in: None,
@@ -1115,12 +1124,11 @@ impl App {
             hearing: false,
             fonts_loaded: 0,
             thinking: storage.and_then(|s| s.get_string("thinking")).as_deref() != Some("false"),
+            frame_stats: storage.and_then(|s| s.get_string("frame_stats")).as_deref() == Some("true"),
             alerts: storage.and_then(|s| s.get_string("alerts")).as_deref() != Some("false"),
             alerts_managed: storage.and_then(|s| s.get_string("alerts_managed")).as_deref()
                 == Some("true"),
             issues_first: storage.and_then(|s| s.get_string("issues_first")).as_deref()
-                == Some("true"),
-            triage_open: storage.and_then(|s| s.get_string("triage_open")).as_deref()
                 == Some("true"),
             questions: questions::QuestionsLog::opened(storage.and_then(|s| s.get_string("questions_open")).as_deref() == Some("true")),
             github: HashMap::new(),
@@ -1131,6 +1139,9 @@ impl App {
             failures: 0,
             network: crate::system::network_generation(),
         };
+        if app.frame_stats {
+            crate::probe::enable(true);
+        }
         if !app.remote {
             app.start_local(ctx);
         } else if url.is_empty() || token.is_empty() {
@@ -1155,10 +1166,10 @@ impl App {
         storage.set_string("view", self.view.map(|v| v.to_string()).unwrap_or_default());
         storage.set_string("home_supervisor", self.home_supervisor.to_string());
         storage.set_string("thinking", self.thinking.to_string());
+        storage.set_string("frame_stats", self.frame_stats.to_string());
         storage.set_string("alerts", self.alerts.to_string());
         storage.set_string("alerts_managed", self.alerts_managed.to_string());
         storage.set_string("issues_first", self.issues_first.to_string());
-        storage.set_string("triage_open", self.triage_open.to_string());
         storage.set_string("questions_open", self.questions.open.to_string());
         self.speech.save(storage);
         storage.set_string("grid", self.grid.key());
@@ -1490,7 +1501,7 @@ impl App {
         if let Some(st) = &mut self.settings {
             st.page = match page {
                 "speech" => Page::Speech,
-                "projects" => Page::Projects,
+                "autopilot" | "projects" => Page::Autopilot,
                 "agent" => Page::Agent,
                 "titles" => Page::Titles,
                 _ => Page::General,
@@ -1725,9 +1736,35 @@ impl App {
         }
     }
 
+    fn rewindable(&self, session: SessionId) -> Option<Option<&'static str>> {
+        let s = self.session_by_id(session)?;
+        if !self.server_has(s.project_id, agentbench_core::API_REWIND) {
+            return Some(Some("the server is older than this feature"));
+        }
+        if s.status.busy() {
+            return Some(Some("stop the agent first"));
+        }
+        if self.worktree(s.worktree_id).is_some_and(|w| self.node_lost(&w.node_name)) {
+            return Some(Some("the node this session runs on is offline"));
+        }
+        let agent = self
+            .overview
+            .as_ref()
+            .and_then(|o| o.agents.iter().find(|a| a.name == s.agent));
+        if !agent.is_none_or(|a| a.rewinds) {
+            return Some(Some("this agent carries its own conversation"));
+        }
+        Some(None)
+    }
+
+    fn rewound_open(&self, session: SessionId, id: Id) -> bool {
+        self.transcripts
+            .get(&session)
+            .is_some_and(|t| t.open_rewound.contains(&id))
+    }
+
     /// Read a reply aloud with the connected server's voice, or stop if that reply is being read.
-    pub(super) fn toggle_reading(&mut self, ctx: &egui::Context, id: Id, text: &str) {
-        if self.reading == Some(id) && self.reader.busy() {
+    pub(super) fn toggle_reading(&mut self, ctx: &egui::Context, id: Id, text: &str) {        if self.reading == Some(id) && self.reader.busy() {
             self.reader.stop();
             self.reading = None;
             return;
@@ -2614,12 +2651,12 @@ impl App {
         self.transcripts.get(&session).map_or(0, |t| t.messages.len())
     }
 
-    pub fn transcript_view_height(&self, session: SessionId) -> f32 {
-        self.transcripts.get(&session).map_or(0.0, |t| t.view_h)
+    pub fn transcript_top(&self, session: SessionId) -> Option<(Id, f32)> {
+        self.transcripts.get(&session).and_then(|t| t.place.top())
     }
 
-    pub fn triage_open(&self) -> bool {
-        self.triage_open
+    pub fn transcript_view_height(&self, session: SessionId) -> f32 {
+        self.transcripts.get(&session).map_or(0.0, |t| t.view_h)
     }
 
     pub fn server_label(&self, id: Id) -> Option<String> {
@@ -2848,7 +2885,6 @@ impl App {
         } else if self.view != Some(slot) {
             self.set_view(Some(slot));
         }
-        self.triage_open = true;
         self.open_supervisor();
     }
 
@@ -2907,11 +2943,11 @@ impl App {
             return;
         };
         let name = self.project_name(project);
-        self.open_settings();
-        if let Some(st) = &mut self.settings {
-            st.page = Page::Projects;
-            st.renaming = Some((project, name));
-        }
+        self.rename_project = Some((project, name));
+    }
+
+    pub fn rename_project_open(&self) -> bool {
+        self.rename_project.is_some()
     }
 
     pub fn start_rename_chat(&mut self, sid: SessionId) {
@@ -3181,6 +3217,20 @@ impl App {
                 self.notice = Some((true, "stopping".into()));
                 self.restore_queued(sid, &queued);
             }
+            Reply::Rewound(sid, n) => {
+                self.notice = Some((true, format!("rewound {n} message{} to here", if n == 1 { "" } else { "s" })));
+                if let Some(t) = self.transcripts.get_mut(&sid) {
+                    t.rows.clear();
+                    t.messages.clear();
+                    t.last = 0;
+                    t.complete = false;
+                    t.loading = false;
+                    t.older_loading = false;
+                    t.rewound.clear();
+                    t.open_rewound.clear();
+                }
+                self.fetch_messages(sid);
+            }
             Reply::Screen(sid, screen) => {
                 if let Some(t) = self.terminal.as_mut().filter(|t| t.session == sid) {
                     t.screen = Some(screen);
@@ -3318,6 +3368,7 @@ impl App {
                 }
             }
             Reply::Done(said) => {
+                self.nodes_asked = None;
                 self.github_stale();
                 if !said.is_empty() {
                     self.notice = Some((true, said));
@@ -3651,15 +3702,6 @@ impl App {
         self.autopilot().map(|a| a.default_level).unwrap_or_default()
     }
 
-    pub fn project_level(&self, id: Id) -> Option<(agentbench_core::Automation, bool)> {
-        let p = self.overview.as_ref()?.projects.iter().find(|p| p.id == id)?;
-        Some((p.level(self.default_level()), p.automation.is_none()))
-    }
-
-    pub fn set_project_level(&mut self, id: Id, level: Option<agentbench_core::Automation>) {
-        self.patch_project(id, ProjectPatch { automation: Some(level), ..Default::default() });
-    }
-
     pub fn set_project_risky(&mut self, id: Id, risky: Vec<agentbench_core::Risky>) {
         self.patch_project(id, ProjectPatch { risky: Some(risky), ..Default::default() });
     }
@@ -3729,24 +3771,6 @@ impl App {
         }
     }
 
-    pub(super) fn level_row(&mut self, ui: &mut Ui, project: &Project, width: f32) {
-        let default = self.default_level();
-        let level = project.level(default);
-        let inherited = project.automation.is_none();
-        let label = format!("{} automation", project.name);
-        let mut picked = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let width = width.min((ui.available_width() - 100.0).max(60.0));
-            picked = level_slider(ui, &label, level, inherited, width);
-            let word = if inherited { format!("{} (default)", level.label()) } else { level.label().to_string() };
-            Line::new().set(word).size(11.0).tint(if inherited { READOUT_DIM } else { READOUT }).show(ui);
-        });
-        if let Some(l) = picked {
-            self.set_project_level(project.id, Some(l));
-        }
-    }
-
     pub fn set_auto_close(&mut self, on: bool) {
         if let Some(a) = self.overview.as_mut().and_then(|o| o.autopilot.as_mut()) {
             a.auto_close = on;
@@ -3788,6 +3812,7 @@ impl App {
     }
 
     pub fn open_session(&mut self, sid: SessionId, project: Id) {
+        self.rewind_to = None;
         self.session = Some(sid);
         self.project = Some(project);
         self.opened.insert(project);
@@ -3806,6 +3831,38 @@ impl App {
         let focus = self.focus_slot();
         self.focus_at = place(&mut self.slots, shown, focus, sid);
         self.fetch_messages(sid);
+    }
+
+    pub fn set_frame_stats(&mut self, on: bool) {
+        self.frame_stats = on;
+        crate::probe::enable(on);
+    }
+
+    pub fn frame_stats(&self) -> bool {
+        self.frame_stats
+    }
+
+    fn frame_stats_line(&self, ctx: &egui::Context) {
+        if !self.frame_stats {
+            return;
+        }
+        let text = crate::probe::last()
+            .map(|r| r.short())
+            .unwrap_or_else(|| "measuring frames".to_string());
+        egui::Area::new(egui::Id::unique("frame-stats"))
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .anchor(egui::Align2::LEFT_TOP, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_black_alpha(190))
+                    .inner_margin(Margin::symmetric(3, 0))
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(
+                            egui::RichText::new(text).monospace().size(8.0).color(egui::Color32::WHITE),
+                        ).extend());
+                    });
+            });
     }
 
     pub fn set_issues_first(&mut self, on: bool) {
@@ -4065,39 +4122,17 @@ impl App {
     }
 
     fn board_levels(&mut self, ui: &mut Ui, projects: &[Project]) {
-        let open = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("board_levels"))).unwrap_or(false);
-        let mut flip = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let key = ui.add(Key::new(if open { "hide levels" } else { "levels" }).outline(VALUE));
-            key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "project levels"));
-            flip = key.clicked();
-            if !open {
-                let default = self.default_level();
-                for p in projects {
-                    let level = p.level(default);
-                    let tint = if p.automation.is_none() { READOUT_DIM } else { READOUT };
-                    let text = format!("{} {}", p.name, level.label());
-                    let c = chip(ui, &text, tint, p.automation.is_some()).on_hover_text(level.about());
-                    c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
-                }
+            let default = self.default_level();
+            for p in projects {
+                let level = p.level(default);
+                let tint = if p.automation.is_none() { READOUT_DIM } else { READOUT };
+                let text = format!("{} {}", p.name, level.label());
+                let c = chip(ui, &text, tint, p.automation.is_some()).on_hover_text(level.about());
+                c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
             }
         });
-        if open {
-            ui.add_space(4.0);
-            egui::ScrollArea::vertical().id_salt("board_levels").max_height(180.0).show(ui, |ui| {
-                for p in projects {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.allocate_ui(Vec2::new(140.0, 18.0), |ui| { ui.set_width(140.0); Line::new().value(&p.name).size(11.0).elided(ui); });
-                        self.level_row(ui, p, 160.0);
-                    });
-                }
-            });
-        }
-        if flip {
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("board_levels"), !open));
-        }
     }
 
     fn drop_on_column(&mut self, ui: &mut Ui, rect: egui::Rect, state: IssueState) {
@@ -4295,6 +4330,10 @@ impl App {
                     let text = format!("model {}", issue.wanted_level().map_or("", |l| l.as_str()));
                     let c = chip(ui, &text, TRACE, false);
                     c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+                }
+                for lc in crate::app::projects::label_chips(issue) {
+                    let c = chip(ui, lc.text, WARN, true).on_hover_text(lc.hover);
+                    c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, lc.hover));
                 }
                 if !issue.waiting_on.is_empty() && deps_known {
                     let full = format!(
@@ -4682,7 +4721,10 @@ impl App {
                 top: 8 + above as i8,
                 bottom: 6,
             }))
-            .show(ui, |ui| self.header(ui));
+            .show(ui, |ui| {
+                let _t = crate::probe::span(crate::probe::Part::Header);
+                self.header(ui)
+            });
         if let Some((ok, text)) = self.notice.clone() {
             let tone = if ok { Tone::Ok } else { Tone::Fault };
             if egui_bench::toast::toast(&ctx, "notice", &text, tone) {
@@ -4740,6 +4782,7 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         crate::system::copy_what_egui_copied(&ctx);
+        self.frame_stats_line(&ctx);
         crate::system::ime_after_frame(&ctx);
         self.keep_drawing_while_the_keyboard_moves(&ctx);
     }
@@ -4766,7 +4809,10 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let begin = crate::probe::frame_begin();
+        crate::probe::log_surface(ui.ctx());
         self.frame(ui);
+        crate::probe::frame_end(begin);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -4826,6 +4872,38 @@ mod tests {
         let kept: Vec<_> = [&a, &b, &c, &done].into_iter().filter(|i| filter_keeps(Filter::Process, i)).collect();
         assert_eq!(kept.iter().map(|i| i.id).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(kept.iter().map(|i| process_count(i)).sum::<u32>(), 4);
+    }
+
+    #[test]
+    fn the_waiting_gpu_count_skips_done_issues() {
+        let a = issue(1, "a", &["waiting-gpu"], 0);
+        let b = issue(2, "b", &["bug"], 0);
+        let mut c = issue(3, "c", &["Waiting-GPU"], 0);
+        let mut d = issue(4, "d", &["waiting-gpu"], 0);
+        d.state = IssueState::Done;
+        c.state = IssueState::Todo;
+        assert_eq!(crate::app::projects::waiting_gpu_count(&[a, b, c, d]), 2);
+    }
+
+    #[test]
+    fn only_waiting_gpu_gets_a_chip_and_a_parking_label_does_not() {
+        use crate::app::projects::{label_chips, LabelChip};
+        let waiting = issue(1, "a", &["bug", "Waiting-GPU"], 0);
+        assert_eq!(label_chips(&waiting), [LabelChip { text: "waiting gpu", hover: "waiting for the GPUs" }]);
+        for parking in ["needs-gpu", "blocked", "parked", "bug"] {
+            assert!(label_chips(&issue(2, "b", &[parking], 0)).is_empty(), "{parking}");
+        }
+        let mut done = issue(3, "c", &["waiting-gpu"], 0);
+        done.state = IssueState::Done;
+        assert!(label_chips(&done).is_empty());
+    }
+
+    #[test]
+    fn the_projects_header_counts_waiting_gpu_issues() {
+        use crate::app::projects::waiting_gpu_header;
+        assert_eq!(waiting_gpu_header(0), None);
+        assert_eq!(waiting_gpu_header(1).as_deref(), Some("1 waiting for the GPUs"));
+        assert_eq!(waiting_gpu_header(3).as_deref(), Some("3 waiting for the GPUs"));
     }
 
     #[test]
@@ -4956,6 +5034,7 @@ mod tests {
         let call = |id: i64, name: &str, input: serde_json::Value| Message {
             id,
             session_id: SessionId(Default::default()),
+            rewound: None,
             entry: Entry::Tool {
                 call_id: format!("c{id}"),
                 name: name.into(),
@@ -5131,6 +5210,7 @@ mod tests {
         Message {
             id,
             session_id: SessionId::default(),
+            rewound: None,
             entry: Entry::Assistant { text: text.into() },
             created_at: 0,
         }

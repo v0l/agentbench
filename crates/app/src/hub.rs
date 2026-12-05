@@ -518,18 +518,6 @@ impl Hub {
         self.server_has(self.supervisor_slot(), agentbench_core::API_SUPERVISOR_LOG)
     }
 
-    pub fn triage_run(&mut self) {
-        let slot = self.supervisor_slot();
-        self.link(slot).client.triage_run();
-    }
-
-    pub fn triage_patch(&mut self, patch: &agentbench_core::TriagePatch) {
-        let slot = self.supervisor_slot();
-        let mut patch = patch.clone();
-        patch.note_project = patch.note_project.map(untag);
-        self.link(slot).client.triage_patch(&patch);
-    }
-
     pub fn triage_decide(&mut self, id: Id, accept: bool) {
         let (c, id) = self.by_id(id);
         c.triage_decide(id, accept);
@@ -779,6 +767,10 @@ impl Hub {
 
     pub fn interrupt(&mut self, session: SessionId) {
         self.by_session(session).interrupt(session);
+    }
+
+    pub fn rewind(&mut self, session: SessionId, message_id: Id, text: Option<&str>) {
+        self.by_session(session).rewind(session, message_id, text);
     }
 
     pub fn jobs(&mut self, session: SessionId) {

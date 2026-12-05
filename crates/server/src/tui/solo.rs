@@ -67,6 +67,7 @@ impl Chat {
             session_id: self.session,
             entry,
             created_at: crate::store::now(),
+            rewound: None,
         });
         self.dirty.insert(id);
         id
@@ -308,7 +309,7 @@ impl Io for Sink {
             Event::Notice(text) => {
                 chat.entry(Entry::Notice { text });
             }
-            Event::Warning(text) | Event::Outage(text) => {
+            Event::Warning(text) | Event::Looping(text) | Event::Outage(text) => {
                 chat.entry(Entry::Warning { text });
             }
             Event::Paused { text, .. } => {
@@ -518,6 +519,7 @@ impl Solo {
             available: true,
             resumable: false,
             about: self.native.about(),
+            rewinds: false,
         };
         let project = Project {
             id: 0,
@@ -694,6 +696,9 @@ impl Backend for Solo {
             }
             Cmd::Delete(_) => self.reset(),
             Cmd::Open(_) | Cmd::Sessions => {}
+            Cmd::Rewind(..) => {
+                app.say(Tone::Info, "rewind works against a server; standalone chats cannot be rewound");
+            }
             Cmd::Refresh => self.inner.publish(),
         }
         false
@@ -785,6 +790,7 @@ mod tests {
             automation: String::new(),
             quota: String::new(),
             vision: String::new(),
+            on_node: false,
         };
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let solo = Solo::new(Arc::new(native), context, cwd.to_path_buf(), tx, save);

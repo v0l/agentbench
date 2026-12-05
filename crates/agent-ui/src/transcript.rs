@@ -28,7 +28,54 @@ impl File<'_> {
     pub fn is_markdown(&self) -> bool {
         self.mime == "text/markdown"
     }
+
+    pub fn copy_plan(&self) -> CopyPlan {
+        copy_plan(self.name, self.mime, self.size)
+    }
 }
+
+pub const BINDER_VM_SIZE: u64 = (1 << 20) - 2 * 4096;
+pub const PARCEL_BYTES_PER_CHAR: u64 = 2;
+pub const CLIPBOARD_TEXT_MAX: u64 = BINDER_VM_SIZE / PARCEL_BYTES_PER_CHAR - 4096;
+pub const CLIPBOARD_IMAGE_MAX: u64 = 20 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyPlan {
+    Text,
+    Image,
+    TooLarge,
+    Nothing,
+}
+
+const TEXT_EXTENSIONS: &[&str] = &[
+    "txt", "log", "md", "markdown", "csv", "json", "html", "htm", "svg", "rs", "py", "js", "ts",
+    "toml", "yaml", "yml", "sh", "c", "h", "cpp", "go", "java", "kt", "css", "xml", "sql", "diff",
+    "patch",
+];
+
+pub fn copy_plan(name: &str, mime: &str, size: u64) -> CopyPlan {
+    let mime = mime.trim().to_ascii_lowercase();
+    let ext = name.rsplit_once('.').map(|(_, e)| e.trim().to_ascii_lowercase());
+    let svg = mime == "image/svg+xml" || ext.as_deref() == Some("svg");
+    let image = mime.starts_with("image/") && !svg;
+    let text = svg
+        || mime.starts_with("text/")
+        || mime == "application/json"
+        || mime.ends_with("+json")
+        || mime.ends_with("+xml")
+        || (!image
+            && (mime.is_empty() || mime == "application/octet-stream")
+            && ext.as_deref().is_some_and(|e| TEXT_EXTENSIONS.contains(&e)));
+    if image {
+        return if size > CLIPBOARD_IMAGE_MAX { CopyPlan::TooLarge } else { CopyPlan::Image };
+    }
+    if text {
+        return if size > CLIPBOARD_TEXT_MAX { CopyPlan::TooLarge } else { CopyPlan::Text };
+    }
+    CopyPlan::Nothing
+}
+
+pub const TOO_LARGE_TO_COPY: &str = "Too large to copy, use Download";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Question<'a> {
@@ -70,7 +117,10 @@ pub enum Action {
     Answer(Vec<String>),
     Read,
     Save,
+    Copy,
     Open,
+    Rewind,
+    Edit,
 }
 
 pub enum Thumb {
@@ -111,13 +161,13 @@ pub struct Show<'a> {
     pub reading: Option<i64>,
     pub read_aloud: bool,
     pub save: bool,
+    pub rewind: Option<Option<&'a str>>,
 }
 
 pub fn entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Action> {
     match item {
         Item::You { text, files, from, at, queued } => {
-            you(ui, show, id, text, files, from, *at, *queued);
-            None
+            you(ui, show, id, text, files, from, *at, *queued)
         }
         Item::Said { text } => {
             let mut read = false;
@@ -222,20 +272,26 @@ pub fn you(
     from: &[String],
     at: Option<i64>,
     queued: bool,
-) {
+) -> Option<Action> {
     let who = if from.is_empty() { "you".to_string() } else { format!("from {}", from.join(", ")) };
     let foldable = !queued && !from.is_empty();
     let open_id = egui::Id::unique(("you-open", id));
     let mut open = !foldable || ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     let when = at.map(|t| crate::widgets::ago(t, show.now)).unwrap_or_default();
+    let (rewind, rewound) = match (&show.rewind, queued, from.is_empty()) {
+        (Some(state), false, true) => (Some(*state), None),
+        (Some(state), false, false) => (None, Some(*state)),
+        _ => (None, None),
+    };
     ui.add_space(6.0);
     let (rail, fill) = if queued {
         (LEGEND, egui::Color32::TRANSPARENT)
-    } else if foldable && !open {
+    } else if (foldable && !open) || rewound.is_some() {
         (ETCH, egui::Color32::TRANSPARENT)
     } else {
         (READOUT, PANEL)
     };
+    let mut action = None;
     rail_block(ui, rail, fill, |ui| {
         if queued {
             Line::new()
@@ -245,31 +301,96 @@ pub fn you(
                 .note("queued: the agent has not read this yet")
                 .size(10.0)
                 .show(ui);
-        } else if foldable {
+        } else {
             let head = ui
                 .horizontal(|ui| {
-                    let mark = if open { "▾" } else { "▸" };
-                    ui.label(egui::RichText::new(mark).font(mono(11.0)).color(LEGEND));
+                    if foldable {
+                        let mark = if open { "▾" } else { "▸" };
+                        ui.label(egui::RichText::new(mark).font(mono(11.0)).color(LEGEND));
+                    }
                     let mut line = Line::new().legend(&who).size(10.0).gap(8.0).note(when.clone()).size(10.0);
-                    if !open {
+                    if foldable && !open {
                         line = line.gap(8.0).value(first_line(text)).size(11.0).tint(VALUE);
                     }
                     line.elided(ui);
+                    if let Some(state) = rewind {
+                        let usable = state.is_none();
+                        let phone = crate::key::phone(ui.ctx());
+                        let why = state.unwrap_or_default().to_string();
+                        let key = crate::key::Key::new("rewind to here")
+                            .outline(VALUE)
+                            .enabled(usable)
+                            .id_salt(("rewind", id));
+                        let r = ui.add(key);
+                        r.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                usable,
+                                match state {
+                                    None => "rewind to here".to_string(),
+                                    Some(why) => format!("rewind to here, not possible: {why}"),
+                                },
+                            )
+                        });
+                        let r = if usable {
+                            if phone {
+                                r
+                            } else {
+                                r.on_hover_text(
+                                    "go back to this message, everything after it leaves what the model sees",
+                                )
+                            }
+                        } else {
+                            r.on_disabled_hover_text(why.clone())
+                        };
+                        if r.clicked() {
+                            action = Some(Action::Rewind);
+                        }
+                        let edit = crate::key::Key::new("edit and resend")
+                            .outline(VALUE)
+                            .enabled(usable)
+                            .id_salt(("edit-resend", id));
+                        let er = ui.add(edit);
+                        er.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                usable,
+                                match state {
+                                    None => "edit and resend".to_string(),
+                                    Some(why) => format!("edit and resend, not possible: {why}"),
+                                },
+                            )
+                        });
+                        let er = if usable {
+                            if phone {
+                                er
+                            } else {
+                                er.on_hover_text(
+                                    "put this message back in the composer; sending it rewinds to here and sends it again",
+                                )
+                            }
+                        } else {
+                            er.on_disabled_hover_text(why)
+                        };
+                        if er.clicked() {
+                            action = Some(Action::Edit);
+                        }
+                    }
                 })
                 .response
                 .interact(Sense::click());
-            head.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, true, open, who.clone())
-            });
-            if head.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if foldable {
+                head.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, true, open, who.clone())
+                });
+                if head.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if head.clicked() && action.is_none() {
+                    open = !open;
+                    ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
+                }
             }
-            if head.clicked() {
-                open = !open;
-                ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
-            }
-        } else {
-            Line::new().legend(&who).size(10.0).gap(8.0).note(when.clone()).size(10.0).show(ui);
         }
         if !open {
             return;
@@ -284,6 +405,7 @@ pub fn you(
         }
     });
     ui.add_space(4.0);
+    action
 }
 
 fn sent_file(ui: &mut Ui, show: &mut Show, id: i64, caption: &str, file: &File) -> Option<Action> {
@@ -311,10 +433,21 @@ fn sent_file(ui: &mut Ui, show: &mut Show, id: i64, caption: &str, file: &File) 
             text_preview(ui, show, id, file);
         }
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if show.save {
                 if press(ui, "save", true, Key::new("save").outline(VALUE)) {
                     action = Some(Action::Save);
+                }
+                match file.copy_plan() {
+                    CopyPlan::Text | CopyPlan::Image => {
+                        if press(ui, "copy", true, Key::new("copy").outline(VALUE)) {
+                            action = Some(Action::Copy);
+                        }
+                    }
+                    CopyPlan::TooLarge => {
+                        Line::new().note(TOO_LARGE_TO_COPY).size(10.0).show(ui);
+                    }
+                    CopyPlan::Nothing => {}
                 }
                 if press(ui, "open", true, Key::new("open").outline(VALUE)) {
                     action = Some(Action::Open);

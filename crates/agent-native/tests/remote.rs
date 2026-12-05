@@ -113,6 +113,35 @@ async fn file_and_bash_tools_give_the_same_answers_and_files_through_a_node() {
     assert_eq!(tree(here.path()), tree(there.path()));
 }
 
+fn git(dir: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git").arg("-C").arg(dir).args(args).status().unwrap().success();
+    assert!(ok, "git {args:?}");
+}
+
+#[tokio::test]
+async fn a_call_on_a_node_carries_the_primary_git_identity_and_commits_unsigned() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    git(dir.path(), &["config", "user.name", "Primary User"]);
+    git(dir.path(), &["config", "user.email", "primary@example.org"]);
+    git(dir.path(), &["config", "commit.gpgsign", "true"]);
+    git(dir.path(), &["config", "gpg.program", "/nonexistent-gpg"]);
+    let remote = node();
+    let seen = bash(&remote, dir.path(), "echo $GIT_AUTHOR_NAME:$GIT_AUTHOR_EMAIL:$GIT_COMMITTER_NAME:$GIT_COMMITTER_EMAIL", Duration::from_secs(20)).await;
+    assert!(seen.contains("Primary User:primary@example.org:Primary User:primary@example.org"), "{seen}");
+    let made = bash(&remote, dir.path(), "echo x > f && git add f && git commit -qm one && git log -1 --format='%an <%ae> %cn <%ce> %G?'", Duration::from_secs(20)).await;
+    assert!(made.contains("Primary User <primary@example.org> Primary User <primary@example.org> N"), "{made}");
+}
+
+#[tokio::test]
+async fn a_call_on_the_primary_has_no_identity_env_added() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    git(dir.path(), &["config", "user.name", "Primary User"]);
+    let seen = bash(&LocalHost::default(), dir.path(), "echo [$GIT_AUTHOR_NAME]", Duration::from_secs(20)).await;
+    assert!(seen.contains("[]"), "{seen}");
+}
+
 #[tokio::test]
 async fn the_memory_cap_message_is_the_local_one() {
     let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
