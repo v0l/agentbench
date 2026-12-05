@@ -20,6 +20,13 @@ pub fn goal_counts(issues: &[Issue], project: Id, goal: &str) -> [usize; 5] {
     issue_counts(&mine, project)
 }
 
+pub fn waiting_gpu_count(issues: &[Issue]) -> usize {
+    issues
+        .iter()
+        .filter(|i| i.state != IssueState::Done && i.labels.iter().any(|l| l.eq_ignore_ascii_case("waiting-gpu")))
+        .count()
+}
+
 pub fn last_activity(project: &Project, issues: &[Issue], sessions: &[Session]) -> i64 {
     let issue = issues.iter().filter(|i| i.project_id == project.id).map(|i| i.updated_at).max();
     let session = sessions.iter().filter(|s| s.project_id == project.id).map(|s| s.updated_at).max();
@@ -166,6 +173,12 @@ impl App {
             });
         }
         let ids = self.listed_projects();
+        let waiting_gpu = self.overview.as_ref().map_or(0, |o| waiting_gpu_count(&o.issues));
+        if waiting_gpu > 0 {
+            let text = format!("{waiting_gpu} waiting for the GPUs");
+            let c = chip(ui, &text, WARN, true).on_hover_text("issues labelled waiting-gpu");
+            c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+        }
         let rows: Vec<Row> = {
             let o = self.overview.as_ref().unwrap();
             let default = self.default_level();

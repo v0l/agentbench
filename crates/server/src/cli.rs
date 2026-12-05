@@ -126,6 +126,13 @@ pub enum IssueAction {
     Work {
         id: i64,
     },
+    /// List open issues, optionally only those with a label, like waiting-gpu.
+    List {
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long, help = "Include done issues.")]
+        all: bool,
+    },
     Levels {
         project: String,
         #[arg(long)]
@@ -301,6 +308,42 @@ async fn project_id_remote(server: &crate::tui::Server, name: &str) -> Result<i6
         .find(|p| p.name == name || p.id.to_string() == name)
         .map(|p| p.id)
         .ok_or_else(|| format!("no project named {name}"))
+}
+
+pub fn issue_list_text(issues: &[agentbench_core::Issue], label: Option<&str>, all: bool) -> String {
+    let mut rows: Vec<&agentbench_core::Issue> = issues
+        .iter()
+        .filter(|i| all || i.state != agentbench_core::IssueState::Done)
+        .filter(|i| label.is_none_or(|l| crate::api::has_label(i, l)))
+        .collect();
+    rows.sort_by_key(|i| i.id);
+    if rows.is_empty() {
+        return "no issues".to_string();
+    }
+    rows.iter()
+        .map(|i| format!("#{} {} {}{}", i.id, i.state.as_str(), i.title, if i.labels.is_empty() { String::new() } else { format!(" [{}]", i.labels.join(", ")) }))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub async fn issue_list_command(
+    home: &std::path::Path,
+    url: Option<String>,
+    token: Option<String>,
+    label: Option<String>,
+    all: bool,
+) -> Result<String, String> {
+    let issues: Vec<agentbench_core::Issue> = match resolve_target(home, url, token)? {
+        Target::Remote(server) => {
+            let v = remote_call(&server, reqwest::Method::GET, "/api/issues", None).await?;
+            serde_json::from_value(v).map_err(|e| e.to_string())?
+        }
+        Target::Local(home) => {
+            let store = Store::open_with_memory(&home.join("agentbench.db"), crate::memory::default_root()).map_err(|e| e.0)?;
+            store.issues().map_err(|e| e.0)?
+        }
+    };
+    Ok(issue_list_text(&issues, label.as_deref(), all))
 }
 
 pub async fn issue_work_command(
@@ -1130,6 +1173,11 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
+    if let Some(Command::Issue { action: IssueAction::List { label, all } }) = &cli.command {
+        let out = issue_list_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), label.clone(), *all).await?;
+        println!("{out}");
+        return Ok(());
+    }
     if let Some(Command::Issue { action: IssueAction::Work { id } }) = &cli.command {
         let out = issue_work_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), *id).await?;
         println!("{out}");
@@ -1339,7 +1387,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                     println!("#{} {} model {}", i.id, i.title, i.model_level.map_or("default", |l| l.as_str()));
                     Ok(())
                 }
-                IssueAction::Work { .. } => unreachable!("handled before the store opens"),
+                IssueAction::Work { .. } | IssueAction::List { .. } => unreachable!("handled before the store opens"),
                 IssueAction::Set { id, model } => {
                     let patch = agentbench_core::IssuePatch { model_level: Some(level_flag(&model)?), ..Default::default() };
                     let i = store.update_issue(id, &patch).map_err(|e| e.0)?;
@@ -1403,6 +1451,26 @@ pub fn rename_project(store: &Store, project: &str, name: &str) -> Result<agentb
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn issue_list_filters_by_label_and_hides_done() {
+        let store = Store::memory().unwrap();
+        let (p, _) = crate::store::testing::project(&store, "/tmp/lister");
+        let mk = |title: &str, labels: &[&str]| {
+            store
+                .add_issue(&agentbench_core::NewIssue { project_id: p.id, title: title.into(), labels: labels.iter().map(|l| l.to_string()).collect(), ..Default::default() })
+                .unwrap()
+        };
+        mk("one", &["waiting-gpu"]);
+        mk("two", &["bug"]);
+        let gone = mk("three", &["waiting-gpu"]);
+        store.update_issue(gone.id, &agentbench_core::IssuePatch { state: Some(agentbench_core::IssueState::Done), ..Default::default() }).unwrap();
+        let issues = store.issues().unwrap();
+        let text = super::issue_list_text(&issues, Some("waiting-gpu"), false);
+        assert!(text.contains("one") && !text.contains("two") && !text.contains("three"), "{text}");
+        assert!(super::issue_list_text(&issues, Some("waiting-gpu"), true).contains("three"));
+        assert_eq!(super::issue_list_text(&issues, Some("nope"), false), "no issues");
+    }
+
     #[test]
     fn projects_rename_changes_the_name_and_refuses_unknown_or_empty() {
         let store = Store::memory().unwrap();

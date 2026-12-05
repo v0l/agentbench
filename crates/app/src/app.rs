@@ -4331,6 +4331,10 @@ impl App {
                     let c = chip(ui, &text, TRACE, false);
                     c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
                 }
+                if issue.labels.iter().any(|l| l.eq_ignore_ascii_case("waiting-gpu")) && issue.state != IssueState::Done {
+                    let c = chip(ui, "waiting gpu", WARN, true).on_hover_text("waiting for the GPUs");
+                    c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "waiting for the GPUs"));
+                }
                 if !issue.waiting_on.is_empty() && deps_known {
                     let full = format!(
                         "waiting on {}",
@@ -4868,6 +4872,17 @@ mod tests {
         let kept: Vec<_> = [&a, &b, &c, &done].into_iter().filter(|i| filter_keeps(Filter::Process, i)).collect();
         assert_eq!(kept.iter().map(|i| i.id).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(kept.iter().map(|i| process_count(i)).sum::<u32>(), 4);
+    }
+
+    #[test]
+    fn the_waiting_gpu_count_skips_done_issues() {
+        let a = issue(1, "a", &["waiting-gpu"], 0);
+        let b = issue(2, "b", &["bug"], 0);
+        let mut c = issue(3, "c", &["Waiting-GPU"], 0);
+        let mut d = issue(4, "d", &["waiting-gpu"], 0);
+        d.state = IssueState::Done;
+        c.state = IssueState::Todo;
+        assert_eq!(crate::app::projects::waiting_gpu_count(&[a, b, c, d]), 2);
     }
 
     #[test]

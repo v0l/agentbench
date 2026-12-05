@@ -2310,6 +2310,16 @@ mod tests {
     }
 
     #[test]
+    fn file_issue_and_update_issue_accept_waiting_gpu() {
+        let b = boss();
+        let filed = b.api.call("file_issue", &json!({"title": "t", "labels": ["waiting-gpu"]}), b.worker).unwrap();
+        let id = filed["filed"].as_i64().unwrap();
+        assert_eq!(b.s.issue(id).unwrap().labels, ["waiting-gpu"]);
+        b.api.call("update_issue", &json!({"id": b.issue, "labels": ["Waiting-GPU"]}), b.boss).unwrap();
+        assert_eq!(b.s.issue(b.issue).unwrap().labels, ["Waiting-GPU"]);
+    }
+
+    #[test]
     fn file_issue_and_update_issue_refuse_every_parking_label() {
         let b = boss();
         let before = b.s.issues().unwrap().len();

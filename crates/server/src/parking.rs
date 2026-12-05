@@ -6,6 +6,28 @@ pub const LABELS: [&str; 7] = ["needs-user", "needs-hardware", "needs-gpu", "nee
 pub const REFUSAL: &str = "the autopilot cannot take an issue with this label; leave it open and ask the user in chat";
 const MIGRATED: &str = "parking_labels_stripped";
 
+pub const WAITING_GPU: &str = "waiting-gpu";
+
+pub fn is_waiting_gpu(label: &str) -> bool {
+    label.trim().eq_ignore_ascii_case(WAITING_GPU)
+}
+
+pub fn has_waiting_gpu(labels: &[String]) -> bool {
+    labels.iter().any(|l| is_waiting_gpu(l))
+}
+
+pub fn is_gate(labels: &[String]) -> bool {
+    labels.iter().any(|l| l.trim().eq_ignore_ascii_case("gate"))
+}
+
+pub fn needs_gpu_window(title: &str, body: &str, labels: &[String]) -> bool {
+    let said = |t: &str| {
+        let t = t.to_lowercase();
+        t.contains("gpu window") || t.contains("needs the gpus") || t.contains("needs a gpu")
+    };
+    said(title) || said(body) || labels.iter().any(|l| said(l))
+}
+
 pub fn is_parking(label: &str) -> bool {
     LABELS.iter().any(|l| l.eq_ignore_ascii_case(label.trim()))
 }

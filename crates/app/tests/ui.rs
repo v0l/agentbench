@@ -4594,6 +4594,25 @@ fn a_v1_server_hides_the_dependency_ui_and_asks_for_a_server_update() {
 }
 
 #[test]
+fn a_waiting_gpu_issue_shows_a_chip_and_the_projects_view_counts_them() {
+    for (size, name) in [([1280.0, 800.0], "waiting-gpu-desktop"), ([390.0, 844.0], "waiting-gpu-phone")] {
+        let mut o = recorded_overview();
+        o["issues"][0]["labels"] = serde_json::json!(["waiting-gpu"]);
+        o["issues"][0]["state"] = "backlog".into();
+        let mut h = harness_at(canned_server(o.to_string()), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().set_issues_first(true);
+        h.run_steps(5);
+        h.run_steps(3);
+        shot(&mut h, name);
+        h.state_mut().set_tab_projects();
+        h.run_steps(5);
+        h.run_steps(3);
+        shot(&mut h, &format!("{name}-projects"));
+    }
+}
+
+#[test]
 fn a_current_server_shows_the_dependency_ui() {
     let mut o = recorded_overview();
     o["issues"][0]["waiting_on"] = serde_json::json!([2]);

@@ -1359,8 +1359,25 @@ async fn remove_worktree(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn issues(State(api): State<Api>, scope: Option<axum::Extension<SessionScope>>) -> Reply<Vec<agentbench_core::Issue>> {
+#[derive(Deserialize, Default)]
+struct IssuesQuery {
+    #[serde(default)]
+    label: Option<String>,
+}
+
+pub fn has_label(issue: &agentbench_core::Issue, label: &str) -> bool {
+    issue.labels.iter().any(|l| l.trim().eq_ignore_ascii_case(label.trim()))
+}
+
+async fn issues(
+    State(api): State<Api>,
+    scope: Option<axum::Extension<SessionScope>>,
+    Query(q): Query<IssuesQuery>,
+) -> Reply<Vec<agentbench_core::Issue>> {
     let mut all = api.runner.store().issues()?;
+    if let Some(label) = q.label.as_deref().filter(|l| !l.trim().is_empty()) {
+        all.retain(|i| has_label(i, label));
+    }
     if let Some(axum::Extension(SessionScope(project))) = scope {
         all.retain(|i| i.project_id == project);
     }
@@ -3009,6 +3026,21 @@ mod tests {
         let (_, issue) =
             call(&f.app, "POST", "/api/issues", Some(json!({"project_id": pid, "title": "Plain"})), T).await;
         assert_eq!(issue["state"], "todo");
+    }
+
+    #[tokio::test]
+    async fn issues_filter_by_label_over_http_and_waiting_gpu_is_accepted() {
+        let f = fixture();
+        let pid = project(&f).await;
+        for (title, labels) in [("a", json!(["waiting-gpu"])), ("b", json!(["bug"])), ("c", json!([]))] {
+            let (s, _) = call(&f.app, "POST", "/api/issues", Some(json!({"project_id": pid, "title": title, "labels": labels})), T).await;
+            assert_eq!(s, StatusCode::OK);
+        }
+        let (_, all) = call(&f.app, "GET", "/api/issues", None, T).await;
+        assert_eq!(all.as_array().unwrap().len(), 3);
+        let (_, some) = call(&f.app, "GET", "/api/issues?label=WAITING-GPU", None, T).await;
+        let titles: Vec<&str> = some.as_array().unwrap().iter().map(|i| i["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, ["a"]);
     }
 
     #[tokio::test]
