@@ -362,7 +362,10 @@ mod tests {
 
     #[test]
     fn a_session_slice_nests_under_the_workers_slice_by_its_name() {
-        assert_eq!(slice_name("d49a5fe6-be51-469b"), "agentbench-workers-d49a5fe6be51469b.slice");
+        assert_eq!(
+            slice_name("d49a5fe6-be51-469b"),
+            format!("{}-d49a5fe6be51469b.slice", root_slice())
+        );
     }
 
     struct Host {
@@ -481,7 +484,7 @@ mod tests {
         assert_eq!(h.cap(&s), Some(16_000));
         assert!(notes.iter().any(|n| n.contains("floor of 16000 MB")), "{notes:?}");
         assert_eq!(
-            h.cap("agentbench-workers.slice"),
+            h.cap(&format!("{}.slice", root_slice())),
             Some(16_000),
             "the root slice never caps a child below its floor"
         );
