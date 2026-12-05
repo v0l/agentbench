@@ -4033,7 +4033,7 @@ mod tests {
         let replacement = r.store.add_session(tree.id, "echo", "new", None, Some(a)).unwrap();
         r.ap.runner.pressure.lock().unwrap().messaged.insert(failed.id);
         r.ap.runner.pressure.lock().unwrap().messaged.insert(replacement.id);
-        r.ap.resume_after_pressure();
+        r.ap.resume_after_pressure(0);
         settle_session(&r, failed.id).await;
         let resumes = |id| told(&r, id).iter().filter(|t| t.contains(crate::pressure::RESUME_TEXT)).count();
         assert_eq!(resumes(failed.id), 0, "the failed session stays failed");
