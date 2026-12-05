@@ -1764,10 +1764,12 @@ impl Store {
     }
 
     fn waits_for_gpus(&self, issue: &Issue) -> Result<bool> {
-        if issue.state == IssueState::Done || issue.waiting_on.is_empty() {
+        if issue.state == IssueState::Done {
             return Ok(false);
         }
-        if crate::parking::needs_gpu_window(&issue.title, &issue.body, &issue.labels) {
+        if crate::parking::needs_gpu_window(&issue.title, &issue.body, &issue.labels)
+            && (issue.depends_on.is_empty() || !issue.waiting_on.is_empty())
+        {
             return Ok(true);
         }
         for on in &issue.waiting_on {
@@ -3782,6 +3784,10 @@ mod tests {
         assert!(log.contains(&format!("unblocked #{}, was waiting for the GPUs", behind_gate.id)), "{log:?}");
         s.update_issue(plain.id, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
         assert!(s.issue(by_text.id).unwrap().labels.is_empty());
+        let alone = s
+            .add_issue(&NewIssue { project_id: p.id, title: "f".into(), body: "Needs a GPU window".into(), ..Default::default() })
+            .unwrap();
+        assert!(alone.labels.iter().any(|l| l == "waiting-gpu"));
     }
 
     #[test]
