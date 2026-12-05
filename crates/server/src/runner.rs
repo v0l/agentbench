@@ -644,6 +644,30 @@ impl Runner {
         self.live().contains_key(&session)
     }
 
+    #[cfg(test)]
+    pub(crate) fn mark_live(&self, session: SessionId) {
+        self.live().insert(
+            session,
+            Live {
+                stop: CancellationToken::new(),
+                inbox: Arc::new(Mutex::new(Vec::new())),
+                questions: Arc::new(Mutex::new(HashMap::new())),
+            },
+        );
+    }
+
+    pub fn superseded(&self, session: &Session) -> bool {
+        let Some(issue) = session.issue_id else { return false };
+        if holds_the_issue(session) {
+            return false;
+        }
+        self.store
+            .sessions()
+            .unwrap_or_default()
+            .iter()
+            .any(|o| o.id != session.id && o.issue_id == Some(issue) && holds_the_issue(o))
+    }
+
     pub fn running_turns(&self) -> Vec<SessionId> {
         self.live().keys().copied().collect()
     }
@@ -1118,6 +1142,9 @@ impl Runner {
         let note = restart_note(crate::store::now());
         for id in &all {
             let Ok(session) = self.store.session(*id) else { continue };
+            if self.superseded(&session) {
+                continue;
+            }
             let note = match crate::restart::report_for(&self.store, *id) {
                 Some(report) => format!("{note} The restart you asked for {report}."),
                 None => note.clone(),
@@ -3772,6 +3799,27 @@ mod tests {
             })
             .collect();
         assert!(notes.iter().any(|n| n == "nothing to stop"));
+    }
+
+    #[tokio::test]
+    async fn a_stopped_session_is_not_resumed_on_restart_next_to_its_replacement() {
+        let script = r#"read p; echo "{\"text\":\"resumed: $p\"}""#;
+        let store = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&store, "/tmp");
+        let issue = store
+            .add_issue(&agentbench_core::NewIssue { project_id: main.project_id, title: "t".into(), ..Default::default() })
+            .unwrap()
+            .id;
+        let old = store.add_session(main.id, "echo", "old", None, Some(issue)).unwrap();
+        let new = store.add_session(main.id, "echo", "new", None, Some(issue)).unwrap();
+        store.set_status(old.id, SessionStatus::Running).unwrap();
+        let stale = store.reset_running().unwrap();
+        let runner = Runner::new(store, vec![script_agent("echo", script)]);
+        runner.resume(&stale);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(runner.store().messages(old.id, 0).unwrap().is_empty());
+        assert!(runner.store().messages(new.id, 0).unwrap().is_empty());
+        assert_eq!(runner.store().session(old.id).unwrap().status, SessionStatus::Stopped);
     }
 
     #[tokio::test]

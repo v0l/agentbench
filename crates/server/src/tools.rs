@@ -1555,7 +1555,7 @@ impl Api for StoreApi {
                     return Err("needs_followup needs `followup`, the message the worker gets".into());
                 }
                 let runner = self.runner.get().ok();
-                if runner.as_ref().is_some_and(|r| r.is_running(worker.id)) {
+                if worker.status.busy() {
                     return Err("that session is still working; judge it when its turn ends".into());
                 }
                 let reply = crate::autopilot::last_reply(s, worker.id);

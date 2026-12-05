@@ -1015,7 +1015,7 @@ impl Autopilot {
     fn resume_one_after_pressure(&self, id: SessionId) {
         self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).messaged.remove(&id);
         let Ok(s) = self.store().session(id) else { return };
-        if s.released {
+        if s.released || self.runner.superseded(&s) {
             return;
         }
         if self.runner.tell(&s, crate::pressure::RESUME_TEXT, Origin::new("autopilot", Some(s.id))).is_ok() {
@@ -3785,6 +3785,48 @@ mod tests {
         settle(&r).await;
         let resumes = told(&r, sid).iter().chain(r.ap.runner.queued(sid).iter()).filter(|t| t.contains(crate::pressure::RESUME_TEXT)).count();
         assert_eq!(resumes, 1, "exactly one resume");
+    }
+
+    #[tokio::test]
+    async fn a_failed_session_is_not_resumed_by_pressure_recovery_next_to_its_replacement() {
+        let r = rig(DONE);
+        let a = todo(&r, "a", 0, &[]);
+        let tree = r.store.main_worktree(r.project).unwrap();
+        let failed = r.store.add_session(tree.id, "echo", "old", None, Some(a)).unwrap();
+        r.store.set_status(failed.id, SessionStatus::Failed).unwrap();
+        let replacement = r.store.add_session(tree.id, "echo", "new", None, Some(a)).unwrap();
+        r.ap.runner.pressure.lock().unwrap().messaged.insert(failed.id);
+        r.ap.runner.pressure.lock().unwrap().messaged.insert(replacement.id);
+        r.ap.resume_after_pressure();
+        settle_session(&r, failed.id).await;
+        let resumes = |id| told(&r, id).iter().filter(|t| t.contains(crate::pressure::RESUME_TEXT)).count();
+        assert_eq!(resumes(failed.id), 0, "the failed session stays failed");
+        assert_eq!(r.store.session(failed.id).unwrap().status, SessionStatus::Failed);
+        assert_eq!(resumes(replacement.id), 1, "the replacement is resumed");
+    }
+
+    async fn settle_session(r: &Rig, id: agentbench_core::SessionId) {
+        for _ in 0..200 {
+            if !r.ap.runner.is_running(id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+
+    #[tokio::test]
+    async fn judge_session_reads_the_sessions_own_status_not_a_leftover_turn_marker() {
+        let r = rig(DONE);
+        let a = todo(&r, "a", 0, &[]);
+        let tree = r.store.main_worktree(r.project).unwrap();
+        let worker = r.store.add_session(tree.id, "echo", "w", None, Some(a)).unwrap();
+        r.store.set_parent(worker.id, r.boss).unwrap();
+        r.ap.runner.mark_live(worker.id);
+        judge(&r, worker.id, "concluded_pass", None).unwrap();
+        r.store.set_status(worker.id, SessionStatus::Running).unwrap();
+        let err = judge(&r, worker.id, "concluded_pass", None).unwrap_err();
+        assert!(err.contains("still working"), "{err}");
     }
 
     #[tokio::test]
