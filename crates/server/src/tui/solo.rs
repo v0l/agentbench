@@ -67,6 +67,7 @@ impl Chat {
             session_id: self.session,
             entry,
             created_at: crate::store::now(),
+            rewound: None,
         });
         self.dirty.insert(id);
         id
@@ -518,6 +519,7 @@ impl Solo {
             available: true,
             resumable: false,
             about: self.native.about(),
+            rewinds: false,
         };
         let project = Project {
             id: 0,
@@ -694,6 +696,9 @@ impl Backend for Solo {
             }
             Cmd::Delete(_) => self.reset(),
             Cmd::Open(_) | Cmd::Sessions => {}
+            Cmd::Rewind(..) => {
+                app.say(Tone::Info, "rewind works against a server; standalone chats cannot be rewound");
+            }
             Cmd::Refresh => self.inner.publish(),
         }
         false

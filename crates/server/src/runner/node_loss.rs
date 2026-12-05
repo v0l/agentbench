@@ -380,6 +380,19 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_rewind_of_a_session_on_an_offline_node_is_refused_and_changes_nothing() {
+        let r = rig();
+        let session = r.store.add_session(r.tree.id, "slow", "w", None, None).unwrap();
+        let first = r.store.add_message(session.id, &Entry::user("ask")).unwrap();
+        r.store.add_message(session.id, &Entry::Assistant { text: "done".into() }).unwrap();
+        let e = r.runner.rewind(session.id, first.id, None, &[]).unwrap_err();
+        assert_eq!(e.0, "the node box is offline, the message was not delivered");
+        let rows = r.store.messages(session.id, 0).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|m| m.rewound.is_none()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_message_to_a_session_on_an_offline_node_is_refused_and_not_stored() {
         let r = rig();
         let session = r.store.add_session(r.tree.id, "slow", "w", None, None).unwrap();

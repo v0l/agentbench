@@ -408,6 +408,7 @@ mod tests {
             id,
             session_id: Default::default(),
             created_at: id * 1000,
+            rewound: None,
             entry: Entry::Tool {
                 call_id: id.to_string(),
                 name: "bash".into(),
@@ -423,6 +424,7 @@ mod tests {
             id,
             session_id: Default::default(),
             created_at: id * 1000,
+            rewound: None,
             entry: Entry::User { text: "go".into(), attachments: vec![], from: from.iter().map(|s| s.to_string()).collect() },
         }
     }

@@ -45,6 +45,7 @@ pub enum Cmd {
     Send(String),
     Answer { question: String, answers: Vec<String> },
     Interrupt,
+    Rewind(SessionId, Id, String),
     Open(SessionId),
     Delete(SessionId),
     Sessions,
@@ -56,6 +57,7 @@ pub enum Reply {
     Refreshed(Session, Vec<Message>),
     Created(Session),
     Interrupted(SessionId, Vec<String>),
+    Rewound(SessionId, usize),
     Sessions(Vec<Session>),
     Changed(Result<Id, String>),
     Usage(agentbench_core::UsageReport),
@@ -66,6 +68,7 @@ pub enum Reply {
 pub enum Overlay {
     None,
     Sessions { items: Vec<Session>, at: usize },
+    Rewind { rows: Vec<(Id, String)>, at: usize, edit: Option<String> },
     Help,
 }
 
@@ -107,6 +110,7 @@ pub struct App {
     pub dirty: bool,
     pub lines_stale: bool,
     pub opening: bool,
+    pub rewind_at: Option<Id>,
     pub report: Option<agentbench_core::UsageReport>,
     pub standalone: bool,
     prompts: std::cell::RefCell<Option<(Instant, Vec<agentbench_core::prompts::Template>)>>,
@@ -159,6 +163,7 @@ impl App {
             dirty: true,
             lines_stale: true,
             opening: false,
+            rewind_at: None,
             report: None,
             prompts: std::cell::RefCell::new(None),
             standalone: false,
@@ -273,6 +278,14 @@ impl App {
                     self.history_at = None;
                 }
             }
+            Reply::Rewound(id, n) => {
+                if self.session.as_ref().is_some_and(|s| s.id == id) {
+                    self.say(
+                        Tone::Info,
+                        format!("rewound {n} message{}; the agent carries on from there", if n == 1 { "" } else { "s" }),
+                    );
+                }
+            }
             Reply::Sessions(all) => {
                 let mut items: Vec<Session> =
                     all.into_iter().filter(|s| s.project_id == self.project.id).collect();
@@ -371,6 +384,22 @@ impl App {
             self.quit_armed = None;
         }
         if self.overlay != Overlay::None {
+            if let Overlay::Rewind { edit: Some(_), .. } = &self.overlay
+                && !ctrl
+                && !alt
+            {
+                match k.code {
+                    KeyCode::Char(c) => {
+                        self.editor.insert(c);
+                        return None;
+                    }
+                    KeyCode::Backspace => {
+                        self.editor.backspace();
+                        return None;
+                    }
+                    _ => {}
+                }
+            }
             return self.overlay_key(k);
         }
         match (k.code, ctrl) {
@@ -579,6 +608,39 @@ impl App {
                 }
                 _ => None,
             },
+            Overlay::Rewind { rows, at, edit } => match k.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    self.overlay = Overlay::None;
+                    self.rewind_at = None;
+                    None
+                }
+                KeyCode::Up | KeyCode::Char('k') if edit.is_none() => {
+                    *at = at.saturating_sub(1);
+                    None
+                }
+                KeyCode::Down | KeyCode::Char('j') if edit.is_none() => {
+                    *at = (*at + 1).min(rows.len().saturating_sub(1));
+                    None
+                }
+                KeyCode::Enter => {
+                    let (id, text) = rows.get(*at)?;
+                    if edit.is_none() {
+                        *edit = Some(text.clone());
+                        self.editor.set(text);
+                        self.rewind_at = Some(*id);
+                        self.dirty = true;
+                        None
+                    } else {
+                        let (sid, id) = (self.session.as_ref()?.id, *id);
+                        let text = self.editor.text().trim().to_string();
+                        self.editor.clear();
+                        self.rewind_at = None;
+                        self.overlay = Overlay::None;
+                        Some(Cmd::Rewind(sid, id, text))
+                    }
+                }
+                _ => None,
+            },
             Overlay::None => None,
         }
     }
@@ -677,7 +739,7 @@ impl App {
         Some(Cmd::Send(text))
     }
 
-    fn slash(&mut self, name: &str, arg: &str, text: &str) -> Option<Option<Cmd>> {
+    pub(crate) fn slash(&mut self, name: &str, arg: &str, text: &str) -> Option<Option<Cmd>> {
         if !commands().iter().any(|c| c.name == name) {
             return None;
         }
@@ -722,6 +784,24 @@ impl App {
                 None
             }
             "stop" => Some(Cmd::Interrupt),
+            "rewind" => {
+                if self.busy() {
+                    self.say(Tone::Error, "stop the agent before rewinding");
+                    return None;
+                }
+                let rows: Vec<(Id, String)> = agentbench_core::shown(&self.messages)
+                    .into_iter()
+                    .filter(|m| matches!(&m.entry, Entry::User { from, .. } if from.is_empty()))
+                    .map(|m| (m.id, m.entry.text().to_string()))
+                    .rev()
+                    .collect();
+                if rows.is_empty() {
+                    self.say(Tone::Error, "no message of yours to rewind to yet");
+                    return None;
+                }
+                self.overlay = Overlay::Rewind { rows, at: 0, edit: None };
+                None
+            }
             _ => Some(Cmd::Send(text.to_string())),
         })
     }
@@ -783,6 +863,7 @@ pub mod tests {
             available,
             resumable: true,
             about: String::new(),
+            rewinds: true,
         }
     }
 
@@ -817,7 +898,7 @@ pub mod tests {
     }
 
     pub fn msg(id: Id, entry: Entry) -> Message {
-        Message { id, session_id: SessionId(uuid::Uuid::from_u128(7)), entry, created_at: 0 }
+        Message { id, session_id: SessionId(uuid::Uuid::from_u128(7)), entry, created_at: 0, rewound: None }
     }
 
     pub fn app() -> App {
@@ -950,6 +1031,66 @@ pub mod tests {
         assert_eq!(a.editor.text(), "first\nsecond\nhalf");
         a.reply(Reply::Interrupted(SessionId(uuid::Uuid::from_u128(9)), vec!["other".into()]));
         assert_eq!(a.editor.text(), "first\nsecond\nhalf");
+    }
+
+    #[test]
+    fn rewind_picks_a_message_arms_the_editor_and_sends_the_edit() {
+        let mut a = app();
+        a.open(
+            session(SessionStatus::Idle),
+            vec![
+                msg(1, Entry::user("first ask")),
+                msg(2, Entry::Assistant { text: "done".into() }),
+                msg(3, Entry::user("second ask")),
+            ],
+        );
+        assert_eq!(a.slash("rewind", "", "/rewind"), Some(None));
+        let Overlay::Rewind { rows, at, edit } = &a.overlay else { panic!("no picker") };
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(
+            (rows[0].0, rows[1].0),
+            (3 * agentbench_core::SHOWN_PER_ROW, agentbench_core::SHOWN_PER_ROW),
+            "newest first"
+        );
+        assert_eq!(*at, 0);
+        assert!(edit.is_none());
+        assert_eq!(a.key(press(KeyCode::Enter), 10), None);
+        assert_eq!(a.editor.text(), "second ask");
+        assert_eq!(a.rewind_at, Some(3 * agentbench_core::SHOWN_PER_ROW));
+        a.editor.clear();
+        type_text(&mut a, "second ask, reworded");
+        assert_eq!(
+            a.key(press(KeyCode::Enter), 10),
+            Some(Cmd::Rewind(
+                SessionId(uuid::Uuid::from_u128(7)),
+                3 * agentbench_core::SHOWN_PER_ROW,
+                "second ask, reworded".into()
+            ))
+        );
+        assert_eq!(a.overlay, Overlay::None);
+        assert_eq!(a.rewind_at, None);
+    }
+
+    #[test]
+    fn rewind_is_refused_while_the_agent_runs_and_on_a_bare_chat() {
+        let mut a = app();
+        a.open(session(SessionStatus::Running), vec![msg(1, Entry::user("one"))]);
+        a.slash("rewind", "", "/rewind");
+        let flash = a.flash.as_ref().map(|(t, m, _)| (*t, m.clone()));
+        assert!(matches!(flash, Some((Tone::Error, ref m)) if m.contains("stop the agent")), "{flash:?}");
+        let mut a = app();
+        a.slash("rewind", "", "/rewind");
+        let flash = a.flash.as_ref().map(|(t, m, _)| (*t, m.clone()));
+        assert!(matches!(flash, Some((Tone::Error, ref m)) if m.contains("needs a chat")), "{flash:?}");
+    }
+
+    #[test]
+    fn a_rewound_reply_is_announced_in_the_status_line() {
+        let mut a = app();
+        a.open(session(SessionStatus::Idle), vec![]);
+        a.reply(Reply::Rewound(SessionId(uuid::Uuid::from_u128(7)), 3));
+        let flash = a.flash.as_ref().map(|(t, m, _)| (*t, m.clone()));
+        assert!(matches!(flash, Some((Tone::Info, ref m)) if m.contains("rewound 3 messages")), "{flash:?}");
     }
 
     #[test]

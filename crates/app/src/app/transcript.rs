@@ -69,6 +69,7 @@ fn question(q: &Question) -> shared::Question<'_> {
 
 impl App {
     fn show_item(&mut self, ui: &mut Ui, session: SessionId, id: Id, item: &Item) -> Option<Action> {
+        let rewind = self.rewindable(session);
         let mut fetch = Fetch { tray: &mut self.tray, client: self.client.as_ref(), session };
         let reading = self.reading.filter(|_| self.reader.busy());
         let mut show = shared::Show {
@@ -79,6 +80,7 @@ impl App {
             reading,
             read_aloud: !cfg!(target_arch = "wasm32"),
             save: !cfg!(target_arch = "wasm32"),
+            rewind,
         };
         shared::entry(ui, &mut show, id, item)
     }
@@ -88,6 +90,13 @@ impl App {
         let one_question;
         let many: Vec<shared::Question>;
         let files: Vec<File>;
+        let rewound = m.rewound.as_deref();
+        if rewound == Some(agentbench_core::REWOUND_HEAD) {
+            let t = self.transcripts.entry(session).or_default();
+            if !t.rewound.contains(&m.id) {
+                t.rewound.push(m.id);
+            }
+        }
         let item = match &m.entry {
             Entry::User { text, attachments, from } => {
                 files = attachments.iter().map(file).collect();
@@ -151,6 +160,19 @@ impl App {
             (Action::Read, Entry::Assistant { text }) => self.toggle_reading(ui.ctx(), m.id, text),
             (Action::Open, Entry::File { file, .. }) => self.open_viewer(ui.ctx(), session, file),
             (Action::Save, Entry::File { file, .. }) => self.save_file(ui.ctx(), session, file),
+            (Action::Rewind, Entry::User { text, .. }) => {
+                self.confirm = Some(Confirm::Rewind(session, m.id, text.clone(), false));
+            }
+            (Action::Edit, Entry::User { text, .. }) => {
+                self.rewind_to = Some((session, m.id));
+                if self.drawing == Some(Tile::Chat(session)) {
+                    self.draft = text.clone();
+                } else {
+                    self.panes.entry(session).or_default().draft = text.clone();
+                }
+                self.refocus = Some(Tile::Chat(session));
+                self.notice = Some((true, "editing: sending this rewinds to the message".into()));
+            }
             _ => {}
         }
     }
@@ -171,7 +193,18 @@ impl App {
 
     pub(super) fn queued(&mut self, ui: &mut Ui, session: SessionId, id: Id, text: &str) {
         let item = Item::You { text, files: &[], from: &[], at: None, queued: true };
-        self.show_item(ui, session, id, &item);
+        let mut fetch = Fetch { tray: &mut self.tray, client: self.client.as_ref(), session };
+        let mut show = shared::Show {
+            markdown: &mut self.markdown,
+            files: &mut fetch,
+            now: agentbench_core::now_ms(),
+            thinking: self.thinking,
+            reading: None,
+            read_aloud: !cfg!(target_arch = "wasm32"),
+            save: !cfg!(target_arch = "wasm32"),
+            rewind: None,
+        };
+        shared::entry(ui, &mut show, id, &item);
     }
 }
 

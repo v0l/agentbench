@@ -190,6 +190,9 @@ pub trait Agent: Send + Sync {
     fn writes_log(&self) -> bool {
         false
     }
+    fn rewinds(&self) -> bool {
+        false
+    }
     /// Once a chat's context is this many percent full, agentbench summarises it and starts the
     /// agent afresh. 0 for agents that manage their own context.
     fn compact_at(&self) -> u64 {
@@ -239,6 +242,7 @@ pub trait Agent: Send + Sync {
             available: self.available(),
             resumable: self.resumable(),
             about: self.about(),
+            rewinds: self.rewinds(),
         }
     }
 }

@@ -199,6 +199,12 @@ impl Backend for Loop {
                     });
                 }
             }
+            Cmd::Rewind(id, at, text) => {
+                self.spawn(async move {
+                    let n = net.rewind(id, at, &text).await?;
+                    Ok(Some(Reply::Rewound(id, n)))
+                });
+            }
             Cmd::Open(id) => self.spawn(async move {
                 let (s, m) = fetch(&net, id, 0).await?;
                 Ok(Some(Reply::Opened(s, m)))

@@ -89,6 +89,7 @@ fn draw(ui: &mut Ui, rig: &mut Rig) {
         reading: None,
         read_aloud: true,
         save: true,
+        rewind: None,
     };
     for (n, o) in items.iter().enumerate() {
         let id = n as i64 + 1;

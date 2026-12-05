@@ -1721,6 +1721,8 @@ pub struct Message {
     pub session_id: SessionId,
     pub entry: Entry,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewound: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1731,6 +1733,8 @@ pub struct AgentInfo {
     pub resumable: bool,
     #[serde(default)]
     pub about: String,
+    #[serde(default)]
+    pub rewinds: bool,
 }
 
 /// Where the server's speech models run, for the settings page. Devices are "GPU" or "CPU".
@@ -2013,7 +2017,7 @@ pub struct Slash {
     pub about: &'static str,
 }
 
-pub const SLASH: [Slash; 8] = [
+pub const SLASH: [Slash; 9] = [
     Slash { name: "new", args: "", about: "start a fresh chat in this worktree with this agent" },
     Slash { name: "close", args: "", about: "stop the agent and delete this chat" },
     Slash { name: "stop", args: "", about: "interrupt what the agent is doing" },
@@ -2042,6 +2046,11 @@ pub const SLASH: [Slash; 8] = [
         args: "[text]",
         about: "rename this chat, or have the title model name it again",
     },
+    Slash {
+        name: "rewind",
+        args: "",
+        about: "pick an earlier message of yours to carry on from; everything after it leaves what the model sees",
+    },
 ];
 
 pub fn parse_slash(text: &str) -> Option<(&'static Slash, &str)> {
@@ -2055,6 +2064,13 @@ pub fn since_summary(entries: &[Entry]) -> &[Entry] {
         Some(i) => &entries[i..],
         None => entries,
     }
+}
+
+pub const REWOUND_OPEN: &str = "open";
+pub const REWOUND_HEAD: &str = "head";
+
+pub fn rewound_live(rewound: Option<&str>) -> bool {
+    matches!(rewound, None | Some(REWOUND_HEAD))
 }
 
 pub fn diagnostics_findings(text: &str) -> String {
@@ -2977,7 +2993,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 28;
+pub const API_VERSION: u32 = 29;
+pub const API_REWIND: u32 = 29;
 pub const API_NODE_UPDATE: u32 = nodes::API_NODE_UPDATE;
 pub const API_NODE_LOST: u32 = nodes::API_NODE_LOST;
 pub const API_NODE_FORGET: u32 = nodes::API_NODE_FORGET;
