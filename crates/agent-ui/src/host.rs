@@ -46,6 +46,8 @@ pub struct Agent<H> {
     pub settings: Option<config::Config>,
     pub markdown: egui_bench::markdown::Cache,
     pub pending: Vec<Pending<H>>,
+    pub place: crate::anchor::Anchor,
+    pub place_shift: Option<f32>,
 }
 
 impl<H> Agent<H> {
@@ -59,6 +61,8 @@ impl<H> Agent<H> {
             settings: None,
             markdown: egui_bench::markdown::Cache::default(),
             pending: Vec::new(),
+            place: crate::anchor::Anchor::default(),
+            place_shift: None,
         }
     }
 

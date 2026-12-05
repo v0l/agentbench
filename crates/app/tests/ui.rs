@@ -5182,6 +5182,32 @@ fn a_height_change_keeps_the_reader_on_the_same_message() {
 }
 
 #[test]
+fn a_phone_rotation_keeps_the_reader_on_the_same_message() {
+    let (_rig, sid, mut h) = reading_in_the_middle([390.0, 844.0]);
+    let (id, _) = h.state().transcript_top(sid).expect("a message at the top");
+    for size in [[844.0, 390.0], [390.0, 844.0], [844.0, 390.0]] {
+        h.set_size(egui::vec2(size[0], size[1]));
+        h.run_steps(40);
+        let (now, _) = h.state().transcript_top(sid).unwrap();
+        assert_eq!(now, id, "at {size:?} the reader is on another message");
+    }
+}
+
+#[test]
+fn a_text_size_change_keeps_the_reader_on_the_same_message() {
+    let (_rig, sid, mut h) = reading_in_the_middle([1280.0, 800.0]);
+    let (id, _) = h.state().transcript_top(sid).expect("a message at the top");
+    for size in [16.0, 12.0, agentbench::fonts::BASE] {
+        h.state_mut().settings_set_text_size(size);
+        h.state_mut().settings_save();
+        until(&mut h, "the save", |h| h.state().settings_loaded().is_none());
+        h.run_steps(40);
+        let (now, _) = h.state().transcript_top(sid).unwrap();
+        assert_eq!(now, id, "at text size {size} the reader is on another message");
+    }
+}
+
+#[test]
 fn a_resize_keeps_following_the_bottom() {
     let rig = rig();
     let s = long_chat(&rig, 30);

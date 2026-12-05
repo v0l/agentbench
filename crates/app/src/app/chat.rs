@@ -748,32 +748,23 @@ impl App {
             area = area.vertical_scroll_offset(to);
         }
         let transcript_time = crate::probe::span(crate::probe::Part::Transcript);
-        let (prev_top, mut hold) = self.transcripts.get(&s.id).map_or((None, None), |t| (t.top, t.holding));
-        let mut tracker = TopTracker { wanted: hold.map(|h| h.0), ..TopTracker::default() };
-        let mut remeasured = 0u32;
+        let mut place = self.transcripts.get_mut(&s.id).map(|t| std::mem::take(&mut t.place)).unwrap_or_default();
+        let following = self.follow;
         let scroll = area.show(&mut inner, |ui| {
             ui.set_max_width(ui.available_width());
-            tracker.origin = 0.0;
-            tracker.view_top = ui.clip_rect().top();
             if messages.is_empty() {
                 hint(ui, "no messages yet");
             }
             // Heights hold for one width and one look of the entries.
-            if heights.keep_for(
+            let rekeyed = heights.keep_for(
                 (
                     ui.available_width().to_bits(),
                     self.thinking as u32 | (self.face.size.to_bits() << 1),
                     self.fonts_loaded,
                 ),
                 ui.available_width(),
-            ) && !self.follow
-                && seek_to.is_none()
-                && hold.is_none()
-                && let Some((id, off)) = prev_top
-            {
-                hold = Some((id, off, 0));
-                tracker.wanted = Some(id);
-            }
+            );
+            place.start(rekeyed && !following && seek_to.is_none(), ui.clip_rect().top());
             let visible = ui.clip_rect().expand2(Vec2::new(0.0, OVERSCAN));
             let haru = self.haru_words(s.id);
             let mut skipping = false;
@@ -821,7 +812,7 @@ impl App {
                         .intersects(visible)
                 {
                     ui.allocate_space(Vec2::new(column.width(), h));
-                    tracker.see(m.id, column.min.y - tracker.origin, h);
+                    place.see(m.id, column.min.y, h);
                     ui.add_space(6.0);
                     continue;
                 }
@@ -845,10 +836,10 @@ impl App {
                 let used = one.min_rect();
                 let h = (used.bottom().max(column.top()) - column.top()).max(0.0);
                 if heights.known(m.id).is_none_or(|k| (k - h).abs() > 0.5) {
-                    remeasured += 1;
+                    place.remeasured();
                 }
                 heights.measured(m.id, h);
-                tracker.see(m.id, column.min.y - tracker.origin, h);
+                place.see(m.id, column.min.y, h);
                 if seek_to == Some(m.id) {
                     ui.scroll_to_rect(
                         egui::Rect::from_min_size(column.min, Vec2::new(column.width(), h.min(40.0))),
@@ -887,28 +878,15 @@ impl App {
             }
         }
         ui.allocate_rect(rect, Sense::hover());
-        let mut keep_holding = false;
-        if let Some((id, off, n)) = hold {
-            let now_offset = scroll.state.clamped_offset().y;
-            let wanted = tracker.wanted_y.map(|y| (now_offset + y - tracker.view_top + off).max(0.0));
-            let now = now_offset;
-            let off_by = wanted.map_or(0.0, |w| (w - now).abs());
-            if off_by > 0.5
-                && let Some(w) = wanted
-                && let Some(t) = self.transcripts.get_mut(&s.id)
-            {
-                t.shift = Some(w);
-            }
-            keep_holding = (off_by > 0.5 || remeasured > 0) && n < 30 && !self.follow;
-            if keep_holding {
-                ui.ctx().request_repaint();
-            }
-            if let Some(t) = self.transcripts.get_mut(&s.id) {
-                t.holding = keep_holding.then_some((id, off, n + 1));
-            }
+        let (shift, repaint) = place.finish(scroll.state.clamped_offset().y, self.follow);
+        if repaint {
+            ui.ctx().request_repaint();
         }
-        if !keep_holding && let Some(t) = self.transcripts.get_mut(&s.id) {
-            t.top = tracker.top;
+        if let Some(t) = self.transcripts.get_mut(&s.id) {
+            t.place = place;
+            if shift.is_some() {
+                t.shift = shift;
+            }
         }
         if let Some(before) = self.transcripts.get_mut(&s.id).and_then(|t| t.anchor.take()) {
             let grew = scroll.content_size.y - before;

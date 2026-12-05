@@ -74,10 +74,18 @@ pub fn show_with<H>(ui: &mut Ui, agent: &mut Agent<H>, extras: &mut Extras) {
             }
             None => {}
         }
-        egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(
+        let mut place = std::mem::take(&mut agent.place);
+        let mut area = egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]);
+        let mut shift = None;
+        if let Some(to) = agent.place_shift.take() {
+            area = area.vertical_scroll_offset(to);
+        }
+        let scroll = area.show(
             ui,
             |ui| {
                 ui.set_width(ui.available_width());
+                let resized = place.width_changed(ui.available_width());
+                place.start(resized && !place.following, ui.clip_rect().top());
                 if agent.chat.turns.is_empty() {
                     welcome(ui, agent);
                 }
@@ -86,9 +94,11 @@ pub fn show_with<H>(ui: &mut Ui, agent: &mut Agent<H>, extras: &mut Extras) {
                 let last = chat.turns.len().saturating_sub(1);
                 let mut answered = None;
                 for (n, turn) in chat.turns.iter().enumerate() {
+                    let at = ui.cursor().min.y;
                     if let Some(a) = draw(ui, markdown, backend.as_ref(), turn, n, busy && n == last) {
                         answered = Some(a);
                     }
+                    place.see(n as i64, at, ui.cursor().min.y - at);
                     ui.add_space(10.0);
                 }
                 if let Some((id, answers)) = answered {
@@ -107,6 +117,15 @@ pub fn show_with<H>(ui: &mut Ui, agent: &mut Agent<H>, extras: &mut Extras) {
                 ui.add_space(8.0);
             },
         );
+        let offset = scroll.state.clamped_offset().y;
+        place.following = offset + scroll.inner_rect.height() >= scroll.content_size.y - 4.0;
+        let (to, repaint) = place.finish(offset, place.following);
+        shift = shift.or(to);
+        if repaint {
+            ui.ctx().request_repaint();
+        }
+        agent.place_shift = shift;
+        agent.place = place;
     });
     agent.markdown.sweep();
 }
@@ -660,6 +679,66 @@ mod tests {
             matches!(h.state().chat.turns.get(6), Some(Turn::Asked { answers: Some(a), .. }) if a == &["yes".to_string()]),
             "a click answers the question"
         );
+    }
+
+    fn long_pane(width: f32) -> Harness<'static, Agent<()>> {
+        let mut a = agent();
+        for n in 0..80 {
+            a.chat.turns.push(Turn::You { text: format!("Question {n}: how are credits applied to the balance when a user tops up twice in a row?"), files: vec![] });
+            a.chat.turns.push(Turn::Said(format!("Answer {n}. Credits are added to the balance with no ledger row, which is why users cannot see them. This paragraph is long enough to wrap over a couple of lines on a narrow pane so the layout has some work to do.\n\n- first\n- second")));
+        }
+        let mut setup = egui_kittest::wgpu::default_wgpu_setup();
+        if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut setup {
+            new.instance_descriptor.flags = egui_wgpu::wgpu::InstanceFlags::empty();
+        }
+        let mut h = Harness::builder().with_size([width, 800.0]).wgpu_setup(setup).build_ui_state(
+            |ui, a: &mut Agent<()>| {
+                egui_bench::theme::install(ui.ctx());
+                show(ui, a);
+            },
+            a,
+        );
+        h.run_steps(4);
+        h
+    }
+
+    fn wheel(h: &mut Harness<'_, Agent<()>>, dy: f32) {
+        h.event(egui::Event::PointerMoved(egui::pos2(300.0, 400.0)));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Unknown,
+            delta: egui::vec2(0.0, dy),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        });
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn a_pane_width_change_keeps_the_reader_on_the_same_turn() {
+        let mut h = long_pane(1100.0);
+        for _ in 0..10 {
+            wheel(&mut h, 1500.0);
+        }
+        h.run_steps(4);
+        let (turn, _) = h.state().place.top().expect("a turn at the top");
+        assert!(turn < 150, "scrolled up from the end");
+        for w in [700.0, 420.0, 700.0, 1100.0] {
+            h.set_size(egui::vec2(w, 800.0));
+            h.run_steps(40);
+            let (now, _) = h.state().place.top().unwrap();
+            assert_eq!(now, turn, "at width {w} the pane reader moved");
+        }
+    }
+
+    #[test]
+    fn a_pane_resize_keeps_following_the_bottom() {
+        let mut h = long_pane(1100.0);
+        for w in [700.0, 420.0, 1100.0] {
+            h.set_size(egui::vec2(w, 800.0));
+            h.run_steps(40);
+            assert!(h.state().place.following, "at width {w} the pane left the bottom");
+        }
     }
 
     #[test]
