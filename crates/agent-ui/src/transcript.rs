@@ -34,8 +34,9 @@ impl File<'_> {
     }
 }
 
-pub const BINDER_TRANSACTION_LIMIT: u64 = 1 << 20;
-pub const CLIPBOARD_TEXT_MAX: u64 = BINDER_TRANSACTION_LIMIT - 8192;
+pub const BINDER_VM_SIZE: u64 = (1 << 20) - 2 * 4096;
+pub const PARCEL_BYTES_PER_CHAR: u64 = 2;
+pub const CLIPBOARD_TEXT_MAX: u64 = BINDER_VM_SIZE / PARCEL_BYTES_PER_CHAR - 4096;
 pub const CLIPBOARD_IMAGE_MAX: u64 = 20 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

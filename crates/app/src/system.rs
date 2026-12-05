@@ -176,7 +176,16 @@ pub fn write_clipboard(text: &str) {
     if stand_in().is_some() {
         stand_in_clipboard(Some(text));
     }
-    set_system_clipboard_text(text);
+    if let Err(e) = set_system_clipboard_text(text) {
+        log::warn!("copy: {e}");
+    }
+}
+
+pub fn write_clipboard_checked(text: &str) -> Result<(), String> {
+    if stand_in().is_some() {
+        stand_in_clipboard(Some(text));
+    }
+    set_system_clipboard_text(text)
 }
 
 pub fn queue_paste(ctx: &egui::Context) {
@@ -283,9 +292,9 @@ fn system_clipboard_text() -> Option<String> {
 }
 
 #[cfg(target_os = "android")]
-fn set_system_clipboard_text(text: &str) {
+fn set_system_clipboard_text(text: &str) -> Result<(), String> {
     use jni::{jni_sig, jni_str};
-    let result = crate::voice::android::with_activity(|env, activity| {
+    crate::voice::android::with_activity(|env, activity| {
         let manager = clipboard_manager(env, activity)?;
         let label = env.new_string("agentbench")?;
         let body = env.new_string(text)?;
@@ -304,28 +313,22 @@ fn set_system_clipboard_text(text: &str) {
             &[(&clip).into()],
         )?;
         Ok(())
-    });
-    if let Err(e) = result {
-        log::warn!("copy: {e}");
-    }
+    })
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-fn set_system_clipboard_text(text: &str) {
-    let result = (|| -> Result<(), String> {
-        let mut held = PICTURE_CLIPBOARD.lock().map_err(|e| e.to_string())?;
-        if held.is_none() {
-            *held = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
-        }
-        held.as_mut().ok_or("no clipboard")?.set_text(text).map_err(|e| e.to_string())
-    })();
-    if let Err(e) = result {
-        log::warn!("copy: {e}");
+fn set_system_clipboard_text(text: &str) -> Result<(), String> {
+    let mut held = PICTURE_CLIPBOARD.lock().map_err(|e| e.to_string())?;
+    if held.is_none() {
+        *held = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
     }
+    held.as_mut().ok_or("no clipboard")?.set_text(text).map_err(|e| e.to_string())
 }
 
 #[cfg(target_arch = "wasm32")]
-fn set_system_clipboard_text(_text: &str) {}
+fn set_system_clipboard_text(_text: &str) -> Result<(), String> {
+    Ok(())
+}
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 static PICTURE_CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);

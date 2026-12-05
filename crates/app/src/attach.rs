@@ -120,9 +120,13 @@ impl Tray {
                 Arrived::Failed(e) => problem = Some((false, e)),
                 Arrived::Saved(e) => problem = Some((true, e)),
                 Arrived::CopiedText { name, text } => {
-                    crate::system::write_clipboard(&text);
-                    ctx.copy_text(text);
-                    problem = Some((true, format!("Copied {name}")));
+                    problem = Some(match crate::system::write_clipboard_checked(&text) {
+                        Ok(()) => {
+                            ctx.copy_text(text);
+                            (true, format!("Copied {name}"))
+                        }
+                        Err(e) => (false, format!("could not copy {name}: {e}")),
+                    });
                 }
                 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
                 Arrived::SavedTo { key, path, told } => {

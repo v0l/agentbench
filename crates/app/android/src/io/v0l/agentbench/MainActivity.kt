@@ -348,8 +348,6 @@ class MainActivity : NativeActivity() {
         }
     }
 
-    /** Put a picture on the clipboard as an image: the bytes go to a cache file that ClipFiles
-     *  serves, and the clip holds its address. Returns an empty string on success. */
     fun copyImage(name: String, mime: String, data: ByteArray): String {
         return try {
             val dir = File(cacheDir, "clip")
