@@ -3741,7 +3741,7 @@ fn the_open_key_shows_a_text_file_and_marks_a_big_one_truncated() {
     open_key(&mut h);
     until(&mut h, "the viewer", |h| h.state().viewer_open() && h.state().viewer_ready());
     assert!(!h.state().viewer_truncated());
-    h.get_by_label("copy");
+    assert!(h.get_all_by_label("copy").count() >= 1);
     shot(&mut h, "viewer-code");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
