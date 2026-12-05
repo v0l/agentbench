@@ -143,8 +143,12 @@ fn draw(ui: &mut Ui, rig: &mut Rig) {
 }
 
 fn harness(items: Vec<Owned>) -> Harness<'static, Rig> {
+    harness_at(700.0, items)
+}
+
+fn harness_at(width: f32, items: Vec<Owned>) -> Harness<'static, Rig> {
     let rig = Rig { md: markdown::Cache::default(), items, actions: Vec::new(), thinking: true };
-    let mut h = Harness::builder().with_size([700.0, 900.0]).build_ui_state(
+    let mut h = Harness::builder().with_size([width, 900.0]).build_ui_state(
         |ui, rig: &mut Rig| {
             egui_bench::theme::install(ui.ctx());
             egui::ScrollArea::vertical().show(ui, |ui| draw(ui, rig));
@@ -365,4 +369,63 @@ fn the_plan_folds_to_the_step_in_hand() {
     h.get_by_label("plan").click();
     h.run_steps(2);
     assert!(shown(&h, "run the tests"));
+}
+
+#[test]
+fn copy_plan_picks_text_pictures_and_nothing() {
+    let plan = |n: &str, m: &str, s: u64| copy_plan(n, m, s);
+    assert_eq!(plan("a.txt", "text/plain", 10), CopyPlan::Text);
+    assert_eq!(plan("a.md", "text/markdown", 10), CopyPlan::Text);
+    assert_eq!(plan("main.rs", "text/plain", 10), CopyPlan::Text);
+    assert_eq!(plan("main.rs", "application/octet-stream", 10), CopyPlan::Text);
+    assert_eq!(plan("a.json", "application/json", 10), CopyPlan::Text);
+    assert_eq!(plan("a.svg", "image/svg+xml", 10), CopyPlan::Text);
+    assert_eq!(plan("a.png", "image/png", 10), CopyPlan::Image);
+    assert_eq!(plan("a.JPG", "image/jpeg", 10), CopyPlan::Image);
+    assert_eq!(plan("a.zip", "application/zip", 10), CopyPlan::Nothing);
+    assert_eq!(plan("a.bin", "application/octet-stream", 10), CopyPlan::Nothing);
+    assert_eq!(plan("a.mp4", "video/mp4", 10), CopyPlan::Nothing);
+    assert_eq!(plan("a.txt", "text/plain", CLIPBOARD_TEXT_MAX), CopyPlan::Text);
+    assert_eq!(plan("a.txt", "text/plain", CLIPBOARD_TEXT_MAX + 1), CopyPlan::TooLarge);
+    assert_eq!(plan("a.png", "image/png", CLIPBOARD_IMAGE_MAX + 1), CopyPlan::TooLarge);
+    assert_eq!(plan("a.zip", "application/zip", u64::MAX), CopyPlan::Nothing);
+}
+
+#[test]
+fn copy_and_save_both_fit_a_phone_and_copy_reports_its_action() {
+    let mut h = harness_at(
+        390.0,
+        vec![Owned::File {
+            caption: String::new(),
+            file: (3, "a.txt".into(), "text/plain".into(), 5),
+        }],
+    );
+    let (copy, save) = (h.get_by_label("copy").rect(), h.get_by_label("save").rect());
+    assert!(copy.right() <= 390.0 && save.right() <= 390.0, "{copy:?} {save:?}");
+    assert!(copy.left() >= 0.0 && save.left() >= 0.0);
+    h.get_by_label("copy").click();
+    h.run_steps(1);
+    assert_eq!(h.state().actions, vec![(0, Action::Copy)]);
+}
+
+#[test]
+fn a_zip_has_no_copy_and_a_big_file_says_so() {
+    let h = harness_at(
+        390.0,
+        vec![Owned::File {
+            caption: String::new(),
+            file: (3, "a.zip".into(), "application/zip".into(), 5),
+        }],
+    );
+    assert!(h.query_by_label("copy").is_none());
+    assert!(h.query_by_label("save").is_some());
+    let h = harness_at(
+        390.0,
+        vec![Owned::File {
+            caption: String::new(),
+            file: (3, "a.log".into(), "text/plain".into(), CLIPBOARD_TEXT_MAX + 1),
+        }],
+    );
+    assert!(h.query_by_label("copy").is_none());
+    assert!(painted(&h).to_lowercase().contains(&TOO_LARGE_TO_COPY.to_lowercase()));
 }

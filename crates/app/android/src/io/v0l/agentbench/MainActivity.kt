@@ -22,6 +22,7 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicReference
 
@@ -344,6 +345,31 @@ class MainActivity : NativeActivity() {
             ""
         } catch (e: Exception) {
             e.message ?: "could not save"
+        }
+    }
+
+    /** Put a picture on the clipboard as an image: the bytes go to a cache file that ClipFiles
+     *  serves, and the clip holds its address. Returns an empty string on success. */
+    fun copyImage(name: String, mime: String, data: ByteArray): String {
+        return try {
+            val dir = File(cacheDir, "clip")
+            dir.mkdirs()
+            dir.listFiles()?.forEach { it.delete() }
+            val ext = when (mime) {
+                "image/jpeg" -> "jpg"
+                "image/gif" -> "gif"
+                "image/webp" -> "webp"
+                "image/bmp" -> "bmp"
+                else -> "png"
+            }
+            val file = File(dir, "copied.$ext")
+            file.writeBytes(data)
+            val uri = Uri.parse("content://io.v0l.agentbench.clip/" + file.name)
+            val clip = android.content.ClipData.newUri(contentResolver, name, uri)
+            (getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)
+            ""
+        } catch (e: Exception) {
+            e.message ?: "could not copy"
         }
     }
 
