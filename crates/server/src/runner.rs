@@ -3684,6 +3684,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stopped_turn_leaves_no_live_entry_behind_an_idle_status() {
+        let mut agent = Foldy::new(600, 0, &[400]);
+        agent.delay = 300;
+        let (runner, s) = idle_chat(&agent).await;
+        assert_eq!(runner.fold_idle(s.updated_at + 240_000), 1);
+        assert!(runner.is_running(s.id));
+        assert!(runner.interrupt(s.id));
+        wait_idle(&runner, s.id).await;
+        assert_eq!(runner.store().session(s.id).unwrap().status, SessionStatus::Idle);
+        assert!(!runner.is_running(s.id));
+    }
+
+    #[tokio::test]
     async fn a_full_chat_is_folded_before_it_is_compacted() {
         let agent = Foldy::new(900, 80, &[400]);
         let (runner, s) = setup(Box::new(agent.clone()));
