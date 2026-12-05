@@ -83,7 +83,7 @@ async fn run_process<T: Cli + ?Sized>(
         .envs(launch.env.iter().cloned());
     #[cfg(unix)]
     cmd.process_group(0);
-    if let Some(mb) = agent_core::cap::ceiling_mb().filter(|_| resolve(&launch.program).is_some() && agent_core::jobs::scope::available()) {
+    if let Some(mb) = agent_core::cap::effective_mb(None).filter(|_| resolve(&launch.program).is_some() && agent_core::jobs::scope::available()) {
         let slice = agent_core::cap::slice_for(&turn.context.session.to_string());
         cmd = agent_core::jobs::scope::wrap_in(cmd, mb, slice.as_deref());
     }

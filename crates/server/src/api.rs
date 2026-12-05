@@ -9,7 +9,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
@@ -275,6 +275,8 @@ pub fn router(api: Api) -> Router {
         .route("/api/sessions/{id}/messages", get(messages).post(send))
         .route("/api/sessions/{id}/interrupt", post(interrupt))
         .route("/api/sessions/{id}/release", post(release))
+        .route("/api/sessions/{id}/cap", put(put_session_cap))
+        .route("/api/caps", get(get_caps))
         .route("/api/sessions/{id}/adopt", post(adopt))
         .route(
             "/api/sessions/{id}/terminal",
@@ -1971,6 +1973,25 @@ async fn attachment(
         data,
     )
         .into_response())
+}
+
+async fn get_caps(State(api): State<Api>) -> Json<Vec<agent_core::cap::Usage>> {
+    Json(crate::caps::usage(api.runner.store()))
+}
+
+#[derive(serde::Deserialize)]
+struct CapBody {
+    mb: u64,
+}
+
+async fn put_session_cap(State(api): State<Api>, Path(id): Path<SessionId>, Json(body): Json<CapBody>) -> Reply<Vec<agent_core::cap::Usage>> {
+    let store = api.runner.store();
+    store.session(id)?;
+    crate::caps::set_floor(store, &id.to_string(), body.mb).map_err(|e| bad(&e))?;
+    for note in agent_core::cap::refresh() {
+        let _ = store.log_autopilot(None, None, &note);
+    }
+    Ok(Json(crate::caps::usage(store)))
 }
 
 async fn release(State(api): State<Api>, Path(id): Path<SessionId>) -> Reply<agentbench_core::Session> {

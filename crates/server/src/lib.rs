@@ -39,6 +39,7 @@ pub mod process;
 pub mod projects;
 pub mod quota;
 pub mod pressure;
+pub mod caps;
 pub mod providers;
 pub mod restart;
 pub mod shell_setting;

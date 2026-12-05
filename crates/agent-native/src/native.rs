@@ -3952,7 +3952,7 @@ pub(crate) async fn bash_stream(
         .kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
-    let capped = agent_core::cap::ceiling_mb().filter(|_| agent_core::jobs::scope::available());
+    let capped = agent_core::cap::effective_mb(None).filter(|_| agent_core::jobs::scope::available());
     if let Some(mb) = capped {
         let slice = agent_core::cap::slice_for(&session.to_string());
         cmd = agent_core::jobs::scope::wrap_in(cmd, mb, slice.as_deref());

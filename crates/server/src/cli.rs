@@ -385,8 +385,21 @@ pub enum NodesAction {
 }
 
 #[derive(Subcommand)]
+pub enum SessionAction {
+    /// List sessions with their memory cap, floor, current use and peak.
+    List,
+    /// Set the least memory a session's slice may be capped at, in MB; 0 clears it.
+    Cap { id: String, mb: u64 },
+}
+
+#[derive(Subcommand)]
 pub enum Command {
     Serve,
+    /// List sessions with their memory use, or raise a session's memory floor.
+    Session {
+        #[command(subcommand)]
+        action: SessionAction,
+    },
     /// Run as a worker node of a primary: dials out, hosts no supervisor, autopilot or listener.
     Worker {
         /// The pairing link made by `worker-link` on the primary.
@@ -893,6 +906,34 @@ pub async fn nodes_command(
     }
 }
 
+pub async fn session_command(
+    home: &std::path::Path,
+    url: Option<String>,
+    token: Option<String>,
+    action: SessionAction,
+) -> Result<String, String> {
+    use reqwest::Method;
+    let Target::Remote(server) = resolve_target(home, url, token)? else {
+        return Err("the agentbench server is not running, so there are no sessions to show".into());
+    };
+    let sessions = || async {
+        let v = remote_call(&server, Method::GET, "/api/sessions", None).await?;
+        serde_json::from_value::<Vec<agentbench_core::Session>>(v).map_err(|e| e.to_string())
+    };
+    match action {
+        SessionAction::List => {
+            let rows: Vec<agent_core::cap::Usage> = serde_json::from_value(remote_call(&server, Method::GET, "/api/caps", None).await?).map_err(|e| e.to_string())?;
+            Ok(crate::caps::table_for(&sessions().await?, &rows))
+        }
+        SessionAction::Cap { id, mb } => {
+            let all = sessions().await?;
+            let found = all.iter().find(|s| s.id.to_string() == id || s.id.to_string().starts_with(&id)).ok_or_else(|| format!("no session {id}"))?;
+            remote_call(&server, Method::PUT, &format!("/api/sessions/{}/cap", found.id), Some(serde_json::json!({ "mb": mb }))).await?;
+            Ok(if mb == 0 { format!("session {} has no memory floor", found.id) } else { format!("session {} will not be capped below {mb} MB", found.id) })
+        }
+    }
+}
+
 pub async fn restart_command(
     home: &std::path::Path,
     url: Option<String>,
@@ -1086,6 +1127,12 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
+    if let Some(Command::Session { .. }) = &cli.command {
+        let Some(Command::Session { action }) = cli.command else { unreachable!() };
+        let out = session_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), action).await?;
+        println!("{out}");
+        return Ok(());
+    }
     if let Some(Command::Restart { drain_secs }) = &cli.command {
         let out = restart_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), *drain_secs).await?;
         println!("{out}");
@@ -1237,6 +1284,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Supervisor { .. } => unreachable!("handled before the store opens"),
         Command::Chat { .. } => unreachable!("handled before the store opens"),
         Command::Restart { .. } => unreachable!("handled before the store opens"),
+        Command::Session { .. } => unreachable!("handled before the store opens"),
         Command::Nodes { .. } => unreachable!("handled before the store opens"),
         Command::Work { .. } => unreachable!("handled before the store opens"),
         Command::Autopilot => {
