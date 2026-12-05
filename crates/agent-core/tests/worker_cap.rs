@@ -13,6 +13,11 @@ fn alive(pid: u32) -> bool {
 
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+fn isolate() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe { std::env::set_var(cap::ROOT_SLICE_ENV, "agentbenchtest") });
+}
+
 fn show(slice: &str, prop: &str) -> u64 {
     let out = std::process::Command::new("systemctl")
         .args(["--user", "show", slice, "-p", prop, "--value"])
@@ -24,6 +29,7 @@ fn show(slice: &str, prop: &str) -> u64 {
 #[tokio::test]
 async fn a_slice_cap_follows_the_host_and_never_drops_under_use() {
     let _serial = SERIAL.lock().await;
+    isolate();
     if !scope::available() {
         return;
     }
@@ -48,7 +54,7 @@ async fn a_slice_cap_follows_the_host_and_never_drops_under_use() {
     assert!(notes.iter().any(|n| n.contains("held at")), "{notes:?}");
     let _ = jobs.kill(session, &handle).await;
     let _ = std::process::Command::new("systemctl")
-        .args(["--user", "stop", &slice, "agentbench-workers.slice"])
+        .args(["--user", "stop", &slice, &format!("{}.slice", cap::root_slice())])
         .status();
     cap::set_ceiling_mb(None);
 }
@@ -56,6 +62,7 @@ async fn a_slice_cap_follows_the_host_and_never_drops_under_use() {
 #[tokio::test]
 async fn a_20_gb_allocating_child_is_killed_alone_under_the_worker_ceiling() {
     let _serial = SERIAL.lock().await;
+    isolate();
     if !scope::available() {
         eprintln!("no systemd user scope here, skipped");
         return;
@@ -125,7 +132,7 @@ async fn a_20_gb_allocating_child_is_killed_alone_under_the_worker_ceiling() {
             "stop",
             &cap::slice_name("t-1722-hog"),
             &cap::slice_name("t-1722-sibling"),
-            "agentbench-workers.slice",
+            &format!("{}.slice", cap::root_slice()),
         ])
         .status();
 }
