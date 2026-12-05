@@ -21,10 +21,29 @@ pub fn goal_counts(issues: &[Issue], project: Id, goal: &str) -> [usize; 5] {
 }
 
 pub fn waiting_gpu_count(issues: &[Issue]) -> usize {
-    issues
-        .iter()
-        .filter(|i| i.state != IssueState::Done && i.labels.iter().any(|l| l.eq_ignore_ascii_case("waiting-gpu")))
-        .count()
+    issues.iter().filter(|i| i.state != IssueState::Done && has_waiting_gpu_label(&i.labels)).count()
+}
+
+pub fn has_waiting_gpu_label(labels: &[String]) -> bool {
+    labels.iter().any(|l| l.trim().eq_ignore_ascii_case("waiting-gpu"))
+}
+
+pub fn waiting_gpu_header(count: usize) -> Option<String> {
+    (count > 0).then(|| format!("{count} waiting for the GPUs"))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct LabelChip {
+    pub text: &'static str,
+    pub hover: &'static str,
+}
+
+pub fn label_chips(issue: &Issue) -> Vec<LabelChip> {
+    let mut out = Vec::new();
+    if issue.state != IssueState::Done && has_waiting_gpu_label(&issue.labels) {
+        out.push(LabelChip { text: "waiting gpu", hover: "waiting for the GPUs" });
+    }
+    out
 }
 
 pub fn last_activity(project: &Project, issues: &[Issue], sessions: &[Session]) -> i64 {
@@ -174,8 +193,7 @@ impl App {
         }
         let ids = self.listed_projects();
         let waiting_gpu = self.overview.as_ref().map_or(0, |o| waiting_gpu_count(&o.issues));
-        if waiting_gpu > 0 {
-            let text = format!("{waiting_gpu} waiting for the GPUs");
+        if let Some(text) = waiting_gpu_header(waiting_gpu) {
             let c = chip(ui, &text, WARN, true).on_hover_text("issues labelled waiting-gpu");
             c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
         }

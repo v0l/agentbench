@@ -126,7 +126,6 @@ pub enum IssueAction {
     Work {
         id: i64,
     },
-    /// List open issues, optionally only those with a label, like waiting-gpu.
     List {
         #[arg(long)]
         label: Option<String>,

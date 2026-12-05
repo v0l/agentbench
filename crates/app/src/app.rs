@@ -4331,9 +4331,9 @@ impl App {
                     let c = chip(ui, &text, TRACE, false);
                     c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
                 }
-                if issue.labels.iter().any(|l| l.eq_ignore_ascii_case("waiting-gpu")) && issue.state != IssueState::Done {
-                    let c = chip(ui, "waiting gpu", WARN, true).on_hover_text("waiting for the GPUs");
-                    c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "waiting for the GPUs"));
+                for lc in crate::app::projects::label_chips(issue) {
+                    let c = chip(ui, lc.text, WARN, true).on_hover_text(lc.hover);
+                    c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, lc.hover));
                 }
                 if !issue.waiting_on.is_empty() && deps_known {
                     let full = format!(
@@ -4883,6 +4883,27 @@ mod tests {
         d.state = IssueState::Done;
         c.state = IssueState::Todo;
         assert_eq!(crate::app::projects::waiting_gpu_count(&[a, b, c, d]), 2);
+    }
+
+    #[test]
+    fn only_waiting_gpu_gets_a_chip_and_a_parking_label_does_not() {
+        use crate::app::projects::{label_chips, LabelChip};
+        let waiting = issue(1, "a", &["bug", "Waiting-GPU"], 0);
+        assert_eq!(label_chips(&waiting), [LabelChip { text: "waiting gpu", hover: "waiting for the GPUs" }]);
+        for parking in ["needs-gpu", "blocked", "parked", "bug"] {
+            assert!(label_chips(&issue(2, "b", &[parking], 0)).is_empty(), "{parking}");
+        }
+        let mut done = issue(3, "c", &["waiting-gpu"], 0);
+        done.state = IssueState::Done;
+        assert!(label_chips(&done).is_empty());
+    }
+
+    #[test]
+    fn the_projects_header_counts_waiting_gpu_issues() {
+        use crate::app::projects::waiting_gpu_header;
+        assert_eq!(waiting_gpu_header(0), None);
+        assert_eq!(waiting_gpu_header(1).as_deref(), Some("1 waiting for the GPUs"));
+        assert_eq!(waiting_gpu_header(3).as_deref(), Some("3 waiting for the GPUs"));
     }
 
     #[test]
