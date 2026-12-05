@@ -120,6 +120,7 @@ impl Tray {
                 Arrived::Failed(e) => problem = Some((false, e)),
                 Arrived::Saved(e) => problem = Some((true, e)),
                 Arrived::CopiedText { name, text } => {
+                    crate::system::write_clipboard(&text);
                     ctx.copy_text(text);
                     problem = Some((true, format!("Copied {name}")));
                 }

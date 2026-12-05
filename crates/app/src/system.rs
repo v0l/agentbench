@@ -310,7 +310,21 @@ fn set_system_clipboard_text(text: &str) {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn set_system_clipboard_text(text: &str) {
+    let result = (|| -> Result<(), String> {
+        let mut held = PICTURE_CLIPBOARD.lock().map_err(|e| e.to_string())?;
+        if held.is_none() {
+            *held = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+        }
+        held.as_mut().ok_or("no clipboard")?.set_text(text).map_err(|e| e.to_string())
+    })();
+    if let Err(e) = result {
+        log::warn!("copy: {e}");
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 fn set_system_clipboard_text(_text: &str) {}
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
