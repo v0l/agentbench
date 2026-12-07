@@ -2151,6 +2151,81 @@ mod tests {
         matches!(r, Err(e) if e.starts_with(PROPOSAL))
     }
 
+    fn typed(r: &Result<Value, String>) -> agentbench_core::Approval {
+        let e = r.as_ref().unwrap_err();
+        let detail: Value = serde_json::from_str(e.lines().last().unwrap()).unwrap();
+        serde_json::from_value(detail["approval"].clone()).unwrap()
+    }
+
+    #[test]
+    fn every_approval_tool_emits_a_typed_approval_with_server_computed_facts() {
+        use agentbench_core::{ApprovalKind, ChoiceKind};
+        let b = boss();
+        for level in [Automation::Manual, Automation::Ship] {
+            b.s.update_project(b.project, &ProjectPatch { automation: Some(Some(level)), deploy: Some("make ship".into()), ..Default::default() }).unwrap();
+            let restart = typed(&b.api.call("restart_server", &json!({"reason": "agent words"}), b.boss));
+            assert_eq!(restart.kind, ApprovalKind::RestartServer);
+            assert_eq!(restart.reason, "agent words");
+            assert!(restart.fact("Drain limit").is_some() && restart.fact("Version now").is_some(), "{restart:?}");
+            assert_eq!(restart.risk, agentbench_core::Risk::Severe);
+            for action in Risky::ALL {
+                let r = typed(&b.api.call("risky_action", &json!({"project": b.project, "action": action.as_str(), "reason": "x"}), b.boss));
+                assert_eq!(r.kind, ApprovalKind::RiskyAction { action });
+                assert_eq!(r.fact("Switched on"), Some("no"));
+                assert!(r.fact("Project level").is_some() && r.fact("Action").is_some());
+                let command = r.fact("Command").unwrap();
+                assert_eq!(command.contains("make ship"), action == Risky::Deploy, "{action:?} {command}");
+                assert!(r.choices.iter().all(|c| c.kind != ChoiceKind::AllowSession), "no scope for a risky action");
+            }
+        }
+        let publish = typed(&b.api.call("risky_action", &json!({"project": b.project, "action": "publish"}), b.boss));
+        assert_eq!(publish.risk, agentbench_core::Risk::Severe);
+        assert_eq!(publish.choices.iter().filter(|c| c.kind.takes_reason()).count(), 1);
+    }
+
+    #[test]
+    fn a_merge_approval_names_the_branch_and_the_verdict_from_the_server() {
+        let b = boss();
+        at(&b, Automation::Delegate);
+        let r = typed(&b.api.call("merge_branch", &json!({"id": b.worker.to_string()}), b.boss));
+        assert_eq!(r.kind, agentbench_core::ApprovalKind::MergeBranch);
+        assert!(r.fact("Verdict allowing it").is_some() && r.fact("Head commit").is_some(), "{r:?}");
+        assert!(r.choices.iter().any(|c| c.kind == agentbench_core::ChoiceKind::AllowSession), "raise is the session scope");
+    }
+
+    #[test]
+    fn the_old_approve_action_path_still_works_for_existing_callers() {
+        let b = boss();
+        b.api.call("approve_action", &json!({"tool": "risky_action:deploy", "project": b.project, "scope": "once"}), b.boss).unwrap();
+        assert!(b.api.call("risky_action", &json!({"project": b.project, "action": "deploy"}), b.boss).is_ok());
+    }
+
+    #[test]
+    fn the_decision_of_an_approval_comes_only_from_a_typed_choice() {
+        let a = agentbench_core::Approval { choices: agentbench_core::Approval::standard_choices(), ..Default::default() };
+        let free = a.from_reply(&["Allow once".into()], "user", 1);
+        assert_eq!(free.choice.kind, agentbench_core::ChoiceKind::Deny, "free text never allows");
+        let yes = a.from_reply(&["choice:0".into(), "ignored".into()], "user", 1);
+        assert!(yes.choice.kind.allows() && yes.reason.is_empty());
+        let why = a.from_reply(&["choice:2".into(), " too soon ".into()], "user", 1);
+        assert_eq!(why.reason, "too soon");
+    }
+
+    #[test]
+    fn the_transcript_keeps_the_old_question_and_the_new_approval() {
+        let b = boss();
+        let old = Entry::Question { id: "q".into(), question: agentbench_core::Question { text: "Do it this once".into(), options: vec!["No".into()], ..Default::default() }, answer: Some("No".into()) };
+        let a = agentbench_core::Approval { title: "Restart".into(), choices: agentbench_core::Approval::standard_choices(), ..Default::default() };
+        let decision = a.decide(0, "", "user", 5);
+        let new = Entry::Approval { id: "a".into(), approval: a, decision, at: 4 };
+        b.s.add_message(b.worker, &old).unwrap();
+        b.s.add_message(b.worker, &new).unwrap();
+        let got: Vec<Entry> = b.s.messages(b.worker, 0).unwrap().into_iter().map(|m| m.entry).collect();
+        assert_eq!(got, vec![old, new]);
+        let legacy: Entry = serde_json::from_str(r#"{"kind":"question","id":"q","question":{"text":"t"},"answer":null}"#).unwrap();
+        assert!(matches!(legacy, Entry::Question { .. }));
+    }
+
     #[test]
     fn each_supervisor_tool_below_its_level_becomes_a_proposal() {
         let b = boss();
