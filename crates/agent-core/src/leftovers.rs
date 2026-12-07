@@ -31,22 +31,47 @@ fn deleted_dir(cwd: &str) -> Option<&str> {
     cwd.strip_suffix(" (deleted)")
 }
 
-pub fn find(procs: &[Proc], root: &str, live_slices: &HashSet<String>, tree_roots: &[String], live_trees: &[String]) -> Vec<Leftover> {
+pub fn slice_name_in(root: &str, session: &str) -> String {
+    let id: String = session.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    format!("{root}-{id}.slice")
+}
+
+fn session_slice(p: &Proc, root: &str) -> Option<String> {
+    slice_of(&p.cgroup, root).or_else(|| {
+        p.env_session.as_deref().filter(|_| p.cgroup.ends_with(".scope")).map(|s| slice_name_in(root, s))
+    })
+}
+
+pub fn closed_slices(procs: &[Proc], root: &str, known: &HashSet<String>) -> HashSet<String> {
+    procs.iter().filter_map(|p| session_slice(p, root)).filter(|s| !known.contains(s)).collect()
+}
+
+#[derive(Default)]
+pub struct Tracker {
+    seen: std::sync::Mutex<HashSet<(u32, String)>>,
+    confirmed: std::sync::Mutex<Vec<Leftover>>,
+}
+
+impl Tracker {
+    pub fn confirm(&self, found: Vec<Leftover>) -> Vec<Leftover> {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let confirmed: Vec<Leftover> = found.iter().filter(|l| seen.contains(&(l.pid, l.session.clone()))).cloned().collect();
+        *seen = found.into_iter().map(|l| (l.pid, l.session)).collect();
+        *self.confirmed.lock().unwrap_or_else(|e| e.into_inner()) = confirmed.clone();
+        confirmed
+    }
+
+    pub fn confirmed(&self) -> Vec<Leftover> {
+        self.confirmed.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+pub fn find(procs: &[Proc], root: &str, closed: &HashSet<String>, tree_roots: &[String], live_trees: &[String]) -> Vec<Leftover> {
     let mut out = Vec::new();
     for p in procs {
-        let label = match slice_of(&p.cgroup, root) {
-            Some(slice) if live_slices.contains(&slice) => continue,
-            Some(slice) => Some(session_label(&slice, root)),
-            None => p
-                .env_session
-                .as_deref()
-                .filter(|_| p.cgroup.ends_with(".scope"))
-                .map(crate::cap::slice_name)
-                .filter(|slice| !live_slices.contains(slice))
-                .map(|slice| session_label(&slice, root)),
-        };
-        let label = match label {
-            Some(l) => l,
+        let label = match session_slice(p, root) {
+            Some(slice) if closed.contains(&slice) => session_label(&slice, root),
+            Some(_) => continue,
             None => {
                 let Some(dir) = p.cwd.as_deref().and_then(deleted_dir) else { continue };
                 let under = |base: &String| dir.strip_prefix(base.as_str()).is_some_and(|r| r.starts_with('/'));
@@ -161,17 +186,13 @@ fn systemctl_stop(unit: &str) {
 #[cfg(not(target_os = "linux"))]
 fn systemctl_stop(_unit: &str) {}
 
-pub fn stop_slice(session: &str) {
-    systemctl_stop(&crate::cap::slice_name(session));
-}
-
 pub fn stop_session(session: &str) -> usize {
     stop_session_in(&read_procs(), session, crate::cap::root_slice())
 }
 
 pub fn stop_session_in(procs: &[Proc], session: &str, root: &str) -> usize {
-    stop_slice(session);
-    let slice = crate::cap::slice_name(session);
+    let slice = slice_name_in(root, session);
+    systemctl_stop(&slice);
     let mine: Vec<Leftover> = procs
         .iter()
         .filter(|p| p.env_session.as_deref() == Some(session) || slice_of(&p.cgroup, root).as_deref() == Some(slice.as_str()))
@@ -199,20 +220,26 @@ pub fn stop(procs: &[Proc], found: &[Leftover], root: &str) -> usize {
     pids.len()
 }
 
-pub fn sweep(live_slices: &HashSet<String>, tree_roots: &[String], live_trees: &[String]) -> Vec<String> {
-    let procs = read_procs();
-    let root = crate::cap::root_slice();
-    let found = find(&procs, root, live_slices, tree_roots, live_trees);
-    if found.is_empty() {
+pub fn sweep_with(
+    procs: &[Proc],
+    root: &str,
+    known: &HashSet<String>,
+    tree_roots: &[String],
+    live_trees: &[String],
+    tracker: &Tracker,
+) -> Vec<String> {
+    let closed = closed_slices(procs, root, known);
+    let confirmed = tracker.confirm(find(procs, root, &closed, tree_roots, live_trees));
+    if confirmed.is_empty() {
         return Vec::new();
     }
-    let lines = log_lines(&found);
-    stop(&procs, &found, root);
+    let lines = log_lines(&confirmed);
+    stop(procs, &confirmed, root);
     lines
 }
 
-pub fn pending(live_slices: &HashSet<String>, tree_roots: &[String], live_trees: &[String]) -> Vec<Leftover> {
-    find(&read_procs(), crate::cap::root_slice(), live_slices, tree_roots, live_trees)
+pub fn sweep(known: &HashSet<String>, tree_roots: &[String], live_trees: &[String], tracker: &Tracker) -> Vec<String> {
+    sweep_with(&read_procs(), crate::cap::root_slice(), known, tree_roots, live_trees, tracker)
 }
 
 #[cfg(test)]
@@ -225,7 +252,7 @@ mod tests {
 
     #[test]
     fn only_closed_sessions_and_deleted_worktree_cwds_are_found() {
-        let live: HashSet<String> = ["w-live.slice".to_string()].into();
+        let closed: HashSet<String> = ["w-dead.slice".to_string()].into();
         let procs = vec![
             proc(1, "/u/w.slice/w-dead.slice/run-p1.scope", None),
             proc(2, "/u/w.slice/w-live.slice/run-p2.scope", None),
@@ -235,7 +262,7 @@ mod tests {
             proc(6, "/u/app.service", Some("/home/x/.worktrees/gone2")),
             proc(7, "/u/w.slice/w-live.slice/x.scope", Some("/home/x/.worktrees/gone/y (deleted)")),
         ];
-        let found = find(&procs, "w", &live, &["/home/x/.worktrees".into()], &["/home/x/.worktrees/alive".into()]);
+        let found = find(&procs, "w", &closed, &["/home/x/.worktrees".into()], &["/home/x/.worktrees/alive".into()]);
         let pids: Vec<u32> = found.iter().map(|l| l.pid).collect();
         assert_eq!(pids, vec![1, 3]);
         assert_eq!(found[0].session, "dead");

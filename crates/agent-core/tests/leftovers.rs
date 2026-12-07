@@ -1,43 +1,26 @@
 #![cfg(target_os = "linux")]
 
-use agent_core::{cap, jobs::scope, leftovers};
+use agent_core::jobs::scope;
+use agent_core::leftovers::{self, Proc, Tracker, slice_name_in};
 use std::collections::HashSet;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+const ROOT: &str = "ableftA";
+const OTHER: &str = "ableftB";
+
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn isolate() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| unsafe { std::env::set_var(cap::ROOT_SLICE_ENV, "agentbenchleft") });
+fn guard() -> Option<std::sync::MutexGuard<'static, ()>> {
+    assert!(std::env::var("AGENTBENCH_SESSION").is_err(), "run these tests with AGENTBENCH_SESSION unset");
+    if !scope::available() {
+        return None;
+    }
+    Some(SERIAL.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 fn alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
-}
-
-fn under_slice(session: &str, marker: &str) -> Child {
-    Command::new("systemd-run")
-        .args(["--user", "--scope", "--quiet", &format!("--slice={}", cap::slice_name(session)), "--", "sleep", marker])
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap()
-}
-
-fn wait_for(marker: &str) -> u32 {
-    for _ in 0..100 {
-        let procs = leftovers::read_procs();
-        if let Some(p) = pids_of(marker, &procs) {
-            return p;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("no process sleeping {marker}");
-}
-
-fn pids_of(marker: &str, _procs: &[leftovers::Proc]) -> Option<u32> {
-    let out = Command::new("pgrep").args(["-f", &format!("sleep {marker}$")]).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).lines().next()?.trim().parse().ok()
 }
 
 fn gone(pid: u32) -> bool {
@@ -50,50 +33,91 @@ fn gone(pid: u32) -> bool {
     false
 }
 
-#[test]
-fn closing_a_session_stops_its_scope_and_leaves_others() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    isolate();
-    if !scope::available() {
-        return;
+fn under_slice(root: &str, session: &str, marker: &str) -> Child {
+    Command::new("systemd-run")
+        .args(["--user", "--scope", "--quiet", &format!("--slice={}", slice_name_in(root, session)), "--", "sleep", marker])
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+fn mine() -> Vec<Proc> {
+    leftovers::read_procs()
+        .into_iter()
+        .filter(|p| [ROOT, OTHER].iter().any(|r| p.cgroup.contains(&format!("/{r}.slice/")) || p.cgroup.contains(&format!("/{r}-"))))
+        .collect()
+}
+
+fn wait_for(root: &str, session: &str) -> u32 {
+    for _ in 0..100 {
+        let procs = mine();
+        let slice = slice_name_in(root, session);
+        if procs.iter().any(|p| p.cgroup.contains(&slice)) {
+            let sleeper = procs.iter().filter(|p| p.cgroup.contains(&slice)).map(|p| p.pid).find(|pid| {
+                std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "sleep")
+            });
+            if let Some(pid) = sleeper {
+                return pid;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    let mut closed = under_slice("t2093-closed", "7001.1");
-    let mut live = under_slice("t2093-live", "7002.1");
-    let mut outside = Command::new("sleep").arg("7003.1").spawn().unwrap();
-    let (c, l) = (wait_for("7001.1"), wait_for("7002.1"));
-    leftovers::stop_session("t2093-closed");
-    assert!(gone(c), "the closed session's process is stopped");
-    assert!(alive(l), "a live session's process is untouched");
-    assert!(alive(outside.id()), "a process outside our slices is untouched");
-    leftovers::stop_session("t2093-live");
-    assert!(gone(l));
-    let _ = outside.kill();
-    let _ = closed.wait();
-    let _ = live.wait();
-    let _ = outside.wait();
+    panic!("no process under {root} {session}");
+}
+
+fn stop_all(sessions: &[(&str, &str)]) {
+    for (root, s) in sessions {
+        leftovers::stop_session_in(&mine(), s, root);
+    }
 }
 
 #[test]
-fn the_sweep_stops_a_closed_sessions_leftovers_and_names_it() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    isolate();
-    if !scope::available() {
-        return;
-    }
-    let mut closed = under_slice("t2093-gone", "7011.1");
-    let mut live = under_slice("t2093-alive", "7012.1");
-    let mut outside = Command::new("sleep").arg("7013.1").spawn().unwrap();
-    let (c, l) = (wait_for("7011.1"), wait_for("7012.1"));
-    let keep: HashSet<String> = [cap::slice_name("t2093-alive")].into();
-    let lines = leftovers::sweep(&keep, &[], &[]);
+fn closing_a_session_stops_only_its_own_slice_and_not_a_prefix_sibling() {
+    let Some(_g) = guard() else { return };
+    let mut closed = under_slice(ROOT, "ab12", "7001.1");
+    let mut prefixed = under_slice(ROOT, "ab123", "7002.1");
+    let mut other_root = under_slice(OTHER, "ab12", "7003.1");
+    let (c, p, o) = (wait_for(ROOT, "ab12"), wait_for(ROOT, "ab123"), wait_for(OTHER, "ab12"));
+    leftovers::stop_session_in(&mine(), "ab12", ROOT);
+    assert!(gone(c), "the closed session's process is stopped");
+    assert!(alive(p), "a session whose id extends this one is untouched");
+    assert!(alive(o), "the same id under another root is untouched");
+    stop_all(&[(ROOT, "ab123"), (OTHER, "ab12")]);
+    let _ = (closed.wait(), prefixed.wait(), other_root.wait());
+}
+
+#[test]
+fn the_sweep_waits_for_two_sightings_and_only_stops_closed_slices() {
+    let Some(_g) = guard() else { return };
+    let mut closed = under_slice(ROOT, "gone1", "7011.1");
+    let mut live = under_slice(ROOT, "live1", "7012.1");
+    let mut other = under_slice(OTHER, "gone1", "7013.1");
+    let (c, l, o) = (wait_for(ROOT, "gone1"), wait_for(ROOT, "live1"), wait_for(OTHER, "gone1"));
+    let known: HashSet<String> = [slice_name_in(ROOT, "live1")].into();
+    let tracker = Tracker::default();
+    let first = leftovers::sweep_with(&mine(), ROOT, &known, &[], &[], &tracker);
+    assert!(first.is_empty(), "one sighting kills nothing: {first:?}");
+    assert!(alive(c));
+    let lines = leftovers::sweep_with(&mine(), ROOT, &known, &[], &[], &tracker);
     assert!(gone(c));
-    assert!(alive(l));
-    assert!(alive(outside.id()));
+    assert!(alive(l), "a known session is never touched");
+    assert!(alive(o), "a slice under another root is never touched");
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].starts_with("stopped 1 leftover process of closed session t2093gone"), "{lines:?}");
-    leftovers::stop_session("t2093-alive");
-    let _ = outside.kill();
-    let _ = closed.wait();
-    let _ = live.wait();
-    let _ = outside.wait();
+    assert!(lines[0].starts_with("stopped 1 leftover process of closed session gone1"), "{lines:?}");
+    stop_all(&[(ROOT, "live1"), (OTHER, "gone1")]);
+    let _ = (closed.wait(), live.wait(), other.wait());
+}
+
+#[test]
+fn real_looking_live_slices_are_not_touched_even_with_a_tiny_known_set() {
+    let procs = vec![
+        Proc { pid: 1, cgroup: "/u/agentbench-workers.slice/agentbench-workers-084f6b97.slice/run-p1.scope".into(), cwd: None, env_session: None, cpu_secs: 1.0, age_secs: 1.0 },
+        Proc { pid: 2, cgroup: "/u/agentbench-workers.slice/agentbench-workers-92a409df.slice/run-p2.scope".into(), cwd: None, env_session: None, cpu_secs: 1.0, age_secs: 1.0 },
+    ];
+    let tracker = Tracker::default();
+    let known: HashSet<String> = HashSet::new();
+    for _ in 0..3 {
+        let lines = leftovers::sweep_with(&procs, "ableftA", &known, &[], &[], &tracker);
+        assert!(lines.is_empty());
+    }
 }

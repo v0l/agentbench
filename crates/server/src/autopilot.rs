@@ -748,6 +748,7 @@ pub struct Autopilot {
     swept_at: Arc<Mutex<Option<i64>>>,
     leftovers_at: Arc<Mutex<Option<i64>>>,
     leftovers_on: Arc<std::sync::atomic::AtomicBool>,
+    leftover_tracker: Arc<agent_core::leftovers::Tracker>,
     pub(crate) disk_probe: Arc<Mutex<DiskProbe>>,
 }
 
@@ -776,6 +777,7 @@ impl Autopilot {
             swept_at: Default::default(),
             leftovers_at: Default::default(),
             leftovers_on: Default::default(),
+            leftover_tracker: Default::default(),
             disk_probe: Arc::new(Mutex::new(Arc::new(crate::target_dirs::free_space))),
         }
     }
@@ -1184,14 +1186,13 @@ impl Autopilot {
             *at = Some(now);
         }
         let (live, roots, trees) = self.leftover_scope();
-        for line in agent_core::leftovers::sweep(&live, &roots, &trees) {
+        for line in agent_core::leftovers::sweep(&live, &roots, &trees, &self.leftover_tracker) {
             self.log(None, None, &line);
         }
     }
 
     pub fn leftover_note(&self) -> Option<String> {
-        let (live, roots, trees) = self.leftover_scope();
-        agent_core::leftovers::note(&agent_core::leftovers::pending(&live, &roots, &trees))
+        agent_core::leftovers::note(&self.leftover_tracker.confirmed())
     }
 
     pub fn sweep_worktrees(&self) {
