@@ -5358,6 +5358,7 @@ fn start_from_the_modal_with_slow_overview(size: [f32; 2]) {
     until(&mut h, "a chat", |h| h.state().open().is_some());
     let id = h.state().open().unwrap();
     assert!(rig.store.session(id).is_ok());
+    shot(&mut h, &format!("start-late-{}", size[0]));
     assert_shows_session(&mut h, id, "delayed hello", "after Start with the overview held");
 }
 
