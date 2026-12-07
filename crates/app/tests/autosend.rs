@@ -64,11 +64,11 @@ fn the_countdown_sends_once_after_the_delay() {
     let (_rig, mut h, sid) = chat(true);
     said(&mut h, "fix the parser");
     wait_out(&mut h, 101.0);
-    assert_eq!(sent(&h, sid, "fix the parser"), 0, "not before the delay");
+    assert_eq!(sent(&h, sid, "SST fix the parser"), 0, "not before the delay");
     wait_out(&mut h, 104.0);
-    until(&mut h, "the message", |h| sent(h, sid, "fix the parser") >= 1);
+    until(&mut h, "the message", |h| sent(h, sid, "SST fix the parser") >= 1);
     wait_out(&mut h, 130.0);
-    assert_eq!(sent(&h, sid, "fix the parser"), 1, "sent exactly once");
+    assert_eq!(sent(&h, sid, "SST fix the parser"), 1, "sent exactly once");
     assert_eq!(h.state().draft_of(sid), "");
     assert!(!h.state().voice_test_countdown());
 }
@@ -95,6 +95,41 @@ fn a_tap_on_the_draft_cancels_the_countdown() {
     assert!(!h.state().voice_test_countdown());
     assert_eq!(sent(&h, sid, "fix the parser"), 0);
     assert_eq!(h.state().draft_of(sid), "fix the parser");
+}
+
+#[test]
+fn a_take_sent_unedited_is_tagged_and_a_retyped_draft_is_not() {
+    let (_rig, mut h, sid) = chat(false);
+    said(&mut h, "fix the parser");
+    click(&mut h, 800.0, 735.0);
+    h.key_press(egui::Key::Enter);
+    until(&mut h, "the spoken message", |h| sent(h, sid, "SST fix the parser") >= 1);
+
+    said(&mut h, "drop the table");
+    click(&mut h, 800.0, 735.0);
+    for _ in 0..2 {
+        h.event(egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: Some(egui::Key::A),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        h.event(egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: Some(egui::Key::Backspace),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    h.event(egui::Event::Text("typed instead".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().draft_of(sid), "typed instead");
+    h.key_press(egui::Key::Enter);
+    until(&mut h, "the typed message", |h| sent(h, sid, "typed instead") >= 1);
+    assert_eq!(sent(&h, sid, "SST typed instead"), 0);
 }
 
 #[test]

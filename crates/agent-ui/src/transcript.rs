@@ -94,7 +94,7 @@ pub enum Check {
 }
 
 pub enum Item<'a> {
-    You { text: &'a str, files: &'a [File<'a>], from: &'a [String], at: Option<i64>, queued: bool },
+    You { text: &'a str, files: &'a [File<'a>], from: &'a [String], at: Option<i64>, queued: bool, spoken: bool },
     Said { text: &'a str },
     Speed { text: &'a str },
     Thinking { text: &'a str },
@@ -168,8 +168,8 @@ pub struct Show<'a> {
 
 pub fn entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Action> {
     match item {
-        Item::You { text, files, from, at, queued } => {
-            you(ui, show, id, text, files, from, *at, *queued)
+        Item::You { text, files, from, at, queued, spoken } => {
+            you(ui, show, id, text, files, from, *at, *queued, *spoken)
         }
         Item::Said { text } => {
             let mut read = false;
@@ -274,6 +274,7 @@ pub fn you(
     from: &[String],
     at: Option<i64>,
     queued: bool,
+    spoken: bool,
 ) -> Option<Action> {
     let who = if from.is_empty() { "you".to_string() } else { format!("from {}", from.join(", ")) };
     let foldable = !queued && !from.is_empty();
@@ -317,6 +318,9 @@ pub fn you(
                             ui.label(egui::RichText::new(mark).font(mono(11.0)).color(LEGEND));
                         }
                         let mut line = Line::new().legend(&who).size(10.0).gap(8.0).note(when.clone()).size(10.0);
+                        if spoken {
+                            line = line.gap(8.0).legend("spoken").size(10.0).tint(LEGEND);
+                        }
                         if foldable && !open {
                             line = line.gap(8.0).value(first_line(text)).size(11.0).tint(VALUE);
                         }

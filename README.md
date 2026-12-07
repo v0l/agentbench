@@ -847,7 +847,7 @@ On Android, push to talk sends the text by itself: after a take is turned into t
 | `POST /api/issues/{id}/start` `{agent, place, model?, prompt?}` | run an agent on it |
 | `POST /api/sessions` `{project_id, agent, place, prompt?}` | start an agent |
 | `GET /api/sessions/{id}/messages?after=N` | transcript |
-| `POST /api/sessions/{id}/messages` `{text, attachments?}` | next turn; each attachment is `{name, mime, data}`, data base64 |
+| `POST /api/sessions/{id}/messages` `{text, attachments?, voice?}` | next turn; each attachment is `{name, mime, data}`, data base64; `voice: true` marks text from speech recognition and the server starts it with `SST ` once (a text already starting with SST is left alone), so the stored message and the agent both see the tag |
 | `GET /api/sessions/{id}/attachments/{file}` | the bytes of a file sent in that chat |
 | `POST /api/sessions/{id}/answer` `{question, answer}` | answer an agent's question |
 | `POST /api/sessions/{id}/release`, `/adopt` | take a session from the supervisor, or hand it back |

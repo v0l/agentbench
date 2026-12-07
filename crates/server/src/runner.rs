@@ -1144,6 +1144,13 @@ impl Runner {
             )?;
         }
         let text = expanded.as_ref().map_or(text, |e| e.text.trim());
+        let tagged;
+        let text = if voice && !text.is_empty() {
+            tagged = agentbench_core::spoken_prefix(text);
+            tagged.as_str()
+        } else {
+            text
+        };
         if self.is_supervisor(session) {
             self.remember_voice(voice);
         }
@@ -5584,6 +5591,44 @@ mod deferred_tests {
         idle(&r.runner, r.boss.id).await;
         let off = log(&r.boss_log);
         assert!(!off[3].contains(VOICE_STYLE), "a typed turn said voice off: {:?}", off[3]);
+    }
+
+    #[tokio::test]
+    async fn a_spoken_message_reaches_the_agent_tagged_once_and_is_stored_tagged() {
+        let r = rig();
+        r.runner.send_spoken(&r.worker, "fix the login", &[], true).unwrap();
+        idle(&r.runner, r.worker.id).await;
+        r.runner.send_spoken(&r.worker, "SST already tagged", &[], true).unwrap();
+        idle(&r.runner, r.worker.id).await;
+        r.runner.send(&r.worker, "typed words").unwrap();
+        idle(&r.runner, r.worker.id).await;
+        let seen = log(&r.worker_log);
+        assert_eq!(seen[0], "turn: SST fix the login");
+        assert_eq!(seen[1], "turn: SST already tagged");
+        assert_eq!(seen[2], "turn: typed words");
+        let stored: Vec<String> = r
+            .store
+            .messages(r.worker.id, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|m| match m.entry {
+                Entry::User { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stored, ["SST fix the login", "SST already tagged", "typed words"]);
+    }
+
+    #[tokio::test]
+    async fn a_spoken_supervisor_turn_is_tagged_and_still_gets_the_voice_instruction() {
+        let r = rig();
+        r.store.set_setting(VOICE_SETTING, "1").unwrap();
+        r.runner.send_spoken(&r.boss, "what is running", &[], true).unwrap();
+        idle(&r.runner, r.boss.id).await;
+        let seen = log(&r.boss_log);
+        assert!(seen[0].starts_with("turn: SST what is running"), "{:?}", seen[0]);
+        assert!(seen[0].contains(VOICE_STYLE));
+        assert_eq!(seen[0].matches("SST").count(), 1);
     }
 
     #[tokio::test]

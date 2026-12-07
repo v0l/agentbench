@@ -1479,6 +1479,8 @@ fn tool_section(tools: &[Spec]) -> String {
     section("tools", &format!("{}\n\n{LOOP_RULE}", lines.join("\n")))
 }
 
+const SPOKEN_INPUT: &str = "A message starting with SST was recorded by speech recognition: expect misheard words and homophones, and do not quote the tag back.";
+
 const LOOP_RULE: &str = "Repeating an identical call that returns an identical result is stopped: the third time in a row is not run, and a fourth ends the turn. Change the command or the approach instead.";
 
 fn section(tag: &str, body: &str) -> String {
@@ -1558,6 +1560,7 @@ fn system_with(turn: &Turn, base: &Model, files: PromptFiles, scope: Scope) -> S
     if let Some(text) = files.instructions {
         out.push_str(&section("project_instructions", &text));
     }
+    out.push_str(&section("spoken_input", SPOKEN_INPUT));
     out.push_str(&tool_section(&offered_in(base, servers.is_some(), turn.context.supervisor, scope)));
     if !skills.is_empty() {
         out.push_str(&section("skills", &skillset::listing(&skills)));
@@ -7731,6 +7734,17 @@ for line in sys.stdin:
         run(&native, dir.path(), "go", &io).await.unwrap();
         let first = asked.recv().unwrap();
         assert!(first["messages"][0]["content"].as_str().unwrap().contains("identical call that returns an identical result"));
+    }
+
+    #[tokio::test]
+    async fn the_system_prompt_explains_the_speech_tag() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, asked) = stub(vec![vec![say("hi")]]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let first = asked.recv().unwrap();
+        assert!(first["messages"][0]["content"].as_str().unwrap().contains("starting with SST was recorded by speech recognition"));
     }
 
     #[tokio::test]

@@ -891,6 +891,7 @@ pub struct App {
     /// The words the voice has put at the end of that draft so far, so the next reading can
     /// replace them rather than add to them.
     spoken: String,
+    heard: HashMap<SessionId, Vec<String>>,
     /// A take given through `hear` is under way, as one from the microphone would be.
     hearing: bool,
     pairing_file: Option<std::path::PathBuf>,
@@ -1128,6 +1129,7 @@ impl App {
             drawing: None,
             speaking_in: None,
             spoken: String::new(),
+            heard: HashMap::new(),
             hearing: false,
             fonts_loaded: 0,
             thinking: storage.and_then(|s| s.get_string("thinking")).as_deref() != Some("false"),
@@ -1649,12 +1651,24 @@ impl App {
         let before = draft.len();
         crate::voice::append(draft, text);
         let added = draft[before..].to_string();
+        if let Tile::Chat(s) = tile {
+            let heard = self.heard.entry(s).or_default();
+            heard.retain(|h| *h != spoken.trim());
+            if !added.trim().is_empty() {
+                heard.push(added.trim().to_string());
+            }
+        }
         self.refocus = Some(tile);
         if last {
             self.speaking_in = None;
         } else {
             self.spoken = added;
         }
+    }
+
+    pub fn take_was_sent(&mut self, session: SessionId, text: &str) -> bool {
+        let heard = self.heard.remove(&session).unwrap_or_default();
+        heard.iter().any(|h| text.contains(h.as_str()))
     }
 
     /// Take `said` as speech heard for the chat in use, as the microphone would give it.
@@ -1674,6 +1688,12 @@ impl App {
     fn drop_speech(&mut self) {
         let spoken = std::mem::take(&mut self.spoken);
         if !spoken.is_empty() {
+            let (tile, _) = self.speech_draft();
+            if let Tile::Chat(s) = tile
+                && let Some(h) = self.heard.get_mut(&s)
+            {
+                h.retain(|x| *x != spoken.trim());
+            }
             let (_, draft) = self.speech_draft();
             if draft.ends_with(&spoken) {
                 draft.truncate(draft.len() - spoken.len());

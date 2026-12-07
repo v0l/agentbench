@@ -400,7 +400,7 @@ fn draw(
                     size: f.data.len() as u64,
                 })
                 .collect();
-            shared::entry(ui, &mut show, id, &Item::You { text, files: &shown, from: &[], at: None, queued: false });
+            shared::entry(ui, &mut show, id, &Item::You { text, files: &shown, from: &[], at: None, queued: false, spoken: false });
         }
         Turn::Said(text) => {
             shared::entry(ui, &mut show, id, &Item::Said { text });

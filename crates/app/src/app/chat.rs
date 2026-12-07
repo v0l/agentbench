@@ -971,11 +971,10 @@ impl App {
                             c.rewind(s.id, row, Some(&text));
                         }
                         self.rewind_to = None;
-                    } else if let Some(c) = &mut self.client {
-                        if talking {
-                            c.send_spoken(s.id, &text);
-                        } else {
-                            c.send_with(s.id, &text, files);
+                    } else {
+                        let voice = talking || self.take_was_sent(s.id, &text);
+                        if let Some(c) = &mut self.client {
+                            c.send_composed(s.id, &text, files, voice);
                         }
                     }
                 }
