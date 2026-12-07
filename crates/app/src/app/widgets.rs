@@ -210,21 +210,58 @@ pub(super) fn usage_badges(
     tapped
 }
 
-fn local_clock(ms: i64) -> Option<String> {
-    #[cfg(unix)]
-    {
-        let t = ms.div_euclid(1000) as libc::time_t;
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
-            return None;
-        }
-        let day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][tm.tm_wday.rem_euclid(7) as usize];
-        Some(format!("{day} {:02}:{:02} local", tm.tm_hour, tm.tm_min))
+#[cfg(unix)]
+fn local_offset_secs(ms: i64) -> Option<i64> {
+    let t = ms.div_euclid(1000) as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return None;
     }
-    #[cfg(not(unix))]
-    {
-        let _ = ms;
-        None
+    Some(tm.tm_gmtoff as i64)
+}
+
+#[cfg(windows)]
+fn local_offset_secs(ms: i64) -> Option<i64> {
+    let secs = ms.div_euclid(1000);
+    let t = secs as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_s(&mut tm, &t) } != 0 {
+        return None;
+    }
+    let local = tm.tm_hour as i64 * 3600 + tm.tm_min as i64 * 60 + tm.tm_sec as i64;
+    let drift = (local - secs.rem_euclid(86_400)).rem_euclid(86_400);
+    Some(if drift > 14 * 3600 { drift - 86_400 } else { drift })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn local_offset_secs(_ms: i64) -> Option<i64> {
+    None
+}
+
+pub(super) fn format_local_clock(ms: i64, offset_secs: i64) -> String {
+    let local = ms.div_euclid(1000) + offset_secs;
+    let days = local.div_euclid(86_400);
+    let secs = local.rem_euclid(86_400);
+    let day = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][days.rem_euclid(7) as usize];
+    format!("{day} {:02}:{:02} local", secs / 3600, secs / 60 % 60)
+}
+
+fn local_clock(ms: i64) -> Option<String> {
+    local_offset_secs(ms).map(|offset| format_local_clock(ms, offset))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_local_clock;
+
+    #[test]
+    fn local_clock_applies_the_offset_and_the_weekday() {
+        let thu_2330_utc = 23 * 3_600_000 + 30 * 60_000;
+        assert_eq!(format_local_clock(thu_2330_utc, 0), "Thu 23:30 local");
+        assert_eq!(format_local_clock(thu_2330_utc, 3600), "Fri 00:30 local");
+        assert_eq!(format_local_clock(thu_2330_utc, -5 * 3600), "Thu 18:30 local");
+        assert_eq!(format_local_clock(30 * 60_000, -3600), "Wed 23:30 local");
+        assert_eq!(format_local_clock(thu_2330_utc, 19_800), "Fri 05:00 local");
     }
 }
 
