@@ -514,6 +514,15 @@ impl Hub {
         self.link(slot).client.supervisor_log(&q);
     }
 
+    pub fn approvals_supported(&self) -> bool {
+        self.server_has(self.supervisor_slot(), agentbench_core::API_APPROVALS)
+    }
+
+    pub fn approvals(&mut self) {
+        let slot = self.supervisor_slot();
+        self.link(slot).client.approvals();
+    }
+
     pub fn supervisor_log_supported(&self) -> bool {
         self.server_has(self.supervisor_slot(), agentbench_core::API_SUPERVISOR_LOG)
     }

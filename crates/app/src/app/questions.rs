@@ -19,6 +19,7 @@ pub(super) struct QuestionsLog {
     data: Option<SupervisorLog>,
     asked: Option<Instant>,
     seen_cursor: Option<Id>,
+    pub approvals: Vec<agentbench_core::OpenApproval>,
 }
 
 impl QuestionsLog {
@@ -97,6 +98,9 @@ impl App {
         if !(changed || due) {
             return;
         }
+        if c.approvals_supported() {
+            c.approvals();
+        }
         self.questions.seen_cursor = self.cursor;
         self.questions.asked = Some(Instant::now());
         c.supervisor_log(&self.questions.query());
@@ -123,6 +127,13 @@ impl App {
             .map(|p| (p.id, p.name.clone()))
             .collect();
         ui.add_space(4.0);
+        let open_cards: Vec<(SessionId, String, agentbench_core::Approval)> = self
+            .questions
+            .approvals
+            .iter()
+            .filter_map(|o| Some((o.session_id.parse().ok()?, o.id.clone(), o.approval.clone())))
+            .collect();
+        let mut decided: Option<(SessionId, String, usize, String)> = None;
         section_panel(ui, |ui| {
             ui.horizontal(|ui| {
                 let arrow = ui.add(Key::new("hide").outline(VALUE));
@@ -196,6 +207,25 @@ impl App {
                     refetch = true;
                 }
             });
+            if narrow {
+                for (_, _, approval) in &open_cards {
+                    Line::new().legend("waiting for you").size(10.0).tint(READOUT).gap(8.0).note(approval.title.clone()).size(11.0).wrapped(ui);
+                }
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("log_approvals")
+                    .max_height(420.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (sid, aid, approval) in &open_cards {
+                            let owned = super::transcript::approval_owned(approval, None);
+                            let view = owned.view();
+                            if let Some(p) = agent_ui::approval::approval(ui, ("log-approval", aid.clone()), &view) {
+                                decided = Some((*sid, aid.clone(), p.choice, p.reason));
+                            }
+                        }
+                    });
+            }
             let Some(data) = &q.data else {
                 hint(ui, "loading the log");
                 return;
@@ -250,6 +280,12 @@ impl App {
                 });
         });
         ui.add_space(4.0);
+        if let Some((sid, aid, choice, reason)) = decided
+            && let Some(c) = &mut self.client
+        {
+            c.decide_approval(sid, &aid, choice, &reason);
+            self.questions.approvals.retain(|o| o.id != aid);
+        }
         if toggle {
             self.toggle_questions();
         }

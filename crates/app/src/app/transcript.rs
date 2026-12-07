@@ -135,9 +135,13 @@ impl ApprovalOwned {
 
 impl App {
     pub(super) fn approval_card(&mut self, ui: &mut Ui, session: SessionId, id: &str, a: &agentbench_core::Approval, decision: Option<&agentbench_core::ApprovalDecision>) {
+        self.approval_card_in(ui, "approval", session, id, a, decision);
+    }
+
+    pub(super) fn approval_card_in(&mut self, ui: &mut Ui, place: &str, session: SessionId, id: &str, a: &agentbench_core::Approval, decision: Option<&agentbench_core::ApprovalDecision>) {
         let owned = approval_owned(a, decision);
         let view = owned.view();
-        if let Some(p) = agent_ui::approval::approval(ui, ("approval", id.to_string()), &view)
+        if let Some(p) = agent_ui::approval::approval(ui, (place.to_string(), id.to_string()), &view)
             && let Some(c) = &mut self.client
         {
             c.decide_approval(session, id, p.choice, &p.reason);

@@ -3153,6 +3153,7 @@ impl App {
                 }
             }
             Reply::SupervisorLog(q, log) => self.questions.arrived(q, log),
+            Reply::Approvals(list) => self.questions.approvals = list,
             r @ (Reply::GithubStatus(..) | Reply::Outbox(..) | Reply::Pulls(..) | Reply::GithubSettings(..) | Reply::WebhookSecret(..)) => {
                 self.github_replied(r);
             }

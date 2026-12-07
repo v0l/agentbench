@@ -75,7 +75,7 @@ pub fn tint(weight: Weight) -> Color32 {
 fn weight_word(weight: Weight) -> &'static str {
     match weight {
         Weight::Normal => "needs your yes",
-        Weight::High => "has consequences",
+        Weight::High => "risky",
         Weight::Severe => "hard to undo",
     }
 }
@@ -153,10 +153,17 @@ pub fn approval(ui: &mut Ui, id: impl Hash + std::fmt::Debug, view: &ApprovalVie
         Some(colour),
         |ui| {
             icon(ui, if decided { LEGEND } else { colour });
-            Line::new().legend(view.kind).elided(ui);
-            if !decided {
+            if decided {
+                Line::new().legend(view.kind).elided(ui);
+            } else {
+                let word = Line::new().legend(weight_word(view.weight)).size(10.0).tint(colour);
+                let reserve = word.measure(ui).x + 12.0;
+                let room = (ui.available_width() - reserve).max(40.0);
+                ui.allocate_ui(Vec2::new(room, 18.0), |ui| {
+                    Line::new().legend(view.kind).elided(ui);
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    Line::new().legend(weight_word(view.weight)).size(10.0).tint(colour).elided(ui);
+                    word.show(ui);
                 });
             }
         },
