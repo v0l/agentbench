@@ -1004,6 +1004,27 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_approval_draws_its_facts_and_the_y_and_n_hints() {
+        use agentbench_core::{Approval, ApprovalKind, Fact, FactList, Risk};
+        let mut a = app();
+        let approval = Approval {
+            kind: ApprovalKind::RestartServer,
+            title: "Restart the agentbench server".into(),
+            reason: "a new build is installed".into(),
+            facts: vec![Fact::new("Drain limit", "600 s"), Fact::new("Version now", "0.11.0")],
+            list: FactList { label: "Running turns".into(), items: vec!["fix login (agentbench)".into()] },
+            risk: Risk::Severe,
+            choices: Approval::standard_choices(),
+            ..Default::default()
+        };
+        a.open(session(SessionStatus::Waiting), vec![msg(1, Entry::Approval { id: "a".into(), approval, decision: None, at: 1 })]);
+        let text = joined(&render(&mut a, 70, 24));
+        for want in ["Restart the agentbench server", "Drain limit: 600 s", "Version now: 0.11.0", "Running turns (1)", "fix login (agentbench)", "the agent says: a new build is installed", "y: Allow once", "n: Deny"] {
+            assert!(text.contains(want), "{want} missing in\n{text}");
+        }
+    }
+
+    #[test]
     fn a_waiting_question_lists_its_options_with_the_cursor_row() {
         let mut a = app();
         a.open(
