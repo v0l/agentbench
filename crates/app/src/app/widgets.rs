@@ -258,20 +258,6 @@ fn local_clock(ms: i64) -> Option<String> {
     local_offset_secs(ms).map(|offset| format_local_clock(ms, offset))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::format_local_clock;
-
-    #[test]
-    fn local_clock_applies_the_offset_and_the_weekday() {
-        let thu_2330_utc = 23 * 3_600_000 + 30 * 60_000;
-        assert_eq!(format_local_clock(thu_2330_utc, 0), "Thu 23:30 local");
-        assert_eq!(format_local_clock(thu_2330_utc, 3600), "Fri 00:30 local");
-        assert_eq!(format_local_clock(thu_2330_utc, -5 * 3600), "Thu 18:30 local");
-        assert_eq!(format_local_clock(30 * 60_000, -3600), "Wed 23:30 local");
-        assert_eq!(format_local_clock(thu_2330_utc, 19_800), "Fri 05:00 local");
-    }
-}
 
 pub fn quota_sheet_lines(report: &agentbench_core::UsageReport, project: Option<agentbench_core::Id>, now: i64) -> Vec<String> {
     let mut out = Vec::new();
@@ -542,4 +528,19 @@ pub(super) fn tap_toggle(ui: &mut Ui, text: &str, on: bool) -> egui::Response {
         p.galley(egui::pos2(tick.right() + 6.0, rect.center().y - galley.size().y / 2.0), galley, tint);
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_local_clock;
+
+    #[test]
+    fn local_clock_applies_the_offset_and_the_weekday() {
+        let thu_2330_utc = 23 * 3_600_000 + 30 * 60_000;
+        assert_eq!(format_local_clock(thu_2330_utc, 0), "Thu 23:30 local");
+        assert_eq!(format_local_clock(thu_2330_utc, 3600), "Fri 00:30 local");
+        assert_eq!(format_local_clock(thu_2330_utc, -5 * 3600), "Thu 18:30 local");
+        assert_eq!(format_local_clock(30 * 60_000, -3600), "Wed 23:30 local");
+        assert_eq!(format_local_clock(thu_2330_utc, 19_800), "Fri 05:00 local");
+    }
 }
