@@ -145,13 +145,139 @@ pub fn usage_labels(report: &agentbench_core::UsageReport, project: Option<agent
     out
 }
 
-pub(super) fn usage_badges(ui: &mut Ui, report: Option<&agentbench_core::UsageReport>, project: Option<agentbench_core::Id>) {
-    let Some(report) = report else { return };
-    let now = agentbench_core::now_ms();
-    for (text, hot) in usage_labels(report, project, now).into_iter().rev() {
+struct UsageChip {
+    inline: String,
+    short: String,
+    bare: String,
+    hover: String,
+    hot: bool,
+    stale: bool,
+}
+
+fn usage_chips(report: &agentbench_core::UsageReport, project: Option<agentbench_core::Id>, now: i64) -> Vec<UsageChip> {
+    let mut out: Vec<UsageChip> = report
+        .quotas
+        .iter()
+        .filter(|q| !q.expired(now))
+        .map(|q| {
+            let full = q.label(now);
+            UsageChip {
+                inline: q.chip_label(now),
+                short: full.split(", ").next().unwrap_or(&full).to_string(),
+                bare: format!("{:.0}%", q.used_pct),
+                hover: full,
+                hot: q.level(now) > 0 || q.exhausted_until(now).is_some(),
+                stale: q.stale_for(now).is_some(),
+            }
+        })
+        .collect();
+    if let Some((text, _)) = usage_labels(report, project, now).into_iter().find(|(t, _)| t.contains(" today, ")) {
         let short = text.split(", ").next().unwrap_or(&text).replace(" today", "");
-        chip(ui, &short, if hot { READOUT } else { LEGEND }, hot).on_hover_text(text);
+        out.push(UsageChip { inline: short.clone(), bare: short.clone(), short, hover: text, hot: false, stale: false });
     }
+    out
+}
+
+pub(super) fn has_usage_chips(report: Option<&agentbench_core::UsageReport>, project: Option<agentbench_core::Id>) -> bool {
+    report.is_some_and(|r| !usage_chips(r, project, agentbench_core::now_ms()).is_empty())
+}
+
+pub(super) fn usage_badges(
+    ui: &mut Ui,
+    report: Option<&agentbench_core::UsageReport>,
+    project: Option<agentbench_core::Id>,
+    narrow: bool,
+    right_to_left: bool,
+) -> bool {
+    let Some(report) = report else { return false };
+    let now = agentbench_core::now_ms();
+    let mut chips = usage_chips(report, project, now);
+    if right_to_left {
+        chips.reverse();
+    }
+    let mut tapped = false;
+    for (i, c) in chips.into_iter().enumerate() {
+        let text = if narrow || chip_fits(ui, &c.inline) {
+            &c.inline
+        } else if chip_fits(ui, &c.short) {
+            &c.short
+        } else {
+            &c.bare
+        };
+        let r = chip(ui, text, if c.hot { READOUT } else { LEGEND }, c.hot);
+        let tint = if c.hot { READOUT } else { LEGEND };
+        if c.stale {
+            ui.painter().circle_filled(r.rect.right_top() + Vec2::new(-4.0, 4.0), 2.5, tint);
+        }
+        let r = ui.interact(r.rect, ui.scope_id().with(("usage chip", i)), Sense::click());
+        let label = if c.stale { format!("{text} (stale)") } else { text.clone() };
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        tapped |= r.clicked();
+        r.on_hover_text(c.hover);
+    }
+    tapped
+}
+
+#[cfg(unix)]
+fn local_offset_secs(ms: i64) -> Option<i64> {
+    let t = ms.div_euclid(1000) as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return None;
+    }
+    Some(tm.tm_gmtoff as i64)
+}
+
+#[cfg(windows)]
+fn local_offset_secs(ms: i64) -> Option<i64> {
+    let secs = ms.div_euclid(1000);
+    let t = secs as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_s(&mut tm, &t) } != 0 {
+        return None;
+    }
+    let local = tm.tm_hour as i64 * 3600 + tm.tm_min as i64 * 60 + tm.tm_sec as i64;
+    let drift = (local - secs.rem_euclid(86_400)).rem_euclid(86_400);
+    Some(if drift > 14 * 3600 { drift - 86_400 } else { drift })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn local_offset_secs(_ms: i64) -> Option<i64> {
+    None
+}
+
+pub(super) fn format_local_clock(ms: i64, offset_secs: i64) -> String {
+    let local = ms.div_euclid(1000) + offset_secs;
+    let days = local.div_euclid(86_400);
+    let secs = local.rem_euclid(86_400);
+    let day = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][days.rem_euclid(7) as usize];
+    format!("{day} {:02}:{:02} local", secs / 3600, secs / 60 % 60)
+}
+
+fn local_clock(ms: i64) -> Option<String> {
+    local_offset_secs(ms).map(|offset| format_local_clock(ms, offset))
+}
+
+
+pub fn quota_sheet_lines(report: &agentbench_core::UsageReport, project: Option<agentbench_core::Id>, now: i64) -> Vec<String> {
+    let mut out = Vec::new();
+    for q in report.quotas.iter().filter(|q| !q.expired(now)) {
+        out.push(q.chip_label(now));
+        if let Some(t) = q.exhausted_until(now).or((q.resets_at > now).then_some(q.resets_at)) {
+            out.push(format!("resets {}", agentbench_core::clock_hm(t)));
+            if let Some(local) = local_clock(t) {
+                out.push(format!("resets {local}"));
+            }
+        }
+        out.push(q.hint(now));
+        if let Some(age) = q.stale_for(now) {
+            out.push(format!("updated {} min ago", age / 60_000));
+        }
+    }
+    if report.spend.total_usd > 0.0 {
+        out.extend(usage_labels(report, project, now).into_iter().map(|(t, _)| t).filter(|t| t.contains(" today, ")));
+    }
+    out
 }
 
 pub(super) fn section_panel(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
@@ -402,4 +528,19 @@ pub(super) fn tap_toggle(ui: &mut Ui, text: &str, on: bool) -> egui::Response {
         p.galley(egui::pos2(tick.right() + 6.0, rect.center().y - galley.size().y / 2.0), galley, tint);
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_local_clock;
+
+    #[test]
+    fn local_clock_applies_the_offset_and_the_weekday() {
+        let thu_2330_utc = 23 * 3_600_000 + 30 * 60_000;
+        assert_eq!(format_local_clock(thu_2330_utc, 0), "Thu 23:30 local");
+        assert_eq!(format_local_clock(thu_2330_utc, 3600), "Fri 00:30 local");
+        assert_eq!(format_local_clock(thu_2330_utc, -5 * 3600), "Thu 18:30 local");
+        assert_eq!(format_local_clock(30 * 60_000, -3600), "Wed 23:30 local");
+        assert_eq!(format_local_clock(thu_2330_utc, 19_800), "Fri 05:00 local");
+    }
 }

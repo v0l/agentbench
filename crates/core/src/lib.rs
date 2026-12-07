@@ -2485,6 +2485,7 @@ pub struct Quota {
 
 pub const HINT_AT: f64 = 75.0;
 pub const HINT_AGAIN_AT: f64 = 90.0;
+pub const QUOTA_REFRESH_MS: i64 = 180_000;
 
 impl Quota {
     pub fn expired(&self, now: i64) -> bool {
@@ -2527,6 +2528,24 @@ impl Quota {
         }
     }
 
+    pub fn stale_for(&self, now: i64) -> Option<i64> {
+        let age = now - self.updated_at;
+        (self.updated_at > 0 && age > QUOTA_REFRESH_MS).then_some(age)
+    }
+
+    pub fn chip_label(&self, now: i64) -> String {
+        let name = if self.model.is_empty() {
+            self.window.clone()
+        } else {
+            format!("{}: {}", self.model, self.window)
+        };
+        let used = format!("{name} {:.0}%", self.used_pct);
+        match self.exhausted_until(now).or((self.resets_at > now).then_some(self.resets_at)) {
+            Some(t) => format!("{used} resets {}", short_reset(now, t)),
+            None => used,
+        }
+    }
+
     pub fn hint(&self, now: i64) -> String {
         let named = if self.model.is_empty() { String::new() } else { format!("{} ", self.model) };
         let used = format!("Quota {named}{} at {:.0}%", self.window, self.used_pct);
@@ -2547,6 +2566,21 @@ pub fn now_ms() -> i64 {
 pub fn clock_hm(ms: i64) -> String {
     let secs = ms.div_euclid(1000).rem_euclid(86_400);
     format!("{:02}:{:02} UTC", secs / 3600, secs / 60 % 60)
+}
+
+pub fn short_reset(now: i64, resets_at: i64) -> String {
+    if resets_at <= now {
+        return "resetting".into();
+    }
+    let minutes = (resets_at - now + 59_999) / 60_000;
+    let (days, hours, mins) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+    if days > 0 {
+        format!("{days}d{hours}h")
+    } else if hours > 0 {
+        format!("{hours}h{mins:02}m")
+    } else {
+        format!("{mins}m")
+    }
 }
 
 pub fn span(ms: i64) -> String {
@@ -3203,6 +3237,29 @@ pub fn branch_slug(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_reset_uses_the_two_largest_units() {
+        let now = 1_000_000_000;
+        let at = |ms: i64| short_reset(now, now + ms);
+        assert_eq!(at(5 * 60_000), "5m");
+        assert_eq!(at(1), "1m");
+        assert_eq!(at(4 * 3_600_000 + 12 * 60_000), "4h12m");
+        assert_eq!(at(3_600_000 + 5 * 60_000), "1h05m");
+        assert_eq!(at(2 * 86_400_000 + 3 * 3_600_000 + 59 * 60_000), "2d3h");
+        assert_eq!(short_reset(now, now), "resetting");
+        assert_eq!(short_reset(now, now - 5), "resetting");
+    }
+
+    #[test]
+    fn a_quota_is_stale_only_past_the_refresh_interval() {
+        let q = Quota { window: "5h".into(), used_pct: 10.0, updated_at: 1_000_000, ..Default::default() };
+        assert_eq!(q.stale_for(1_000_000 + QUOTA_REFRESH_MS), None);
+        assert_eq!(q.stale_for(1_000_000 + QUOTA_REFRESH_MS + 1), Some(QUOTA_REFRESH_MS + 1));
+        assert_eq!(Quota { updated_at: 0, ..q.clone() }.stale_for(i64::MAX / 2), None);
+        let q = Quota { resets_at: 1_000_000 + 4 * 3_600_000 + 12 * 60_000, ..q };
+        assert_eq!(q.chip_label(1_000_000), "5h 10% resets 4h12m");
+    }
 
     #[test]
     fn the_memory_note_names_cap_peak_and_floor() {
