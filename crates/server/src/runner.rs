@@ -2504,14 +2504,25 @@ impl Sink {
                 approval: approval.clone(),
             },
         );
+        let _open = OpenGuard { runner: self.runner.clone(), id: id.clone() };
         let reply = self
             .wait(&id, open, |a| {
                 let decision = shown.from_reply(a, "user", agentbench_core::now_ms());
                 Entry::Approval { id: id.clone(), approval: Box::new(shown.clone()), decision: Some(decision), at: agentbench_core::now_ms() }
             })
             .await;
-        self.runner.approvals.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         Ok(approval.from_reply(&reply?, "user", agentbench_core::now_ms()))
+    }
+}
+
+struct OpenGuard {
+    runner: Runner,
+    id: String,
+}
+
+impl Drop for OpenGuard {
+    fn drop(&mut self) {
+        self.runner.approvals.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
     }
 }
 

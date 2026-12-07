@@ -184,7 +184,8 @@ pub fn approval(ui: &mut Ui, id: impl Hash + std::fmt::Debug, view: &ApprovalVie
         },
         |ui| {
             Line::new().value(view.title).size(12.5).wrapped(ui);
-            if !view.reason.is_empty() {
+            let compact = state.asking_why && view.decided.is_none();
+            if !view.reason.is_empty() && !compact {
                 ui.horizontal_top(|ui| {
                     Line::new().legend("agent says").size(10.0).tint(LEGEND).show(ui);
                 });
@@ -193,8 +194,10 @@ pub fn approval(ui: &mut Ui, id: impl Hash + std::fmt::Debug, view: &ApprovalVie
                 });
             }
             ui.add_space(2.0);
-            fact_rows(ui, &view.facts);
-            list_block(ui, key, &mut state, view.list_label, &view.list);
+            if !compact {
+                fact_rows(ui, &view.facts);
+                list_block(ui, key, &mut state, view.list_label, &view.list);
+            }
             ui.add_space(6.0);
             if let Some(d) = view.decided {
                 let tint = if d.allowed { OK } else { FAULT };

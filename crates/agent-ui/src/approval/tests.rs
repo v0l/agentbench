@@ -160,6 +160,16 @@ fn deny_with_a_reason_asks_for_words_and_has_no_other_text_box() {
 }
 
 #[test]
+fn asking_why_drops_the_facts_so_the_field_and_buttons_stay_short() {
+    let mut h = harness(390.0, restart(40, true));
+    let tall = h.state().rect.height();
+    h.get_by_label("Deny and tell the agent why").click();
+    h.run_steps(3);
+    assert!(h.state().rect.height() < tall / 2.0, "{} against {tall}", h.state().rect.height());
+    assert!(h.query_by_label("send denial").is_some() && h.query_by_label("back").is_some());
+}
+
+#[test]
 fn escape_denies() {
     let mut h = harness(500.0, restart(0, false));
     h.key_press(egui::Key::Escape);

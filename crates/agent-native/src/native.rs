@@ -25,6 +25,22 @@ const BASH_DEFAULT: u64 = 120;
 const BASH_MAX: u64 = 600;
 /// The longest any one tool call may run before it is given up on.
 const TOOL_LIMIT: Duration = Duration::from_secs(600);
+
+fn waits_for_the_user(tool: &str) -> bool {
+    matches!(
+        tool,
+        "ask_user"
+            | "request_secret"
+            | "restart_server"
+            | "risky_action"
+            | "merge_branch"
+            | "set_automation"
+            | "start_session"
+            | "set_vision"
+            | "main_checkout"
+            | "remember"
+    ) || crate::gate::required(tool).is_some()
+}
 const PROBE: Duration = Duration::from_secs(15);
 const OUTPUT_MAX: usize = 30_000;
 /// How long output is read after the shell exits. A background job that keeps the pipes open
@@ -2369,7 +2385,7 @@ impl Agent for Native {
                 });
                 let name = files::canonical(&call.name);
                 let session_key = turn.context.session.to_string();
-                let limit = if matches!(name, "ask_user" | "request_secret") {
+                let limit = if waits_for_the_user(name) {
                     Duration::MAX
                 } else {
                     self.patience.tool
@@ -6756,6 +6772,15 @@ for line in sys.stdin:
         let (output, error) = ended.expect("the call ended");
         assert!(error && output.contains("was stopped after"), "{output}");
         assert!(events.iter().any(|e| matches!(e, Event::Text { delta } if delta == "moved on")));
+    }
+
+    #[test]
+    fn a_tool_that_asks_the_user_is_not_cut_off_by_the_tool_limit() {
+        for tool in ["ask_user", "request_secret", "restart_server", "risky_action", "merge_branch", "set_automation", "start_session", "set_vision"] {
+            assert!(waits_for_the_user(tool), "{tool}");
+        }
+        assert!(!waits_for_the_user("bash"));
+        assert!(!waits_for_the_user("list_issues"));
     }
 
     #[test]
