@@ -1,13 +1,13 @@
 use super::{chat, pane};
-#[cfg(feature = "mcp")]
-pub use agent_core::mcp;
-#[cfg(feature = "web")]
-pub use agent_core::web;
 pub use agent_core::{
-    Ask, Backend, CancellationToken, Cx, Desk, Reply, Services, Timings, Welcome, async_trait,
-    code, config, grants, http, jobs, local, lsp, runtime, sandbox, skills, skillset, spawn, todo,
+    Ask, Backend, CancellationToken, Cx, Desk, Reply, Services, Timings, Welcome, async_trait, code,
+    config, grants, http, jobs, local, lsp, runtime, sandbox, skills, skillset, spawn, todo,
     toolkit, tools, workspace,
 };
+#[cfg(feature = "web")]
+pub use agent_core::web;
+#[cfg(feature = "mcp")]
+pub use agent_core::mcp;
 
 use serde_json::Value;
 use std::sync::Arc;

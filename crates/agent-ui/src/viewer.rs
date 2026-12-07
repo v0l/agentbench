@@ -1,8 +1,8 @@
 use crate::form::field;
-use crate::key::Key;
 use crate::widgets::{press, size, spinner};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Sense, Ui, Vec2};
+use crate::key::Key;
 use egui_bench::markdown;
 use egui_bench::prelude::*;
 use std::sync::Arc;
@@ -295,10 +295,8 @@ impl Viewer {
                     self.offset = Vec2::ZERO;
                 }
                 self.shown = if self.fit { fit } else { self.scale };
-                let drawn = egui::Rect::from_center_size(
-                    rect.center() + self.offset,
-                    tex_size * self.shown,
-                );
+                let drawn =
+                    egui::Rect::from_center_size(rect.center() + self.offset, tex_size * self.shown);
                 ui.painter_at(rect).image(
                     tex.id(),
                     drawn,
@@ -357,11 +355,7 @@ impl Viewer {
                             job.append(
                                 &format!("{:>digits$}  ", i + 1),
                                 0.0,
-                                TextFormat {
-                                    font_id: font.clone(),
-                                    color: LEGEND,
-                                    ..Default::default()
-                                },
+                                TextFormat { font_id: font.clone(), color: LEGEND, ..Default::default() },
                             );
                             job.append(
                                 &lines[i],
@@ -463,13 +457,7 @@ mod tests {
                 egui_bench::theme::install(ctx);
                 if !v.ready() {
                     let (text, truncated) = decode_text(b"alpha\nbeta");
-                    v.loaded(
-                        ctx,
-                        Some((
-                            Arc::new(b"alpha\nbeta".to_vec()),
-                            Decoded::Text { text, truncated },
-                        )),
-                    );
+                    v.loaded(ctx, Some((Arc::new(b"alpha\nbeta".to_vec()), Decoded::Text { text, truncated })));
                 }
                 let opts = Options { runnable: false, can_open: true, can_reveal: false };
                 let got = v.modal(ctx, md, 900.0, &opts);

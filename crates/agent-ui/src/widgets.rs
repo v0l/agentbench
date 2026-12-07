@@ -1,5 +1,5 @@
-use crate::key::Key;
 use egui::{Margin, Sense, Stroke, Ui, Vec2};
+use crate::key::Key;
 use egui_bench::prelude::*;
 use std::time::Duration;
 

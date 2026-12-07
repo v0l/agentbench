@@ -70,31 +70,15 @@ struct Rig {
 }
 
 enum Owned {
-    You {
-        text: String,
-        from: Vec<String>,
-        files: Vec<(i64, String, String, u64)>,
-    },
+    You { text: String, from: Vec<String>, files: Vec<(i64, String, String, u64)> },
     Said(String),
     Thinking(String),
-    Tool {
-        name: String,
-        input: Value,
-        output: Option<String>,
-        error: bool,
-    },
-    Questions {
-        id: String,
-        questions: Vec<(String, Vec<String>, bool)>,
-        answers: Option<Vec<String>>,
-    },
+    Tool { name: String, input: Value, output: Option<String>, error: bool },
+    Questions { id: String, questions: Vec<(String, Vec<String>, bool)>, answers: Option<Vec<String>> },
     Error(String),
     Notice(String),
     Warning(String),
-    File {
-        caption: String,
-        file: (i64, String, String, u64),
-    },
+    File { caption: String, file: (i64, String, String, u64) },
     Summary(String, String),
 }
 
@@ -121,12 +105,7 @@ fn draw(ui: &mut Ui, rig: &mut Rig) {
                     .iter()
                     .map(|(id, name, mime, size)| File { id: *id, name, mime, size: *size })
                     .collect();
-                entry(
-                    ui,
-                    &mut show,
-                    id,
-                    &Item::You { text, files: &files, from, at: Some(0), queued: false },
-                )
+                entry(ui, &mut show, id, &Item::You { text, files: &files, from, at: Some(0), queued: false })
             }
             Owned::Said(text) => entry(ui, &mut show, id, &Item::Said { text }),
             Owned::Thinking(text) => entry(ui, &mut show, id, &Item::Thinking { text }),
@@ -134,13 +113,7 @@ fn draw(ui: &mut Ui, rig: &mut Rig) {
                 ui,
                 &mut show,
                 id,
-                &Item::Tool {
-                    name,
-                    input,
-                    output: output.as_deref(),
-                    error: *error,
-                    summary: None,
-                },
+                &Item::Tool { name, input, output: output.as_deref(), error: *error, summary: None },
             ),
             Owned::Questions { id: qid, questions, answers } => {
                 let qs: Vec<Question> = questions
@@ -152,12 +125,7 @@ fn draw(ui: &mut Ui, rig: &mut Rig) {
                         secret: false,
                     })
                     .collect();
-                entry(
-                    ui,
-                    &mut show,
-                    id,
-                    &Item::Questions { id: qid, questions: &qs, answers: answers.as_deref() },
-                )
+                entry(ui, &mut show, id, &Item::Questions { id: qid, questions: &qs, answers: answers.as_deref() })
             }
             Owned::Error(text) => entry(ui, &mut show, id, &Item::Error { text }),
             Owned::Notice(text) => entry(ui, &mut show, id, &Item::Notice { text }),
@@ -234,15 +202,10 @@ fn has(h: &Harness<'_, Rig>, text: &str) -> bool {
 
 #[test]
 fn a_harness_message_is_folded_until_clicked_and_a_typed_one_never_is() {
-    let judge =
-        "#680 Server tab per-request table\n\nThe worker says it is done.\n\nSECOND PARAGRAPH";
+    let judge = "#680 Server tab per-request table\n\nThe worker says it is done.\n\nSECOND PARAGRAPH";
     let mut h = harness(vec![
         Owned::You { text: judge.into(), from: vec!["judge".into()], files: vec![] },
-        Owned::You {
-            text: "please fix the login\n\nTYPED BODY".into(),
-            from: vec![],
-            files: vec![],
-        },
+        Owned::You { text: "please fix the login\n\nTYPED BODY".into(), from: vec![], files: vec![] },
     ]);
     assert!(has(&h, "#680 Server tab per-request table"), "the first line shows folded");
     assert!(!has(&h, "SECOND PARAGRAPH"), "the rest is hidden folded");
@@ -387,10 +350,7 @@ fn an_answered_question_shows_what_was_said() {
 fn a_reply_can_be_read_aloud_and_a_file_saved() {
     let mut h = harness(vec![
         Owned::Said("some reply".into()),
-        Owned::File {
-            caption: String::new(),
-            file: (3, "a.zip".into(), "application/zip".into(), 1),
-        },
+        Owned::File { caption: String::new(), file: (3, "a.zip".into(), "application/zip".into(), 1) },
     ]);
     h.get_by_label_contains("read aloud").click();
     h.run_steps(1);
@@ -529,11 +489,7 @@ fn the_row_tools_sit_on_the_legend_baseline() {
         let legend = legend_centre(&h);
         for label in ["rewind to here", "edit and resend"] {
             let r = h.get_by_label(label).rect();
-            assert!(
-                (r.center().y - legend).abs() <= 1.5,
-                "{label} at {width}: {} vs {legend}",
-                r.center().y
-            );
+            assert!((r.center().y - legend).abs() <= 1.5, "{label} at {width}: {} vs {legend}", r.center().y);
         }
     }
 }
@@ -553,10 +509,7 @@ fn a_phone_row_tool_keeps_a_44_px_target_without_a_taller_row() {
 #[test]
 fn a_disabled_row_tool_carries_its_reason() {
     let mut h = with_tools(1280.0, Some("stop the agent first"));
-    assert!(
-        h.query_by_label_contains("rewind to here").is_none(),
-        "a disabled last row stays quiet"
-    );
+    assert!(h.query_by_label_contains("rewind to here").is_none(), "a disabled last row stays quiet");
     h.hover_at(egui::pos2(100.0, 30.0));
     h.run_steps(4);
     h.get_by_label("rewind to here, not possible: stop the agent first");
@@ -574,7 +527,7 @@ fn the_row_tools_act_as_before() {
 }
 
 #[test]
-fn the_row_tools_hide_on_older_messages_until_hovered_and_when_disabled() {
+fn the_row_tools_show_on_older_messages_only_while_hovered() {
     let mut h = harness_at(
         1280.0,
         vec![
