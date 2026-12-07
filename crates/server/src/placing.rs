@@ -64,8 +64,13 @@ pub fn node_hosts(runner: &Runner) -> Vec<NodeHost> {
 
 pub fn node_list(runner: &Runner) -> Vec<agentbench_core::nodes::Node> {
     let mut nodes = runner.store().nodes().unwrap_or_default();
+    let running = running_by_node(runner);
+    let last = last_placed(runner.store());
     for n in nodes.iter_mut() {
         let s = runner.links.state(n.id);
+        n.running = running.get(&n.id).copied().unwrap_or(0);
+        n.cap = if s.online && !s.lost { s.cap } else { 0 };
+        n.last_placed = last == Some(n.id);
         n.outdated = outdated_of(&n.name, &s);
         n.caps = s.caps.clone();
         if s.online && !s.version.is_empty() {

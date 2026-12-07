@@ -372,6 +372,12 @@ fn node_card(
                     meter_row(ui, who, &format!("{} free", d.label), None, &format!("{} / {}", gb(d.free), gb(d.total)));
                 }
             }
+            if n.online && !n.lost && n.cap > 0 {
+                meter_row(ui, who, "workers", Some((n.running as f32 / n.cap as f32, TRACE)), &format!("{} of {}", n.running, n.cap));
+            }
+            if n.last_placed {
+                meter_row(ui, who, "placed", None, "last placed");
+            }
             if !n.gpus.is_empty() {
                 meter_row(ui, who, "gpu", None, &n.gpus.join(", "));
             }

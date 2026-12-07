@@ -23,6 +23,13 @@ fn nodes_body(forgotten: bool, api: u32) -> String {
     if api == 27 {
         all[0]["disks"] = serde_json::json!([{"label": "temp", "path": "/home/b/.cache/agentbench/tmp", "free": 31 * GB, "total": 100 * GB}]);
     }
+    if api >= 32 {
+        all[0]["running"] = 1.into();
+        all[0]["cap"] = 4.into();
+        all[0]["last_placed"] = true.into();
+        all[1]["running"] = 2.into();
+        all[1]["cap"] = 3.into();
+    }
     if api >= 28 {
         all.as_array_mut().unwrap().push(serde_json::json!({
             "id": 4, "name": "old-mac", "version": "0.11.0", "os": "macos", "arch": "aarch64",
@@ -192,6 +199,26 @@ fn the_pairing_link_is_shown() {
     click_label(&mut h, "make link");
     until_label(&mut h, "pairing link");
     shot(&mut h, "nodes-link");
+}
+
+#[test]
+fn each_node_shows_running_over_cap_and_the_last_placed_marker_at_both_widths() {
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        let f = fake(32, true);
+        let mut h = harness_at(f.addr.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_nodes();
+        until(&mut h, "the nodes", |h| h.state().nodes_shown() == 4);
+        h.run_steps(3);
+        h.get_by_label("build-1 workers 1 of 4");
+        h.get_by_label("gpu-box workers 2 of 3");
+        h.get_by_label("build-1 placed last placed");
+        assert!(h.query_by_label("gpu-box placed last placed").is_none());
+        assert!(h.query_by_label_contains("laptop workers").is_none());
+        let bad = sideways(&h, size);
+        assert!(bad.is_empty(), "nodes at {size:?}: {bad:?}");
+        shot(&mut h, &format!("nodes-spread-{}", size[0] as u32));
+    }
 }
 
 #[test]

@@ -3537,9 +3537,15 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn the_last_placed_host_survives_a_restart() {
-        let r = rig(LONG);
-        crate::placing::record_placed(&r.store, 7);
-        assert_eq!(crate::placing::last_placed(&r.store), Some(7));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        {
+            let store = Store::open(&path).unwrap();
+            assert_eq!(crate::placing::last_placed(&store), None);
+            crate::placing::record_placed(&store, 7);
+        }
+        let again = Store::open(&path).unwrap();
+        assert_eq!(crate::placing::last_placed(&again), Some(7));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3566,6 +3572,11 @@ mod tests {
         let out = call(serde_json::json!({"project": r.project, "issue": b, "agent": "echo", "node": ""}));
         let sid: agentbench_core::SessionId = serde_json::from_value(out["session"].clone()).unwrap();
         assert_eq!(r.store.worktree(r.store.session(sid).unwrap().worktree_id).unwrap().node, 0);
+        let c = todo(&r, "c", 0, &[]);
+        crate::placing::record_placed(&r.store, 0);
+        let out = call(serde_json::json!({"project": r.project, "issue": c, "agent": "echo", "node": "builder"}));
+        let sid: agentbench_core::SessionId = serde_json::from_value(out["session"].clone()).unwrap();
+        assert_eq!(r.store.worktree(r.store.session(sid).unwrap().worktree_id).unwrap().node, id);
     }
 
     fn start_on(r: &Rig, issue: Id, node: &str) -> Result<serde_json::Value, String> {
