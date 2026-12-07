@@ -750,6 +750,14 @@ impl App {
             area = area.vertical_scroll_offset(to);
         }
         let transcript_time = crate::probe::span(crate::probe::Part::Transcript);
+        let last_you = messages
+            .iter()
+            .rev()
+            .find(|m| m.rewound.is_none() && matches!(&m.entry, Entry::User { from, .. } if from.is_empty()))
+            .map(|m| m.id);
+        if let Some(t) = self.transcripts.get_mut(&s.id) {
+            t.last_you = last_you;
+        }
         let mut place = self.transcripts.get_mut(&s.id).map(|t| std::mem::take(&mut t.place)).unwrap_or_default();
         let following = self.follow;
         let scroll = area.show(&mut inner, |ui| {

@@ -385,6 +385,7 @@ fn draw(
         read_aloud: false,
         save: false,
         rewind: None,
+        last_you: false,
     };
     let id = n as i64;
     match turn {

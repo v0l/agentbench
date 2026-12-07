@@ -5188,6 +5188,35 @@ fn the_rewind_action_shows_on_user_messages_at_desktop_and_phone_width() {
 }
 
 #[test]
+fn the_rewind_icons_show_on_the_last_user_message_only_under_touch() {
+    for size in [[390.0, 844.0], [412.0, 900.0]] {
+        let rig = rig();
+        let base = rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
+        let session = rig.store.add_session(base.worktree_id, "native", "rewind me", None, None).unwrap();
+        rig.store.add_message(session.id, &agentbench_core::Entry::user("say hello")).unwrap();
+        rig.store.add_message(session.id, &agentbench_core::Entry::Assistant { text: "Hello from the agent.".into() }).unwrap();
+        rig.store.add_message(session.id, &agentbench_core::Entry::user("and a longer second ask")).unwrap();
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_session(session.id, session.project_id);
+        until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+        h.run_steps(4);
+        let first_row = h.get_by_label_contains("say hello").rect().center();
+        h.event(egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(1),
+            phase: egui::TouchPhase::Start,
+            pos: first_row,
+            force: None,
+        });
+        h.run_steps(3);
+        shot(&mut h, &format!("rewind-touch-{}", size[0] as u32));
+        assert_eq!(h.get_all_by_label("rewind to here").count(), 1, "only the last message at {size:?}");
+        assert_eq!(h.get_all_by_label("edit and resend").count(), 1);
+    }
+}
+
+#[test]
 fn rewinding_asks_then_truncates_the_transcript() {
     let rig = rig();
     let base = rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
@@ -5264,6 +5293,8 @@ fn a_session_that_cannot_rewind_shows_the_reason() {
     h.state_mut().open_session(session.id, session.project_id);
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
     h.run_steps(3);
+    h.hover_at(egui::pos2(800.0, 150.0));
+    h.run_steps(10);
     shot(&mut h, "rewind-disabled");
     let key = h.get_by_label("rewind to here, not possible: this agent carries its own conversation");
     assert!(!key.rect().is_negative(), "the disabled key is drawn");
