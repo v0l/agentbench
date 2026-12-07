@@ -80,19 +80,19 @@
   },
   "cursor": 9,
   "host": {
-    "cores": 48,
-    "disk_free": 776281763840,
-    "disk_total": 3935812239360,
-    "load": 26.81,
-    "mem_total": 66741596160,
-    "mem_used": 35627855872,
+    "cores": 32,
+    "disk_free": 1497169584128,
+    "disk_total": 1899465883648,
+    "load": 2.72,
+    "mem_total": 67157110784,
+    "mem_used": 17901395968,
     "nodes": []
   },
   "issues": [
     {
       "blocks": [],
       "body": "details",
-      "created_at": 1796639631988,
+      "created_at": 1796655315820,
       "depends_on": [],
       "external_author": null,
       "external_number": null,
@@ -113,7 +113,7 @@
       "state": "doing",
       "title": "Fix it",
       "trust": "trusted",
-      "updated_at": 1796639631989,
+      "updated_at": 1796655315821,
       "waiting_on": []
     }
   ],
@@ -123,7 +123,7 @@
       "automation": null,
       "automerge": "off",
       "branch": "main",
-      "created_at": 1796639631985,
+      "created_at": 1796655315819,
       "deploy": null,
       "folder": false,
       "home": false,
@@ -137,7 +137,7 @@
         "med": ""
       },
       "name": "demo",
-      "path": "/tmp/.tmpGkrtr1/demo",
+      "path": "/home/agentbench/.cache/agentbench/tmp/6b301670-1c93-4b70-84bd-3980eceafb59/.tmp0xKjEJ/demo",
       "paused": null,
       "pinned": false,
       "post_mode": "draft",
@@ -155,10 +155,10 @@
     {
       "agent": "echo",
       "agent_session": null,
-      "created_at": 1796639631990,
-      "cwd": "/tmp/.tmpGkrtr1/demo",
+      "created_at": 1796655315821,
+      "cwd": "/home/agentbench/.cache/agentbench/tmp/6b301670-1c93-4b70-84bd-3980eceafb59/.tmp0xKjEJ/demo",
       "effort": null,
-      "id": "5b702cb3-5fd3-4022-9175-a6fc08a334e6",
+      "id": "89554197-13ad-4947-b0bb-dcb4841a8ccb",
       "issue_id": null,
       "model": null,
       "node": "",
@@ -166,7 +166,7 @@
       "project_id": 1,
       "status": "idle",
       "title": "hello",
-      "updated_at": 1796639631997,
+      "updated_at": 1796655315823,
       "usage": {
         "bash_edits": 0,
         "bash_sleeps": 0,
@@ -211,15 +211,15 @@
   "worktrees": [
     {
       "branch": "main",
-      "created_at": 1796639631987,
-      "head": "3169de11ad6607363a1afa9c07047d265befda09",
+      "created_at": 1796655315820,
+      "head": "457076931cc63e9ae1d5405b6dc0a7ef722c5834",
       "id": 1,
       "main": true,
       "missing": false,
       "node": 0,
       "node_name": "",
       "owned": false,
-      "path": "/tmp/.tmpGkrtr1/demo",
+      "path": "/home/agentbench/.cache/agentbench/tmp/6b301670-1c93-4b70-84bd-3980eceafb59/.tmp0xKjEJ/demo",
       "project_id": 1
     }
   ]

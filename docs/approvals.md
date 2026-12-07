@@ -32,7 +32,7 @@ The server computes the facts. The agent supplies only `reason`, shown as the ag
 
 ## API
 
-`API_APPROVALS` is 32. `GET /api/approvals` lists the open ones. `POST /api/approvals/{id}` takes `{ "choice": index, "reason": "" }`. A decision made in one client removes the approval from the list, so every other client sees it close. `POST /api/sessions/{id}/answer` is refused for an approval, and an unknown answer from an older caller never allows anything.
+`API_APPROVALS` is 33. `GET /api/approvals` lists the open ones. `POST /api/approvals/{id}` takes `{ "choice": index, "reason": "" }`. A decision made in one client removes the approval from the list, so every other client sees it close. `POST /api/sessions/{id}/answer` is refused for an approval, and an unknown answer from an older caller never allows anything.
 
 The older `approve_action` tool still works for existing callers.
 

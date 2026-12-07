@@ -135,6 +135,7 @@
     {
       "api_version": "number",
       "arch": "string",
+      "cap": "number",
       "caps": [],
       "created_at": "number",
       "disk_free": "number",
@@ -143,6 +144,7 @@
       "gpus": [],
       "held": {},
       "id": "number",
+      "last_placed": "bool",
       "last_seen": "number",
       "lost": "bool",
       "name": "string",
@@ -152,6 +154,7 @@
       "readings": "null",
       "reason": "string",
       "revoked": "bool",
+      "running": "number",
       "sessions": "number",
       "state": "string",
       "version": "string"

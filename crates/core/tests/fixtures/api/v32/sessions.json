@@ -2,10 +2,10 @@
   {
     "agent": "echo",
     "agent_session": null,
-    "created_at": 1796639631990,
-    "cwd": "/tmp/.tmpGkrtr1/demo",
+    "created_at": 1796655315821,
+    "cwd": "/home/agentbench/.cache/agentbench/tmp/6b301670-1c93-4b70-84bd-3980eceafb59/.tmp0xKjEJ/demo",
     "effort": null,
-    "id": "5b702cb3-5fd3-4022-9175-a6fc08a334e6",
+    "id": "89554197-13ad-4947-b0bb-dcb4841a8ccb",
     "issue_id": null,
     "model": null,
     "node": "",
@@ -13,7 +13,7 @@
     "project_id": 1,
     "status": "idle",
     "title": "hello",
-    "updated_at": 1796639631997,
+    "updated_at": 1796655315823,
     "usage": {
       "bash_edits": 0,
       "bash_sleeps": 0,

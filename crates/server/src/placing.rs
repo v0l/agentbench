@@ -28,6 +28,7 @@ fn running_by_node(runner: &Runner) -> HashMap<Id, u32> {
 pub fn node_hosts(runner: &Runner) -> Vec<NodeHost> {
     let store = runner.store();
     let running = running_by_node(runner);
+    let last = last_placed(store);
     store
         .nodes()
         .unwrap_or_default()
@@ -55,6 +56,7 @@ pub fn node_hosts(runner: &Runner) -> Vec<NodeHost> {
                 largest_worker: s.largest_worker,
                 workers: running.get(&n.id).copied().unwrap_or(0),
                 cap: if online { s.cap } else { 0 },
+                last_placed: last == Some(n.id),
             }
         })
         .collect()
@@ -62,8 +64,13 @@ pub fn node_hosts(runner: &Runner) -> Vec<NodeHost> {
 
 pub fn node_list(runner: &Runner) -> Vec<agentbench_core::nodes::Node> {
     let mut nodes = runner.store().nodes().unwrap_or_default();
+    let running = running_by_node(runner);
+    let last = last_placed(runner.store());
     for n in nodes.iter_mut() {
         let s = runner.links.state(n.id);
+        n.running = running.get(&n.id).copied().unwrap_or(0);
+        n.cap = if s.online && !s.lost { s.cap } else { 0 };
+        n.last_placed = last == Some(n.id);
         n.outdated = outdated_of(&n.name, &s);
         n.caps = s.caps.clone();
         if s.online && !s.version.is_empty() {
@@ -167,6 +174,29 @@ pub fn needs_for(store: &Store, issue: &agentbench_core::Issue) -> Vec<Need> {
     needs
 }
 
-pub fn decide(candidates: &[Candidate], needs: &[Need]) -> Outcome {
-    crate::placement::place(candidates, needs)
+pub const LAST_PLACED: &str = "autopilot_last_placed";
+
+pub fn last_placed(store: &Store) -> Option<Id> {
+    store.setting(LAST_PLACED).ok().flatten().and_then(|v| v.trim().parse().ok())
+}
+
+pub fn record_placed(store: &Store, node: Id) {
+    let _ = store.set_setting(LAST_PLACED, &node.to_string());
+}
+
+pub fn decide(store: &Store, candidates: &[Candidate], needs: &[Need]) -> Outcome {
+    crate::placement::place(candidates, needs, last_placed(store))
+}
+
+pub fn choose(runner: &Runner, issue: &agentbench_core::Issue, primary_cap: u32, started_on: &HashMap<Id, u32>) -> Outcome {
+    let store = runner.store();
+    let needs = needs_for(store, issue);
+    if needs.is_empty() && !has_nodes(store) {
+        return Outcome::Primary;
+    }
+    let mut candidates = candidates(runner, issue.project_id, primary_cap);
+    for c in candidates.iter_mut() {
+        c.running += started_on.get(&c.node.unwrap_or(0)).copied().unwrap_or(0);
+    }
+    decide(store, &candidates, &needs)
 }

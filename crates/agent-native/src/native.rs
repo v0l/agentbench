@@ -772,7 +772,7 @@ fn agentbench_specs() -> Vec<Spec> {
                     "model": string("A model or level for it; with an issue the issue's model level is used when this is left out, and an issue tagged high refuses a lower model without force"),
                     "title": string("A title for the chat"),
                     "force": json!({"type": "boolean", "description": "Start it even when the issue already has a worker session"}),
-                    "node": string("Run it on this linked worker node, by name from list_nodes. Fails when the node is offline, drained or revoked; nothing starts elsewhere"),
+                    "node": string("Run it on this linked worker node, by name from list_nodes (an empty string is the primary). Fails when the node is offline, drained or revoked; nothing starts elsewhere. Left out with an issue, the host is chosen by load, spread round-robin over the primary and the nodes that meet the issue's needs; a prompt only session stays on the primary"),
                 }),
                 &[],
             ),

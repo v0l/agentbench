@@ -4047,7 +4047,7 @@ mod tests {
         keep("request_new_node_link", &json!(agentbench_core::nodes::NewNodeLink { name: Some("builder".into()), url: None }));
         keep("node_link", &json!(agentbench_core::nodes::NodeLinkMade { link: "agentbench://pair?url=https%3A%2F%2Fa&token=t".into(), name: "builder".into(), expires_at: 1_764_158_400_000, url: "https://a".into(), source: "the --url you gave".into() }));
         keep("node_forgotten", &json!(agentbench_core::nodes::NodeForgotten { id: 1, name: "builder".into(), placements_removed: 2, orphans_removed: 2 }));
-        keep("nodes", &json!([agentbench_core::nodes::Node { id: 1, name: "builder".into(), created_at: 1, last_seen: 2, version: "0.1.0".into(), api_version: 24, os: "linux".into(), arch: "x86_64".into(), ..Default::default() }]));
+        keep("nodes", &json!([agentbench_core::nodes::Node { id: 1, name: "builder".into(), running: 1, cap: 4, last_placed: true, created_at: 1, last_seen: 2, version: "0.1.0".into(), api_version: 24, os: "linux".into(), arch: "x86_64".into(), ..Default::default() }]));
     }
 
     #[tokio::test]

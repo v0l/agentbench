@@ -1,7 +1,7 @@
 use crate::{Id, Risky};
 use serde::{Deserialize, Serialize};
 
-pub const API_APPROVALS: u32 = 32;
+pub const API_APPROVALS: u32 = 33;
 pub const CHOICE_PREFIX: &str = "choice:";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

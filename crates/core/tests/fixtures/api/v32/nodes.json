@@ -2,6 +2,7 @@
   {
     "api_version": 24,
     "arch": "x86_64",
+    "cap": 4,
     "caps": [],
     "created_at": 1,
     "disk_free": 0,
@@ -10,6 +11,7 @@
     "gpus": [],
     "held": {},
     "id": 1,
+    "last_placed": true,
     "last_seen": 2,
     "lost": false,
     "name": "builder",
@@ -19,6 +21,7 @@
     "readings": null,
     "reason": "",
     "revoked": false,
+    "running": 1,
     "sessions": 0,
     "state": "ok",
     "version": "0.1.0"

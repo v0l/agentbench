@@ -124,7 +124,16 @@ pub enum Outcome {
     Nowhere(String),
 }
 
-pub fn place(candidates: &[Candidate], needs: &[Need]) -> Outcome {
+fn by_load(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
+    (a.running as u64 * b.cap as u64).cmp(&(b.running as u64 * a.cap as u64))
+}
+
+fn after_last(c: &Candidate, last: Option<Id>) -> (bool, Id) {
+    let key = c.node.unwrap_or(0);
+    (last.is_some_and(|l| key <= l), key)
+}
+
+pub fn place(candidates: &[Candidate], needs: &[Need], last: Option<Id>) -> Outcome {
     if let Some(Need::Node(name)) = needs.iter().find(|n| matches!(n, Need::Node(_))) {
         let pinned = candidates.iter().find(|c| c.node.is_some() && c.name.eq_ignore_ascii_case(name));
         match pinned {
@@ -149,7 +158,7 @@ pub fn place(candidates: &[Candidate], needs: &[Need]) -> Outcome {
     let best = fits
         .iter()
         .filter(|c| c.refusal().is_none())
-        .max_by_key(|c| (c.headroom(), c.has_clone, c.node.is_none(), std::cmp::Reverse(c.node.unwrap_or(0))));
+        .min_by(|a, b| by_load(a, b).then_with(|| after_last(a, last).cmp(&after_last(b, last))));
     match best {
         Some(c) => c.node.map_or(Outcome::Primary, Outcome::Node),
         None => {
@@ -189,12 +198,12 @@ mod tests {
         let mut old = host("i9", Some(1), 60, 4);
         old.outdated = "node i9 is on 0.11.0 without node-proxy, update it".into();
         let needs = [Need::Proxy];
-        match place(&[old.clone()], &needs) {
+        match place(&[old.clone()], &needs, None) {
             Outcome::Nowhere(why) => assert!(why.contains("node i9 is on 0.11.0 without node-proxy"), "{why}"),
             other => panic!("{other:?}"),
         }
-        assert_eq!(place(&[old.clone(), host("primary", None, 10, 4)], &needs), Outcome::Primary);
-        assert_eq!(place(&[old], &[]), Outcome::Node(1));
+        assert_eq!(place(&[old.clone(), host("primary", None, 10, 4)], &needs, None), Outcome::Primary);
+        assert_eq!(place(&[old], &[], None), Outcome::Node(1));
     }
 
     #[test]
@@ -215,14 +224,15 @@ mod tests {
         busy.state = PressureState::Pressure;
         busy.reason = "io stall 22 percent".into();
         let calm = host("calm", Some(2), 20, 4);
-        assert_eq!(place(&[host("primary", None, 10, 4), busy, calm], &[]), Outcome::Node(2));
+        assert_eq!(place(&[host("primary", None, 10, 4), busy.clone(), calm.clone()], &[], None), Outcome::Primary);
+        assert_eq!(place(&[host("primary", None, 10, 4), busy, calm], &[], Some(0)), Outcome::Node(2));
     }
 
     #[test]
     fn a_node_with_less_memory_than_its_largest_worker_is_skipped() {
         let tight = host("tight", Some(1), 5, 6);
         let roomy = host("roomy", Some(2), 12, 4);
-        assert_eq!(place(&[tight, roomy], &[]), Outcome::Node(2));
+        assert_eq!(place(&[tight, roomy], &[], None), Outcome::Node(2));
     }
 
     #[test]
@@ -230,14 +240,14 @@ mod tests {
         let mut off = host("off", Some(1), 50, 4);
         off.online = false;
         let tight = host("tight", Some(2), 3, 6);
-        assert_eq!(place(&[host("primary", None, 30, 8), off, tight], &[]), Outcome::Primary);
+        assert_eq!(place(&[host("primary", None, 30, 8), off, tight], &[], None), Outcome::Primary);
     }
 
     #[test]
     fn nothing_is_placed_when_the_primary_does_not_qualify_either() {
         let mut p = host("primary", None, 30, 8);
         p.state = PressureState::Critical;
-        match place(&[p, host("tight", Some(2), 3, 6)], &[]) {
+        match place(&[p, host("tight", Some(2), 3, 6)], &[], None) {
             Outcome::Nowhere(why) => {
                 assert!(why.contains("primary: critical") && why.contains("tight: available memory is under"), "{why}")
             }
@@ -245,26 +255,89 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_most_memory_beyond_the_largest_worker_wins() {
-        let a = host("a", Some(1), 40, 30);
-        let b = host("b", Some(2), 20, 4);
-        assert_eq!(place(&[a, b], &[]), Outcome::Node(2));
+    fn spread(hosts: &mut [Candidate], needs: &[Need], times: usize) -> Vec<Id> {
+        let mut last = None;
+        let mut order = Vec::new();
+        for _ in 0..times {
+            let at = match place(hosts, needs, last) {
+                Outcome::Primary => 0,
+                Outcome::Node(n) => n,
+                other => panic!("{other:?}"),
+            };
+            hosts.iter_mut().find(|h| h.node.unwrap_or(0) == at).unwrap().running += 1;
+            last = Some(at);
+            order.push(at);
+        }
+        order
     }
 
     #[test]
-    fn a_tie_goes_to_the_node_that_already_holds_a_clone() {
-        let a = host("a", Some(1), 20, 4);
-        let mut b = host("b", Some(2), 20, 4);
-        b.has_clone = true;
-        assert_eq!(place(&[a, b], &[]), Outcome::Node(2));
+    fn two_equal_idle_hosts_alternate_over_six_placements() {
+        let mut hosts = [host("primary", None, 30, 4), host("node", Some(1), 30, 4)];
+        for h in hosts.iter_mut() {
+            h.cap = 6;
+        }
+        assert_eq!(spread(&mut hosts, &[], 6), [0, 1, 0, 1, 0, 1]);
+    }
+
+    #[test]
+    fn more_free_memory_does_not_pull_every_placement() {
+        let mut hosts = [host("primary", None, 10, 4), host("node", Some(1), 60, 4)];
+        assert_eq!(spread(&mut hosts, &[], 4), [0, 1, 0, 1]);
+    }
+
+    #[test]
+    fn the_rotation_follows_load_over_the_cap() {
+        let mut small = host("primary", None, 30, 4);
+        small.cap = 2;
+        let mut big = host("node", Some(1), 30, 4);
+        big.cap = 4;
+        let mut hosts = [small, big];
+        assert_eq!(spread(&mut hosts, &[], 6), [0, 1, 1, 0, 1, 1]);
+    }
+
+    #[test]
+    fn a_host_at_its_cap_gets_nothing_while_the_other_takes_all() {
+        let mut full = host("primary", None, 30, 4);
+        full.running = 4;
+        let mut hosts = [full, host("node", Some(1), 30, 4)];
+        assert_eq!(spread(&mut hosts, &[], 3), [1, 1, 1]);
+    }
+
+    #[test]
+    fn a_gpu_need_always_lands_on_the_gpu_host() {
+        let mut gpu = host("gpu", Some(2), 30, 4);
+        gpu.gpu = true;
+        let mut hosts = [host("primary", None, 30, 4), host("plain", Some(1), 30, 4), gpu];
+        assert_eq!(spread(&mut hosts, &[Need::Gpu], 3), [2, 2, 2]);
+    }
+
+    #[test]
+    fn a_pinned_node_stays_pinned_while_others_are_idle() {
+        let mut hosts = [host("primary", None, 30, 4), host("builder", Some(1), 30, 4)];
+        assert_eq!(spread(&mut hosts, &[Need::Node("builder".into())], 3), [1, 1, 1]);
+    }
+
+    #[test]
+    fn a_refused_host_is_skipped_and_the_rotation_goes_on_from_the_next() {
+        let mut down = host("b", Some(2), 30, 4);
+        down.online = false;
+        let hosts = [host("primary", None, 30, 4), host("a", Some(1), 30, 4), down, host("c", Some(3), 30, 4)];
+        assert_eq!(place(&hosts, &[], Some(1)), Outcome::Node(3));
+        assert_eq!(place(&hosts, &[], Some(3)), Outcome::Primary);
+    }
+
+    #[test]
+    fn an_unknown_last_host_starts_the_rotation_at_the_primary() {
+        let hosts = [host("primary", None, 30, 4), host("a", Some(1), 30, 4)];
+        assert_eq!(place(&hosts, &[], None), Outcome::Primary);
     }
 
     #[test]
     fn a_node_at_its_cap_is_skipped() {
         let mut full = host("full", Some(1), 60, 4);
         full.running = 4;
-        assert_eq!(place(&[full, host("primary", None, 10, 4)], &[]), Outcome::Primary);
+        assert_eq!(place(&[full, host("primary", None, 10, 4)], &[], None), Outcome::Primary);
     }
 
     #[test]
@@ -273,8 +346,8 @@ mod tests {
         let mut gpu = host("gpu", Some(2), 10, 4);
         gpu.gpu = true;
         let needs = needs_of(&["needs:gpu".to_string()]);
-        assert_eq!(place(&[plain.clone(), gpu], &needs), Outcome::Node(2));
-        assert!(matches!(place(&[plain, host("primary", None, 30, 4)], &needs), Outcome::Nowhere(_)));
+        assert_eq!(place(&[plain.clone(), gpu], &needs, None), Outcome::Node(2));
+        assert!(matches!(place(&[plain, host("primary", None, 30, 4)], &needs, None), Outcome::Nowhere(_)));
     }
 
     #[test]
@@ -284,8 +357,8 @@ mod tests {
         let mut win = host("win", Some(2), 10, 0);
         win.os = "windows".into();
         let all = [host("primary", None, 90, 0), mac, win];
-        assert_eq!(place(&all, &needs_of(&["needs:mac".to_string()])), Outcome::Node(1));
-        assert_eq!(place(&all, &needs_of(&["needs:windows".to_string()])), Outcome::Node(2));
+        assert_eq!(place(&all, &needs_of(&["needs:mac".to_string()]), None), Outcome::Node(1));
+        assert_eq!(place(&all, &needs_of(&["needs:windows".to_string()]), None), Outcome::Node(2));
     }
 
     #[test]
@@ -293,7 +366,7 @@ mod tests {
         let mut off = host("builder", Some(1), 50, 4);
         off.online = false;
         let needs = needs_of(&["node:builder".to_string()]);
-        match place(&[host("primary", None, 90, 0), off], &needs) {
+        match place(&[host("primary", None, 90, 0), off], &needs, None) {
             Outcome::Pinned(note) => assert!(note.contains("builder") && note.contains("offline") && note.contains("nothing was started on another host"), "{note}"),
             other => panic!("{other:?}"),
         }
@@ -302,7 +375,7 @@ mod tests {
     #[test]
     fn a_pinned_node_that_is_not_linked_is_a_clear_note() {
         let needs = needs_of(&["needs:node:ghost".to_string()]);
-        assert!(matches!(place(&[host("primary", None, 90, 0)], &needs), Outcome::Pinned(n) if n.contains("not linked")));
+        assert!(matches!(place(&[host("primary", None, 90, 0)], &needs, None), Outcome::Pinned(n) if n.contains("not linked")));
     }
 
     #[test]
@@ -310,7 +383,7 @@ mod tests {
         let mut busy = host("builder", Some(1), 50, 4);
         busy.state = PressureState::Pressure;
         let needs = needs_of(&["node:builder".to_string()]);
-        assert!(matches!(place(&[host("primary", None, 90, 0), busy], &needs), Outcome::Nowhere(_)));
+        assert!(matches!(place(&[host("primary", None, 90, 0), busy], &needs, None), Outcome::Nowhere(_)));
     }
 
     #[test]
