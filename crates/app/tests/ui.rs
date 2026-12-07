@@ -5318,3 +5318,132 @@ fn a_session_row_shows_its_memory_cap_and_peak() {
         shot(&mut h, name);
     }
 }
+
+fn started_rig() -> (Rig, SlowOverview) {
+    let rig = rig();
+    let slow = slow_overview(&rig.url);
+    (rig, slow)
+}
+
+fn assert_shows_session(h: &mut Harness<'_, App>, id: agentbench_core::SessionId, word: &str, what: &str) {
+    h.run_steps(2);
+    assert_eq!(h.state().open(), Some(id), "{what}");
+    assert!(h.query_by_label_contains("Ask anything").is_none(), "{what}: the blank new chat form is drawn");
+    until(h, "its transcript", |h| h.state().transcript_len(id) >= 1);
+    assert!(h.query_all_by_label_contains(word).count() >= 1, "{what}: the prompt {word} is on screen");
+    assert!(h.query_by_label_contains("Ask anything").is_none(), "{what}: the blank new chat form is drawn");
+}
+
+fn start_from_the_modal(h: &mut Harness<'_, App>, prompt: &str) {
+    h.state_mut().open_new_chat_form();
+    h.run_steps(3);
+    h.state_mut().type_start_prompt(prompt);
+    h.run_steps(2);
+    h.query_all_by_label("start").last().expect("the start key").click();
+    h.run_steps(2);
+}
+
+fn start_from_the_modal_with_slow_overview(size: [f32; 2]) {
+    let (rig, slow) = started_rig();
+    let mut h = harness_at(slow.url.clone(), size);
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    h.run_steps(3);
+    slow.hold.store(2000, std::sync::atomic::Ordering::SeqCst);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    h.run_steps(3);
+    assert!(h.state().starting());
+    h.state_mut().type_start_prompt("delayed hello");
+    h.run_steps(2);
+    h.query_all_by_label("start").last().expect("the start key").click();
+    until(&mut h, "a chat", |h| h.state().open().is_some());
+    let id = h.state().open().unwrap();
+    assert!(rig.store.session(id).is_ok());
+    assert_shows_session(&mut h, id, "delayed hello", "after Start with the overview held");
+}
+
+#[test]
+fn start_from_the_modal_opens_the_new_session_while_the_overview_is_late() {
+    start_from_the_modal_with_slow_overview([1280.0, 800.0]);
+}
+
+#[test]
+fn start_from_the_modal_opens_the_new_session_on_a_phone_while_the_overview_is_late() {
+    start_from_the_modal_with_slow_overview([390.0, 844.0]);
+}
+
+#[test]
+fn start_from_the_blank_chat_opens_the_new_session_while_the_overview_is_late() {
+    let (_rig, slow) = started_rig();
+    let mut h = harness(slow.url.clone());
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    h.state_mut().blank_chat_here();
+    h.run_steps(3);
+    slow.hold.store(2000, std::sync::atomic::Ordering::SeqCst);
+    click(&mut h, 800.0, 330.0);
+    h.event(egui::Event::Text("composer hello".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    until(&mut h, "a chat", |h| h.state().open().is_some());
+    let id = h.state().open().unwrap();
+    assert_shows_session(&mut h, id, "composer hello", "after sending from the blank chat");
+}
+
+#[test]
+fn starting_an_issue_session_opens_it() {
+    let (rig, slow) = started_rig();
+    let mut h = harness(slow.url.clone());
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    slow.hold.store(2000, std::sync::atomic::Ordering::SeqCst);
+    let issue = h.state().overview().unwrap().issues[0].id;
+    h.state_mut().open_issue_start_form(issue);
+    h.run_steps(3);
+    h.state_mut().type_start_prompt("issue hello");
+    h.run_steps(2);
+    h.query_all_by_label("start").last().expect("the start key").click();
+    until(&mut h, "a chat", |h| h.state().open().is_some());
+    let id = h.state().open().unwrap();
+    assert_eq!(rig.store.session(id).unwrap().issue_id, Some(issue));
+    assert_shows_session(&mut h, id, "issue hello", "after starting an issue");
+}
+
+#[test]
+fn two_starts_in_a_row_each_open_their_own_session_in_order() {
+    let (_rig, slow) = started_rig();
+    let mut h = harness(slow.url.clone());
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    h.run_steps(3);
+    slow.hold.store(1500, std::sync::atomic::Ordering::SeqCst);
+    slow.hold_start.store(300, std::sync::atomic::Ordering::SeqCst);
+    start_from_the_modal(&mut h, "first words");
+    start_from_the_modal(&mut h, "second words");
+    let mut seen: Vec<agentbench_core::SessionId> = Vec::new();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) && seen.len() < 2 {
+        h.step();
+        if let Some(id) = h.state().open()
+            && seen.last() != Some(&id)
+        {
+            seen.push(id);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(seen.len(), 2, "each start opened a session: {seen:?}");
+    until(&mut h, "the second transcript", |h| h.state().transcript_len(seen[1]) >= 1);
+    assert!(h.query_all_by_label_contains("second words").count() >= 1);
+}
+
+#[test]
+fn an_unrelated_failed_request_does_not_drop_the_open() {
+    let (_rig, slow) = started_rig();
+    let mut h = harness(slow.url.clone());
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    h.run_steps(3);
+    slow.hold.store(1500, std::sync::atomic::Ordering::SeqCst);
+    slow.hold_start.store(400, std::sync::atomic::Ordering::SeqCst);
+    start_from_the_modal(&mut h, "survivor");
+    h.state_mut().inject_reply(agentbench::client::Reply::Failed("something else broke".into()));
+    h.run_steps(2);
+    until(&mut h, "a chat", |h| h.state().open().is_some());
+    let id = h.state().open().unwrap();
+    assert_shows_session(&mut h, id, "survivor", "after an unrelated failure");
+}

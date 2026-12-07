@@ -91,8 +91,7 @@ impl App {
             }
             Tile::Chat(sid) => match self.session_by_id(sid).cloned() {
                 Some(s) => self.session_view(ui, s),
-                None if self.compact => hint(ui, "loading"),
-                None => self.blank_chat(ui),
+                None => hint(ui, "loading"),
             },
         }
     }
@@ -277,7 +276,7 @@ impl App {
             if let Some(c) = &mut self.client {
                 c.add_session(&new);
             }
-            self.awaiting = Some(f.project);
+            self.awaiting += 1;
         }
     }
 

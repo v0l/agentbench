@@ -521,6 +521,60 @@ pub fn recorded_overview() -> serde_json::Value {
 }
 
 
+pub struct SlowOverview {
+    pub url: String,
+    pub hold: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub hold_start: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+pub fn slow_overview(upstream: &str) -> SlowOverview {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = listener.local_addr().unwrap().to_string();
+    let hold = Arc::new(AtomicU64::new(0));
+    let held = hold.clone();
+    let hold_start = Arc::new(AtomicU64::new(0));
+    let held_start = hold_start.clone();
+    let upstream = upstream.to_string();
+    std::thread::spawn(move || {
+        for down in listener.incoming().flatten() {
+            let up = std::net::TcpStream::connect(&upstream).unwrap();
+            let held = held.clone();
+            let held_start = held_start.clone();
+            let (mut from, mut to) = (down.try_clone().unwrap(), up.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 65536];
+                while let Ok(n) = from.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    if buf[..n].starts_with(b"GET /api/overview") {
+                        std::thread::sleep(Duration::from_millis(held.load(Ordering::SeqCst)));
+                    }
+                    if buf[..n].starts_with(b"POST /api/sessions ") {
+                        std::thread::sleep(Duration::from_millis(held_start.load(Ordering::SeqCst)));
+                    }
+                    if to.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+            let (mut from, mut to) = (up, down);
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 65536];
+                while let Ok(n) = from.read(&mut buf) {
+                    if n == 0 || to.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    SlowOverview { url, hold, hold_start }
+}
+
 pub fn png(w: u32, h: u32) -> Vec<u8> {
     let img = image::RgbaImage::from_pixel(w, h, image::Rgba([40, 160, 220, 255]));
     let mut out = std::io::Cursor::new(Vec::new());

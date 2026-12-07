@@ -863,7 +863,7 @@ pub struct App {
     markdown: markdown::Cache,
     follow: bool,
     jump: Option<Tile>,
-    awaiting: Option<Id>,
+    awaiting: usize,
     title_sent: String,
     thinking: bool,
     frame_stats: bool,
@@ -1118,7 +1118,7 @@ impl App {
             markdown: markdown::Cache::default(),
             follow: true,
             jump: None,
-            awaiting: None,
+            awaiting: 0,
             title_sent: String::new(),
             refocus: None,
             rewind_to: None,
@@ -1432,6 +1432,28 @@ impl App {
 
     pub fn open_new_chat_form(&mut self) {
         self.open_start(None);
+    }
+
+    pub fn open_issue_start_form(&mut self, issue: Id) {
+        let issue = self.overview.as_ref().and_then(|o| o.issues.iter().find(|i| i.id == issue).cloned());
+        if let Some(issue) = issue {
+            self.open_start(Some(&issue));
+        }
+    }
+
+    pub fn type_start_prompt(&mut self, text: &str) {
+        if let Some(s) = &mut self.start {
+            s.prompt = text.to_string();
+            if s.issue.is_none() {
+                s.place = PlaceChoice::Main;
+            } else {
+                s.branch = "issue-branch".into();
+            }
+        }
+    }
+
+    pub fn inject_reply(&mut self, reply: crate::client::Reply) {
+        self.handle(reply);
     }
 
     pub fn open_settings_page(&mut self, page: &str) {
@@ -3365,8 +3387,13 @@ impl App {
             }
             Reply::Started(session) => {
                 self.transcripts.remove(&session.id);
-                if self.awaiting == Some(session.project_id) {
-                    self.awaiting = None;
+                if self.awaiting > 0 {
+                    self.awaiting -= 1;
+                    if let Some(o) = &mut self.overview
+                        && !o.sessions.iter().any(|s| s.id == session.id)
+                    {
+                        o.sessions.push(session.clone());
+                    }
                     self.open_session(session.id, session.project_id);
                 }
                 if let Some(c) = &mut self.client {
@@ -3381,7 +3408,6 @@ impl App {
                 }
             }
             Reply::Failed(e) => {
-                self.awaiting = None;
                 if let Some(st) = self.settings.as_mut().filter(|s| s.asking_agent && !s.loaded) {
                     st.asking_agent = false;
                     st.agent_error = Some(e.clone());

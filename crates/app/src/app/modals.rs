@@ -541,11 +541,9 @@ impl App {
             if let Some(c) = &mut self.client {
                 match s.issue {
                     Some(iid) => c.start_issue(iid, &new),
-                    None => {
-                        c.add_session(&new);
-                        self.awaiting = Some(new.project_id);
-                    }
+                    None => c.add_session(&new),
                 }
+                self.awaiting += 1;
             }
             self.start = None;
         } else if close {
