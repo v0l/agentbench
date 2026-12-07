@@ -187,7 +187,12 @@ impl App {
         let item = match &m.entry {
             Entry::User { text, attachments, from } => {
                 files = attachments.iter().map(file).collect();
-                Item::You { text, files: &files, from, at: Some(m.created_at), queued: false }
+                let (spoken, text) = if from.is_empty() {
+                    agentbench_core::strip_speech_tag(text)
+                } else {
+                    (false, text.as_str())
+                };
+                Item::You { text, files: &files, from, at: Some(m.created_at), queued: false, spoken }
             }
             Entry::Assistant { text } => Item::Said { text },
             Entry::Thinking { text } => Item::Thinking { text },
@@ -312,7 +317,7 @@ impl App {
     }
 
     pub(super) fn queued(&mut self, ui: &mut Ui, session: SessionId, id: Id, text: &str) {
-        let item = Item::You { text, files: &[], from: &[], at: None, queued: true };
+        let item = Item::You { text, files: &[], from: &[], at: None, queued: true, spoken: false };
         let mut fetch = Fetch { tray: &mut self.tray, client: self.client.as_ref(), session };
         let mut show = shared::Show {
             markdown: &mut self.markdown,

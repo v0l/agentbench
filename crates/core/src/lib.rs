@@ -2286,6 +2286,26 @@ pub struct NewWorktree {
     pub base: Option<String>,
 }
 
+pub const SPEECH_TAG: &str = "SST";
+
+pub fn spoken_prefix(text: &str) -> String {
+    let text = text.trim();
+    if has_speech_tag(text) { text.to_string() } else { format!("{SPEECH_TAG} {text}") }
+}
+
+pub fn has_speech_tag(text: &str) -> bool {
+    text.strip_prefix(SPEECH_TAG)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
+pub fn strip_speech_tag(text: &str) -> (bool, &str) {
+    if has_speech_tag(text) {
+        (true, text[SPEECH_TAG.len()..].trim_start())
+    } else {
+        (false, text)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SendMessage {
     pub text: String,

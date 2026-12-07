@@ -71,6 +71,7 @@ struct Rig {
 
 enum Owned {
     You { text: String, from: Vec<String>, files: Vec<(i64, String, String, u64)> },
+    Spoken(String),
     Said(String),
     Thinking(String),
     Tool { name: String, input: Value, output: Option<String>, error: bool },
@@ -105,8 +106,9 @@ fn draw(ui: &mut Ui, rig: &mut Rig) {
                     .iter()
                     .map(|(id, name, mime, size)| File { id: *id, name, mime, size: *size })
                     .collect();
-                entry(ui, &mut show, id, &Item::You { text, files: &files, from, at: Some(0), queued: false })
+                entry(ui, &mut show, id, &Item::You { text, files: &files, from, at: Some(0), queued: false, spoken: false })
             }
+            Owned::Spoken(text) => entry(ui, &mut show, id, &Item::You { text, files: &[], from: &[], at: Some(0), queued: false, spoken: true }),
             Owned::Said(text) => entry(ui, &mut show, id, &Item::Said { text }),
             Owned::Thinking(text) => entry(ui, &mut show, id, &Item::Thinking { text }),
             Owned::Tool { name, input, output, error } => entry(
@@ -198,6 +200,17 @@ fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> String {
 fn has(h: &Harness<'_, Rig>, text: &str) -> bool {
     h.query_by_label_contains(text).is_some()
         || painted(h).to_lowercase().contains(&text.to_lowercase())
+}
+
+#[test]
+fn a_spoken_message_shows_a_chip_and_not_the_raw_tag_at_both_widths() {
+    for width in [1280.0, 390.0] {
+        let h = harness_at(width, vec![Owned::Spoken("fix the login".into())]);
+        assert!(has(&h, "spoken"), "chip at {width}");
+        assert!(has(&h, "fix the login"));
+        assert!(!painted(&h).contains("SST"), "raw tag hidden at {width}");
+        assert!(h.state().used > 0.0);
+    }
 }
 
 #[test]

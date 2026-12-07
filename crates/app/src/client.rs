@@ -621,7 +621,17 @@ impl Client {
         text: &str,
         attachments: Vec<agentbench_core::Upload>,
     ) {
-        let body = SendMessage { text: text.to_string(), attachments, voice: false };
+        self.send_composed(session, text, attachments, false);
+    }
+
+    pub fn send_composed(
+        &mut self,
+        session: SessionId,
+        text: &str,
+        attachments: Vec<agentbench_core::Upload>,
+        voice: bool,
+    ) {
+        let body = SendMessage { text: text.to_string(), attachments, voice };
         self.act(Method::POST, &format!("/api/sessions/{session}/messages"), Some(&body), "");
     }
 

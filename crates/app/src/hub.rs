@@ -761,6 +761,16 @@ impl Hub {
         self.by_session(session).send_with(session, text, attachments);
     }
 
+    pub fn send_composed(
+        &mut self,
+        session: SessionId,
+        text: &str,
+        attachments: Vec<agentbench_core::Upload>,
+        voice: bool,
+    ) {
+        self.by_session(session).send_composed(session, text, attachments, voice);
+    }
+
     pub fn send_spoken(&mut self, session: SessionId, text: &str) {
         self.by_session(session).send_spoken(session, text);
     }
