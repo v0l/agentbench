@@ -8,7 +8,9 @@ pub const CHOICE_PREFIX: &str = "choice:";
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ApprovalKind {
     RestartServer,
-    RiskyAction { action: Risky },
+    RiskyAction {
+        action: Risky,
+    },
     MergeBranch,
     StartInOtherProject,
     SetAutomation,
@@ -123,7 +125,11 @@ impl Approval {
     }
 
     pub fn with_session(mut self, label: &str, scope: &str) -> Approval {
-        let at = self.choices.iter().position(|c| c.kind == ChoiceKind::Deny).unwrap_or(self.choices.len());
+        let at = self
+            .choices
+            .iter()
+            .position(|c| c.kind == ChoiceKind::Deny)
+            .unwrap_or(self.choices.len());
         self.choices.insert(at, ApprovalChoice::scoped(ChoiceKind::AllowSession, label, scope));
         self
     }
@@ -140,9 +146,16 @@ impl Approval {
         self.facts.iter().find(|f| f.label == label).map(|f| f.value.as_str())
     }
 
-    pub fn decide(&self, choice: usize, reason: &str, by: &str, at: i64) -> Option<ApprovalDecision> {
+    pub fn decide(
+        &self,
+        choice: usize,
+        reason: &str,
+        by: &str,
+        at: i64,
+    ) -> Option<ApprovalDecision> {
         let picked = self.choices.get(choice)?.clone();
-        let reason = if picked.kind.takes_reason() { reason.trim().to_string() } else { String::new() };
+        let reason =
+            if picked.kind.takes_reason() { reason.trim().to_string() } else { String::new() };
         Some(ApprovalDecision { choice: picked, reason, by: by.into(), at })
     }
 
@@ -162,7 +175,9 @@ impl Approval {
             .first()
             .and_then(|r| r.strip_prefix(CHOICE_PREFIX))
             .and_then(|n| n.parse::<usize>().ok())
-            .and_then(|n| self.decide(n, reply.get(1).map(String::as_str).unwrap_or_default(), by, at));
+            .and_then(|n| {
+                self.decide(n, reply.get(1).map(String::as_str).unwrap_or_default(), by, at)
+            });
         picked.unwrap_or_else(|| self.denied(by, at))
     }
 
@@ -180,7 +195,12 @@ impl Approval {
             out.push_str(&format!("\n{}: {}", f.label, f.value));
         }
         if !self.list.items.is_empty() {
-            out.push_str(&format!("\n{} ({}): {}", self.list.label, self.list.items.len(), self.list.items.join("; ")));
+            out.push_str(&format!(
+                "\n{} ({}): {}",
+                self.list.label,
+                self.list.items.len(),
+                self.list.items.join("; ")
+            ));
         }
         if !self.reason.is_empty() {
             out.push_str(&format!("\nThe agent says: {}", self.reason));
@@ -236,7 +256,10 @@ mod tests {
 
     #[test]
     fn an_unknown_kind_and_risk_still_decode() {
-        let a: Approval = serde_json::from_str(r#"{"kind":{"kind":"teleport"},"risk":"cosmic","choices":[{"kind":"maybe"}]}"#).unwrap();
+        let a: Approval = serde_json::from_str(
+            r#"{"kind":{"kind":"teleport"},"risk":"cosmic","choices":[{"kind":"maybe"}]}"#,
+        )
+        .unwrap();
         assert_eq!(a.kind, ApprovalKind::Unknown);
         assert_eq!(a.risk, Risk::Unknown);
         assert_eq!(a.choices[0].kind, ChoiceKind::Unknown);
@@ -244,9 +267,18 @@ mod tests {
 
     #[test]
     fn the_session_choice_sits_before_deny() {
-        let a = Approval { choices: Approval::standard_choices(), ..Default::default() }.with_session("Raise x", "raise");
+        let a = Approval { choices: Approval::standard_choices(), ..Default::default() }
+            .with_session("Raise x", "raise");
         let kinds: Vec<ChoiceKind> = a.choices.iter().map(|c| c.kind).collect();
-        assert_eq!(kinds, [ChoiceKind::AllowOnce, ChoiceKind::AllowSession, ChoiceKind::Deny, ChoiceKind::DenyWithReason]);
+        assert_eq!(
+            kinds,
+            [
+                ChoiceKind::AllowOnce,
+                ChoiceKind::AllowSession,
+                ChoiceKind::Deny,
+                ChoiceKind::DenyWithReason
+            ]
+        );
         assert_eq!(a.primary(), Some(0));
         assert_eq!(a.deny(), Some(2));
     }

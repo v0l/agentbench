@@ -1474,7 +1474,7 @@ pub enum Entry {
     },
     Approval {
         id: String,
-        approval: Approval,
+        approval: Box<Approval>,
         #[serde(default)]
         decision: Option<ApprovalDecision>,
         #[serde(default)]

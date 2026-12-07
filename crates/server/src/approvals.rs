@@ -1,10 +1,10 @@
 use crate::runner::Runner;
 use crate::store::Store;
-use agentbench_core::{
-    Approval, ApprovalChoice, ApprovalKind, Automation, ChoiceKind, Fact, FactList, Project, Risk, Risky,
-    SessionId,
-};
 use agentbench_core::approval::risk_of;
+use agentbench_core::{
+    Approval, ApprovalChoice, ApprovalKind, Automation, ChoiceKind, Fact, FactList, Project, Risk,
+    Risky, SessionId,
+};
 use serde_json::Value;
 
 const LIST_MAX: usize = 60;
@@ -49,10 +49,10 @@ fn risk_for(kind: &ApprovalKind) -> Risk {
 
 fn choices_for(kind: &ApprovalKind, tool: &str, project: Option<&Project>) -> Vec<ApprovalChoice> {
     let mut out = Approval { choices: Approval::standard_choices(), ..Default::default() };
-    if let (Some(p), Some(needs)) = (project, agent_native::gate::required(tool)) {
-        if !matches!(kind, ApprovalKind::RiskyAction { .. } | ApprovalKind::RestartServer) {
-            out = out.with_session(&format!("Raise {} to {}", p.name, needs.label()), "raise");
-        }
+    if let (Some(p), Some(needs)) = (project, agent_native::gate::required(tool))
+        && !matches!(kind, ApprovalKind::RiskyAction { .. } | ApprovalKind::RestartServer)
+    {
+        out = out.with_session(&format!("Raise {} to {}", p.name, needs.label()), "raise");
     }
     out.choices
 }
@@ -60,7 +60,9 @@ fn choices_for(kind: &ApprovalKind, tool: &str, project: Option<&Project>) -> Ve
 fn merge_facts(store: &Store, args: &Value) -> (Vec<Fact>, FactList) {
     let mut facts = Vec::new();
     let mut list = FactList { label: "Files changed".into(), items: Vec::new() };
-    let Some(session) = args.get("id").and_then(Value::as_str).and_then(|s| s.parse::<SessionId>().ok()) else {
+    let Some(session) =
+        args.get("id").and_then(Value::as_str).and_then(|s| s.parse::<SessionId>().ok())
+    else {
         return (facts, list);
     };
     let Ok(session) = store.session(session) else { return (facts, list) };
@@ -68,7 +70,12 @@ fn merge_facts(store: &Store, args: &Value) -> (Vec<Fact>, FactList) {
         facts.push(Fact::new("Branch", tree.label()));
     }
     let head = crate::autopilot::head_of(store, &session);
-    facts.push(Fact::new("Head commit", head.as_deref().map(|h| h.chars().take(9).collect::<String>()).unwrap_or_else(|| "unknown".into())));
+    facts.push(Fact::new(
+        "Head commit",
+        head.as_deref()
+            .map(|h| h.chars().take(9).collect::<String>())
+            .unwrap_or_else(|| "unknown".into()),
+    ));
     let stat = crate::autopilot::diff_summary(store, &session);
     let mut lines: Vec<&str> = stat.lines().filter(|l| !l.trim().is_empty()).collect();
     if let Some(total) = lines.pop().filter(|l| l.contains("changed")) {
@@ -87,17 +94,35 @@ fn merge_facts(store: &Store, args: &Value) -> (Vec<Fact>, FactList) {
 
 fn start_facts(store: &Store, args: &Value) -> Vec<Fact> {
     let mut facts = Vec::new();
-    if let Some(p) = args.get("project").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).and_then(|i| store.project(i).ok()) {
+    if let Some(p) = args
+        .get("project")
+        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+        .and_then(|i| store.project(i).ok())
+    {
         facts.push(Fact::new("Project", p.name));
         facts.push(Fact::new("Path", p.path));
     }
-    facts.push(Fact::new("Agent", args.get("agent").and_then(Value::as_str).unwrap_or("its own agent")));
+    facts.push(Fact::new(
+        "Agent",
+        args.get("agent").and_then(Value::as_str).unwrap_or("its own agent"),
+    ));
     facts
 }
 
-pub fn gated(store: &Store, tool: &str, what: &str, project: Option<&Project>, needs: &str, level: Automation, args: &Value) -> Approval {
+pub fn gated(
+    store: &Store,
+    tool: &str,
+    what: &str,
+    project: Option<&Project>,
+    needs: &str,
+    level: Automation,
+    args: &Value,
+) -> Approval {
     let kind = kind_of(tool);
-    let mut facts = vec![Fact::new("Project", project.map_or("the global default".to_string(), |p| p.name.clone()))];
+    let mut facts = vec![Fact::new(
+        "Project",
+        project.map_or("the global default".to_string(), |p| p.name.clone()),
+    )];
     facts.push(Fact::new("Level now", level_name(level)));
     facts.push(Fact::new("Needs", needs));
     let mut list = FactList::default();
@@ -124,7 +149,8 @@ pub fn gated(store: &Store, tool: &str, what: &str, project: Option<&Project>, n
 
 pub fn risky(project: &Project, action: Risky, level: Automation, args: &Value) -> Approval {
     let kind = ApprovalKind::RiskyAction { action };
-    let command = match (action, project.deploy.as_deref().map(str::trim).filter(|d| !d.is_empty())) {
+    let command = match (action, project.deploy.as_deref().map(str::trim).filter(|d| !d.is_empty()))
+    {
         (Risky::Deploy, Some(c)) => c.to_string(),
         (Risky::Deploy, None) => "none set in the project settings".to_string(),
         _ => "none, the agent does the work itself".to_string(),
@@ -158,7 +184,8 @@ pub fn installed_version() -> Option<String> {
     }
     #[cfg(not(test))]
     {
-        let out = std::process::Command::new(crate::restart::program()).arg("--version").output().ok()?;
+        let out =
+            std::process::Command::new(crate::restart::program()).arg("--version").output().ok()?;
         let said = String::from_utf8(out.stdout).ok()?;
         let said = said.trim();
         let version = said.split_once(' ').map_or(said, |(_, v)| v).trim();
@@ -166,7 +193,14 @@ pub fn installed_version() -> Option<String> {
     }
 }
 
-pub fn restart(store: &Store, runner: Option<&Runner>, me: SessionId, args: &Value, drain: u64, after: Option<String>) -> Approval {
+pub fn restart(
+    store: &Store,
+    runner: Option<&Runner>,
+    me: SessionId,
+    args: &Value,
+    drain: u64,
+    after: Option<String>,
+) -> Approval {
     let now = crate::cli::version_text().to_string();
     let mut facts = vec![Fact::new("Drain limit", format!("{drain} s"))];
     facts.push(Fact::new("Version now", now.clone()));
@@ -193,7 +227,10 @@ pub fn restart(store: &Store, runner: Option<&Runner>, me: SessionId, args: &Val
         title: "Restart the agentbench server".into(),
         reason: reason_of(args),
         facts,
-        list: FactList { label: "Running turns".into(), items: items.into_iter().take(LIST_MAX).collect() },
+        list: FactList {
+            label: "Running turns".into(),
+            items: items.into_iter().take(LIST_MAX).collect(),
+        },
         risk: Risk::Severe,
         choices: Approval::standard_choices(),
     }
@@ -243,7 +280,10 @@ mod tests {
 
     #[test]
     fn a_tool_key_maps_to_its_kind() {
-        assert_eq!(kind_of("risky_action:publish"), ApprovalKind::RiskyAction { action: Risky::Publish });
+        assert_eq!(
+            kind_of("risky_action:publish"),
+            ApprovalKind::RiskyAction { action: Risky::Publish }
+        );
         assert_eq!(kind_of("restart_server"), ApprovalKind::RestartServer);
         assert_eq!(kind_of("file_issue"), ApprovalKind::Other);
     }

@@ -2217,7 +2217,7 @@ mod tests {
         let old = Entry::Question { id: "q".into(), question: agentbench_core::Question { text: "Do it this once".into(), options: vec!["No".into()], ..Default::default() }, answer: Some("No".into()) };
         let a = agentbench_core::Approval { title: "Restart".into(), choices: agentbench_core::Approval::standard_choices(), ..Default::default() };
         let decision = a.decide(0, "", "user", 5);
-        let new = Entry::Approval { id: "a".into(), approval: a, decision, at: 4 };
+        let new = Entry::Approval { id: "a".into(), approval: Box::new(a), decision, at: 4 };
         b.s.add_message(b.worker, &old).unwrap();
         b.s.add_message(b.worker, &new).unwrap();
         let got: Vec<Entry> = b.s.messages(b.worker, 0).unwrap().into_iter().map(|m| m.entry).collect();

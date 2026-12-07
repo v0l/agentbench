@@ -31,7 +31,9 @@ fn restart(turns: usize, long: bool) -> Owned {
     }
     Owned {
         facts,
-        list: (0..turns).map(|n| format!("worker number {n} on the project called agentbench")).collect(),
+        list: (0..turns)
+            .map(|n| format!("worker number {n} on the project called agentbench"))
+            .collect(),
         reason: "a new build is installed".into(),
         weight: Weight::Severe,
         decided: false,
@@ -91,12 +93,19 @@ fn the_card_stays_inside_every_width() {
                 h.run_steps(3);
             }
             let r = h.state().rect;
-            assert!(r.width() <= width + 0.5, "{width} wide with {turns} turns: card is {} wide", r.width());
+            assert!(
+                r.width() <= width + 0.5,
+                "{width} wide with {turns} turns: card is {} wide",
+                r.width()
+            );
             assert!(r.min.x >= -0.5, "{width}: card starts left of the window");
             assert!(r.height() < 900.0, "{width} with {turns} turns: card is {} tall", r.height());
             for label in ["Allow once", "Deny", "Deny and tell the agent why"] {
                 let b = h.get_by_label(label).rect();
-                assert!(b.max.x <= width + 0.5 && b.min.x >= -0.5, "{width}: {label} is cut off at {b:?}");
+                assert!(
+                    b.max.x <= width + 0.5 && b.min.x >= -0.5,
+                    "{width}: {label} is cut off at {b:?}"
+                );
                 assert!(b.height() >= 20.0, "{width}: {label} is too short to tap");
             }
         }
@@ -122,7 +131,9 @@ fn the_running_turns_are_collapsed_with_a_count_and_expand_on_click() {
     assert!(h.query_by_label_contains("worker number 3 ").is_none());
     h.get_by_label_contains("Running turns, 40").click();
     h.run_steps(3);
-    assert!(h.query_by_label_contains("worker number 3 ").is_some() || h.state().rect.height() > 200.0);
+    assert!(
+        h.query_by_label_contains("worker number 3 ").is_some() || h.state().rect.height() > 200.0
+    );
 }
 
 #[test]
@@ -136,7 +147,10 @@ fn allow_once_returns_its_choice() {
 #[test]
 fn deny_with_a_reason_asks_for_words_and_has_no_other_text_box() {
     let mut h = harness(500.0, restart(0, false));
-    assert!(h.query_by_role(egui::accesskit::Role::TextInput).is_none(), "no text box until a reason is asked for");
+    assert!(
+        h.query_by_role(egui::accesskit::Role::TextInput).is_none(),
+        "no text box until a reason is asked for"
+    );
     h.get_by_label("Deny and tell the agent why").click();
     h.run_steps(3);
     assert!(h.query_by_role(egui::accesskit::Role::TextInput).is_some());

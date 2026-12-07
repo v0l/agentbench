@@ -315,7 +315,7 @@ impl App {
             return None;
         }
         self.messages.iter().rev().find_map(|m| match &m.entry {
-            Entry::Approval { id, approval, decision: None, .. } => Some((id.clone(), approval.clone())),
+            Entry::Approval { id, approval, decision: None, .. } => Some((id.clone(), (**approval).clone())),
             _ => None,
         })
     }
@@ -1282,7 +1282,7 @@ pub mod tests {
     fn y_and_n_decide_an_approval_by_its_typed_choices() {
         let approval = agentbench_core::Approval { choices: agentbench_core::Approval::standard_choices(), title: "Restart".into(), ..Default::default() };
         let mut a = app();
-        waiting(&mut a, Entry::Approval { id: "ap".into(), approval: approval.clone(), decision: None, at: 1 });
+        waiting(&mut a, Entry::Approval { id: "ap".into(), approval: Box::new(approval.clone()), decision: None, at: 1 });
         assert_eq!(a.key(press(KeyCode::Char('y')), 10), Some(Cmd::Decide { id: "ap".into(), choice: 0 }));
         assert_eq!(a.key(press(KeyCode::Char('n')), 10), Some(Cmd::Decide { id: "ap".into(), choice: 1 }));
         assert_eq!(a.key(press(KeyCode::Char('x')), 10), None);

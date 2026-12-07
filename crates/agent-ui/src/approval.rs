@@ -90,7 +90,10 @@ fn icon(ui: &mut Ui, colour: Color32) {
     ];
     let p = ui.painter();
     p.add(egui::Shape::convex_polygon(pts, colour.gamma_multiply(0.18), Stroke::new(1.4, colour)));
-    p.line_segment([Pos2::new(c.x, c.y - 3.5), Pos2::new(c.x, c.y + 1.5)], Stroke::new(1.6, colour));
+    p.line_segment(
+        [Pos2::new(c.x, c.y - 3.5), Pos2::new(c.x, c.y + 1.5)],
+        Stroke::new(1.6, colour),
+    );
     p.circle_filled(Pos2::new(c.x, c.y + 4.2), 1.1, colour);
 }
 
@@ -101,7 +104,11 @@ fn fact_rows(ui: &mut Ui, facts: &[(&str, &str)]) {
             Line::new().legend(label).size(10.0).tint(LEGEND).show(ui);
             Line::new().value(*value).size(11.0).wrapped(ui);
         } else {
-            Line::new().legend(label).hanging(ui, FACT_COLUMN, Line::new().value(*value).size(11.0));
+            Line::new().legend(label).hanging(
+                ui,
+                FACT_COLUMN,
+                Line::new().value(*value).size(11.0),
+            );
         }
     }
 }
@@ -112,10 +119,17 @@ fn list_block(ui: &mut Ui, id: egui::Id, state: &mut State, label: &str, items: 
     }
     let mark = if state.list_open { "v" } else { ">" };
     let head = format!("{mark}  {label}: {}", items.len());
-    let r = ui
-        .add(egui::Label::new(egui::RichText::new(head).font(legend_font(11.0)).color(VALUE)).sense(Sense::click()));
+    let r = ui.add(
+        egui::Label::new(egui::RichText::new(head).font(legend_font(11.0)).color(VALUE))
+            .sense(Sense::click()),
+    );
     r.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, true, state.list_open, format!("{label}, {}", items.len()))
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            true,
+            state.list_open,
+            format!("{label}, {}", items.len()),
+        )
     });
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -127,15 +141,16 @@ fn list_block(ui: &mut Ui, id: egui::Id, state: &mut State, label: &str, items: 
         return;
     }
     let width = ui.available_width();
-    egui::ScrollArea::vertical().id_salt((id, "list")).max_height(LIST_OPEN_MAX).auto_shrink([false, true]).show(
-        ui,
-        |ui| {
+    egui::ScrollArea::vertical()
+        .id_salt((id, "list"))
+        .max_height(LIST_OPEN_MAX)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
             ui.set_max_width(width);
             for item in items {
                 Line::new().value(*item).size(11.0).wrapped(ui);
             }
-        },
-    );
+        });
 }
 
 fn escape_pressed(ui: &Ui) -> bool {
@@ -183,7 +198,8 @@ pub fn approval(ui: &mut Ui, id: impl Hash + std::fmt::Debug, view: &ApprovalVie
             ui.add_space(6.0);
             if let Some(d) = view.decided {
                 let tint = if d.allowed { OK } else { FAULT };
-                let mut line = Line::new().legend(if d.allowed { "allowed" } else { "denied" }).tint(tint);
+                let mut line =
+                    Line::new().legend(if d.allowed { "allowed" } else { "denied" }).tint(tint);
                 line = line.gap(8.0).value(d.label).size(11.0);
                 if !d.by.is_empty() {
                     line = line.gap(8.0).note(format!("by {}", d.by)).size(10.5);
@@ -193,7 +209,12 @@ pub fn approval(ui: &mut Ui, id: impl Hash + std::fmt::Debug, view: &ApprovalVie
                 }
                 line.wrapped(ui);
                 if !d.reason.is_empty() {
-                    Line::new().legend("you told it").gap(8.0).note(d.reason).size(11.0).wrapped(ui);
+                    Line::new()
+                        .legend("you told it")
+                        .gap(8.0)
+                        .note(d.reason)
+                        .size(11.0)
+                        .wrapped(ui);
                 }
                 return;
             }
@@ -206,10 +227,11 @@ pub fn approval(ui: &mut Ui, id: impl Hash + std::fmt::Debug, view: &ApprovalVie
                     let ready = !state.why.trim().is_empty();
                     let send = ui.add(Key::new("send denial").solid(FAULT).enabled(ready));
                     let back = ui.add(Key::new("back").outline(VALUE));
-                    if (send.clicked() || enter) && ready {
-                        if let Some(i) = deny {
-                            picked = Some(Pick { choice: i, reason: state.why.trim().to_string() });
-                        }
+                    if (send.clicked() || enter)
+                        && ready
+                        && let Some(i) = deny
+                    {
+                        picked = Some(Pick { choice: i, reason: state.why.trim().to_string() });
                     }
                     if back.clicked() {
                         state.asking_why = false;
@@ -238,10 +260,10 @@ pub fn approval(ui: &mut Ui, id: impl Hash + std::fmt::Debug, view: &ApprovalVie
                     }
                 }
             });
-            if escape_pressed(ui) {
-                if let Some(i) = view.choices.iter().position(|c| c.role == Role::Deny) {
-                    picked = Some(Pick { choice: i, reason: String::new() });
-                }
+            if escape_pressed(ui)
+                && let Some(i) = view.choices.iter().position(|c| c.role == Role::Deny)
+            {
+                picked = Some(Pick { choice: i, reason: String::new() });
             }
         },
     );

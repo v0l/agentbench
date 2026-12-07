@@ -2491,7 +2491,7 @@ fn describe_question(open: &Entry) -> String {
 impl Sink {
     async fn decide(&self, approval: agentbench_core::Approval) -> Result<agentbench_core::ApprovalDecision, String> {
         let id = uuid::Uuid::new_v4().to_string();
-        let open = Entry::Approval { id: id.clone(), approval: approval.clone(), decision: None, at: agentbench_core::now_ms() };
+        let open = Entry::Approval { id: id.clone(), approval: Box::new(approval.clone()), decision: None, at: agentbench_core::now_ms() };
         let shown = approval.clone();
         let session_title = self.store.session(self.session).map(|s| s.title).unwrap_or_default();
         self.runner.approvals.lock().unwrap_or_else(|e| e.into_inner()).insert(
@@ -2507,7 +2507,7 @@ impl Sink {
         let reply = self
             .wait(&id, open, |a| {
                 let decision = shown.from_reply(a, "user", agentbench_core::now_ms());
-                Entry::Approval { id: id.clone(), approval: shown.clone(), decision: Some(decision), at: agentbench_core::now_ms() }
+                Entry::Approval { id: id.clone(), approval: Box::new(shown.clone()), decision: Some(decision), at: agentbench_core::now_ms() }
             })
             .await;
         self.runner.approvals.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
