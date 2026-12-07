@@ -2472,6 +2472,7 @@ fn the_quota_countdown_is_visible_without_hover_on_phones() {
         h.get_by_label_contains("36% resets 4h12m").click();
         h.run_steps(3);
         h.get_by_label_contains("updated 10 min ago");
+        shot(&mut h, &format!("quota-sheet-{width}"));
         assert!(h.get_all_by_label_contains("UTC").count() >= 2);
         h.get_by_label("close").click();
         h.run_steps(3);
@@ -2481,8 +2482,13 @@ fn the_quota_countdown_is_visible_without_hover_on_phones() {
 
 #[test]
 fn the_quota_countdown_shows_inline_on_a_wide_window() {
-    let (_rig, h) = quota_overview_at([1280.0, 800.0]);
+    let (_rig, mut h) = quota_overview_at([1280.0, 800.0]);
     h.get_by_label_contains("7d 55% resets 2d0h");
+    assert!(
+        h.get_all_by_label_contains("%").all(|n| n.rect().height() < 40.0),
+        "a quota chip wrapped into a column"
+    );
+    shot(&mut h, "quota-chips-1280");
     assert_quota_chips_fit(&h, 1280.0, 1);
 }
 

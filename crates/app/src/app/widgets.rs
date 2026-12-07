@@ -148,6 +148,7 @@ pub fn usage_labels(report: &agentbench_core::UsageReport, project: Option<agent
 struct UsageChip {
     inline: String,
     short: String,
+    bare: String,
     hover: String,
     hot: bool,
     stale: bool,
@@ -163,6 +164,7 @@ fn usage_chips(report: &agentbench_core::UsageReport, project: Option<agentbench
             UsageChip {
                 inline: q.chip_label(now),
                 short: full.split(", ").next().unwrap_or(&full).to_string(),
+                bare: format!("{:.0}%", q.used_pct),
                 hover: full,
                 hot: q.level(now) > 0 || q.exhausted_until(now).is_some(),
                 stale: q.stale_for(now).is_some(),
@@ -171,7 +173,7 @@ fn usage_chips(report: &agentbench_core::UsageReport, project: Option<agentbench
         .collect();
     if let Some((text, _)) = usage_labels(report, project, now).into_iter().find(|(t, _)| t.contains(" today, ")) {
         let short = text.split(", ").next().unwrap_or(&text).replace(" today", "");
-        out.push(UsageChip { inline: short.clone(), short, hover: text, hot: false, stale: false });
+        out.push(UsageChip { inline: short.clone(), bare: short.clone(), short, hover: text, hot: false, stale: false });
     }
     out
 }
@@ -195,13 +197,19 @@ pub(super) fn usage_badges(
     }
     let mut tapped = false;
     for (i, c) in chips.into_iter().enumerate() {
-        let text = if narrow || chip_fits(ui, &c.inline) { &c.inline } else { &c.short };
+        let text = if narrow || chip_fits(ui, &c.inline) {
+            &c.inline
+        } else if chip_fits(ui, &c.short) {
+            &c.short
+        } else {
+            &c.bare
+        };
         let r = chip(ui, text, if c.hot { READOUT } else { LEGEND }, c.hot);
         let tint = if c.hot { READOUT } else { LEGEND };
         if c.stale {
             ui.painter().circle_filled(r.rect.right_top() + Vec2::new(-4.0, 4.0), 2.5, tint);
         }
-        let r = ui.interact(r.rect, ui.id().with(("usage chip", i)), Sense::click());
+        let r = ui.interact(r.rect, ui.scope_id().with(("usage chip", i)), Sense::click());
         let label = if c.stale { format!("{text} (stale)") } else { text.clone() };
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
         tapped |= r.clicked();

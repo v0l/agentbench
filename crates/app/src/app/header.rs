@@ -254,7 +254,7 @@ impl App {
             None => Vec::new(),
         };
         let width = modal_width(ctx, 360.0);
-        let m = egui::Modal::new(egui::Id::new("quota sheet")).show(ctx, |ui| {
+        let m = egui::Modal::new(egui::Id::unique("quota sheet")).show(ctx, |ui| {
             ui.set_width(width - 24.0);
             ui.set_max_width(width - 24.0);
             ui.label(egui::RichText::new("QUOTA").font(legend_font(12.0)).color(LEGEND));
