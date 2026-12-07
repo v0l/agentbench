@@ -197,7 +197,8 @@ impl Chat {
     pub fn pick_files(&self, ctx: &egui::Context) {
         let (tx, ctx) = (self.picked.0.clone(), ctx.clone());
         super::runtime().spawn(async move {
-            let Some(files) = rfd::AsyncFileDialog::new().set_title("Attach files").pick_files().await
+            let Some(files) =
+                rfd::AsyncFileDialog::new().set_title("Attach files").pick_files().await
             else {
                 return;
             };
@@ -780,13 +781,17 @@ mod tests {
 
     #[test]
     fn the_thinking_choice_is_sent_as_a_template_kwarg() {
-        for (thinking, expect) in [(None, None), (Some(false), Some(false)), (Some(true), Some(true))] {
-            let (url, seen) = stub_server(vec![vec![json!({"choices":[{"delta":{"content":"hi"}}]})]]);
+        for (thinking, expect) in
+            [(None, None), (Some(false), Some(false)), (Some(true), Some(true))]
+        {
+            let (url, seen) =
+                stub_server(vec![vec![json!({"choices":[{"delta":{"content":"hi"}}]})]]);
             let (mut w, _updates, _asks) = worker(url);
             w.config.thinking = thinking;
             super::super::runtime().block_on(w.run());
             let body = seen.try_iter().next().expect("a request");
-            let sent = body.get("chat_template_kwargs").map(|k| k["enable_thinking"].as_bool().unwrap());
+            let sent =
+                body.get("chat_template_kwargs").map(|k| k["enable_thinking"].as_bool().unwrap());
             assert_eq!(sent, expect);
         }
     }
@@ -857,7 +862,11 @@ mod tests {
 
     #[test]
     fn a_reply_without_timings_has_no_speed_line() {
-        for chunk in [json!({"timings":{"prompt_per_second":0.0,"predicted_per_second":0}}), json!({"usage":{}}), json!({"choices":[{"delta":{"content":"x"}}]})] {
+        for chunk in [
+            json!({"timings":{"prompt_per_second":0.0,"predicted_per_second":0}}),
+            json!({"usage":{}}),
+            json!({"choices":[{"delta":{"content":"x"}}]}),
+        ] {
             assert!(Timings::from_chunk(&chunk).is_none(), "{chunk}");
         }
         let (tx, rx) = channel();
@@ -1069,8 +1078,17 @@ mod tests {
     #[test]
     fn questions_are_read_one_or_several() {
         let one = questions_of(&json!({"question": "Which?", "options": ["a", "b"]}));
-        assert_eq!(one, vec![Asking { text: "Which?".into(), options: vec!["a".into(), "b".into()], multiple: false }]);
-        let many = questions_of(&json!({"questions": [{"question": "x", "multiple": true}, {"question": "y"}]}));
+        assert_eq!(
+            one,
+            vec![Asking {
+                text: "Which?".into(),
+                options: vec!["a".into(), "b".into()],
+                multiple: false
+            }]
+        );
+        let many = questions_of(
+            &json!({"questions": [{"question": "x", "multiple": true}, {"question": "y"}]}),
+        );
         assert_eq!(many.len(), 2);
         assert!(many[0].multiple);
         assert!(questions_of(&json!({})).is_empty());
@@ -1081,23 +1099,34 @@ mod tests {
         let (tx, rx) = channel();
         let mut chat = Chat { updates: Some(rx), ..chat() };
         let (reply, answer) = tokio::sync::oneshot::channel();
-        let _ = tx.send(Update::Asking { questions: questions_of(&json!({"question": "Go?"})), reply });
+        let _ =
+            tx.send(Update::Asking { questions: questions_of(&json!({"question": "Go?"})), reply });
         chat.poll();
-        let Some(Turn::Asked { id, answers: None, .. }) = chat.turns.last() else { panic!("no question") };
+        let Some(Turn::Asked { id, answers: None, .. }) = chat.turns.last() else {
+            panic!("no question")
+        };
         let id = *id;
         chat.answer(id, vec!["yes".into()]);
         assert_eq!(answer.blocking_recv().unwrap(), vec!["yes".to_string()]);
-        assert!(matches!(chat.turns.last(), Some(Turn::Asked { answers: Some(a), .. }) if a == &["yes".to_string()]));
+        assert!(
+            matches!(chat.turns.last(), Some(Turn::Asked { answers: Some(a), .. }) if a == &["yes".to_string()])
+        );
     }
 
     #[test]
     fn a_picture_goes_to_the_model_as_an_image_part() {
         let mut chat = chat();
         chat.config.model.clear();
-        let png = Attached { name: "a.png".into(), mime: "image/png".into(), data: Arc::new(vec![1, 2, 3]) };
+        let png = Attached {
+            name: "a.png".into(),
+            mime: "image/png".into(),
+            data: Arc::new(vec![1, 2, 3]),
+        };
         let part = png.part();
         assert_eq!(part["type"], "image_url");
-        assert!(part["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,AQID"));
+        assert!(
+            part["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,AQID")
+        );
         let (desk, _asks) = crate::desk(&egui::Context::default());
         chat.ask_with("", vec![png], desk);
         assert!(matches!(&chat.turns[0], Turn::You { files, .. } if files.len() == 1));

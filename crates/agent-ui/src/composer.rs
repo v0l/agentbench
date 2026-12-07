@@ -1,7 +1,7 @@
 use crate::form::prose_id;
+use crate::key::Key;
 use crate::widgets::size;
 use egui::{Response, Ui, Vec2};
-use crate::key::Key;
 use egui_bench::prelude::*;
 
 pub struct Pending<'a> {
@@ -31,7 +31,11 @@ pub fn pending_row(ui: &mut Ui, files: &[Pending]) -> Option<usize> {
                     ui.small_button("x")
                 };
                 x.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, format!("remove {}", f.name))
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        format!("remove {}", f.name),
+                    )
                 });
                 x.clicked()
             });
@@ -169,8 +173,11 @@ mod tests {
         Harness::builder().with_size([600.0, 300.0]).build_ui_state(
             |ui, b: &mut Box| {
                 egui_bench::theme::install(ui.ctx());
-                let pending: Vec<Pending> =
-                    b.files.iter().map(|(n, s)| Pending { name: n, size: *s, preview: None }).collect();
+                let pending: Vec<Pending> = b
+                    .files
+                    .iter()
+                    .map(|(n, s)| Pending { name: n, size: *s, preview: None })
+                    .collect();
                 if let Some(i) = pending_row(ui, &pending) {
                     b.files.remove(i);
                 }

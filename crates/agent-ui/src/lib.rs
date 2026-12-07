@@ -1,7 +1,7 @@
-pub mod key;
 pub mod anchor;
 pub mod composer;
 pub mod form;
+pub mod key;
 pub mod transcript;
 pub mod viewer;
 pub mod widgets;

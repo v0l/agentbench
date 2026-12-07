@@ -668,6 +668,7 @@ struct Transcript {
     sought: Option<Id>,
     rewound: Vec<Id>,
     open_rewound: HashSet<Id>,
+    last_you: Option<Id>,
     /// How tall each message was when last laid out, so the ones scrolled out of sight are not
     /// laid out again, only given their room. Thrown away when the width or the look changes.
     heights: Heights,

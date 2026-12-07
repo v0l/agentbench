@@ -1,7 +1,8 @@
+mod row_tools;
 use crate::form::{field, field_then, secret};
+use crate::key::Key;
 use crate::widgets::{code_block, option_row, press, rail_block, read_link, size, spinner};
 use egui::{Margin, Sense, Ui, Vec2};
-use crate::key::Key;
 use egui_bench::markdown;
 use egui_bench::prelude::*;
 use serde_json::Value;
@@ -93,10 +94,22 @@ pub enum Check {
 }
 
 pub enum Item<'a> {
-    You { text: &'a str, files: &'a [File<'a>], from: &'a [String], at: Option<i64>, queued: bool },
-    Said { text: &'a str },
-    Speed { text: &'a str },
-    Thinking { text: &'a str },
+    You {
+        text: &'a str,
+        files: &'a [File<'a>],
+        from: &'a [String],
+        at: Option<i64>,
+        queued: bool,
+    },
+    Said {
+        text: &'a str,
+    },
+    Speed {
+        text: &'a str,
+    },
+    Thinking {
+        text: &'a str,
+    },
     Tool {
         name: &'a str,
         input: &'a Value,
@@ -104,12 +117,28 @@ pub enum Item<'a> {
         error: bool,
         summary: Option<&'a str>,
     },
-    Questions { id: &'a str, questions: &'a [Question<'a>], answers: Option<&'a [String]> },
-    Error { text: &'a str },
-    Notice { text: &'a str },
-    Warning { text: &'a str },
-    File { caption: &'a str, file: File<'a> },
-    Summary { title: &'a str, text: &'a str },
+    Questions {
+        id: &'a str,
+        questions: &'a [Question<'a>],
+        answers: Option<&'a [String]>,
+    },
+    Error {
+        text: &'a str,
+    },
+    Notice {
+        text: &'a str,
+    },
+    Warning {
+        text: &'a str,
+    },
+    File {
+        caption: &'a str,
+        file: File<'a>,
+    },
+    Summary {
+        title: &'a str,
+        text: &'a str,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,6 +191,7 @@ pub struct Show<'a> {
     pub read_aloud: bool,
     pub save: bool,
     pub rewind: Option<Option<&'a str>>,
+    pub last_you: bool,
 }
 
 pub fn entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Action> {
@@ -171,15 +201,16 @@ pub fn entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Actio
         }
         Item::Said { text } => {
             let mut read = false;
-            egui::Frame::NONE
-                .inner_margin(Margin { left: 13, right: 8, top: 2, bottom: 2 })
-                .show(ui, |ui| {
+            egui::Frame::NONE.inner_margin(Margin { left: 13, right: 8, top: 2, bottom: 2 }).show(
+                ui,
+                |ui| {
                     ui.set_width(ui.available_width());
                     markdown::show(ui, show.markdown, text, id as usize);
                     if show.read_aloud && text.trim().len() > 1 {
                         read = read_link(ui, show.reading == Some(id)).clicked();
                     }
-                });
+                },
+            );
             read.then_some(Action::Read)
         }
         Item::Speed { text } => {
@@ -283,6 +314,8 @@ pub fn you(
         (Some(state), false, false) => (None, Some(*state)),
         _ => (None, None),
     };
+    let phone = crate::key::phone(ui.ctx());
+    let hover_id = egui::Id::unique(("you-hover", id));
     ui.add_space(6.0);
     let (rail, fill) = if queued {
         (LEGEND, egui::Color32::TRANSPARENT)
@@ -302,81 +335,72 @@ pub fn you(
                 .size(10.0)
                 .show(ui);
         } else {
+            let tools_w = if rewind.is_some() { 2.0 * row_tools::cell_width(phone) } else { 0.0 };
+            let hovering = ui.ctx().data(|d| d.get_temp::<bool>(hover_id)).unwrap_or(false);
             let head = ui
-                .horizontal(|ui| {
-                    if foldable {
-                        let mark = if open { "▾" } else { "▸" };
-                        ui.label(egui::RichText::new(mark).font(mono(11.0)).color(LEGEND));
-                    }
-                    let mut line = Line::new().legend(&who).size(10.0).gap(8.0).note(when.clone()).size(10.0);
-                    if foldable && !open {
-                        line = line.gap(8.0).value(first_line(text)).size(11.0).tint(VALUE);
-                    }
-                    line.elided(ui);
-                    if let Some(state) = rewind {
-                        let usable = state.is_none();
-                        let phone = crate::key::phone(ui.ctx());
-                        let why = state.unwrap_or_default().to_string();
-                        let key = crate::key::Key::new("rewind to here")
-                            .outline(VALUE)
-                            .enabled(usable)
-                            .id_salt(("rewind", id));
-                        let r = ui.add(key);
-                        r.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::Role::Button,
-                                usable,
-                                match state {
-                                    None => "rewind to here".to_string(),
-                                    Some(why) => format!("rewind to here, not possible: {why}"),
-                                },
-                            )
-                        });
-                        let r = if usable {
-                            if phone {
-                                r
-                            } else {
-                                r.on_hover_text(
-                                    "go back to this message, everything after it leaves what the model sees",
-                                )
+                .allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), row_tools::ROW_H),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                    let line_w = (ui.available_width() - tools_w).max(40.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(line_w, row_tools::ROW_H),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            if foldable {
+                                let mark = if open { "▾" } else { "▸" };
+                                ui.label(egui::RichText::new(mark).font(mono(11.0)).color(LEGEND));
                             }
-                        } else {
-                            r.on_disabled_hover_text(why.clone())
+                            let mut line = Line::new()
+                                .legend(&who)
+                                .size(10.0)
+                                .gap(8.0)
+                                .note(when.clone())
+                                .size(10.0);
+                            if foldable && !open {
+                                line = line.gap(8.0).value(first_line(text)).size(11.0).tint(VALUE);
+                            }
+                            line.elided(ui);
+                        },
+                    );
+                    if let Some(state) = rewind {
+                        let shown = hovering || (show.last_you && state.is_none());
+                        let tool = |glyph, label, tip, salt| row_tools::Tool {
+                            glyph,
+                            label,
+                            tip,
+                            salt: (salt, id),
+                            why: state,
+                            shown,
+                            phone,
                         };
+                        let r = row_tools::tool(
+                            ui,
+                            tool(
+                                row_tools::Glyph::Rewind,
+                                "rewind to here",
+                                "go back to this message, everything after it leaves what the model sees",
+                                "rewind",
+                            ),
+                        );
                         if r.clicked() {
                             action = Some(Action::Rewind);
                         }
-                        let edit = crate::key::Key::new("edit and resend")
-                            .outline(VALUE)
-                            .enabled(usable)
-                            .id_salt(("edit-resend", id));
-                        let er = ui.add(edit);
-                        er.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::Role::Button,
-                                usable,
-                                match state {
-                                    None => "edit and resend".to_string(),
-                                    Some(why) => format!("edit and resend, not possible: {why}"),
-                                },
-                            )
-                        });
-                        let er = if usable {
-                            if phone {
-                                er
-                            } else {
-                                er.on_hover_text(
-                                    "put this message back in the composer; sending it rewinds to here and sends it again",
-                                )
-                            }
-                        } else {
-                            er.on_disabled_hover_text(why)
-                        };
+                        let er = row_tools::tool(
+                            ui,
+                            tool(
+                                row_tools::Glyph::Edit,
+                                "edit and resend",
+                                "put this message back in the composer; sending it rewinds to here and sends it again",
+                                "edit-resend",
+                            ),
+                        );
                         if er.clicked() {
                             action = Some(Action::Edit);
                         }
                     }
-                })
+                },
+                )
                 .response
                 .interact(Sense::click());
             if foldable {
@@ -392,16 +416,24 @@ pub fn you(
                 }
             }
         }
-        if !open {
-            return;
+        if open {
+            ui.add_space(2.0);
+            if !text.is_empty() {
+                markdown::show(ui, show.markdown, text, id as usize);
+            }
+            if !files.is_empty() {
+                ui.add_space(4.0);
+                attached(ui, show.files, files);
+            }
         }
-        ui.add_space(2.0);
-        if !text.is_empty() {
-            markdown::show(ui, show.markdown, text, id as usize);
-        }
-        if !files.is_empty() {
-            ui.add_space(4.0);
-            attached(ui, show.files, files);
+        if rewind.is_some() {
+            let inside =
+                ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| ui.min_rect().contains(p));
+            let was = ui.ctx().data(|d| d.get_temp::<bool>(hover_id)).unwrap_or(false);
+            if inside != was {
+                ui.ctx().data_mut(|d| d.insert_temp(hover_id, inside));
+                ui.ctx().request_repaint();
+            }
         }
     });
     ui.add_space(4.0);
@@ -491,7 +523,10 @@ fn text_preview(ui: &mut Ui, show: &mut Show, id: i64, file: &File) {
                 );
             }
             if more > 0 {
-                Line::new().note(format!("{more} more lines, save to read them")).size(10.0).show(ui);
+                Line::new()
+                    .note(format!("{more} more lines, save to read them"))
+                    .size(10.0)
+                    .show(ui);
             }
         }
         Body::Loading => {
@@ -613,7 +648,8 @@ pub fn questions(
                         slot.typed.clear();
                     }
                 }
-                let hint = if q.options.is_empty() { "type an answer" } else { "or type an answer" };
+                let hint =
+                    if q.options.is_empty() { "type an answer" } else { "or type an answer" };
                 let r = if q.secret {
                     secret(ui, &mut slot.typed)
                 } else if quick {
@@ -875,7 +911,9 @@ pub fn plan_panel(
         let head = ui
             .horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(if open { "▾" } else { "▸" }).font(mono(11.0)).color(LEGEND),
+                    egui::RichText::new(if open { "▾" } else { "▸" })
+                        .font(mono(11.0))
+                        .color(LEGEND),
                 );
                 let mut line = Line::new()
                     .legend("plan")
@@ -892,9 +930,7 @@ pub fn plan_panel(
             })
             .response
             .interact(Sense::click());
-        head.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::Button, true, open, "plan")
-        });
+        head.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, "plan"));
         if head.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }

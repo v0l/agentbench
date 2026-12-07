@@ -2,11 +2,11 @@ use super::chat::{Attached, Turn};
 use super::grants::{Decision, Grants, Request};
 use super::settings::{self, Done};
 use super::{Agent, Backend};
-use crate::transcript::{self as shared, Action, Item};
-use egui_bench::markdown;
 use crate::key::Key;
-use egui_bench::prelude::*;
+use crate::transcript::{self as shared, Action, Item};
 use egui::{Margin, RichText, Ui};
+use egui_bench::markdown;
+use egui_bench::prelude::*;
 
 const COLUMN: f32 = 860.0;
 const ASK_H: f32 = 84.0;
@@ -75,48 +75,46 @@ pub fn show_with<H>(ui: &mut Ui, agent: &mut Agent<H>, extras: &mut Extras) {
             None => {}
         }
         let mut place = std::mem::take(&mut agent.place);
-        let mut area = egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]);
+        let mut area =
+            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]);
         let mut shift = None;
         if let Some(to) = agent.place_shift.take() {
             area = area.vertical_scroll_offset(to);
         }
-        let scroll = area.show(
-            ui,
-            |ui| {
-                ui.set_width(ui.available_width());
-                let resized = place.width_changed(ui.available_width());
-                place.start(resized && !place.following, ui.clip_rect().top());
-                if agent.chat.turns.is_empty() {
-                    welcome(ui, agent);
+        let scroll = area.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let resized = place.width_changed(ui.available_width());
+            place.start(resized && !place.following, ui.clip_rect().top());
+            if agent.chat.turns.is_empty() {
+                welcome(ui, agent);
+            }
+            let Agent { chat, markdown, .. } = agent;
+            let backend = chat.backend.clone();
+            let last = chat.turns.len().saturating_sub(1);
+            let mut answered = None;
+            for (n, turn) in chat.turns.iter().enumerate() {
+                let at = ui.cursor().min.y;
+                if let Some(a) = draw(ui, markdown, backend.as_ref(), turn, n, busy && n == last) {
+                    answered = Some(a);
                 }
-                let Agent { chat, markdown, .. } = agent;
-                let backend = chat.backend.clone();
-                let last = chat.turns.len().saturating_sub(1);
-                let mut answered = None;
-                for (n, turn) in chat.turns.iter().enumerate() {
-                    let at = ui.cursor().min.y;
-                    if let Some(a) = draw(ui, markdown, backend.as_ref(), turn, n, busy && n == last) {
-                        answered = Some(a);
-                    }
-                    place.see(n as i64, at, ui.cursor().min.y - at);
-                    ui.add_space(10.0);
-                }
-                if let Some((id, answers)) = answered {
-                    chat.answer(id, answers);
-                }
-                if let Some(below) = extras.below.as_mut() {
-                    below(ui);
-                }
-                if busy {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(12.0));
-                        ui.add_space(6.0);
-                        Line::new().legend("working").size(11.0).show(ui);
-                    });
-                }
-                ui.add_space(8.0);
-            },
-        );
+                place.see(n as i64, at, ui.cursor().min.y - at);
+                ui.add_space(10.0);
+            }
+            if let Some((id, answers)) = answered {
+                chat.answer(id, answers);
+            }
+            if let Some(below) = extras.below.as_mut() {
+                below(ui);
+            }
+            if busy {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(12.0));
+                    ui.add_space(6.0);
+                    Line::new().legend("working").size(11.0).show(ui);
+                });
+            }
+            ui.add_space(8.0);
+        });
         let offset = scroll.state.clamped_offset().y;
         place.following = offset + scroll.inner_rect.height() >= scroll.content_size.y - 4.0;
         let (to, repaint) = place.finish(offset, place.following);
@@ -316,7 +314,8 @@ fn ask_box(
     let mut asked = None;
     let phone = crate::key::phone(ui.ctx());
     let chips = if phone { 52.0 } else { 36.0 };
-    let height = ASK_H + if phone { 28.0 } else { 0.0 } + if files.is_empty() { 0.0 } else { chips };
+    let height =
+        ASK_H + if phone { 28.0 } else { 0.0 } + if files.is_empty() { 0.0 } else { chips };
     egui::Panel::bottom("ask")
         .exact_size(height)
         .resizable(false)
@@ -385,6 +384,7 @@ fn draw(
         read_aloud: false,
         save: false,
         rewind: None,
+        last_you: false,
     };
     let id = n as i64;
     match turn {
@@ -399,7 +399,12 @@ fn draw(
                     size: f.data.len() as u64,
                 })
                 .collect();
-            shared::entry(ui, &mut show, id, &Item::You { text, files: &shown, from: &[], at: None, queued: false });
+            shared::entry(
+                ui,
+                &mut show,
+                id,
+                &Item::You { text, files: &shown, from: &[], at: None, queued: false },
+            );
         }
         Turn::Said(text) => {
             shared::entry(ui, &mut show, id, &Item::Said { text });
@@ -571,7 +576,8 @@ mod tests {
     fn transcript(a: &mut Agent<()>) {
         let t = &mut a.chat.turns;
         t.push(Turn::You {
-            text: "The current credit system isnt very good. Look at how credits are applied.".into(),
+            text: "The current credit system isnt very good. Look at how credits are applied."
+                .into(),
             files: vec![Attached {
                 name: "billing.csv".into(),
                 mime: "text/csv".into(),
@@ -592,12 +598,16 @@ mod tests {
         t.push(Turn::Did {
             name: "search_files".into(),
             args: json!({"pattern": "apply_credit"}).to_string(),
-            answer: Some(Ok("src/billing.rs:88: fn apply_credit(\nsrc/api.rs:210: apply_credit(".into())),
+            answer: Some(Ok(
+                "src/billing.rs:88: fn apply_credit(\nsrc/api.rs:210: apply_credit(".into()
+            )),
         });
         t.push(Turn::Did {
             name: "bash".into(),
             args: json!({"command": "cargo test -p billing"}).to_string(),
-            answer: Some(Err("error[E0425]: cannot find value `ledger`\n[exit 101 in 4.2s]".into())),
+            answer: Some(
+                Err("error[E0425]: cannot find value `ledger`\n[exit 101 in 4.2s]".into()),
+            ),
         });
         t.push(Turn::Said(
             "Credits are added to the balance with no **ledger row**, which is why users cannot see them.".into(),
@@ -745,7 +755,9 @@ mod tests {
     fn a_reply_shows_its_speed_and_the_attach_key_and_chip_are_findable() {
         let mut a = agent();
         transcript(&mut a);
-        a.chat.turns.push(Turn::Speed("prefill 850.5 tok/s (120 tok), decode 32.2 tok/s (40 tok)".into()));
+        a.chat
+            .turns
+            .push(Turn::Speed("prefill 850.5 tok/s (120 tok), decode 32.2 tok/s (40 tok)".into()));
         let h = pane(a);
         h.get_by_label("attach");
         h.get_by_label("attached billing.csv 2 KB");
@@ -770,7 +782,9 @@ mod tests {
     fn the_think_toggle_cycles_auto_on_off_auto() {
         let mut h = pane(agent());
         h.get_by_label("think: auto");
-        for (label, want) in [("think: auto", Some(true)), ("think: on", Some(false)), ("think: off", None)] {
+        for (label, want) in
+            [("think: auto", Some(true)), ("think: on", Some(false)), ("think: off", None)]
+        {
             h.get_by_label(label).click();
             h.run_steps(3);
             assert_eq!(h.state().chat.config.thinking, want);
@@ -788,20 +802,23 @@ mod tests {
             if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut setup {
                 new.instance_descriptor.flags = egui_wgpu::wgpu::InstanceFlags::empty();
             }
-            let mut h = Harness::builder().with_size([width, 500.0]).wgpu_setup(setup).build_ui_state(
-                |ui, a: &mut Agent<()>| {
-                    egui_bench::theme::install(ui.ctx());
-                    show(ui, a);
-                },
-                a,
-            );
+            let mut h =
+                Harness::builder().with_size([width, 500.0]).wgpu_setup(setup).build_ui_state(
+                    |ui, a: &mut Agent<()>| {
+                        egui_bench::theme::install(ui.ctx());
+                        show(ui, a);
+                    },
+                    a,
+                );
             h.run_steps(4);
             let img = h.render().expect("rendered");
-            img.save(std::path::Path::new(&dir).join(format!("agent-ui-head-{width}.png"))).unwrap();
+            img.save(std::path::Path::new(&dir).join(format!("agent-ui-head-{width}.png")))
+                .unwrap();
             h.state_mut().settings = Some(h.state().chat.config.clone());
             h.run_steps(4);
             let img = h.render().expect("rendered");
-            img.save(std::path::Path::new(&dir).join(format!("agent-ui-settings-{width}.png"))).unwrap();
+            img.save(std::path::Path::new(&dir).join(format!("agent-ui-settings-{width}.png")))
+                .unwrap();
         }
     }
 
@@ -823,20 +840,25 @@ mod tests {
         for width in [900.0, 390.0] {
             let mut a = agent();
             a.chat.turns.push(Turn::Said("Here is the answer.".into()));
-            a.chat.turns.push(Turn::Speed("prefill 850.5 tok/s (120 tok), decode 32.2 tok/s (40 tok)".into()));
+            a.chat.turns.push(Turn::Speed(
+                "prefill 850.5 tok/s (120 tok), decode 32.2 tok/s (40 tok)".into(),
+            ));
             let mut setup = egui_kittest::wgpu::default_wgpu_setup();
             if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut setup {
                 new.instance_descriptor.flags = egui_wgpu::wgpu::InstanceFlags::empty();
             }
-            let mut h = Harness::builder().with_size([width, 500.0]).wgpu_setup(setup).build_ui_state(
-                |ui, a: &mut Agent<()>| {
-                    egui_bench::theme::install(ui.ctx());
-                    show(ui, a);
-                },
-                a,
-            );
+            let mut h =
+                Harness::builder().with_size([width, 500.0]).wgpu_setup(setup).build_ui_state(
+                    |ui, a: &mut Agent<()>| {
+                        egui_bench::theme::install(ui.ctx());
+                        show(ui, a);
+                    },
+                    a,
+                );
             h.run_steps(3);
-            h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped("/tmp/notes.txt".into(), vec![7; 3000])));
+            h.input_mut()
+                .dropped_files
+                .push(std::sync::Arc::new(Dropped("/tmp/notes.txt".into(), vec![7; 3000])));
             h.run_steps(4);
             assert_eq!(h.state().chat.files.len(), 1);
             assert_eq!(h.state().chat.files[0].name, "notes.txt");
@@ -844,7 +866,8 @@ mod tests {
             assert!(painted(&h).contains("decode 32.2 tok/s"));
             if let Ok(dir) = std::env::var("AGENT_UI_SHOTS") {
                 let img = h.render().expect("rendered");
-                img.save(std::path::Path::new(&dir).join(format!("agent-ui-drop-{width}.png"))).unwrap();
+                img.save(std::path::Path::new(&dir).join(format!("agent-ui-drop-{width}.png")))
+                    .unwrap();
             }
         }
     }
@@ -854,13 +877,19 @@ mod tests {
         let mut a = agent();
         a.chat.config.model.clear();
         a.chat.draft = "hello".into();
-        a.chat.files.push(Attached { name: "a.txt".into(), mime: "text/plain".into(), data: std::sync::Arc::new(b"hi".to_vec()) });
+        a.chat.files.push(Attached {
+            name: "a.txt".into(),
+            mime: "text/plain".into(),
+            data: std::sync::Arc::new(b"hi".to_vec()),
+        });
         let mut h = pane(a);
         assert!(painted(&h).contains("a.txt 2 b"));
         h.get_by_label("send").click();
         h.run_steps(3);
         let a = h.state();
         assert!(a.chat.files.is_empty());
-        assert!(matches!(&a.chat.turns[0], Turn::You { text, files } if text == "hello" && files.len() == 1));
+        assert!(
+            matches!(&a.chat.turns[0], Turn::You { text, files } if text == "hello" && files.len() == 1)
+        );
     }
 }

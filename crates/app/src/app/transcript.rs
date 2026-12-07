@@ -70,6 +70,7 @@ fn question(q: &Question) -> shared::Question<'_> {
 impl App {
     fn show_item(&mut self, ui: &mut Ui, session: SessionId, id: Id, item: &Item) -> Option<Action> {
         let rewind = self.rewindable(session);
+        let last_you = self.transcripts.get(&session).and_then(|t| t.last_you) == Some(id);
         let mut fetch = Fetch { tray: &mut self.tray, client: self.client.as_ref(), session };
         let reading = self.reading.filter(|_| self.reader.busy());
         let mut show = shared::Show {
@@ -81,6 +82,7 @@ impl App {
             read_aloud: !cfg!(target_arch = "wasm32"),
             save: !cfg!(target_arch = "wasm32"),
             rewind,
+            last_you,
         };
         shared::entry(ui, &mut show, id, item)
     }
@@ -226,7 +228,8 @@ impl App {
             reading: None,
             read_aloud: !cfg!(target_arch = "wasm32"),
             save: !cfg!(target_arch = "wasm32"),
-            rewind: None,
+        rewind: None,
+        last_you: false,
         };
         shared::entry(ui, &mut show, id, &item);
     }

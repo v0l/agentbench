@@ -5161,6 +5161,8 @@ fn a_session_that_cannot_rewind_shows_the_reason() {
     h.state_mut().open_session(session.id, session.project_id);
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
     h.run_steps(3);
+    h.hover_at(egui::pos2(800.0, 150.0));
+    h.run_steps(10);
     shot(&mut h, "rewind-disabled");
     let key = h.get_by_label("rewind to here, not possible: this agent carries its own conversation");
     assert!(!key.rect().is_negative(), "the disabled key is drawn");
