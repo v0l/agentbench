@@ -53,7 +53,12 @@ fn risky_key(action: Risky) -> String {
     format!("risky_action:{}", action.as_str())
 }
 
-fn proposal(what: &str, tool: &str, project: Option<&Project>, needs: &str, level: Automation) -> String {
+fn proposal(store: &Store, args: &Value, what: &str, tool: &str, project: Option<&Project>, needs: &str, level: Automation) -> String {
+    let approval = crate::approvals::gated(store, tool, what, project, needs, level, args);
+    proposal_of(approval, what, tool, project, needs, level)
+}
+
+fn proposal_of(approval: agentbench_core::Approval, what: &str, tool: &str, project: Option<&Project>, needs: &str, level: Automation) -> String {
     let name = project.map_or("the global default".to_string(), |p| p.name.clone());
     let detail = json!({
         "tool": tool,
@@ -62,6 +67,7 @@ fn proposal(what: &str, tool: &str, project: Option<&Project>, needs: &str, leve
         "needs": needs,
         "level": level.label(),
         "what": what,
+        "approval": approval,
     });
     format!(
         "{PROPOSAL} {what} in {name} needs {needs}, and {name} is at {}. It was not done. Propose it to the user in your reply instead, or ask them to raise the level.\n{detail}",
@@ -435,7 +441,7 @@ impl StoreApi {
         if level >= needs || self.take_approval(me, target.id, tool) {
             return Ok(());
         }
-        Err(proposal(&describe(tool, args), tool, Some(&target), needs.label(), level))
+        Err(proposal(&self.store, args, &describe(tool, args), tool, Some(&target), needs.label(), level))
     }
 
     fn set_automation(&self, args: &Value, me: SessionId) -> Result<Value, String> {
@@ -477,6 +483,8 @@ impl StoreApi {
                 Some(Some(l)) => {
                     if l > default && !self.take_approval(me, 0, SET_AUTOMATION) {
                         return Err(proposal(
+                            s,
+                            args,
                             &format!("raise the global default level to {}", l.label()),
                             SET_AUTOMATION,
                             None,
@@ -516,7 +524,7 @@ impl StoreApi {
             if new_deploy {
                 what.push(format!("set the deploy command to `{}`", deploy.as_deref().unwrap_or_default().trim()));
             }
-            return Err(proposal(&what.join(" and "), SET_AUTOMATION, Some(&p), "the user's confirmation", before));
+            return Err(proposal(s, args, &what.join(" and "), SET_AUTOMATION, Some(&p), "the user's confirmation", before));
         }
         let patch = ProjectPatch { automation: level, risky, deploy, judge_unset_goals: judge, ..Default::default() };
         let p = crate::autopilot::set_project(s, p.id, &patch).map_err(|e| e.0)?;
@@ -568,7 +576,7 @@ impl StoreApi {
                 clip(body.summary.trim(), 200),
                 clip(&goals.join("; "), 400)
             );
-            return Err(proposal(&what, SET_VISION, Some(&p), "the user's confirmation", crate::autopilot::level_of(&self.store, &p)));
+            return Err(proposal(&self.store, args, &what, SET_VISION, Some(&p), "the user's confirmation", crate::autopilot::level_of(&self.store, &p)));
         }
         let author = if by_user { "user" } else { "supervisor, approved by the user" };
         let v = self.store.set_vision(p.id, body, author).map_err(|e| e.0)?;
@@ -587,7 +595,9 @@ impl StoreApi {
         if !p.allows(default, action) && !self.take_approval(me, p.id, &key) {
             let why = text(args, "reason").map(|r| format!(": {}", clip(r.trim(), 300))).unwrap_or_default();
             let needs = format!("full auto with {} switched on", action.label());
-            return Err(proposal(&format!("{}{why}", action.label()), &key, Some(&p), &needs, p.level(default)));
+            let level = p.level(default);
+            let approval = crate::approvals::risky(&p, action, level, args);
+            return Err(proposal_of(approval, &format!("{}{why}", action.label()), &key, Some(&p), &needs, level));
         }
         let run = (action == Risky::Deploy).then(|| p.deploy.clone()).flatten();
         Ok(json!({ "allowed": true, "action": action.as_str(), "project": p.name, "cwd": p.path, "run": run }))
@@ -598,7 +608,10 @@ impl StoreApi {
         if !settings.supervisor_may_restart && !self.take_approval(me, 0, "restart_server") {
             let why = text(args, "reason").map(|r| format!(": {}", clip(r.trim(), 300))).unwrap_or_default();
             let level = crate::autopilot::default_level(&self.store);
-            return Err(proposal(
+            let drain = crate::restart::drain_limit(&self.store, args.get("drain_secs").and_then(Value::as_u64)).as_secs();
+            let approval = crate::approvals::restart(&self.store, self.runner.get().ok().as_ref(), me, args, drain, crate::approvals::installed_version());
+            return Err(proposal_of(
+                approval,
                 &format!("restart the agentbench server{why}"),
                 "restart_server",
                 None,
@@ -1300,11 +1313,18 @@ impl Api for StoreApi {
             // Not offered to the model: the agent asks the user, then records the answer here.
             "check_project" => {
                 let p = self.find_project(args.get("project").unwrap_or(&Value::Null))?;
+                let allowed = sup || p.id == project || self.standing_permission(p.id);
+                let approval = (!allowed).then(|| {
+                    let from = s.project(project).map(|x| x.name).unwrap_or_default();
+                    let found = json!({ "id": p.id, "name": p.name, "path": p.path });
+                    crate::approvals::start_in_other(s, args.get("call").unwrap_or(&Value::Null), &from, &found)
+                });
                 json!({
                     "id": p.id,
                     "name": p.name,
                     "path": p.path,
-                    "allowed": sup || p.id == project || self.standing_permission(p.id),
+                    "allowed": allowed,
+                    "approval": approval,
                 })
             }
             "grant_project" => {
@@ -2041,6 +2061,7 @@ fn kind(e: &Entry) -> &'static str {
         Entry::Thinking { .. } => "thinking",
         Entry::Tool { .. } => "tool",
         Entry::Question { .. } | Entry::Questions { .. } => "question",
+        Entry::Approval { .. } => "approval",
         Entry::Error { .. } => "error",
         Entry::Notice { .. } | Entry::Warning { .. } => "notice",
         Entry::File { .. } => "file",

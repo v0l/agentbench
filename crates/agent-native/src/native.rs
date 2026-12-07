@@ -1801,6 +1801,18 @@ pub fn wire_of(entry: &Entry, role: &str) -> Vec<Sent> {
                 answer.as_deref().unwrap_or("nothing")
             ),
         }))],
+        Entry::Approval { approval, decision, .. } => vec![plain(json!({
+            "role": "assistant",
+            "content": match decision {
+                Some(d) => format!(
+                    "asked the user to approve: {} and they chose: {}{}",
+                    approval.title,
+                    d.choice.label,
+                    if d.reason.is_empty() { String::new() } else { format!(" ({})", d.reason) }
+                ),
+                None => format!("asked the user to approve: {} and they had not answered", approval.title),
+            },
+        }))],
         Entry::Questions { questions, answers, .. } => {
             let said = questions
                 .iter()
@@ -2625,6 +2637,9 @@ impl Io for Silent<'_> {
     }
     async fn ask(&self, question: Question) -> Result<String, String> {
         self.0.ask(question).await
+    }
+    async fn approve(&self, approval: agentbench_core::Approval) -> Result<agentbench_core::ApprovalDecision, String> {
+        self.0.approve(approval).await
     }
     async fn ask_many(&self, questions: Vec<Question>) -> Result<Vec<String>, String> {
         self.0.ask_many(questions).await
@@ -3660,6 +3675,27 @@ pub async fn gated(tool: &str, args: &Value, cx: &Context, io: &dyn Io) -> Resul
         .unwrap_or(Value::Null);
     let key = detail["tool"].as_str().unwrap_or(tool).to_string();
     let project = detail["project"].clone();
+    if let Ok(approval) = serde_json::from_value::<agentbench_core::Approval>(detail["approval"].clone())
+        && !approval.choices.is_empty()
+    {
+        let decision = match io.approve(approval).await {
+            Ok(d) => d,
+            Err(_) => return Err(e),
+        };
+        if !decision.choice.kind.allows() {
+            let why = match decision.reason.trim() {
+                "" => String::new(),
+                r => format!(" The user says: {r}"),
+            };
+            return Err(format!("{e}\nThe user said no to it; do not try it again unless they ask.{why}"));
+        }
+        let scope = match decision.choice.scope.as_str() {
+            "" => "once",
+            other => other,
+        };
+        api.call("approve_action", &json!({ "tool": key, "project": project, "scope": scope }), cx.session)?;
+        return api.call(tool, args, cx.session);
+    }
     let name = detail["project_name"].as_str().unwrap_or("the project").to_string();
     let needs = detail["needs"].as_str().unwrap_or_default().to_string();
     let raise = crate::gate::required(&key).map(|l| format!("Raise {name} to {}", l.label()));
@@ -3691,11 +3727,25 @@ pub async fn gated(tool: &str, args: &Value, cx: &Context, io: &dyn Io) -> Resul
 pub async fn confirm_project(args: &Value, cx: &Context, io: &dyn Io) -> Result<(), String> {
     let api = io.api();
     let target = args.get("project").cloned().unwrap_or(Value::Null);
-    let found = api.call("check_project", &json!({ "project": target }), cx.session)?;
+    let found = api.call("check_project", &json!({ "project": target, "call": args }), cx.session)?;
     if found["allowed"].as_bool().unwrap_or(false) {
         return Ok(());
     }
     let name = found["name"].as_str().unwrap_or("that project").to_string();
+    if let Ok(approval) = serde_json::from_value::<agentbench_core::Approval>(found["approval"].clone())
+        && !approval.choices.is_empty()
+    {
+        let decision = io.approve(approval).await?;
+        if !decision.choice.kind.allows() {
+            return Err(format!("the user did not allow starting a session in {name}"));
+        }
+        let scope = match decision.choice.scope.as_str() {
+            "" => "once",
+            other => other,
+        };
+        api.call("grant_project", &json!({ "project": target, "scope": scope }), cx.session)?;
+        return Ok(());
+    }
     let always = format!("Always allow in {name}");
     let what = args
         .get("prompt")

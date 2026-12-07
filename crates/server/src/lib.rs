@@ -1,4 +1,5 @@
 pub mod add_project;
+pub mod approvals;
 pub mod agent;
 pub mod api;
 pub mod attention;

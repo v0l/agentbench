@@ -210,6 +210,51 @@ fn tool_lines(
     rows
 }
 
+fn approval_lines(
+    approval: &agentbench_core::Approval,
+    decision: Option<&agentbench_core::ApprovalDecision>,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let tint = match approval.risk {
+        agentbench_core::Risk::Severe => Color::Red,
+        agentbench_core::Risk::High => Color::Yellow,
+        _ => Color::Magenta,
+    };
+    let lead = piece("! ", Style::default().fg(tint).add_modifier(Modifier::BOLD));
+    let mut rows = wrap(
+        &piece(&approval.title, Style::default().add_modifier(Modifier::BOLD)),
+        width,
+        &lead,
+        &piece("  ", dim()),
+    );
+    for f in &approval.facts {
+        rows.extend(wrap(&piece(&format!("{}: {}", f.label, f.value), dim()), width, &piece("  ", dim()), &piece("    ", dim())));
+    }
+    if !approval.list.items.is_empty() {
+        rows.push(line(piece(&format!("  {} ({})", approval.list.label, approval.list.items.len()), dim())));
+        for item in approval.list.items.iter().take(8) {
+            rows.extend(wrap(&piece(item, dim()), width, &piece("    ", dim()), &piece("      ", dim())));
+        }
+    }
+    if !approval.reason.is_empty() {
+        rows.extend(wrap(&piece(&format!("the agent says: {}", approval.reason), Style::default()), width, &piece("  ", dim()), &piece("    ", dim())));
+    }
+    match decision {
+        Some(d) => {
+            let why = if d.reason.is_empty() { String::new() } else { format!(": {}", d.reason) };
+            rows.push(line(vec![
+                ("  you chose ".into(), dim()),
+                (format!("{}{why}", d.choice.label), Style::default().fg(if d.choice.kind.allows() { Color::Green } else { Color::Red })),
+            ]));
+        }
+        None => {
+            let keys: Vec<String> = approval.choices.iter().take(2).enumerate().map(|(i, c)| format!("{}: {}", if i == 0 { "y" } else { "n" }, c.label)).collect();
+            rows.push(line(piece(&format!("  {}", keys.join("   ")), Style::default().fg(tint))));
+        }
+    }
+    rows
+}
+
 fn question_lines(
     questions: &[agentbench_core::Question],
     answers: Option<&[String]>,
@@ -274,6 +319,7 @@ fn entry_lines(m: &Message, expanded: bool, width: usize) -> Vec<Line<'static>> 
         Entry::Questions { questions, answers, .. } => {
             question_lines(questions, answers.as_deref(), width)
         }
+        Entry::Approval { approval, decision, .. } => approval_lines(approval, decision.as_ref(), width),
         Entry::Error { text } => {
             let lead =
                 piece("error ", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD));

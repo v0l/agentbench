@@ -30,15 +30,15 @@ mod gate_tests {
         };
         let count = || s.issues().unwrap().len();
 
-        let e = gated("file_issue", &file, &c, &ask("No")).await.unwrap_err();
+        let e = gated("file_issue", &file, &c, &ask("Deny")).await.unwrap_err();
         assert!(e.contains("said no") && e.contains("needs assist"), "{e}");
         assert!(gated("file_issue", &file, &c, &TestIo::new(api.clone())).await.is_err(), "no answer");
         assert_eq!(count(), 0);
 
-        gated("file_issue", &file, &c, &ask("Do it this once")).await.unwrap();
+        gated("file_issue", &file, &c, &ask("Allow once")).await.unwrap();
         assert_eq!(count(), 1);
         assert_eq!(s.project(p.id).unwrap().automation, Some(Automation::Manual));
-        assert!(gated("file_issue", &file, &c, &ask("No")).await.is_err(), "once is once");
+        assert!(gated("file_issue", &file, &c, &ask("Deny")).await.is_err(), "once is once");
 
         let name = s.project(p.id).unwrap().name;
         gated("file_issue", &file, &c, &ask(&format!("Raise {name} to assist"))).await.unwrap();
@@ -47,7 +47,7 @@ mod gate_tests {
         assert_eq!(count(), 3);
 
         let up = json!({"project": p.id, "level": "ship"});
-        gated("set_automation", &up, &c, &ask("Do it this once")).await.unwrap();
+        gated("set_automation", &up, &c, &ask("Allow once")).await.unwrap();
         assert_eq!(s.project(p.id).unwrap().automation, Some(Automation::Ship), "a raise confirmed in chat persists");
         assert!(!agent_native::native::AGENTBENCH_TOOLS.contains(&"approve_action"), "the model cannot approve its own proposals");
     }

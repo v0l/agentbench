@@ -1,9 +1,14 @@
+pub mod approval;
 pub mod nodes;
 pub mod pairing;
 pub mod pin;
 pub mod prompts;
 pub mod supervisor_log;
 pub mod work;
+pub use approval::{
+    API_APPROVALS, Approval, ApprovalChoice, ApprovalDecision, ApprovalKind, ChoiceKind, Decide, Fact, FactList,
+    OpenApproval, Risk,
+};
 pub use supervisor_log::{LogItem, LogQuery, LogSettings, SupervisorLog};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1467,6 +1472,14 @@ pub enum Entry {
         question: Question,
         answer: Option<String>,
     },
+    Approval {
+        id: String,
+        approval: Approval,
+        #[serde(default)]
+        decision: Option<ApprovalDecision>,
+        #[serde(default)]
+        at: i64,
+    },
     /// Several questions put at once, answered together, one answer each.
     Questions {
         id: String,
@@ -1732,6 +1745,7 @@ impl Entry {
             | Entry::File { text, .. } => text,
             Entry::Tool { name, .. } => name,
             Entry::Question { question, .. } => &question.text,
+            Entry::Approval { approval, .. } => &approval.title,
             Entry::Questions { questions, .. } => {
                 questions.first().map(|q| q.text.as_str()).unwrap_or_default()
             }
@@ -3022,7 +3036,7 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 31;
+pub const API_VERSION: u32 = 32;
 pub const API_NODE_DISKS: u32 = nodes::API_NODE_DISKS;
 pub const API_WORKER_CAP: u32 = 30;
 pub const API_REWIND: u32 = 29;
