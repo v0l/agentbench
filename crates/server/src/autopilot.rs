@@ -1897,16 +1897,8 @@ impl Autopilot {
 
     fn place_issue(&self, issue: &Issue, primary_cap: u32, started_on: &HashMap<Id, u32>) -> Option<(Place, Id)> {
         let store = self.store();
-        let needs = crate::placing::needs_for(store, issue);
         let here = (Place::New { branch: String::new() }, 0);
-        if needs.is_empty() && !crate::placing::has_nodes(store) {
-            return Some(here);
-        }
-        let mut candidates = crate::placing::candidates(&self.runner, issue.project_id, primary_cap);
-        for c in candidates.iter_mut() {
-            c.running += started_on.get(&c.node.unwrap_or(0)).copied().unwrap_or(0);
-        }
-        match crate::placing::decide(&candidates, &needs) {
+        match crate::placing::choose(&self.runner, issue, primary_cap, started_on) {
             crate::placement::Outcome::Primary => Some(here),
             crate::placement::Outcome::Node(node) => {
                 let placed = (|| {
@@ -2068,6 +2060,7 @@ impl Autopilot {
                 }
                 Ok(crate::runner::Claim::Started(_)) => {
                     started += 1;
+                    crate::placing::record_placed(store, place.1);
                     *started_on.entry(place.1).or_default() += 1;
                     self.set_state(issue.id, IssueState::Doing);
                     if issue.source == agentbench_core::IssueSource::Github
@@ -3516,6 +3509,63 @@ mod tests {
         r.ap.runner.links.end(h.node_id, h.conn, true);
         load_hosts(&r, &h, &calm(), &memory_only(), 50 * S, 100 * S);
         assert!(pause_texts(&r, h.node).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn four_issues_start_two_on_the_primary_and_two_on_the_node() {
+        use crate::pressure::tests::calm;
+        let r = rig(LONG);
+        let id = pair_builder(&r);
+        let home = tempfile::tempdir().unwrap();
+        let conn = bring_online(&r, id, home.path());
+        let limits = crate::pressure::limits(&r.store);
+        r.ap.runner.links.note(id, conn, agentbench_core::PressureReadings { mem_available: Some(40 << 30), ..calm() }, 0, &limits, 4, 0);
+        for t in ["a", "b", "c", "d"] {
+            todo(&r, t, 0, &[]);
+        }
+        apply(&r.store, &AutopilotPatch { enabled: Some(true), cap: Some(4), project_cap: Some(5), ..Default::default() }).unwrap();
+        set_level(&r.store, r.project, Some(Automation::Autowork));
+        r.ap.tick();
+        let mut per_host = [0, 0];
+        for w in r.store.workers().unwrap() {
+            let tree = r.store.worktree(r.store.session(w.session).unwrap().worktree_id).unwrap();
+            per_host[(tree.node != 0) as usize] += 1;
+        }
+        assert_eq!(per_host, [2, 2], "{:?}", feed(&r));
+        assert_eq!(crate::placing::last_placed(&r.store), Some(id));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_last_placed_host_survives_a_restart() {
+        let r = rig(LONG);
+        crate::placing::record_placed(&r.store, 7);
+        assert_eq!(crate::placing::last_placed(&r.store), Some(7));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn start_session_without_a_node_spreads_an_issue_but_keeps_a_prompt_on_the_primary() {
+        use crate::pressure::tests::calm;
+        let r = rig(LONG);
+        let id = pair_builder(&r);
+        let home = tempfile::tempdir().unwrap();
+        let conn = bring_online(&r, id, home.path());
+        let limits = crate::pressure::limits(&r.store);
+        r.ap.runner.links.note(id, conn, agentbench_core::PressureReadings { mem_available: Some(40 << 30), ..calm() }, 0, &limits, 4, 0);
+        on(&r);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        crate::placing::record_placed(&r.store, 0);
+        let a = todo(&r, "a", 0, &[]);
+        let call = |args: serde_json::Value| r.ap.runner.tools().call("start_session", &args, r.boss.unwrap()).unwrap();
+        let out = call(serde_json::json!({"project": r.project, "issue": a, "agent": "echo"}));
+        let sid: agentbench_core::SessionId = serde_json::from_value(out["session"].clone()).unwrap();
+        assert_eq!(r.store.worktree(r.store.session(sid).unwrap().worktree_id).unwrap().node, id);
+        let out = call(serde_json::json!({"project": r.project, "prompt": "hello", "agent": "echo"}));
+        let sid: agentbench_core::SessionId = serde_json::from_value(out["session"].clone()).unwrap();
+        assert_eq!(r.store.worktree(r.store.session(sid).unwrap().worktree_id).unwrap().node, 0);
+        let b = todo(&r, "b", 0, &[]);
+        let out = call(serde_json::json!({"project": r.project, "issue": b, "agent": "echo", "node": ""}));
+        let sid: agentbench_core::SessionId = serde_json::from_value(out["session"].clone()).unwrap();
+        assert_eq!(r.store.worktree(r.store.session(sid).unwrap().worktree_id).unwrap().node, 0);
     }
 
     fn start_on(r: &Rig, issue: Id, node: &str) -> Result<serde_json::Value, String> {

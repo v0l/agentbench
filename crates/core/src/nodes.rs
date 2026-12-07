@@ -108,6 +108,8 @@ pub struct NodeHost {
     pub workers: u32,
     #[serde(default)]
     pub cap: u32,
+    #[serde(default)]
+    pub last_placed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
