@@ -104,7 +104,7 @@ impl App {
 
     fn open_question(&self, sid: SessionId) -> Option<Message> {
         let t = self.transcripts.get(&sid)?;
-        t.rows.iter().rev().find(|m| matches!(&m.entry, Entry::Question { answer: None, .. } | Entry::Questions { answers: None, .. })).cloned()
+        t.rows.iter().rev().find(|m| matches!(&m.entry, Entry::Question { answer: None, .. } | Entry::Questions { answers: None, .. } | Entry::Approval { decision: None, .. })).cloned()
     }
 
     fn needs_you_panel(&mut self, ui: &mut Ui) {
@@ -137,7 +137,10 @@ impl App {
                     open = Some((*slot, *id, *sup));
                 }
                 if let Some(m) = question {
-                    ui.push_id(("needs-you-card", *id), |ui| self.entry(ui, m, *id));
+                    ui.push_id(("needs-you-card", *id), |ui| match &m.entry {
+                        Entry::Approval { id: aid, approval, .. } => self.approval_card(ui, *id, aid, approval, None),
+                        _ => self.entry(ui, m, *id),
+                    });
                 }
             }
             for (slot, name, summary) in &cards {

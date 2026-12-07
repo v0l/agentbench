@@ -125,6 +125,7 @@ pub struct Runner {
     agents: Arc<HashMap<String, Arc<dyn Agent>>>,
     live: Arc<Mutex<HashMap<SessionId, Live>>>,
     routed: Arc<Mutex<HashMap<SessionId, Routed>>>,
+    approvals: Arc<Mutex<HashMap<String, agentbench_core::OpenApproval>>>,
     folded: Arc<Mutex<HashMap<SessionId, i64>>>,
     pauses: Pauses,
     api: Arc<dyn Api>,
@@ -221,6 +222,7 @@ impl Runner {
             agents: Arc::new(agents),
             live: Arc::new(Mutex::new(HashMap::new())),
             routed: Arc::new(Mutex::new(HashMap::new())),
+            approvals: Arc::new(Mutex::new(HashMap::new())),
             folded: Arc::new(Mutex::new(HashMap::new())),
             pauses: Arc::new(Mutex::new(HashMap::new())),
             api,
@@ -1020,12 +1022,46 @@ impl Runner {
         question: &str,
         answers: Vec<String>,
     ) -> Result<(), StoreError> {
+        if self.approvals.lock().unwrap_or_else(|e| e.into_inner()).contains_key(question) {
+            return Err(StoreError("an approval is decided with one of its choices, not with text".into()));
+        }
+        self.deliver(session, question, answers)
+    }
+
+    fn deliver(
+        &self,
+        session: SessionId,
+        question: &str,
+        answers: Vec<String>,
+    ) -> Result<(), StoreError> {
         let live = self.live();
         let tx = live
             .get(&session)
             .and_then(|l| l.questions.lock().unwrap_or_else(|e| e.into_inner()).remove(question))
             .ok_or_else(|| StoreError("that question is no longer waiting".into()))?;
         tx.send(answers).map_err(|_| StoreError("the agent stopped waiting".into()))
+    }
+
+    pub fn open_approvals(&self) -> Vec<agentbench_core::OpenApproval> {
+        let mut all: Vec<_> = self.approvals.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        all.sort_by_key(|a| a.at);
+        all
+    }
+
+    pub fn decide_approval(&self, id: &str, choice: usize, reason: &str) -> Result<(), StoreError> {
+        let open = self
+            .approvals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+            .ok_or_else(|| StoreError("that approval is no longer open".into()))?;
+        if open.approval.choices.get(choice).is_none() {
+            return Err(StoreError(format!("{choice} is not one of the choices")));
+        }
+        let session: SessionId = open.session_id.parse().map_err(|_| StoreError("bad session".into()))?;
+        let reply = vec![format!("{}{choice}", agentbench_core::approval::CHOICE_PREFIX), reason.to_string()];
+        self.deliver(session, id, reply)
     }
 
     fn routed(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Routed>> {
@@ -2361,6 +2397,7 @@ impl Sink {
         let secret = match &open {
             Entry::Question { question, .. } => question.secret,
             Entry::Questions { questions, .. } => questions.iter().any(|q| q.secret),
+            Entry::Approval { .. } => true,
             _ => false,
         };
         let supervisor = self.runner.supervisor_of(self.session);
@@ -2446,7 +2483,46 @@ fn describe_question(open: &Entry) -> String {
             .map(|(i, q)| format!("{}. {}", i + 1, one(q)))
             .collect::<Vec<_>>()
             .join("\n"),
+        Entry::Approval { approval, .. } => approval.text(),
         _ => String::new(),
+    }
+}
+
+impl Sink {
+    async fn decide(&self, approval: agentbench_core::Approval) -> Result<agentbench_core::ApprovalDecision, String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let open = Entry::Approval { id: id.clone(), approval: Box::new(approval.clone()), decision: None, at: agentbench_core::now_ms() };
+        let shown = approval.clone();
+        let session_title = self.store.session(self.session).map(|s| s.title).unwrap_or_default();
+        self.runner.approvals.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            id.clone(),
+            agentbench_core::OpenApproval {
+                id: id.clone(),
+                session_id: self.session.to_string(),
+                session_title,
+                at: agentbench_core::now_ms(),
+                approval: approval.clone(),
+            },
+        );
+        let _open = OpenGuard { runner: self.runner.clone(), id: id.clone() };
+        let reply = self
+            .wait(&id, open, |a| {
+                let decision = shown.from_reply(a, "user", agentbench_core::now_ms());
+                Entry::Approval { id: id.clone(), approval: Box::new(shown.clone()), decision: Some(decision), at: agentbench_core::now_ms() }
+            })
+            .await;
+        Ok(approval.from_reply(&reply?, "user", agentbench_core::now_ms()))
+    }
+}
+
+struct OpenGuard {
+    runner: Runner,
+    id: String,
+}
+
+impl Drop for OpenGuard {
+    fn drop(&mut self) {
+        self.runner.approvals.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
     }
 }
 
@@ -2614,6 +2690,10 @@ impl Io for Sink {
             })
             .await?;
         Ok(answers.join(", "))
+    }
+
+    async fn approve(&self, approval: agentbench_core::Approval) -> Result<agentbench_core::ApprovalDecision, String> {
+        self.decide(approval).await
     }
 
     async fn ask_many(&self, questions: Vec<Question>) -> Result<Vec<String>, String> {

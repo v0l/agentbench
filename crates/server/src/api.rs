@@ -282,6 +282,8 @@ pub fn router(api: Api) -> Router {
         .route("/api/sessions/{id}/jobs", get(jobs))
         .route("/api/sessions/{id}/jobs/{handle}/kill", post(kill_job))
         .route("/api/sessions/{id}/answer", post(answer))
+        .route("/api/approvals", get(get_approvals))
+        .route("/api/approvals/{id}", post(decide_approval))
         .route("/v1/audio/transcriptions", post(transcribe))
         .route("/v1/audio/speech", post(speak))
         .route("/v1/audio/voices", get(voices))
@@ -1980,6 +1982,28 @@ async fn send(
         .send_spoken(&session, &msg.text, &msg.attachments, msg.voice)
         .map_err(|e| Failure(StatusCode::CONFLICT, e.0))?;
     crate::process::correction(api.runner.store(), &session, &msg.text);
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn get_approvals(State(api): State<Api>) -> Json<Vec<agentbench_core::OpenApproval>> {
+    Json(api.runner.open_approvals())
+}
+
+async fn decide_approval(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    Json(d): Json<agentbench_core::Decide>,
+) -> Result<StatusCode, Failure> {
+    let open = api
+        .runner
+        .open_approvals()
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| Failure(StatusCode::NOT_FOUND, "that approval is no longer open".into()))?;
+    if let Ok(session) = open.session_id.parse::<SessionId>().map_err(|_| ()).and_then(|s| api.runner.store().session(s).map_err(|_| ())) {
+        crate::autopilot::mark_human(api.runner.store(), &session);
+    }
+    api.runner.decide_approval(&id, d.choice, &d.reason).map_err(|e| Failure(StatusCode::CONFLICT, e.0))?;
     Ok(StatusCode::ACCEPTED)
 }
 

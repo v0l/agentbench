@@ -575,7 +575,7 @@ fn verdict_line(v: &Judged) -> String {
     format!("supervisor {} judged {}: {}", v.judge, v.verdict, clip(&v.reason, 300))
 }
 
-fn diff_summary(store: &Store, session: &Session) -> String {
+pub(crate) fn diff_summary(store: &Store, session: &Session) -> String {
     let (Ok(project), Ok(tree)) = (store.project(session.project_id), store.worktree(session.worktree_id)) else {
         return "the worktree is gone".into();
     };

@@ -53,7 +53,12 @@ fn risky_key(action: Risky) -> String {
     format!("risky_action:{}", action.as_str())
 }
 
-fn proposal(what: &str, tool: &str, project: Option<&Project>, needs: &str, level: Automation) -> String {
+fn proposal(store: &Store, args: &Value, what: &str, tool: &str, project: Option<&Project>, needs: &str, level: Automation) -> String {
+    let approval = crate::approvals::gated(store, tool, what, project, needs, level, args);
+    proposal_of(approval, what, tool, project, needs, level)
+}
+
+fn proposal_of(approval: agentbench_core::Approval, what: &str, tool: &str, project: Option<&Project>, needs: &str, level: Automation) -> String {
     let name = project.map_or("the global default".to_string(), |p| p.name.clone());
     let detail = json!({
         "tool": tool,
@@ -62,6 +67,7 @@ fn proposal(what: &str, tool: &str, project: Option<&Project>, needs: &str, leve
         "needs": needs,
         "level": level.label(),
         "what": what,
+        "approval": approval,
     });
     format!(
         "{PROPOSAL} {what} in {name} needs {needs}, and {name} is at {}. It was not done. Propose it to the user in your reply instead, or ask them to raise the level.\n{detail}",
@@ -435,7 +441,7 @@ impl StoreApi {
         if level >= needs || self.take_approval(me, target.id, tool) {
             return Ok(());
         }
-        Err(proposal(&describe(tool, args), tool, Some(&target), needs.label(), level))
+        Err(proposal(&self.store, args, &describe(tool, args), tool, Some(&target), needs.label(), level))
     }
 
     fn set_automation(&self, args: &Value, me: SessionId) -> Result<Value, String> {
@@ -477,6 +483,8 @@ impl StoreApi {
                 Some(Some(l)) => {
                     if l > default && !self.take_approval(me, 0, SET_AUTOMATION) {
                         return Err(proposal(
+                            s,
+                            args,
                             &format!("raise the global default level to {}", l.label()),
                             SET_AUTOMATION,
                             None,
@@ -516,7 +524,7 @@ impl StoreApi {
             if new_deploy {
                 what.push(format!("set the deploy command to `{}`", deploy.as_deref().unwrap_or_default().trim()));
             }
-            return Err(proposal(&what.join(" and "), SET_AUTOMATION, Some(&p), "the user's confirmation", before));
+            return Err(proposal(s, args, &what.join(" and "), SET_AUTOMATION, Some(&p), "the user's confirmation", before));
         }
         let patch = ProjectPatch { automation: level, risky, deploy, judge_unset_goals: judge, ..Default::default() };
         let p = crate::autopilot::set_project(s, p.id, &patch).map_err(|e| e.0)?;
@@ -568,7 +576,7 @@ impl StoreApi {
                 clip(body.summary.trim(), 200),
                 clip(&goals.join("; "), 400)
             );
-            return Err(proposal(&what, SET_VISION, Some(&p), "the user's confirmation", crate::autopilot::level_of(&self.store, &p)));
+            return Err(proposal(&self.store, args, &what, SET_VISION, Some(&p), "the user's confirmation", crate::autopilot::level_of(&self.store, &p)));
         }
         let author = if by_user { "user" } else { "supervisor, approved by the user" };
         let v = self.store.set_vision(p.id, body, author).map_err(|e| e.0)?;
@@ -587,7 +595,9 @@ impl StoreApi {
         if !p.allows(default, action) && !self.take_approval(me, p.id, &key) {
             let why = text(args, "reason").map(|r| format!(": {}", clip(r.trim(), 300))).unwrap_or_default();
             let needs = format!("full auto with {} switched on", action.label());
-            return Err(proposal(&format!("{}{why}", action.label()), &key, Some(&p), &needs, p.level(default)));
+            let level = p.level(default);
+            let approval = crate::approvals::risky(&p, action, level, args);
+            return Err(proposal_of(approval, &format!("{}{why}", action.label()), &key, Some(&p), &needs, level));
         }
         let run = (action == Risky::Deploy).then(|| p.deploy.clone()).flatten();
         Ok(json!({ "allowed": true, "action": action.as_str(), "project": p.name, "cwd": p.path, "run": run }))
@@ -598,7 +608,10 @@ impl StoreApi {
         if !settings.supervisor_may_restart && !self.take_approval(me, 0, "restart_server") {
             let why = text(args, "reason").map(|r| format!(": {}", clip(r.trim(), 300))).unwrap_or_default();
             let level = crate::autopilot::default_level(&self.store);
-            return Err(proposal(
+            let drain = crate::restart::drain_limit(&self.store, args.get("drain_secs").and_then(Value::as_u64)).as_secs();
+            let approval = crate::approvals::restart(&self.store, self.runner.get().ok().as_ref(), me, args, drain, crate::approvals::installed_version());
+            return Err(proposal_of(
+                approval,
                 &format!("restart the agentbench server{why}"),
                 "restart_server",
                 None,
@@ -1300,11 +1313,18 @@ impl Api for StoreApi {
             // Not offered to the model: the agent asks the user, then records the answer here.
             "check_project" => {
                 let p = self.find_project(args.get("project").unwrap_or(&Value::Null))?;
+                let allowed = sup || p.id == project || self.standing_permission(p.id);
+                let approval = (!allowed).then(|| {
+                    let from = s.project(project).map(|x| x.name).unwrap_or_default();
+                    let found = json!({ "id": p.id, "name": p.name, "path": p.path });
+                    crate::approvals::start_in_other(s, args.get("call").unwrap_or(&Value::Null), &from, &found)
+                });
                 json!({
                     "id": p.id,
                     "name": p.name,
                     "path": p.path,
-                    "allowed": sup || p.id == project || self.standing_permission(p.id),
+                    "allowed": allowed,
+                    "approval": approval,
                 })
             }
             "grant_project" => {
@@ -2059,6 +2079,7 @@ fn kind(e: &Entry) -> &'static str {
         Entry::Thinking { .. } => "thinking",
         Entry::Tool { .. } => "tool",
         Entry::Question { .. } | Entry::Questions { .. } => "question",
+        Entry::Approval { .. } => "approval",
         Entry::Error { .. } => "error",
         Entry::Notice { .. } | Entry::Warning { .. } => "notice",
         Entry::File { .. } => "file",
@@ -2146,6 +2167,81 @@ mod tests {
 
     fn proposed(r: &Result<Value, String>) -> bool {
         matches!(r, Err(e) if e.starts_with(PROPOSAL))
+    }
+
+    fn typed(r: &Result<Value, String>) -> agentbench_core::Approval {
+        let e = r.as_ref().unwrap_err();
+        let detail: Value = serde_json::from_str(e.lines().last().unwrap()).unwrap();
+        serde_json::from_value(detail["approval"].clone()).unwrap()
+    }
+
+    #[test]
+    fn every_approval_tool_emits_a_typed_approval_with_server_computed_facts() {
+        use agentbench_core::{ApprovalKind, ChoiceKind};
+        let b = boss();
+        for level in [Automation::Manual, Automation::Ship] {
+            b.s.update_project(b.project, &ProjectPatch { automation: Some(Some(level)), deploy: Some("make ship".into()), ..Default::default() }).unwrap();
+            let restart = typed(&b.api.call("restart_server", &json!({"reason": "agent words"}), b.boss));
+            assert_eq!(restart.kind, ApprovalKind::RestartServer);
+            assert_eq!(restart.reason, "agent words");
+            assert!(restart.fact("Drain limit").is_some() && restart.fact("Version now").is_some(), "{restart:?}");
+            assert_eq!(restart.risk, agentbench_core::Risk::Severe);
+            for action in Risky::ALL {
+                let r = typed(&b.api.call("risky_action", &json!({"project": b.project, "action": action.as_str(), "reason": "x"}), b.boss));
+                assert_eq!(r.kind, ApprovalKind::RiskyAction { action });
+                assert_eq!(r.fact("Switched on"), Some("no"));
+                assert!(r.fact("Project level").is_some() && r.fact("Action").is_some());
+                let command = r.fact("Command").unwrap();
+                assert_eq!(command.contains("make ship"), action == Risky::Deploy, "{action:?} {command}");
+                assert!(r.choices.iter().all(|c| c.kind != ChoiceKind::AllowSession), "no scope for a risky action");
+            }
+        }
+        let publish = typed(&b.api.call("risky_action", &json!({"project": b.project, "action": "publish"}), b.boss));
+        assert_eq!(publish.risk, agentbench_core::Risk::Severe);
+        assert_eq!(publish.choices.iter().filter(|c| c.kind.takes_reason()).count(), 1);
+    }
+
+    #[test]
+    fn a_merge_approval_names_the_branch_and_the_verdict_from_the_server() {
+        let b = boss();
+        at(&b, Automation::Delegate);
+        let r = typed(&b.api.call("merge_branch", &json!({"id": b.worker.to_string()}), b.boss));
+        assert_eq!(r.kind, agentbench_core::ApprovalKind::MergeBranch);
+        assert!(r.fact("Verdict allowing it").is_some() && r.fact("Head commit").is_some(), "{r:?}");
+        assert!(r.choices.iter().any(|c| c.kind == agentbench_core::ChoiceKind::AllowSession), "raise is the session scope");
+    }
+
+    #[test]
+    fn the_old_approve_action_path_still_works_for_existing_callers() {
+        let b = boss();
+        b.api.call("approve_action", &json!({"tool": "risky_action:deploy", "project": b.project, "scope": "once"}), b.boss).unwrap();
+        assert!(b.api.call("risky_action", &json!({"project": b.project, "action": "deploy"}), b.boss).is_ok());
+    }
+
+    #[test]
+    fn the_decision_of_an_approval_comes_only_from_a_typed_choice() {
+        let a = agentbench_core::Approval { choices: agentbench_core::Approval::standard_choices(), ..Default::default() };
+        let free = a.from_reply(&["Allow once".into()], "user", 1);
+        assert_eq!(free.choice.kind, agentbench_core::ChoiceKind::Deny, "free text never allows");
+        let yes = a.from_reply(&["choice:0".into(), "ignored".into()], "user", 1);
+        assert!(yes.choice.kind.allows() && yes.reason.is_empty());
+        let why = a.from_reply(&["choice:2".into(), " too soon ".into()], "user", 1);
+        assert_eq!(why.reason, "too soon");
+    }
+
+    #[test]
+    fn the_transcript_keeps_the_old_question_and_the_new_approval() {
+        let b = boss();
+        let old = Entry::Question { id: "q".into(), question: agentbench_core::Question { text: "Do it this once".into(), options: vec!["No".into()], ..Default::default() }, answer: Some("No".into()) };
+        let a = agentbench_core::Approval { title: "Restart".into(), choices: agentbench_core::Approval::standard_choices(), ..Default::default() };
+        let decision = a.decide(0, "", "user", 5);
+        let new = Entry::Approval { id: "a".into(), approval: Box::new(a), decision, at: 4 };
+        b.s.add_message(b.worker, &old).unwrap();
+        b.s.add_message(b.worker, &new).unwrap();
+        let got: Vec<Entry> = b.s.messages(b.worker, 0).unwrap().into_iter().map(|m| m.entry).collect();
+        assert_eq!(got, vec![old, new]);
+        let legacy: Entry = serde_json::from_str(r#"{"kind":"question","id":"q","question":{"text":"t"},"answer":null}"#).unwrap();
+        assert!(matches!(legacy, Entry::Question { .. }));
     }
 
     #[test]

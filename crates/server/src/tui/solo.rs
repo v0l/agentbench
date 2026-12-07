@@ -686,6 +686,7 @@ impl Backend for Solo {
                     let _ = tx.send(answers);
                 }
             }
+            Cmd::Decide { .. } => {}
             Cmd::Interrupt => {
                 let (id, queued) = {
                     let mut chat = self.inner.lock();

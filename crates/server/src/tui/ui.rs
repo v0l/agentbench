@@ -210,6 +210,51 @@ fn tool_lines(
     rows
 }
 
+fn approval_lines(
+    approval: &agentbench_core::Approval,
+    decision: Option<&agentbench_core::ApprovalDecision>,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let tint = match approval.risk {
+        agentbench_core::Risk::Severe => Color::Red,
+        agentbench_core::Risk::High => Color::Yellow,
+        _ => Color::Magenta,
+    };
+    let lead = piece("! ", Style::default().fg(tint).add_modifier(Modifier::BOLD));
+    let mut rows = wrap(
+        &piece(&approval.title, Style::default().add_modifier(Modifier::BOLD)),
+        width,
+        &lead,
+        &piece("  ", dim()),
+    );
+    for f in &approval.facts {
+        rows.extend(wrap(&piece(&format!("{}: {}", f.label, f.value), dim()), width, &piece("  ", dim()), &piece("    ", dim())));
+    }
+    if !approval.list.items.is_empty() {
+        rows.push(line(piece(&format!("  {} ({})", approval.list.label, approval.list.items.len()), dim())));
+        for item in approval.list.items.iter().take(8) {
+            rows.extend(wrap(&piece(item, dim()), width, &piece("    ", dim()), &piece("      ", dim())));
+        }
+    }
+    if !approval.reason.is_empty() {
+        rows.extend(wrap(&piece(&format!("the agent says: {}", approval.reason), Style::default()), width, &piece("  ", dim()), &piece("    ", dim())));
+    }
+    match decision {
+        Some(d) => {
+            let why = if d.reason.is_empty() { String::new() } else { format!(": {}", d.reason) };
+            rows.push(line(vec![
+                ("  you chose ".into(), dim()),
+                (format!("{}{why}", d.choice.label), Style::default().fg(if d.choice.kind.allows() { Color::Green } else { Color::Red })),
+            ]));
+        }
+        None => {
+            let keys: Vec<String> = approval.choices.iter().take(2).enumerate().map(|(i, c)| format!("{}: {}", if i == 0 { "y" } else { "n" }, c.label)).collect();
+            rows.push(line(piece(&format!("  {}", keys.join("   ")), Style::default().fg(tint))));
+        }
+    }
+    rows
+}
+
 fn question_lines(
     questions: &[agentbench_core::Question],
     answers: Option<&[String]>,
@@ -274,6 +319,7 @@ fn entry_lines(m: &Message, expanded: bool, width: usize) -> Vec<Line<'static>> 
         Entry::Questions { questions, answers, .. } => {
             question_lines(questions, answers.as_deref(), width)
         }
+        Entry::Approval { approval, decision, .. } => approval_lines(approval, decision.as_ref(), width),
         Entry::Error { text } => {
             let lead =
                 piece("error ", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD));
@@ -955,6 +1001,27 @@ mod tests {
         let running =
             tool_lines("bash", &serde_json::json!({"command": "x"}), &None, false, false, 40);
         assert!(running[0].spans[0].content.starts_with('◌'));
+    }
+
+    #[test]
+    fn a_waiting_approval_draws_its_facts_and_the_y_and_n_hints() {
+        use agentbench_core::{Approval, ApprovalKind, Fact, FactList, Risk};
+        let mut a = app();
+        let approval = Approval {
+            kind: ApprovalKind::RestartServer,
+            title: "Restart the agentbench server".into(),
+            reason: "a new build is installed".into(),
+            facts: vec![Fact::new("Drain limit", "600 s"), Fact::new("Version now", "0.11.0")],
+            list: FactList { label: "Running turns".into(), items: vec!["fix login (agentbench)".into()] },
+            risk: Risk::Severe,
+            choices: Approval::standard_choices(),
+            ..Default::default()
+        };
+        a.open(session(SessionStatus::Waiting), vec![msg(1, Entry::Approval { id: "a".into(), approval: Box::new(approval), decision: None, at: 1 })]);
+        let text = joined(&render(&mut a, 70, 24));
+        for want in ["Restart the agentbench server", "Drain limit: 600 s", "Version now: 0.11.0", "Running turns (1)", "fix login (agentbench)", "the agent says: a new build is installed", "y: Allow once", "n: Deny"] {
+            assert!(text.contains(want), "{want} missing in\n{text}");
+        }
     }
 
     #[test]

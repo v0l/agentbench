@@ -31,7 +31,7 @@ pub use native::{Native, Scope};
 pub use process::{Cli, Launch};
 pub use tokio_util::sync::CancellationToken;
 
-use agentbench_core::{AgentInfo, Entry, Question, SessionId, Usage};
+use agentbench_core::{AgentInfo, Approval, ApprovalDecision, Entry, Question, SessionId, Usage};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "testing"))]
@@ -171,6 +171,12 @@ pub trait Io: Send + Sync {
     async fn ask(&self, question: Question) -> Result<String, String>;
     /// Put several questions at once; one answer back for each, in order.
     async fn ask_many(&self, questions: Vec<Question>) -> Result<Vec<String>, String>;
+    async fn approve(&self, approval: Approval) -> Result<ApprovalDecision, String> {
+        let options = approval.choices.iter().map(|c| c.label.clone()).collect();
+        let question = Question { text: approval.text(), options, multiple: false, secret: false };
+        let answer = self.ask(question).await?;
+        Ok(approval.from_answer(&answer, "user", agentbench_core::now_ms()))
+    }
     fn api(&self) -> &dyn Api;
 }
 

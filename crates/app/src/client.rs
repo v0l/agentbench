@@ -87,6 +87,7 @@ pub enum Reply {
     GithubSettings(Id, agentbench_core::GithubSettings),
     WebhookSecret(Id, agentbench_core::WebhookSecret),
     SupervisorLog(agentbench_core::LogQuery, agentbench_core::SupervisorLog),
+    Approvals(Vec<agentbench_core::OpenApproval>),
     Done(String),
     Failed(String),
     Offline(String),
@@ -458,6 +459,11 @@ impl Client {
         self.send(req, move |s| Reply::GithubStatus(project, s));
     }
 
+    pub fn approvals(&mut self) {
+        let req = self.request(Method::GET, "/api/approvals", None);
+        self.send(req, Reply::Approvals);
+    }
+
     pub fn supervisor_log(&mut self, query: &agentbench_core::LogQuery) {
         let q = query.clone();
         let req = self.request(Method::GET, &format!("/api/supervisor/log?{}", q.to_query()), None);
@@ -616,6 +622,11 @@ impl Client {
     pub fn send_spoken(&mut self, session: SessionId, text: &str) {
         let body = SendMessage { text: text.to_string(), attachments: Vec::new(), voice: true };
         self.act(Method::POST, &format!("/api/sessions/{session}/messages"), Some(&body), "");
+    }
+
+    pub fn decide_approval(&mut self, id: &str, choice: usize, reason: &str) {
+        let body = agentbench_core::Decide { choice, reason: reason.to_string() };
+        self.act(Method::POST, &format!("/api/approvals/{id}"), Some(&body), "");
     }
 
     pub fn answer(&mut self, session: SessionId, question: &str, answers: &[String]) {

@@ -142,3 +142,94 @@ fn the_log_fits_a_phone() {
         until(&mut h, "the jump", |h| h.state().last_seek_target(s.boss).is_some());
     }
 }
+
+struct Approver;
+
+#[agentbench_server::agent::async_trait]
+impl agentbench_server::agent::Agent for Approver {
+    fn name(&self) -> &str {
+        "approver"
+    }
+    fn label(&self) -> &str {
+        "Approver"
+    }
+    fn available(&self) -> bool {
+        true
+    }
+    fn about(&self) -> String {
+        "test".into()
+    }
+    fn resumable(&self) -> bool {
+        false
+    }
+    async fn run(
+        &self,
+        _turn: &agentbench_server::agent::Turn<'_>,
+        io: &dyn agentbench_server::agent::Io,
+    ) -> Result<(), String> {
+        use agentbench_core::{Approval, ApprovalKind, Fact, FactList, Risk, Risky};
+        let a = Approval {
+            kind: ApprovalKind::RiskyAction { action: Risky::Deploy },
+            title: "Allow deploy to production in demo".into(),
+            reason: "the fix is merged".into(),
+            facts: vec![
+                Fact::new("Command", "cargo install --path crates/server --locked && systemctl --user restart agentbench-with-a-very-long-unbroken-token"),
+                Fact::new("Project level", "ship"),
+            ],
+            list: FactList::default(),
+            risk: Risk::High,
+            choices: Approval::standard_choices(),
+            ..Default::default()
+        };
+        let d = io.approve(a).await?;
+        io.emit(agentbench_server::agent::Event::Text { delta: format!("decided {}", d.choice.label) });
+        Ok(())
+    }
+}
+
+#[test]
+fn an_open_approval_shows_as_a_card_in_the_log_and_closes_once_decided() {
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        let rig = rig_with(vec![Box::new(Approver)]);
+        let sup = agentbench_server::projects::ensure_supervisor(&rig.store, &rig._dir.path().join("supervisor")).unwrap();
+        let tree = rig.store.main_worktree(sup.id).unwrap();
+        let boss = rig.store.add_session(tree.id, "approver", "Supervisor", None, None).unwrap();
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some_and(|o| o.supervisor.is_some()));
+        let mut c = agentbench::client::Client::new(agentbench::client::Server::new(rig.url.clone(), TOKEN), || {});
+        c.send_message(boss.id, "deploy");
+        let sid = h.state().supervisor_chat().unwrap();
+        h.state_mut().open_supervisor_chat(sid);
+        h.run_steps(5);
+        if h.state().drawer_open() {
+            click(&mut h, size[0] - 10.0, 600.0);
+            h.run_steps(5);
+        }
+        until(&mut h, "the card", |h| h.query_all_by_label("Allow once").count() >= 1);
+        if h.query_by_label("log search").is_none() {
+            if h.query_by_label_contains("questions log").is_none() {
+                h.get_by_label("status").click();
+                h.run_steps(5);
+            }
+            h.get_by_label_contains("questions log").click();
+            h.run_steps(5);
+        }
+        let phone = size[0] < 720.0;
+        let want = if phone { 1 } else { 2 };
+        until(&mut h, "the cards", |h| h.query_all_by_label("Allow once").count() >= want);
+        shot(&mut h, &format!("approval-in-log-{}", size[0] as u32));
+        let bad = sideways(&h, size);
+        assert!(bad.is_empty(), "approval in the log at {size:?}: {bad:?}");
+        if phone {
+            assert!(h.query_all_by_label("Allow once").count() == 1, "only the pinned card has buttons on a phone");
+            let open = http(&rig.url, "GET", "/api/approvals", "").1;
+            let id = open.split("\"id\":\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+            assert_eq!(http(&rig.url, "POST", &format!("/api/approvals/{id}"), "{\"choice\":0}").0, 202);
+        } else {
+            h.query_all_by_label("Allow once").next().unwrap().click();
+        }
+        until(&mut h, "decided", |h| h.query_all_by_label("Allow once").count() == 0);
+        let msgs = rig.store.messages(boss.id, 0).unwrap();
+        assert!(msgs.iter().any(|m| matches!(&m.entry, Entry::Approval { decision: Some(d), .. } if d.choice.label == "Allow once")), "{msgs:?}");
+    }
+}
