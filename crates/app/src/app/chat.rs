@@ -702,7 +702,9 @@ impl App {
         let input_h = self.composer_h.get(&self.drawing).copied().unwrap_or(
             (if self.compact { 84.0 } else { 100.0 }) + if files { 40.0 } else { 0.0 }
         ) + 6.0;
-        let avail = (ui.available_height() - input_h).max(120.0);
+        let approval_key = egui::Id::unique(("pinned-approval-h", s.id));
+        let approval_h = ui.ctx().data(|d| d.get_temp::<f32>(approval_key)).unwrap_or(0.0);
+        let avail = (ui.available_height() - input_h - approval_h).max(120.0);
         // Taken out while the transcript is drawn, so drawing it can borrow the app and nothing
         // is cloned; put back below.
         let (messages, mut heights) = {
@@ -914,6 +916,15 @@ impl App {
         }
 
         ui.add_space(6.0);
+        let pinned = self.open_approval(s.id);
+        let mut shown_h = 0.0;
+        if let Some(Message { entry: Entry::Approval { id: aid, approval, .. }, .. }) = pinned {
+            let top = ui.cursor().min.y;
+            ui.push_id(("pinned-approval", s.id), |ui| self.approval_card(ui, s.id, &aid, &approval, None));
+            ui.add_space(6.0);
+            shown_h = ui.cursor().min.y - top;
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(approval_key, shown_h));
         let missing = tree.as_ref().is_some_and(|w| w.missing);
         let hint_text = if missing {
             "this worktree is gone, the session can only be read"

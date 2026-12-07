@@ -606,6 +606,11 @@ impl Client {
         self.act(Method::POST, &format!("/api/sessions/{session}/messages"), Some(&body), "");
     }
 
+    pub fn decide_approval(&mut self, id: &str, choice: usize, reason: &str) {
+        let body = agentbench_core::Decide { choice, reason: reason.to_string() };
+        self.act(Method::POST, &format!("/api/approvals/{id}"), Some(&body), "");
+    }
+
     pub fn answer(&mut self, session: SessionId, question: &str, answers: &[String]) {
         let body = agentbench_core::Answer {
             question: question.to_string(),

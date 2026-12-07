@@ -745,6 +745,10 @@ impl Hub {
         self.by_session(session).send_spoken(session, text);
     }
 
+    pub fn decide_approval(&mut self, session: SessionId, id: &str, choice: usize, reason: &str) {
+        self.by_session(session).decide_approval(id, choice, reason);
+    }
+
     pub fn answer(&mut self, session: SessionId, question: &str, answers: &[String]) {
         self.by_session(session).answer(session, question, answers);
     }

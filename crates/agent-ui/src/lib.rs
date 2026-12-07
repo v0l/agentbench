@@ -1,4 +1,5 @@
 pub mod key;
+pub mod approval;
 pub mod anchor;
 pub mod composer;
 pub mod form;

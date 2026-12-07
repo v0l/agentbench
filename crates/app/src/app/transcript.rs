@@ -67,7 +67,88 @@ fn question(q: &Question) -> shared::Question<'_> {
     shared::Question { text: &q.text, options: &q.options, multiple: q.multiple, secret: q.secret }
 }
 
+pub(super) struct ApprovalOwned {
+    kind: String,
+    weight: agent_ui::approval::Weight,
+    approval: agentbench_core::Approval,
+    decided: Option<(String, String, bool, String, String)>,
+}
+
+pub(super) fn approval_owned(a: &agentbench_core::Approval, d: Option<&agentbench_core::ApprovalDecision>) -> ApprovalOwned {
+    use agentbench_core::{ApprovalKind, Risk};
+    let kind = match &a.kind {
+        ApprovalKind::RestartServer => "restart server".to_string(),
+        ApprovalKind::RiskyAction { action } => action.label().to_string(),
+        ApprovalKind::MergeBranch => "merge branch".into(),
+        ApprovalKind::StartInOtherProject => "start in another project".into(),
+        ApprovalKind::SetAutomation => "change automation".into(),
+        _ => "approval".into(),
+    };
+    let weight = match a.risk {
+        Risk::Severe => agent_ui::approval::Weight::Severe,
+        Risk::High => agent_ui::approval::Weight::High,
+        _ => agent_ui::approval::Weight::Normal,
+    };
+    let decided = d.map(|d| {
+        let at = if d.at > 0 { format!("{} ago", agentbench_core::span(agentbench_core::now_ms() - d.at)) } else { String::new() };
+        (d.choice.label.clone(), d.reason.clone(), d.choice.kind.allows(), d.by.clone(), at)
+    });
+    ApprovalOwned { kind, weight, approval: a.clone(), decided }
+}
+
+impl ApprovalOwned {
+    pub(super) fn view(&self) -> agent_ui::approval::ApprovalView<'_> {
+        use agent_ui::approval::{ApprovalView, ChoiceView, Decided, Role};
+        use agentbench_core::ChoiceKind;
+        ApprovalView {
+            kind: &self.kind,
+            weight: self.weight,
+            title: &self.approval.title,
+            reason: &self.approval.reason,
+            facts: self.approval.facts.iter().map(|f| (f.label.as_str(), f.value.as_str())).collect(),
+            list_label: &self.approval.list.label,
+            list: self.approval.list.items.iter().map(String::as_str).collect(),
+            choices: self
+                .approval
+                .choices
+                .iter()
+                .map(|c| ChoiceView {
+                    label: &c.label,
+                    role: match c.kind {
+                        ChoiceKind::AllowOnce => Role::Allow,
+                        ChoiceKind::AllowSession => Role::AllowSession,
+                        ChoiceKind::DenyWithReason => Role::DenyWithReason,
+                        _ => Role::Deny,
+                    },
+                })
+                .collect(),
+            decided: self.decided.as_ref().map(|(label, reason, allowed, by, at)| Decided {
+                label,
+                reason,
+                allowed: *allowed,
+                by,
+                at: Some(at.as_str()).filter(|a| !a.is_empty()),
+            }),
+        }
+    }
+}
+
 impl App {
+    pub(super) fn approval_card(&mut self, ui: &mut Ui, session: SessionId, id: &str, a: &agentbench_core::Approval, decision: Option<&agentbench_core::ApprovalDecision>) {
+        let owned = approval_owned(a, decision);
+        let view = owned.view();
+        if let Some(p) = agent_ui::approval::approval(ui, ("approval", id.to_string()), &view)
+            && let Some(c) = &mut self.client
+        {
+            c.decide_approval(session, id, p.choice, &p.reason);
+        }
+    }
+
+    pub(super) fn open_approval(&self, sid: SessionId) -> Option<Message> {
+        let t = self.transcripts.get(&sid)?;
+        t.rows.iter().rev().find(|m| matches!(&m.entry, Entry::Approval { decision: None, .. })).cloned()
+    }
+
     fn show_item(&mut self, ui: &mut Ui, session: SessionId, id: Id, item: &Item) -> Option<Action> {
         let rewind = self.rewindable(session);
         let mut fetch = Fetch { tray: &mut self.tray, client: self.client.as_ref(), session };
@@ -117,6 +198,15 @@ impl App {
             Entry::Questions { id, questions, answers } => {
                 many = questions.iter().map(question).collect();
                 Item::Questions { id, questions: &many, answers: answers.as_deref() }
+            }
+            Entry::Approval { id, approval, decision, .. } => {
+                match decision {
+                    None => {
+                        Line::new().legend("waiting for you").size(10.0).tint(READOUT).gap(8.0).note(approval.title.clone()).size(11.0).elided(ui);
+                    }
+                    Some(_) => self.approval_card(ui, session, id, approval, decision.as_ref()),
+                }
+                return;
             }
             Entry::Error { text } => Item::Error { text },
             Entry::Notice { text } => Item::Notice { text },

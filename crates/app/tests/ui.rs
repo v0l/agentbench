@@ -382,6 +382,73 @@ impl agentbench_server::agent::Agent for Waiter {
     }
 }
 
+fn http(url: &str, method: &str, path: &str, body: &str) -> (u16, String) {
+    use std::io::{Read, Write};
+    let host = url.trim_start_matches("http://");
+    let mut s = std::net::TcpStream::connect(host).unwrap();
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).unwrap();
+    let mut raw = String::new();
+    s.read_to_string(&mut raw).unwrap();
+    let status = raw.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    (status, raw.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default())
+}
+
+fn ureq_get_approvals(url: &str) -> Vec<agentbench_core::OpenApproval> {
+    let (_, body) = http(url, "GET", "/api/approvals", "");
+    let json = &body[body.find('[').unwrap_or(0)..=body.rfind(']').unwrap_or(0)];
+    serde_json::from_str(json).unwrap()
+}
+
+fn reqwest_free_answer(url: &str, session: &str, question: &str) -> u16 {
+    let body = serde_json::json!({ "question": question, "answer": "Allow once", "answers": ["Allow once"] });
+    http(url, "POST", &format!("/api/sessions/{session}/answer"), &body.to_string()).0
+}
+
+struct Approver;
+
+#[agentbench_server::agent::async_trait]
+impl agentbench_server::agent::Agent for Approver {
+    fn name(&self) -> &str {
+        "approver"
+    }
+    fn label(&self) -> &str {
+        "Approver"
+    }
+    fn available(&self) -> bool {
+        true
+    }
+    fn about(&self) -> String {
+        "test".into()
+    }
+    fn resumable(&self) -> bool {
+        false
+    }
+    async fn run(
+        &self,
+        _turn: &agentbench_server::agent::Turn<'_>,
+        io: &dyn agentbench_server::agent::Io,
+    ) -> Result<(), String> {
+        use agentbench_core::{Approval, ApprovalKind, Fact, FactList, Risk};
+        let a = Approval {
+            kind: ApprovalKind::RestartServer,
+            project: None,
+            title: "Restart the agentbench server".into(),
+            reason: "a new build is installed".into(),
+            facts: vec![Fact::new("Turns parked", "2"), Fact::new("Drain limit", "600 s")],
+            list: FactList { label: "Running turns".into(), items: vec!["fix login (agentbench)".into(), "docs (site)".into()] },
+            risk: Risk::Severe,
+            choices: Approval::standard_choices(),
+        };
+        let d = io.approve(a).await?;
+        io.emit(agentbench_server::agent::Event::Text { delta: format!("decided {}", d.choice.label) });
+        Ok(())
+    }
+}
+
 struct Planner;
 
 #[agentbench_server::agent::async_trait]
@@ -497,6 +564,57 @@ fn several_questions_are_answered_together_with_multiple_choice() {
         Entry::Assistant { text: "plan: Apache-2.0 | linux, windows | no".into() }
     );
     shot(&mut h, "questions-answered");
+}
+
+#[test]
+fn an_approval_is_decided_with_its_typed_buttons_and_closes_in_the_other_client() {
+    approval_journey([1280.0, 800.0], "");
+}
+
+#[test]
+fn an_approval_card_fits_a_phone_and_is_decided_there() {
+    approval_journey([390.0, 844.0], "-phone");
+    approval_journey([412.0, 900.0], "-phone-wide");
+}
+
+fn approval_journey(size: [f32; 2], tag: &str) {
+    let rig = rig_with(vec![Box::new(Approver)]);
+    let project = rig.store.projects().unwrap().into_iter().find(|p| !p.builtin()).unwrap().id;
+    let mut h = harness_at(rig.url.clone(), size);
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    let mut c = agentbench::client::Client::new(
+        agentbench::client::Server::new(rig.url.clone(), TOKEN),
+        || {},
+    );
+    c.add_session(&agentbench_core::NewSession {
+        project_id: project,
+        agent: "approver".into(),
+        prompt: Some("restart".into()),
+        ..Default::default()
+    });
+    until(&mut h, "the waiting session", |h| {
+        h.state().overview().is_some_and(|o| {
+            o.sessions.iter().any(|s| s.agent == "approver" && s.status == agentbench_core::SessionStatus::Waiting)
+        })
+    });
+    let s = h.state().overview().unwrap().sessions.iter().find(|s| s.agent == "approver").unwrap().clone();
+    h.state_mut().open_session(s.id, s.project_id);
+    until(&mut h, "the approval card", |h| h.query_by_label("Allow once").is_some());
+    shot(&mut h, &format!("approval{tag}"));
+    let open = ureq_get_approvals(&rig.url);
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].approval.title, "Restart the agentbench server");
+    let text = reqwest_free_answer(&rig.url, &s.id.to_string(), &open[0].id);
+    assert_eq!(text, 409, "free text is refused for an approval");
+    h.get_by_label("Allow once").click();
+    until(&mut h, "the reply", |h| h.state().transcript_len(s.id) >= 3);
+    let msgs = rig.store.messages(s.id, 0).unwrap();
+    assert!(
+        msgs.iter().any(|m| matches!(&m.entry, Entry::Approval { decision: Some(d), .. } if d.choice.label == "Allow once" && d.by == "user" && d.at > 0)),
+        "{msgs:?}"
+    );
+    assert!(ureq_get_approvals(&rig.url).is_empty(), "decided, so closed everywhere");
+    shot(&mut h, &format!("approval-decided{tag}"));
 }
 
 #[test]
