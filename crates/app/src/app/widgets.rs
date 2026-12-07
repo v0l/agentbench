@@ -145,13 +145,108 @@ pub fn usage_labels(report: &agentbench_core::UsageReport, project: Option<agent
     out
 }
 
-pub(super) fn usage_badges(ui: &mut Ui, report: Option<&agentbench_core::UsageReport>, project: Option<agentbench_core::Id>) {
-    let Some(report) = report else { return };
-    let now = agentbench_core::now_ms();
-    for (text, hot) in usage_labels(report, project, now).into_iter().rev() {
+struct UsageChip {
+    inline: String,
+    short: String,
+    hover: String,
+    hot: bool,
+    stale: bool,
+}
+
+fn usage_chips(report: &agentbench_core::UsageReport, project: Option<agentbench_core::Id>, now: i64) -> Vec<UsageChip> {
+    let mut out: Vec<UsageChip> = report
+        .quotas
+        .iter()
+        .filter(|q| !q.expired(now))
+        .map(|q| {
+            let full = q.label(now);
+            UsageChip {
+                inline: q.chip_label(now),
+                short: full.split(", ").next().unwrap_or(&full).to_string(),
+                hover: full,
+                hot: q.level(now) > 0 || q.exhausted_until(now).is_some(),
+                stale: q.stale_for(now).is_some(),
+            }
+        })
+        .collect();
+    if let Some((text, _)) = usage_labels(report, project, now).into_iter().find(|(t, _)| t.contains(" today, ")) {
         let short = text.split(", ").next().unwrap_or(&text).replace(" today", "");
-        chip(ui, &short, if hot { READOUT } else { LEGEND }, hot).on_hover_text(text);
+        out.push(UsageChip { inline: short.clone(), short, hover: text, hot: false, stale: false });
     }
+    out
+}
+
+pub(super) fn has_usage_chips(report: Option<&agentbench_core::UsageReport>, project: Option<agentbench_core::Id>) -> bool {
+    report.is_some_and(|r| !usage_chips(r, project, agentbench_core::now_ms()).is_empty())
+}
+
+pub(super) fn usage_badges(
+    ui: &mut Ui,
+    report: Option<&agentbench_core::UsageReport>,
+    project: Option<agentbench_core::Id>,
+    narrow: bool,
+    right_to_left: bool,
+) -> bool {
+    let Some(report) = report else { return false };
+    let now = agentbench_core::now_ms();
+    let mut chips = usage_chips(report, project, now);
+    if right_to_left {
+        chips.reverse();
+    }
+    let mut tapped = false;
+    for (i, c) in chips.into_iter().enumerate() {
+        let text = if narrow || chip_fits(ui, &c.inline) { &c.inline } else { &c.short };
+        let r = chip(ui, text, if c.hot { READOUT } else { LEGEND }, c.hot);
+        let tint = if c.hot { READOUT } else { LEGEND };
+        if c.stale {
+            ui.painter().circle_filled(r.rect.right_top() + Vec2::new(-4.0, 4.0), 2.5, tint);
+        }
+        let r = ui.interact(r.rect, ui.id().with(("usage chip", i)), Sense::click());
+        let label = if c.stale { format!("{text} (stale)") } else { text.clone() };
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        tapped |= r.clicked();
+        r.on_hover_text(c.hover);
+    }
+    tapped
+}
+
+fn local_clock(ms: i64) -> Option<String> {
+    #[cfg(unix)]
+    {
+        let t = ms.div_euclid(1000) as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+            return None;
+        }
+        let day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][tm.tm_wday.rem_euclid(7) as usize];
+        Some(format!("{day} {:02}:{:02} local", tm.tm_hour, tm.tm_min))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = ms;
+        None
+    }
+}
+
+pub fn quota_sheet_lines(report: &agentbench_core::UsageReport, project: Option<agentbench_core::Id>, now: i64) -> Vec<String> {
+    let mut out = Vec::new();
+    for q in report.quotas.iter().filter(|q| !q.expired(now)) {
+        out.push(q.chip_label(now));
+        if let Some(t) = q.exhausted_until(now).or((q.resets_at > now).then_some(q.resets_at)) {
+            out.push(format!("resets {}", agentbench_core::clock_hm(t)));
+            if let Some(local) = local_clock(t) {
+                out.push(format!("resets {local}"));
+            }
+        }
+        out.push(q.hint(now));
+        if let Some(age) = q.stale_for(now) {
+            out.push(format!("updated {} min ago", age / 60_000));
+        }
+    }
+    if report.spend.total_usd > 0.0 {
+        out.extend(usage_labels(report, project, now).into_iter().map(|(t, _)| t).filter(|t| t.contains(" today, ")));
+    }
+    out
 }
 
 pub(super) fn section_panel(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {

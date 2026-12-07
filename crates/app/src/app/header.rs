@@ -19,6 +19,7 @@ impl App {
             if self.link() != Link::Connected && self.remote {
                 ui.horizontal(|ui| self.link_chip(ui));
             }
+            self.usage_row(ui);
         } else {
             ui.horizontal(|ui| {
                 self.header_title(ui);
@@ -222,10 +223,50 @@ impl App {
         }
         if let Some(o) = &self.overview {
             status_badge(ui, &o.sessions);
-            usage_badges(ui, o.usage.as_ref(), self.project);
+            usage_badges(ui, o.usage.as_ref(), self.project, false, true);
         }
         if self.remote {
             self.link_chip(ui);
+        }
+    }
+
+    pub(super) fn usage_row(&mut self, ui: &mut Ui) {
+        let Some(o) = &self.overview else { return };
+        if !has_usage_chips(o.usage.as_ref(), self.project) {
+            return;
+        }
+        let mut tapped = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            tapped = usage_badges(ui, o.usage.as_ref(), self.project, true, false);
+        });
+        if tapped {
+            self.quota_sheet = true;
+        }
+    }
+
+    pub(super) fn quota_sheet_panel(&mut self, ctx: &egui::Context) {
+        if !self.quota_sheet {
+            return;
+        }
+        let lines = match self.overview.as_ref().and_then(|o| o.usage.as_ref()) {
+            Some(r) => quota_sheet_lines(r, self.project, agentbench_core::now_ms()),
+            None => Vec::new(),
+        };
+        let width = modal_width(ctx, 360.0);
+        let m = egui::Modal::new(egui::Id::new("quota sheet")).show(ctx, |ui| {
+            ui.set_width(width - 24.0);
+            ui.set_max_width(width - 24.0);
+            ui.label(egui::RichText::new("QUOTA").font(legend_font(12.0)).color(LEGEND));
+            ui.add_space(4.0);
+            for l in &lines {
+                ui.add(egui::Label::new(egui::RichText::new(l).font(legend_font(11.0)).color(VALUE)).wrap());
+            }
+            ui.add_space(6.0);
+            ui.add(Key::new("close").outline(VALUE).min_width(80.0)).clicked()
+        });
+        if m.should_close() || m.inner {
+            self.quota_sheet = false;
         }
     }
 }

@@ -789,6 +789,7 @@ pub struct App {
     narrow: bool,
     /// Whether the project list is open over a narrow window, where it has no panel of its own.
     drawer: bool,
+    quota_sheet: bool,
     /// The last link the app was opened with, so it is paired with once.
     last_link: Option<String>,
     /// A chat a tapped notification asked for, shown once the overview is loaded.
@@ -1043,6 +1044,7 @@ impl App {
                 .unwrap_or(Grid::Single),
             narrow: false,
             drawer: false,
+            quota_sheet: false,
             last_link: None,
             open_pending: None,
             scanner: None,
@@ -4782,8 +4784,10 @@ impl App {
         self.workspace_bar(ui);
         if narrow {
             self.drawer_panel(&ctx);
+            self.quota_sheet_panel(&ctx);
         } else {
             self.drawer = false;
+            self.quota_sheet = false;
             egui::Panel::left("side")
                 .exact_size(SIDE_W)
                 .resizable(false)

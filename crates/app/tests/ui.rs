@@ -2417,6 +2417,75 @@ fn the_header_shows_the_quota_and_spend() {
     shot(&mut h, "quota-header");
 }
 
+fn quota_overview_at(size: [f32; 2]) -> (Rig, Harness<'static, App>) {
+    let rig = rig();
+    let mut h = harness_at(rig.url.clone(), size);
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    let now = agentbench_core::now_ms();
+    let q = |model: &str, window: &str, pct: f64, mins: i64, age: i64| agentbench_core::Quota {
+        model: model.into(),
+        window: window.into(),
+        used_pct: pct,
+        resets_at: now + mins * 60_000,
+        updated_at: now - age,
+        ..Default::default()
+    };
+    let mut o = h.state().overview().unwrap().clone();
+    o.usage = Some(agentbench_core::UsageReport {
+        quotas: vec![
+            q("code-high-extended", "5 hour rolling window", 36.0, 4 * 60 + 12, 0),
+            q("code-high-extended", "7 day rolling window", 92.0, 3 * 1440 + 5 * 60, 600_000),
+            q("", "5h", 10.0, 30, 0),
+            q("", "7d", 55.0, 2 * 1440, 0),
+        ],
+        ..Default::default()
+    });
+    h.state_mut().inject_reply(agentbench::client::Reply::Overview(o));
+    h.run_steps(2);
+    (rig, h)
+}
+
+fn quota_chip_rects(h: &Harness<'static, App>) -> Vec<egui::Rect> {
+    h.get_all_by_label_contains("resets ").map(|n| n.rect()).collect()
+}
+
+fn assert_quota_chips_fit(h: &Harness<'static, App>, width: f32, expect: usize) {
+    let rects = quota_chip_rects(h);
+    assert!(rects.len() >= expect, "{} chips at {width}", rects.len());
+    for (i, a) in rects.iter().enumerate() {
+        assert!(a.left() >= 0.0 && a.right() <= width, "{a:?} clipped at {width}");
+        for b in &rects[i + 1..] {
+            assert!(!a.shrink(1.0).intersects(*b), "{a:?} overlaps {b:?} at {width}");
+        }
+    }
+}
+
+#[test]
+fn the_quota_countdown_is_visible_without_hover_on_phones() {
+    for width in [390.0, 412.0] {
+        let (_rig, mut h) = quota_overview_at([width, 844.0]);
+        h.get_by_label_contains("36% resets 4h12m");
+        h.get_by_label_contains("92% resets 3d5h");
+        h.get_by_label_contains("(stale)");
+        assert_quota_chips_fit(&h, width, 4);
+        shot(&mut h, &format!("quota-chips-{width}"));
+        h.get_by_label_contains("36% resets 4h12m").click();
+        h.run_steps(3);
+        h.get_by_label_contains("updated 10 min ago");
+        assert!(h.get_all_by_label_contains("UTC").count() >= 2);
+        h.get_by_label("close").click();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("updated 10 min ago").is_none());
+    }
+}
+
+#[test]
+fn the_quota_countdown_shows_inline_on_a_wide_window() {
+    let (_rig, h) = quota_overview_at([1280.0, 800.0]);
+    h.get_by_label_contains("7d 55% resets 2d0h");
+    assert_quota_chips_fit(&h, 1280.0, 1);
+}
+
 #[test]
 fn the_header_shows_spend_today() {
     let rig = rig();
