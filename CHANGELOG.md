@@ -7,6 +7,7 @@ All notable changes to Agentbench are listed here. The format follows
 ## [Unreleased]
 
 ### Added
+- Approvals for restart, risky actions, merges, sessions in another project and automation changes are typed cards with facts the server computes and fixed choices, in the desktop, phone and terminal clients. `GET /api/approvals`, `POST /api/approvals/{id}`, API 32. See docs/approvals.md.
 - The server serves https with a self signed certificate it makes on first start. The window pins it: the pairing link carries the fingerprint (`fp`), adding a workspace by hand asks to trust the certificate once, and a changed certificate is refused with both fingerprints; settings offers "trust new certificate" after the token is typed again. `agentbench-server tls fingerprint` and `tls rotate`, `--fingerprint` / `AGENTBENCH_FINGERPRINT`, a pairing link accepted as `--url`, `[tls]` settings, `tls_warnings` in `/health`, and the key file restricted to the account and Administrators on Windows.
 
 ### Upgrade
