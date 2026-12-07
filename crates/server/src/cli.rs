@@ -1093,6 +1093,9 @@ pub fn autopilot_text(a: &agentbench_core::AutopilotState) -> String {
                 out.push_str(&format!(" ({})", n.reason));
             }
             out.push_str(&format!(", workers {} of {}", n.workers, n.cap));
+            if n.last_placed {
+                out.push_str(", last placed");
+            }
             if let Some(m) = n.mem_available {
                 out.push_str(&format!(", available {:.1} GB", m as f64 / 1073741824.0));
             }

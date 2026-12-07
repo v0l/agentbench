@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub const API_NODES: u32 = 24;
 pub const API_NODE_PLACEMENT: u32 = 25;
 pub const API_NODE_CONTROL: u32 = 26;
+pub const API_NODE_SPREAD: u32 = 32;
 pub const API_NODE_LOST: u32 = 27;
 pub const API_NODE_FORGET: u32 = 28;
 pub const API_NODE_UPDATE: u32 = 28;
@@ -74,6 +75,12 @@ pub struct Node {
     pub caps: Vec<String>,
     #[serde(default)]
     pub outdated: String,
+    #[serde(default)]
+    pub running: u32,
+    #[serde(default)]
+    pub cap: u32,
+    #[serde(default)]
+    pub last_placed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -108,6 +115,8 @@ pub struct NodeHost {
     pub workers: u32,
     #[serde(default)]
     pub cap: u32,
+    #[serde(default)]
+    pub last_placed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

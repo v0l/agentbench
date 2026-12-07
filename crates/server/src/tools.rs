@@ -1381,7 +1381,25 @@ impl Api for StoreApi {
                 } else {
                     Place::Main
                 };
+                let spread = args.get("node").is_none() && matches!(&place, Place::New { branch } if branch.trim().is_empty());
                 let place = match text(args, "node").filter(|n| !n.trim().is_empty()) {
+                    None if spread && issue.is_some() => {
+                        let issue = own(issue.unwrap_or_default())?;
+                        let cap = crate::autopilot::number(s, "autopilot_cap", crate::autopilot::DEFAULT_CAP);
+                        match crate::placing::choose(&runner, &issue, cap, &Default::default()) {
+                            crate::placement::Outcome::Primary => place,
+                            crate::placement::Outcome::Node(id) => {
+                                let node = crate::placing::node_list(&runner)
+                                    .into_iter()
+                                    .find(|n| n.id == id)
+                                    .ok_or_else(|| format!("node {id} is gone"))?;
+                                let tree = self.place_on_node(&runner, &node, project, &crate::runner::issue_branch(&issue))?;
+                                crate::placing::record_placed(s, id);
+                                Place::Existing { worktree_id: tree.id }
+                            }
+                            crate::placement::Outcome::Pinned(note) | crate::placement::Outcome::Nowhere(note) => return Err(note),
+                        }
+                    }
                     None => place,
                     Some(name) => {
                         let node = self.linked_node(&name)?;
