@@ -410,6 +410,9 @@ impl Hub {
                         retag_session(&mut s, slot);
                         out.push(Reply::Started(s));
                     }
+                    Reply::StartFailed(p, i, e) => {
+                        out.push(Reply::StartFailed(tag(slot, p), i.map(|i| tag(slot, i)), e));
+                    }
                     Reply::Supervisor(mut s) => {
                         self.sessions.insert(s.id, slot);
                         retag_session(&mut s, slot);

@@ -276,7 +276,7 @@ impl App {
             if let Some(c) = &mut self.client {
                 c.add_session(&new);
             }
-            self.awaiting += 1;
+            self.awaiting.push((f.project, None, Instant::now()));
         }
     }
 

@@ -40,6 +40,7 @@ impl Server {
 pub enum Reply {
     Overview(Overview),
     Started(agentbench_core::Session),
+    StartFailed(Id, Option<Id>, String),
     Supervisor(agentbench_core::Session),
     Model(agentbench_core::ModelSettings),
     Title(agentbench_core::TitleSettings),
@@ -564,12 +565,23 @@ impl Client {
     pub fn start_issue(&mut self, issue: Id, new: &NewSession) {
         let req =
             self.request(Method::POST, &format!("/api/issues/{issue}/start"), Self::json(new));
-        self.send(req, Reply::Started);
+        self.send_start(req, new.project_id, Some(issue));
     }
 
     pub fn add_session(&mut self, new: &NewSession) {
         let req = self.request(Method::POST, "/api/sessions", Self::json(new));
-        self.send(req, Reply::Started);
+        self.send_start(req, new.project_id, None);
+    }
+
+    fn send_start(&mut self, req: reqwest::RequestBuilder, project: Id, issue: Option<Id>) {
+        self.dispatch(req, move |res| match res {
+            Err(Reply::Failed(e)) => Reply::StartFailed(project, issue, e),
+            Err(r) => r,
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(s) => Reply::Started(s),
+                Err(e) => Reply::StartFailed(project, issue, format!("unexpected reply: {e}")),
+            },
+        });
     }
 
     pub fn open_supervisor(&mut self, agent: &str) {

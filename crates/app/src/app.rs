@@ -863,7 +863,7 @@ pub struct App {
     markdown: markdown::Cache,
     follow: bool,
     jump: Option<Tile>,
-    awaiting: usize,
+    awaiting: Vec<(Id, Option<Id>, Instant)>,
     title_sent: String,
     thinking: bool,
     frame_stats: bool,
@@ -1118,7 +1118,7 @@ impl App {
             markdown: markdown::Cache::default(),
             follow: true,
             jump: None,
-            awaiting: 0,
+            awaiting: Vec::new(),
             title_sent: String::new(),
             refocus: None,
             rewind_to: None,
@@ -3387,8 +3387,11 @@ impl App {
             }
             Reply::Started(session) => {
                 self.transcripts.remove(&session.id);
-                if self.awaiting > 0 {
-                    self.awaiting -= 1;
+                let wanted = self.awaiting.iter().position(|(p, i, _)| {
+                    *p == session.project_id && i.is_none_or(|i| Some(i) == session.issue_id)
+                });
+                if let Some(at) = wanted {
+                    self.awaiting.remove(at);
                     if let Some(o) = &mut self.overview
                         && !o.sessions.iter().any(|s| s.id == session.id)
                     {
@@ -3407,6 +3410,14 @@ impl App {
                     self.notice = Some((true, said));
                 }
             }
+            Reply::StartFailed(project, issue, e) => {
+                if let Some(at) =
+                    self.awaiting.iter().position(|(p, i, _)| *p == project && *i == issue)
+                {
+                    self.awaiting.remove(at);
+                }
+                self.notice = Some((false, e));
+            }
             Reply::Failed(e) => {
                 if let Some(st) = self.settings.as_mut().filter(|s| s.asking_agent && !s.loaded) {
                     st.asking_agent = false;
@@ -3415,6 +3426,7 @@ impl App {
                 self.notice = Some((false, e));
             }
             Reply::Offline(e) => {
+                self.awaiting.clear();
                 self.watching = false;
                 self.failures += 1;
                 log::info!("agentbench reconnecting: {e}");

@@ -543,7 +543,7 @@ impl App {
                     Some(iid) => c.start_issue(iid, &new),
                     None => c.add_session(&new),
                 }
-                self.awaiting += 1;
+                self.awaiting.push((new.project_id, s.issue, Instant::now()));
             }
             self.start = None;
         } else if close {

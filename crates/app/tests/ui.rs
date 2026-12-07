@@ -5434,6 +5434,24 @@ fn two_starts_in_a_row_each_open_their_own_session_in_order() {
 }
 
 #[test]
+fn a_failed_start_does_not_make_a_later_unasked_session_steal_the_tile() {
+    let (_rig, slow) = started_rig();
+    let mut h = harness(slow.url.clone());
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    h.run_steps(3);
+    let before = h.state().overview().unwrap().sessions.len();
+    slow.hold_start.store(500, std::sync::atomic::Ordering::SeqCst);
+    start_from_the_modal(&mut h, "doomed");
+    let project = h.state().overview().unwrap().projects.iter().find(|p| !p.builtin()).unwrap().id;
+    h.state_mut().inject_reply(agentbench::client::Reply::StartFailed(project, None, "refused".into()));
+    h.run_steps(2);
+    until(&mut h, "the unasked session in the list", |h| {
+        h.state().overview().is_some_and(|o| o.sessions.len() > before)
+    });
+    assert_eq!(h.state().open(), None, "a start that failed must not claim a later session");
+}
+
+#[test]
 fn an_unrelated_failed_request_does_not_drop_the_open() {
     let (_rig, slow) = started_rig();
     let mut h = harness(slow.url.clone());
