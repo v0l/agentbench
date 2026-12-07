@@ -180,6 +180,11 @@ impl Net {
         done(self.post(&format!("/api/sessions/{id}/answer"), Some(&body)).await?).await
     }
 
+    pub async fn decide(&self, id: &str, choice: usize) -> Result<(), String> {
+        let body = agentbench_core::Decide { choice, reason: String::new() };
+        done(self.post(&format!("/api/approvals/{id}"), Some(&body)).await?).await
+    }
+
     pub async fn interrupt(&self, id: SessionId) -> Result<Vec<String>, String> {
         let r = self.post::<()>(&format!("/api/sessions/{id}/interrupt"), None).await?;
         Ok(read::<agentbench_core::Interrupted>(r).await?.queued)

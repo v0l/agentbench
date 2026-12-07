@@ -44,6 +44,7 @@ pub enum Cmd {
     Quit,
     Send(String),
     Answer { question: String, answers: Vec<String> },
+    Decide { id: String, choice: usize },
     Interrupt,
     Rewind(SessionId, Id, String),
     Open(SessionId),
@@ -246,6 +247,7 @@ impl App {
                 Entry::Tool { output, .. } => output.is_none(),
                 Entry::Question { answer, .. } => answer.is_none(),
                 Entry::Questions { answers, .. } => answers.is_none(),
+                Entry::Approval { decision, .. } => decision.is_none(),
                 Entry::Wire { messages } => {
                     messages.iter().any(|s| s.message["role"] == "assistant")
                 }
@@ -306,6 +308,26 @@ impl App {
             }
         }
         None
+    }
+
+    pub fn open_approval(&self) -> Option<(String, agentbench_core::Approval)> {
+        if !self.session.as_ref().is_some_and(|s| s.status == SessionStatus::Waiting) {
+            return None;
+        }
+        self.messages.iter().rev().find_map(|m| match &m.entry {
+            Entry::Approval { id, approval, decision: None, .. } => Some((id.clone(), approval.clone())),
+            _ => None,
+        })
+    }
+
+    fn approval_key(&mut self, c: char) -> Option<Cmd> {
+        let (id, approval) = self.open_approval()?;
+        let choice = match c {
+            'y' => approval.primary()?,
+            'n' => approval.deny()?,
+            _ => return None,
+        };
+        Some(Cmd::Decide { id, choice })
     }
 
     pub fn pending(&self) -> Option<Pending> {
@@ -403,6 +425,9 @@ impl App {
             return self.overlay_key(k);
         }
         match (k.code, ctrl) {
+            (KeyCode::Char(c @ ('y' | 'n')), false) if self.editor.is_empty() && !alt && self.open_approval().is_some() => {
+                return self.approval_key(c);
+            }
             (KeyCode::Char('c'), true) => return self.interrupt_or_quit(),
             (KeyCode::Char('d'), true) if self.editor.is_empty() => return Some(Cmd::Quit),
             (KeyCode::Char('o'), true) => {
@@ -1251,6 +1276,16 @@ pub mod tests {
         assert_eq!(a.refetch_after(), 0);
         a.messages[0].entry = tool(Some("done"));
         assert_eq!(a.refetch_after(), 5);
+    }
+
+    #[test]
+    fn y_and_n_decide_an_approval_by_its_typed_choices() {
+        let approval = agentbench_core::Approval { choices: agentbench_core::Approval::standard_choices(), title: "Restart".into(), ..Default::default() };
+        let mut a = app();
+        waiting(&mut a, Entry::Approval { id: "ap".into(), approval: approval.clone(), decision: None, at: 1 });
+        assert_eq!(a.key(press(KeyCode::Char('y')), 10), Some(Cmd::Decide { id: "ap".into(), choice: 0 }));
+        assert_eq!(a.key(press(KeyCode::Char('n')), 10), Some(Cmd::Decide { id: "ap".into(), choice: 1 }));
+        assert_eq!(a.key(press(KeyCode::Char('x')), 10), None);
     }
 
     #[test]

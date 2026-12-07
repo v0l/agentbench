@@ -191,6 +191,12 @@ impl Backend for Loop {
                     });
                 }
             }
+            Cmd::Decide { id, choice } => {
+                self.spawn(async move {
+                    net.decide(&id, choice).await?;
+                    Ok(None)
+                });
+            }
             Cmd::Interrupt => {
                 if let Some(id) = app.session.as_ref().map(|s| s.id) {
                     self.spawn(async move {
