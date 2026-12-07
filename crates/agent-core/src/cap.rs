@@ -323,8 +323,8 @@ pub fn usage() -> Vec<Usage> {
 }
 
 pub fn slice_for(session: &str) -> Option<String> {
-    let mb = ceiling_mb()?;
     let slice = slice_name(session);
+    let Some(mb) = ceiling_mb() else { return Some(slice) };
     slices().lock().unwrap_or_else(|e| e.into_inner()).entry(slice.clone()).or_default();
     run_reconcile(mb);
     Some(slice)

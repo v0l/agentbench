@@ -1,0 +1,253 @@
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Proc {
+    pub pid: u32,
+    pub cgroup: String,
+    pub cwd: Option<String>,
+    pub env_session: Option<String>,
+    pub cpu_secs: f64,
+    pub age_secs: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Leftover {
+    pub pid: u32,
+    pub session: String,
+    pub cpu_secs: f64,
+    pub age_secs: f64,
+}
+
+pub fn slice_of(cgroup: &str, root: &str) -> Option<String> {
+    let prefix = format!("{root}-");
+    cgroup.split('/').find(|c| c.starts_with(&prefix) && c.ends_with(".slice")).map(str::to_string)
+}
+
+pub fn session_label(slice: &str, root: &str) -> String {
+    slice.trim_start_matches(&format!("{root}-")).trim_end_matches(".slice").to_string()
+}
+
+fn deleted_dir(cwd: &str) -> Option<&str> {
+    cwd.strip_suffix(" (deleted)")
+}
+
+pub fn find(procs: &[Proc], root: &str, live_slices: &HashSet<String>, tree_roots: &[String], live_trees: &[String]) -> Vec<Leftover> {
+    let mut out = Vec::new();
+    for p in procs {
+        let label = match slice_of(&p.cgroup, root) {
+            Some(slice) if live_slices.contains(&slice) => continue,
+            Some(slice) => Some(session_label(&slice, root)),
+            None => p
+                .env_session
+                .as_deref()
+                .filter(|_| p.cgroup.ends_with(".scope"))
+                .map(crate::cap::slice_name)
+                .filter(|slice| !live_slices.contains(slice))
+                .map(|slice| session_label(&slice, root)),
+        };
+        let label = match label {
+            Some(l) => l,
+            None => {
+                let Some(dir) = p.cwd.as_deref().and_then(deleted_dir) else { continue };
+                let under = |base: &String| dir.strip_prefix(base.as_str()).is_some_and(|r| r.starts_with('/'));
+                let Some(base) = tree_roots.iter().find(|b| under(b)) else { continue };
+                if live_trees.iter().any(|t| dir == t || dir.starts_with(&format!("{t}/"))) {
+                    continue;
+                }
+                let name = dir[base.len() + 1..].split('/').next().unwrap_or("");
+                format!("removed worktree {name}")
+            }
+        };
+        out.push(Leftover { pid: p.pid, session: label, cpu_secs: p.cpu_secs, age_secs: p.age_secs });
+    }
+    out
+}
+
+pub fn cores(found: &[Leftover]) -> f64 {
+    found.iter().map(|l| if l.age_secs > 0.0 { l.cpu_secs / l.age_secs } else { 0.0 }).sum()
+}
+
+fn cores_text(found: &[Leftover]) -> String {
+    let n = cores(found).round() as u64;
+    if n == 0 { String::new() } else { format!(", freed {n} core{}", if n == 1 { "" } else { "s" }) }
+}
+
+pub fn log_lines(found: &[Leftover]) -> Vec<String> {
+    let mut by: BTreeMap<&str, Vec<Leftover>> = BTreeMap::new();
+    for l in found {
+        by.entry(l.session.as_str()).or_default().push(l.clone());
+    }
+    by.into_iter()
+        .map(|(session, group)| {
+            let what = if session.starts_with("removed worktree") { session.to_string() } else { format!("closed session {session}") };
+            format!(
+                "stopped {} leftover process{} of {what}{}",
+                group.len(),
+                if group.len() == 1 { "" } else { "es" },
+                cores_text(&group)
+            )
+        })
+        .collect()
+}
+
+pub fn note(found: &[Leftover]) -> Option<String> {
+    if found.is_empty() {
+        return None;
+    }
+    let n = cores(found).round() as u64;
+    let hours = found.iter().map(|l| l.age_secs).fold(0.0, f64::max) / 3600.0;
+    Some(format!(
+        "{} process{} of closed sessions use {n} core{} and have run for up to {hours:.0} h",
+        found.len(),
+        if found.len() == 1 { "" } else { "es" },
+        if n == 1 { "" } else { "s" }
+    ))
+}
+
+#[cfg(target_os = "linux")]
+pub fn read_procs() -> Vec<Proc> {
+    use std::os::unix::fs::MetadataExt;
+    let me = unsafe { libc::geteuid() };
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
+    let uptime = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|t| t.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()))
+        .unwrap_or(0.0);
+    let mut out = Vec::new();
+    let Ok(dir) = std::fs::read_dir("/proc") else { return out };
+    for e in dir.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if pid == std::process::id() || e.metadata().map(|m| m.uid() != me).unwrap_or(true) {
+            continue;
+        }
+        let base = e.path();
+        let Ok(cg) = std::fs::read_to_string(base.join("cgroup")) else { continue };
+        let cgroup = cg.lines().find_map(|l| l.strip_prefix("0::")).unwrap_or("").to_string();
+        let cwd = std::fs::read_link(base.join("cwd")).ok().map(|p| p.to_string_lossy().into_owned());
+        let (mut cpu_secs, mut age_secs) = (0.0, 0.0);
+        if let Ok(stat) = std::fs::read_to_string(base.join("stat"))
+            && let Some(rest) = stat.rsplit_once(')').map(|r| r.1)
+        {
+            let f: Vec<&str> = rest.split_whitespace().collect();
+            let num = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            cpu_secs = (num(11) + num(12)) / ticks;
+            age_secs = (uptime - num(19) / ticks).max(0.0);
+        }
+        let env_session = std::fs::read(base.join("environ")).ok().and_then(|raw| {
+            raw.split(|b| *b == 0).find_map(|kv| {
+                std::str::from_utf8(kv).ok()?.strip_prefix("AGENTBENCH_SESSION=").map(str::to_string)
+            })
+        });
+        out.push(Proc { pid, cgroup, cwd, env_session, cpu_secs, age_secs });
+    }
+    out
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn read_procs() -> Vec<Proc> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn systemctl_stop(unit: &str) {
+    let _ = std::process::Command::new("systemctl")
+        .args(["--user", "stop", unit])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+#[cfg(not(target_os = "linux"))]
+fn systemctl_stop(_unit: &str) {}
+
+pub fn stop_slice(session: &str) {
+    systemctl_stop(&crate::cap::slice_name(session));
+}
+
+pub fn stop_session(session: &str) -> usize {
+    stop_session_in(&read_procs(), session, crate::cap::root_slice())
+}
+
+pub fn stop_session_in(procs: &[Proc], session: &str, root: &str) -> usize {
+    stop_slice(session);
+    let slice = crate::cap::slice_name(session);
+    let mine: Vec<Leftover> = procs
+        .iter()
+        .filter(|p| p.env_session.as_deref() == Some(session) || slice_of(&p.cgroup, root).as_deref() == Some(slice.as_str()))
+        .map(|p| Leftover { pid: p.pid, session: session.to_string(), cpu_secs: p.cpu_secs, age_secs: p.age_secs })
+        .collect();
+    stop(procs, &mine, root)
+}
+
+pub fn stop(procs: &[Proc], found: &[Leftover], root: &str) -> usize {
+    let pids: HashSet<u32> = found.iter().map(|l| l.pid).collect();
+    let mut units = HashSet::new();
+    for p in procs.iter().filter(|p| pids.contains(&p.pid)) {
+        match slice_of(&p.cgroup, root) {
+            Some(s) => units.insert(s),
+            None => p.cgroup.rsplit('/').next().filter(|c| c.ends_with(".scope")).is_some_and(|c| units.insert(c.to_string())),
+        };
+    }
+    for u in &units {
+        systemctl_stop(u);
+    }
+    #[cfg(unix)]
+    for pid in &pids {
+        unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
+    }
+    pids.len()
+}
+
+pub fn sweep(live_slices: &HashSet<String>, tree_roots: &[String], live_trees: &[String]) -> Vec<String> {
+    let procs = read_procs();
+    let root = crate::cap::root_slice();
+    let found = find(&procs, root, live_slices, tree_roots, live_trees);
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let lines = log_lines(&found);
+    stop(&procs, &found, root);
+    lines
+}
+
+pub fn pending(live_slices: &HashSet<String>, tree_roots: &[String], live_trees: &[String]) -> Vec<Leftover> {
+    find(&read_procs(), crate::cap::root_slice(), live_slices, tree_roots, live_trees)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proc(pid: u32, cgroup: &str, cwd: Option<&str>) -> Proc {
+        Proc { pid, cgroup: cgroup.into(), cwd: cwd.map(str::to_string), env_session: None, cpu_secs: 3600.0, age_secs: 3600.0 }
+    }
+
+    #[test]
+    fn only_closed_sessions_and_deleted_worktree_cwds_are_found() {
+        let live: HashSet<String> = ["w-live.slice".to_string()].into();
+        let procs = vec![
+            proc(1, "/u/w.slice/w-dead.slice/run-p1.scope", None),
+            proc(2, "/u/w.slice/w-live.slice/run-p2.scope", None),
+            proc(3, "/u/app.service", Some("/home/x/.worktrees/gone/crate (deleted)")),
+            proc(4, "/u/app.service", Some("/home/x/.worktrees/alive/crate (deleted)")),
+            proc(5, "/u/app.service", Some("/elsewhere/crate (deleted)")),
+            proc(6, "/u/app.service", Some("/home/x/.worktrees/gone2")),
+            proc(7, "/u/w.slice/w-live.slice/x.scope", Some("/home/x/.worktrees/gone/y (deleted)")),
+        ];
+        let found = find(&procs, "w", &live, &["/home/x/.worktrees".into()], &["/home/x/.worktrees/alive".into()]);
+        let pids: Vec<u32> = found.iter().map(|l| l.pid).collect();
+        assert_eq!(pids, vec![1, 3]);
+        assert_eq!(found[0].session, "dead");
+        assert_eq!(found[1].session, "removed worktree gone");
+    }
+
+    #[test]
+    fn the_log_line_names_the_session_and_the_cores() {
+        let l = |pid, s: &str| Leftover { pid, session: s.into(), cpu_secs: 3600.0, age_secs: 3600.0 };
+        let lines = log_lines(&[l(1, "abc"), l(2, "abc"), l(3, "abc")]);
+        assert_eq!(lines, vec!["stopped 3 leftover processes of closed session abc, freed 3 cores"]);
+        assert!(note(&[l(1, "abc")]).unwrap().contains("1 process of closed sessions use 1 core"));
+        assert_eq!(note(&[]), None);
+    }
+}

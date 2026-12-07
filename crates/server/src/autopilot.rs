@@ -746,6 +746,8 @@ pub struct Autopilot {
     notified: Arc<Mutex<HashMap<Id, i64>>>,
     dirty: Arc<Mutex<HashMap<Id, DirtyMain>>>,
     swept_at: Arc<Mutex<Option<i64>>>,
+    leftovers_at: Arc<Mutex<Option<i64>>>,
+    leftovers_on: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) disk_probe: Arc<Mutex<DiskProbe>>,
 }
 
@@ -772,6 +774,8 @@ impl Autopilot {
             notified: Default::default(),
             dirty: Default::default(),
             swept_at: Default::default(),
+            leftovers_at: Default::default(),
+            leftovers_on: Default::default(),
             disk_probe: Arc::new(Mutex::new(Arc::new(crate::target_dirs::free_space))),
         }
     }
@@ -1047,6 +1051,10 @@ impl Autopilot {
             let m = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
             (m.state() == PressureState::Ok, m.pause_notice("the primary", limits))
         };
+        let primary = (primary.0, primary.1.map(|t| match self.leftover_note() {
+            Some(n) => format!("{t}. Also: {n}"),
+            None => t,
+        }));
         match primary {
             (_, Some(text)) => self.pause_for_pressure(0, "the primary", &text),
             (true, None) => self.resume_after_pressure(0),
@@ -1141,6 +1149,7 @@ impl Autopilot {
             self.sweep_target_dirs(now);
         }
         self.sweep_worktrees_at(now);
+        self.sweep_leftovers_at(now);
         self.ship_untracked(now);
         if !low {
             self.start_more();
@@ -1149,6 +1158,40 @@ impl Autopilot {
             self.idle_projects(now);
             self.judge_unset(now);
         }
+    }
+
+    fn leftover_scope(&self) -> (HashSet<String>, Vec<String>, Vec<String>) {
+        let store = self.store();
+        let live: HashSet<String> = store.sessions().unwrap_or_default().iter().map(|s| agent_core::cap::slice_name(&s.id.to_string())).collect();
+        let trees: Vec<String> = store.worktrees(None).unwrap_or_default().into_iter().map(|w| w.path).collect();
+        let roots: Vec<String> = trees.iter().filter_map(|p| Path::new(p).parent().map(|d| d.to_string_lossy().into_owned())).collect::<HashSet<_>>().into_iter().collect();
+        (live, roots, trees)
+    }
+
+    pub fn sweep_leftovers(&self, on: bool) {
+        self.leftovers_on.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn sweep_leftovers_at(&self, now: i64) {
+        if !self.leftovers_on.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        {
+            let mut at = self.leftovers_at.lock().unwrap_or_else(|e| e.into_inner());
+            if at.is_some_and(|t| now - t < 60_000) {
+                return;
+            }
+            *at = Some(now);
+        }
+        let (live, roots, trees) = self.leftover_scope();
+        for line in agent_core::leftovers::sweep(&live, &roots, &trees) {
+            self.log(None, None, &line);
+        }
+    }
+
+    pub fn leftover_note(&self) -> Option<String> {
+        let (live, roots, trees) = self.leftover_scope();
+        agent_core::leftovers::note(&agent_core::leftovers::pending(&live, &roots, &trees))
     }
 
     pub fn sweep_worktrees(&self) {
@@ -2470,6 +2513,7 @@ pub fn run_deploy(dir: &Path, command: &str, limit: Duration) -> Result<String, 
 
 pub fn spawn(runner: Runner) {
     let ap = Autopilot::new(runner.clone());
+    ap.sweep_leftovers(true);
     let watcher = ap.clone();
     tokio::spawn(async move {
         let mut reader = Some(crate::host::Reader::system());

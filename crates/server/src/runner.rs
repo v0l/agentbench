@@ -635,6 +635,10 @@ impl Runner {
         for agent in self.agents.values() {
             agent.end(session);
         }
+        let id = session.to_string();
+        std::thread::spawn(move || {
+            agent_core::leftovers::stop_session(&id);
+        });
     }
 
     pub fn jobs(&self, session: SessionId) -> Vec<agentbench_core::Job> {
