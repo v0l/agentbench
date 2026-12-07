@@ -269,6 +269,7 @@ pub fn router(api: Api) -> Router {
         .route("/api/settings/supervisor-log", get(get_supervisor_log_settings).put(put_supervisor_log_settings))
         .route("/api/sessions/{id}", get(session).patch(rename_session).delete(delete_session))
         .route("/api/sessions/{id}/messages", get(messages).post(send))
+        .route("/api/search", get(search))
         .route("/api/sessions/{id}/interrupt", post(interrupt))
         .route("/api/sessions/{id}/rewind", post(rewind))
         .route("/api/sessions/{id}/release", post(release))
@@ -1958,6 +1959,24 @@ async fn messages(
     Ok(Json(rows))
 }
 
+#[derive(Deserialize)]
+struct SearchParams {
+    #[serde(default)]
+    q: String,
+    project: Option<Id>,
+}
+
+async fn search(
+    State(api): State<Api>,
+    Query(p): Query<SearchParams>,
+) -> Reply<agentbench_core::SearchResults> {
+    let store = api.runner.store().clone();
+    let found = tokio::task::spawn_blocking(move || crate::search::search(&store, &p.q, p.project))
+        .await
+        .map_err(|e| bad(e.to_string()))??;
+    Ok(Json(found))
+}
+
 fn strip_inline_images(message: &mut serde_json::Value) {
     let Some(parts) = message["content"].as_array_mut() else {
         return;
@@ -2520,6 +2539,37 @@ mod tests {
         let text = msgs.to_string();
         assert!(text.contains("Hello big team and now"), "{text}");
         assert!(!text.contains("/zz-greet \\\"big"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn search_finds_the_session_and_message_across_chats_and_scopes_to_a_project() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let mut ids = Vec::new();
+        for word in ["pomegranate", "quince"] {
+            let (_, session) = call(
+                &f.app,
+                "POST",
+                "/api/sessions",
+                Some(json!({"project_id": pid, "agent": "echo", "place": {"kind": "main"}, "prompt": format!("remember the {word}")})),
+                T,
+            )
+            .await;
+            let id = sid(&session);
+            settle(&f.api, id).await;
+            ids.push(id);
+        }
+        let (s, found) = call(&f.app, "GET", &format!("/api/search?q=POMEGRANATE&project={pid}"), None, T).await;
+        assert_eq!(s, StatusCode::OK, "{found}");
+        let hits = found["hits"].as_array().unwrap();
+        assert!(!hits.is_empty(), "{found}");
+        assert!(hits.iter().all(|h| h["session_id"] == json!(ids[0].to_string())), "{found}");
+        assert!(hits[0]["snippet"].as_str().unwrap().contains("pomegranate"));
+        assert!(hits[0]["message_id"].as_i64().unwrap() > 0 && hits[0]["at"].as_i64().unwrap() > 0);
+        let (_, none) = call(&f.app, "GET", &format!("/api/search?q=pomegranate&project={}", pid + 1000), None, T).await;
+        assert!(none["hits"].as_array().unwrap().is_empty());
+        let (_, empty) = call(&f.app, "GET", "/api/search?q=", None, T).await;
+        assert!(empty["hits"].as_array().unwrap().is_empty());
     }
 
     #[tokio::test]

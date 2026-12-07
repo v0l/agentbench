@@ -32,6 +32,7 @@ pub mod node_git;
 mod cluster_tests;
 pub mod worker;
 pub mod scope;
+pub mod search;
 pub mod link;
 pub mod parking;
 pub mod placement;
