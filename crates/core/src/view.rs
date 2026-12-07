@@ -183,6 +183,29 @@ pub fn find(messages: &[Message], filter: ChatFilter, query: &str) -> Vec<Id> {
         .collect()
 }
 
+pub fn search_path(query: &str, project: Option<Id>) -> String {
+    let mut path = format!("/api/search?q={}", crate::supervisor_log::encode(query));
+    if let Some(p) = project {
+        path.push_str(&format!("&project={p}"));
+    }
+    path
+}
+
+pub fn reveal(messages: &[Message], filter: ChatFilter, open: &mut HashSet<Id>, id: Id) -> bool {
+    match run_containing(messages, filter, id) {
+        Some(first) => open.insert(first),
+        None => false,
+    }
+}
+
+pub fn step(at: usize, len: usize, forward: bool) -> usize {
+    match (len, forward) {
+        (0, _) => 0,
+        (_, true) => (at + 1) % len,
+        (_, false) => (at + len - 1) % len,
+    }
+}
+
 pub fn snippet(text: &str, query: &str, width: usize) -> String {
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let chars: Vec<char> = flat.chars().collect();
@@ -347,6 +370,51 @@ mod tests {
         assert!(s.contains("needle") && s.chars().count() <= 62, "{s}");
         assert!(s.starts_with('\u{2026}') && s.ends_with('\u{2026}'));
         assert_eq!(snippet("short one", "zzz", 60), "short one");
+    }
+
+    #[test]
+    fn stepping_wraps_in_both_directions() {
+        assert_eq!(step(0, 3, true), 1);
+        assert_eq!(step(2, 3, true), 0);
+        assert_eq!(step(0, 3, false), 2);
+        assert_eq!(step(0, 0, true), 0);
+    }
+
+    #[test]
+    fn a_long_transcript_is_searched_in_order_and_a_hidden_match_is_revealed() {
+        let mut m: Vec<Message> = Vec::new();
+        for i in 0..6000 {
+            let id = i * 4 + 1;
+            m.push(msg(id, Entry::user(format!("ask {i}"))));
+            m.push(msg(id + 1, Entry::Thinking { text: "hmm".into() }));
+            m.push(msg(id + 2, tool(if i % 1000 == 7 { "needletool" } else { "bash" }, "out")));
+            m.push(msg(id + 3, Entry::Assistant { text: if i % 1500 == 3 { format!("the NEEDLE {i}") } else { "ok".into() } }));
+        }
+        let found = find(&m, ChatFilter::TextOnly, "needle");
+        let want: Vec<Id> = [3, 1503, 3003, 4503, 7, 1007, 2007, 3007, 4007, 5007].iter().map(|i| i * 4 + if [3, 1503, 3003, 4503].contains(i) { 4 } else { 3 }).collect();
+        let mut sorted = want.clone();
+        sorted.sort();
+        assert_eq!(found, sorted);
+        let hidden = *found.iter().find(|id| (*id - 1) % 4 == 2).unwrap();
+        let mut open = HashSet::new();
+        assert!(reveal(&m, ChatFilter::TextOnly, &mut open, hidden));
+        let first = run_containing(&m, ChatFilter::TextOnly, hidden).unwrap();
+        assert!(open.contains(&first));
+        assert_eq!(drawn_as(&m, ChatFilter::TextOnly, &open, hidden), hidden);
+        let mut at = 0;
+        let mut walked = Vec::new();
+        for _ in 0..found.len() {
+            walked.push(found[at]);
+            at = step(at, found.len(), true);
+        }
+        assert_eq!(walked, found);
+        assert_eq!(at, 0);
+    }
+
+    #[test]
+    fn the_search_path_encodes_the_query() {
+        assert_eq!(search_path("a b&c", Some(4)), "/api/search?q=a%20b%26c&project=4");
+        assert_eq!(search_path("x", None), "/api/search?q=x");
     }
 
     #[test]

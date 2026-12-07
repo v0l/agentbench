@@ -3993,6 +3993,9 @@ mod tests {
         keep("issues", &issues);
         let (_, messages) = call(&f.app, "GET", &format!("/api/sessions/{id}/messages"), None, T).await;
         keep("messages", &messages);
+        let (_, found) = call(&f.app, "GET", "/api/search?q=hello", None, T).await;
+        keep("search", &found);
+        let _: agentbench_core::SearchResults = serde_json::from_value(found).unwrap();
         let (_, changes) = call(&f.app, "GET", "/api/changes", None, T).await;
         keep("changes", &changes);
         let pid_num = pid;

@@ -333,6 +333,7 @@ impl App {
                 {
                     c.interrupt(s.id);
                 }
+                self.find_keys(ui, s.id);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let (_, word) = status_look(s.status);
@@ -651,6 +652,7 @@ impl App {
         if !collapsed {
             self.chat_header(ui, &s, tree.as_ref());
         }
+        self.search_bar(ui, s.id);
         let panels = crate::probe::span(crate::probe::Part::Panels);
         if !collapsed && self.supervisor_chat() == Some(s.id) {
             self.autopilot_panel(ui);
@@ -679,6 +681,7 @@ impl App {
             toggle = key.clicked();
             let (_, word) = status_look(s.status);
             lamp(ui, word, s.status != SessionStatus::Stopped, s.status == SessionStatus::Failed);
+            self.find_keys(ui, s.id);
             let tint = if attention { WARN } else { VALUE };
             Line::new().value(&words).size(12.0).tint(tint).elided(ui);
         });
@@ -740,6 +743,12 @@ impl App {
         if seek_to.is_some() {
             self.follow = false;
         }
+        let prepared = self.prepare_view(s.id, &messages, seek_to);
+        let seek_to = prepared.jump.or(seek_to);
+        if seek_to.is_some() {
+            self.follow = false;
+        }
+        self.chat_keys(ui, s.id);
         let mut area = egui::ScrollArea::vertical()
             .id_salt(("transcript", s.id))
             .max_height(rect.height())
@@ -800,6 +809,19 @@ impl App {
                     Some(_) if skipping => continue,
                     _ => skipping = false,
                 }
+                let plan = &prepared.plan[i];
+                if let Some(run) = &plan.head {
+                    let top = ui.cursor().min.y;
+                    if find::run_line(ui, run) {
+                        self.toggle_run(s.id, run.first);
+                        ui.ctx().request_repaint();
+                    }
+                    place.see(m.id, top, ui.cursor().min.y - top);
+                    ui.add_space(6.0);
+                }
+                if !plan.show {
+                    continue;
+                }
                 let until = messages.get(i + 1).map_or(i64::MAX, |n| n.created_at);
                 let spoken: Vec<&str> = haru
                     .iter()
@@ -843,6 +865,15 @@ impl App {
                     haru_line(&mut one, words);
                 }
                 let used = one.min_rect();
+                if prepared.hits.contains(&m.id) {
+                    let tint = if prepared.current == Some(m.id) { READOUT } else { ETCH };
+                    ui.painter().rect_stroke(
+                        used.expand2(Vec2::new(3.0, 1.0)),
+                        2,
+                        Stroke::new(1.0, tint),
+                        egui::StrokeKind::Outside,
+                    );
+                }
                 let h = (used.bottom().max(column.top()) - column.top()).max(0.0);
                 if heights.known(m.id).is_none_or(|k| (k - h).abs() > 0.5) {
                     place.remeasured();
@@ -891,6 +922,7 @@ impl App {
         if repaint {
             ui.ctx().request_repaint();
         }
+        let holding = place.holding();
         if let Some(t) = self.transcripts.get_mut(&s.id) {
             t.place = place;
             if shift.is_some() {
@@ -917,7 +949,7 @@ impl App {
         }
         let at_bottom =
             scroll.state.clamped_offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 4.0;
-        self.follow = at_bottom;
+        self.follow = at_bottom && !holding;
         if !at_bottom {
             self.latest_key(ui, scroll.inner_rect);
         }

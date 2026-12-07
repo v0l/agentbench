@@ -1,6 +1,6 @@
 use super::app::{App, Overlay, Pending, Pick, Tone, commands};
 use super::text::{Piece, cols, hard_wrap, line, markdown, truncate, wrap};
-use agentbench_core::{Entry, Message, Session, SessionStatus, Usage};
+use agentbench_core::{ChatFilter, Entry, Id, Message, Session, SessionStatus, Usage, view};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -383,19 +383,40 @@ fn text_paragraphs(body: &[Piece]) -> Vec<Vec<Piece>> {
     paras
 }
 
-pub fn transcript(
+pub fn transcript_marked(
     messages: &[Message],
     queued: &[String],
     expanded: bool,
     width: usize,
-) -> Vec<Line<'static>> {
+    filter: ChatFilter,
+    open: &std::collections::HashSet<Id>,
+    hits: &[Id],
+) -> (Vec<Line<'static>>, Vec<(Id, usize)>) {
     let mut rows: Vec<Line<'static>> = Vec::new();
+    let mut starts: Vec<(Id, usize)> = Vec::new();
     let mut prev: Option<&Entry> = None;
     let messages = agentbench_core::shown(messages);
-    for m in &messages {
-        let body = entry_lines(m, expanded, width);
+    let plan = view::plan(&messages, filter, open);
+    for (m, p) in messages.iter().zip(&plan) {
+        if let Some(run) = &p.head {
+            if !rows.is_empty() {
+                rows.push(Line::default());
+            }
+            starts.push((m.id, rows.len()));
+            rows.push(line(piece(&format!("  {}", run.label()), dim())));
+            prev = None;
+        }
+        if !p.show {
+            continue;
+        }
+        let mut body = entry_lines(m, expanded, width);
         if body.is_empty() {
             continue;
+        }
+        if hits.contains(&m.id)
+            && let Some(first) = body.first_mut()
+        {
+            first.spans.insert(0, Span::styled("\u{258c}", Style::default().fg(Color::Yellow)));
         }
         let tight = matches!(
             (prev, &m.entry),
@@ -407,6 +428,7 @@ pub fn transcript(
         if !rows.is_empty() && !tight {
             rows.push(Line::default());
         }
+        starts.push((m.id, rows.len()));
         rows.extend(body);
         prev = Some(&m.entry);
     }
@@ -421,7 +443,7 @@ pub fn transcript(
             rows.extend(wrap(&para, width, &lead, &piece("  ", dim())));
         }
     }
-    rows
+    (rows, starts)
 }
 
 fn usage_text(u: &Usage) -> String {
@@ -606,6 +628,8 @@ fn overlay_lines(app: &App, width: usize) -> Vec<Line<'static>> {
                 ("pgup / pgdn, wheel", "scroll"),
                 ("ctrl+end", "back to the bottom"),
                 ("ctrl+o", "show tool output and thinking"),
+                ("t (when scrolled up), ctrl+t", "cycle the view: everything, text and tools, text only"),
+                ("/, ctrl+f", "search this chat; enter next, shift+tab back, esc close"),
             ] {
                 rows.push(line(vec![
                     (format!("  {k:<28}"), Style::default().fg(ACCENT)),
@@ -704,11 +728,46 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &mut View) {
     ])
     .areas(area);
 
-    f.render_widget(Paragraph::new(title_line(app, width)), title);
-
+    let title_text = match &app.find {
+        Some(f) => {
+            let count = if f.text.is_empty() {
+                String::new()
+            } else if f.matches.is_empty() {
+                "  0 of 0".to_string()
+            } else {
+                format!("  {} of {}", f.at + 1, f.matches.len())
+            };
+            line(piece(
+                &truncate(&format!("find: {}{count}  enter next, shift+tab back, esc close", f.text), width),
+                Style::default().fg(Color::Yellow),
+            ))
+        }
+        None => {
+            let shown = match app.filter {
+                ChatFilter::Everything => String::new(),
+                other => format!("  [{}]", other.label()),
+            };
+            let mut l = title_line(app, width.saturating_sub(cols(&shown)));
+            if !shown.is_empty() {
+                l.spans.push(Span::styled(shown, Style::default().fg(Color::Yellow)));
+            }
+            l
+        }
+    };
+    f.render_widget(Paragraph::new(title_text), title);
     if app.lines_stale || view.width != width || view.expanded != app.expanded {
         let queued = app.session.as_ref().map(|s| s.queued.as_slice()).unwrap_or_default();
-        view.lines = transcript(&app.messages, queued, app.expanded, width);
+        let (lines, starts) = transcript_marked(
+            &app.messages,
+            queued,
+            app.expanded,
+            width,
+            app.filter,
+            &app.open_runs,
+            &app.find.as_ref().map(|f| f.matches.clone()).unwrap_or_default(),
+        );
+        view.lines = lines;
+        app.starts = starts;
         view.width = width;
         view.expanded = app.expanded;
         app.lines_stale = false;
@@ -716,6 +775,18 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &mut View) {
     let total = view.lines.len();
     let height = body.height as usize;
     let max_scroll = total.saturating_sub(height);
+    let wanted = app.find.as_mut().filter(|f| f.go).and_then(|f| {
+        f.go = false;
+        f.matches.get(f.at).copied()
+    });
+    if let Some(id) = wanted {
+        if view::reveal(&agentbench_core::shown(&app.messages), app.filter, &mut app.open_runs, id) {
+            app.lines_stale = true;
+            app.find.as_mut().map(|f| f.go = true);
+        } else if let Some((_, row)) = app.starts.iter().find(|(i, _)| *i == id) {
+            app.scroll = total.saturating_sub(row + height / 2).min(max_scroll);
+        }
+    }
     app.scroll = app.scroll.min(max_scroll);
     let end = total - app.scroll;
     let start = end.saturating_sub(height);
@@ -819,6 +890,7 @@ mod tests {
     use super::super::app::tests::*;
     use super::*;
     use agentbench_core::Question;
+    use crossterm::event::{KeyCode, KeyModifiers};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -1159,6 +1231,76 @@ mod tests {
         for (w, h) in [(1, 1), (5, 3), (10, 6), (20, 4)] {
             render(&mut a, w, h);
         }
+    }
+
+    fn long_chat() -> App {
+        let mut a = app();
+        let tool = |id, name: &str| msg(id, Entry::Tool { call_id: format!("c{id}"), name: name.into(), input: serde_json::json!({}), output: Some("out".into()), error: false });
+        let mut rows = Vec::new();
+        for i in 0..20 {
+            let base = i * 10 + 1;
+            rows.push(msg(base, Entry::user(format!("question {i}"))));
+            rows.push(msg(base + 1, Entry::Thinking { text: "pondering".into() }));
+            rows.push(tool(base + 2, "bash"));
+            rows.push(tool(base + 3, if i == 12 { "zebra_tool" } else { "read" }));
+            rows.push(msg(base + 4, Entry::Assistant { text: format!("answer {i}") }));
+        }
+        a.open(session(SessionStatus::Idle), rows);
+        a
+    }
+
+    #[test]
+    fn the_text_only_view_folds_tool_runs_into_a_count_line() {
+        let mut a = long_chat();
+        a.filter = ChatFilter::TextOnly;
+        let shown = joined(&render(&mut a, 70, 30));
+        assert!(shown.contains("2 tool calls hidden"), "{shown}");
+        assert!(!shown.contains("pondering") && !shown.contains("bash"), "{shown}");
+        assert!(shown.contains("answer 19"), "{shown}");
+        assert!(shown.contains("[text only]"), "{shown}");
+    }
+
+    #[test]
+    fn t_cycles_the_view_when_scrolled_up() {
+        let mut a = long_chat();
+        render(&mut a, 70, 12);
+        a.scroll_by(5);
+        a.key(press(KeyCode::Char('t')), 10);
+        assert_eq!(a.filter, ChatFilter::TextAndTools);
+        a.key(press(KeyCode::Char('t')), 10);
+        assert_eq!(a.filter, ChatFilter::TextOnly);
+        a.key(press(KeyCode::Char('t')), 10);
+        assert_eq!(a.filter, ChatFilter::Everything);
+        assert_eq!(a.editor.text(), "");
+    }
+
+    #[test]
+    fn slash_search_finds_steps_and_opens_a_hidden_run() {
+        let mut a = long_chat();
+        a.filter = ChatFilter::TextOnly;
+        render(&mut a, 70, 12);
+        a.scroll_by(5);
+        a.key(press(KeyCode::Char('/')), 10);
+        for c in "zebra".chars() {
+            a.key(press(KeyCode::Char(c)), 10);
+        }
+        assert_eq!(a.find.as_ref().unwrap().matches.len(), 1);
+        let rows = render(&mut a, 70, 12);
+        assert!(joined(&rows).contains("find: zebra  1 of 1"), "{}", joined(&rows));
+        let rows = render(&mut a, 70, 12);
+        assert!(joined(&rows).contains("zebra_tool"), "the hidden run opened: {}", joined(&rows));
+        a.key(press(KeyCode::Esc), 10);
+        assert!(a.find.is_none());
+        a.key(press(KeyCode::Char('/')), 10);
+        for c in "answer 1".chars() {
+            a.key(press(KeyCode::Char(c)), 10);
+        }
+        let total = a.find.as_ref().unwrap().matches.len();
+        assert_eq!(total, 11);
+        a.key(press(KeyCode::Enter), 10);
+        assert_eq!(a.find.as_ref().unwrap().at, 1);
+        a.key(with(KeyCode::BackTab, KeyModifiers::SHIFT), 10);
+        assert_eq!(a.find.as_ref().unwrap().at, 0);
     }
 
     #[test]

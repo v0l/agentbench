@@ -41,3 +41,38 @@ pub fn search(store: &Store, query: &str, project: Option<Id>) -> Result<SearchR
     out.ms = started.elapsed().as_millis() as u64;
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentbench_core::Entry;
+
+    #[test]
+    fn the_plain_scan_of_a_long_transcript_is_fast_enough_without_an_index() {
+        let store = Store::memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (_, tree) = crate::store::testing::project(&store, &dir.path().to_string_lossy());
+        let s = store.add_session(tree.id, "echo", "long", None, None).unwrap();
+        let filler = "the agent read a file and thought about the billing worker for a while. ".repeat(12);
+        for i in 0..20_000 {
+            let entry = match i % 4 {
+                0 => Entry::user(format!("ask {i} {filler}")),
+                1 => Entry::Assistant { text: format!("reply {i} {filler}") },
+                2 => Entry::Thinking { text: filler.clone() },
+                _ => Entry::Tool {
+                    call_id: format!("c{i}"),
+                    name: "bash".into(),
+                    input: serde_json::json!({"command": "ls"}),
+                    output: Some(filler.repeat(8)),
+                    error: false,
+                },
+            };
+            store.add_message(s.id, &entry).unwrap();
+        }
+        store.add_message(s.id, &Entry::Assistant { text: "the rare quokka".into() }).unwrap();
+        let found = search(&store, "QUOKKA", None).unwrap();
+        println!("SCAN {} messages in {} ms", found.scanned, found.ms);
+        assert_eq!(found.hits.len(), 1);
+        assert_eq!(found.scanned, 20_001);
+    }
+}

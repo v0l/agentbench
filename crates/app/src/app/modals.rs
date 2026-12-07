@@ -1053,7 +1053,7 @@ impl App {
     }
 }
 
-const SHORTCUTS: [(&str, &str); 10] = [
+const SHORTCUTS: [(&str, &str); 12] = [
     ("F1", "this help"),
     ("Ctrl+N", "new chat: pick the project, agent, model and worktree"),
     ("Enter", "send the message"),
@@ -1061,6 +1061,8 @@ const SHORTCUTS: [(&str, &str); 10] = [
     ("Up / Down", "step through the messages you sent in this chat"),
     ("Esc", "stop the agent working in the open chat"),
     ("Ctrl+M", "speak instead of typing"),
+    ("T", "cycle the chat view: everything, text and tools, text only"),
+    ("Ctrl+F", "search this chat; Enter and Shift+Enter step through the matches"),
     ("Ctrl+V", "paste text or a picture into the message"),
     ("Ctrl+C", "clear the draft when no text is selected"),
     ("Esc in a dialog", "close it"),
