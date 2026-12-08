@@ -493,6 +493,12 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
     if !text.is_empty() {
         return line(piece(&truncate(&text, width), Style::default().fg(tone)));
     }
+    if let Some((_, quoted)) = &app.reply_to {
+        return line(piece(
+            &truncate(&format!("replying to: {quoted}  esc cancels"), width),
+            Style::default().fg(Color::Cyan),
+        ));
+    }
     let mut left: Vec<Piece> = Vec::new();
     match app.session.as_ref().map(|s| s.status) {
         Some(SessionStatus::Running) => match app.session.as_ref().and_then(|s| s.paused_until) {
@@ -665,6 +671,23 @@ fn overlay_lines(app: &App, width: usize) -> Vec<Line<'static>> {
                     (truncate(&s.title, width.saturating_sub(18)), style),
                     (format!("  {}", s.agent), dim()),
                     (format!("  {}", s.status.as_str()), dim()),
+                ]));
+            }
+            rows
+        }
+        Overlay::Reply { rows: items, at } => {
+            let mut rows = vec![line(piece(
+                "reply to  ↑↓ move  enter pick  esc close  (open ones marked)",
+                Style::default().add_modifier(Modifier::BOLD),
+            ))];
+            for (i, (id, text, open)) in items.iter().enumerate() {
+                let on = i == *at;
+                let style = if on { Style::default().fg(ACCENT) } else { dim() };
+                rows.push(line(vec![
+                    ((if on { "❯ " } else { "  " }).into(), style),
+                    ((if *open { "open " } else { "     " }).into(), Style::default().fg(Color::Yellow)),
+                    (format!("#{id} "), dim()),
+                    (truncate(text, width.saturating_sub(24)), style),
                 ]));
             }
             rows
@@ -930,6 +953,24 @@ mod tests {
         a.messages[1].rewound = Some("open".into());
         let rows = render(&mut a, 60, 12);
         assert!(joined(&rows).contains("rewound ok"), "{}", joined(&rows));
+    }
+
+    #[test]
+    fn the_reply_picker_marks_open_messages_and_the_chip_names_the_target() {
+        let mut a = app();
+        a.open(
+            session(SessionStatus::Idle),
+            vec![msg(1, Entry::user("is it shipped?")), msg(2, Entry::user("thanks"))],
+        );
+        a.key(press(KeyCode::Char('r')), 10);
+        let all = joined(&render(&mut a, 60, 12));
+        assert!(all.contains("reply to") && all.contains("open") && all.contains("is it shipped?"), "{all}");
+        a.key(press(KeyCode::Down), 10);
+        a.key(press(KeyCode::Enter), 10);
+        let all = joined(&render(&mut a, 60, 12));
+        assert!(all.contains("replying to: is it shipped?"), "{all}");
+        let narrow = joined(&render(&mut a, 30, 12));
+        assert!(narrow.contains("replying to"), "{narrow}");
     }
 
     #[test]

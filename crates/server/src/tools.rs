@@ -2577,7 +2577,7 @@ mod tests {
         let rows = b.s.messages(b.boss, 0).unwrap();
         let stored = rows.iter().find(|m| m.id == first).unwrap();
         assert_eq!(stored.reply.as_ref().unwrap().marker(), "logged #7");
-        assert!(agentbench_core::reply::open_messages(&rows).is_empty());
+        assert!(agentbench_core::reply::open_messages(&agentbench_core::shown(&rows)).is_empty());
     }
 
     fn say(b: &Boss, text: &str) {

@@ -2584,7 +2584,7 @@ mod tests {
         assert_eq!(s, StatusCode::ACCEPTED, "{e}");
         settle(&f.api, id).await;
         let (_, msgs) = call(&f.app, "GET", &path, None, T).await;
-        let replied: Vec<_> = msgs.as_array().unwrap().iter().filter(|m| m["reply"]["to"] == first).collect();
+        let replied: Vec<_> = msgs.as_array().unwrap().iter().filter(|m| m["reply"]["to"] == first * agentbench_core::SHOWN_PER_ROW).collect();
         assert_eq!(replied.len(), 1, "{msgs}");
         assert_eq!(replied[0]["reply"]["status"], "answered");
         let (s, _) = call(&f.app, "POST", &path, Some(json!({"text": "x", "reply_to": 999_999})), T).await;
@@ -4051,6 +4051,17 @@ mod tests {
         keep("messages", &messages);
         let (_, found) = call(&f.app, "GET", "/api/search?q=hello", None, T).await;
         keep("search", &found);
+        let store = f.api.runner.store().clone();
+        store.set_setting(crate::replies::CUTOFF_SETTING, "0").unwrap();
+        let asked = store.add_message(id, &agentbench_core::Entry::user("is the fixture recorded?")).unwrap();
+        let later = agentbench_core::Reply { to: asked.id * agentbench_core::SHOWN_PER_ROW, status: agentbench_core::ReplyStatus::Later, issue: None, due: Some(5) };
+        store.add_reply(id, &agentbench_core::Entry::Assistant { text: "checking".into() }, &later).unwrap();
+        let unreplied = store.add_message(id, &agentbench_core::Entry::user("and the open list?")).unwrap();
+        let (_, open) = call(&f.app, "GET", &format!("/api/sessions/{id}/open-messages"), None, T).await;
+        assert!(open.as_array().is_some_and(|a| a.len() == 2), "{open}");
+        keep("open_messages", &open);
+        let (_, closed) = call(&f.app, "POST", &format!("/api/sessions/{id}/messages/{}/close", unreplied.id * agentbench_core::SHOWN_PER_ROW), None, T).await;
+        keep("message_closed", &closed);
         let _: agentbench_core::SearchResults = serde_json::from_value(found).unwrap();
         let (_, changes) = call(&f.app, "GET", "/api/changes", None, T).await;
         keep("changes", &changes);

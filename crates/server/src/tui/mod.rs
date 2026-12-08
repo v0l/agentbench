@@ -166,6 +166,14 @@ impl Backend for Loop {
         let net = self.net.clone();
         match cmd {
             Cmd::Quit => return true,
+            Cmd::SendReply(text, to) => {
+                if let Some(id) = app.session.as_ref().map(|s| s.id) {
+                    self.spawn(async move {
+                        net.send_reply(id, &text, to).await?;
+                        Ok(None)
+                    });
+                }
+            }
             Cmd::Send(text) => match app.session.as_ref().map(|s| s.id) {
                 Some(id) => self.spawn(async move {
                     net.send(id, &text).await?;

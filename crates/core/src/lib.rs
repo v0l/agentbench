@@ -11,7 +11,7 @@ pub use approval::{
     API_APPROVALS, Approval, ApprovalChoice, ApprovalDecision, ApprovalKind, ChoiceKind, Decide, Fact, FactList,
     OpenApproval, Risk,
 };
-pub use reply::{API_REPLY, OpenMessage, Reply, ReplyStatus};
+pub use reply::{API_REPLY, MessageClosed, OpenMessage, Reply, ReplyStatus};
 pub use view::{API_SEARCH, ChatFilter, SearchHit, SearchResults};
 pub use supervisor_log::{LogItem, LogQuery, LogSettings, SupervisorLog};
 use serde::{Deserialize, Serialize};

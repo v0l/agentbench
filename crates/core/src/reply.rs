@@ -88,6 +88,11 @@ pub struct OpenMessage {
     pub later: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageClosed {
+    pub closed: Id,
+}
+
 pub fn asks_something(entry: &Entry) -> bool {
     matches!(entry, Entry::User { text, attachments, from } if from.is_empty() && (!attachments.is_empty() || !is_acknowledgement(text)))
 }

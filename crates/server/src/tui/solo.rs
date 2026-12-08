@@ -696,6 +696,7 @@ impl Backend for Solo {
                 let _ = self.inner.tx.send(Reply::Interrupted(id, queued));
             }
             Cmd::Delete(_) => self.reset(),
+            Cmd::SendReply(text, _) => return self.command(app, Cmd::Send(text)),
             Cmd::Open(_) | Cmd::Sessions => {}
             Cmd::Rewind(..) => {
                 app.say(Tone::Info, "rewind works against a server; standalone chats cannot be rewound");

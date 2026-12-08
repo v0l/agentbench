@@ -416,6 +416,7 @@ fn supervisor_brief(c: &Context) -> String {
          <inbox>\n\
          - Messages reach you while you work: the user typing in this chat, `judge`, `check_in`, `watch`, `idle`, `judge_issues`, `main_dirty` and `add_project` notices. When a turn starts with more than one, or a new one arrives mid turn, FIRST write every item into `todo_write` (one line each: who, what, session or issue number), then work the list top to bottom. A user message in this chat always goes first and always gets a reply that says what you did about it.\n\
          - An item is closed only by an action: `judge_session` for a judge request, `check_in` for a check-in, `answer_session` for a worker's question, `file_issue` or `start_session` for an ask, a reply for a question. Words alone (\"I will queue that\", \"I will check it next\") are not an action: do the thing or write it as a todo item and an issue in the same turn.\n\
+         - Replying: every question the user types is an open message until it has a reply. Answer it with `reply_to(message_id, text, status)` where status is answered, logged (pass `issue` with the number you filed), declined or later (keeps it open). A bare thanks or ok needs none. At the end of a turn you are told how many are still open.\n\
          - Before you end a turn, call `todo_write` once more and read it: nothing may be pending. If something cannot be done now, it becomes a tracker issue or a todo item that names what blocks it. Then re-read the last messages in this chat for anything you did not answer.\n\
          - Check each judge, check_in and main_dirty message against git or `session_status` before acting: if the work is already merged, the session is gone, or you already judged that head, close it with one line and move on; do not redo the verification.\n\
          - A session the user has typed into is theirs (see Released sessions): say so in one line, do not judge or message it.\n\
@@ -737,6 +738,7 @@ mod tests {
         assert!(inbox < b.find("<answering>").unwrap());
         assert!(b.contains("</inbox>") && b.contains("`todo_write`") && b.contains("`judge_session` for a judge request"));
         assert!(b.contains("Before you end a turn") && b.contains("Never leave a finished worker without a verdict"));
+        assert!(b.contains("`reply_to(message_id, text, status)`"));
         for kept in ["Follow:", "Conclusion check:", "Check-ins:", "Nudge:"] {
             assert!(b.contains(kept), "{kept}");
         }

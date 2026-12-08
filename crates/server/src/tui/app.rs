@@ -52,6 +52,7 @@ pub enum Tone {
 pub enum Cmd {
     Quit,
     Send(String),
+    SendReply(String, Id),
     Answer { question: String, answers: Vec<String> },
     Decide { id: String, choice: usize },
     Interrupt,
@@ -79,6 +80,7 @@ pub enum Overlay {
     None,
     Sessions { items: Vec<Session>, at: usize },
     Rewind { rows: Vec<(Id, String)>, at: usize, edit: Option<String> },
+    Reply { rows: Vec<(Id, String, bool)>, at: usize },
     Help,
 }
 
@@ -121,6 +123,7 @@ pub struct App {
     pub lines_stale: bool,
     pub opening: bool,
     pub rewind_at: Option<Id>,
+    pub reply_to: Option<(Id, String)>,
     pub report: Option<agentbench_core::UsageReport>,
     pub standalone: bool,
     pub filter: ChatFilter,
@@ -178,6 +181,7 @@ impl App {
             lines_stale: true,
             opening: false,
             rewind_at: None,
+            reply_to: None,
             report: None,
             prompts: std::cell::RefCell::new(None),
             standalone: false,
@@ -519,6 +523,10 @@ impl App {
                 self.find = Some(Find::default());
                 return None;
             }
+            (KeyCode::Char('r'), false) if self.editor.is_empty() && !alt && !self.standalone && self.session.is_some() && self.open_approval().is_none() => {
+                self.open_reply_picker();
+                return None;
+            }
             (KeyCode::Char(c @ ('y' | 'n')), false) if self.editor.is_empty() && !alt && self.open_approval().is_some() => {
                 return self.approval_key(c);
             }
@@ -655,6 +663,10 @@ impl App {
             self.editor.clear();
             return None;
         }
+        if self.reply_to.is_some() && self.editor.is_empty() {
+            self.reply_to = None;
+            return None;
+        }
         if self.busy() {
             return Some(Cmd::Interrupt);
         }
@@ -760,6 +772,28 @@ impl App {
                 }
                 _ => None,
             },
+            Overlay::Reply { rows, at } => match k.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    self.overlay = Overlay::None;
+                    None
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    *at = at.saturating_sub(1);
+                    None
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *at = (*at + 1).min(rows.len().saturating_sub(1));
+                    None
+                }
+                KeyCode::Enter => {
+                    if let Some((id, text, _)) = rows.get(*at) {
+                        self.reply_to = Some((*id, text.clone()));
+                    }
+                    self.overlay = Overlay::None;
+                    None
+                }
+                _ => None,
+            },
             Overlay::None => None,
         }
     }
@@ -855,7 +889,28 @@ impl App {
                 return cmd;
             }
         }
+        if let Some((to, _)) = self.reply_to.take() {
+            return Some(Cmd::SendReply(text, to));
+        }
         Some(Cmd::Send(text))
+    }
+
+    fn open_reply_picker(&mut self) {
+        let shown = agentbench_core::shown(&self.messages);
+        let open: std::collections::HashSet<Id> =
+            agentbench_core::reply::open_messages(&shown).into_iter().collect();
+        let rows: Vec<(Id, String, bool)> = shown
+            .iter()
+            .filter(|m| m.rewound.is_none() && matches!(m.entry, Entry::User { .. } | Entry::Assistant { .. }))
+            .filter(|m| !m.entry.text().trim().is_empty())
+            .map(|m| (m.id, m.entry.text().lines().next().unwrap_or_default().trim().to_string(), open.contains(&m.id)))
+            .rev()
+            .collect();
+        if rows.is_empty() {
+            self.say(Tone::Error, "no message to reply to yet");
+            return;
+        }
+        self.overlay = Overlay::Reply { rows, at: 0 };
     }
 
     pub(crate) fn slash(&mut self, name: &str, arg: &str, text: &str) -> Option<Option<Cmd>> {
@@ -1188,6 +1243,32 @@ pub mod tests {
         );
         assert_eq!(a.overlay, Overlay::None);
         assert_eq!(a.rewind_at, None);
+    }
+
+    #[test]
+    fn r_opens_the_reply_picker_and_the_reply_goes_out_with_its_target() {
+        let mut a = app();
+        a.open(
+            session(SessionStatus::Idle),
+            vec![msg(1, Entry::user("is it shipped?")), msg(2, Entry::user("thanks"))],
+        );
+        a.key(press(KeyCode::Char('r')), 10);
+        let Overlay::Reply { rows, .. } = &a.overlay else { panic!("no picker") };
+        assert_eq!(rows.len(), 2);
+        assert!(rows[1].2 && !rows[0].2, "only the question is open, the thanks is not: {rows:?}");
+        a.key(press(KeyCode::Down), 10);
+        a.key(press(KeyCode::Enter), 10);
+        type_text(&mut a, "yes");
+        assert_eq!(
+            a.key(press(KeyCode::Enter), 10),
+            Some(Cmd::SendReply("yes".into(), agentbench_core::SHOWN_PER_ROW))
+        );
+        assert!(a.reply_to.is_none());
+        a.key(press(KeyCode::Char('r')), 10);
+        a.key(press(KeyCode::Enter), 10);
+        assert!(a.reply_to.is_some());
+        a.key(press(KeyCode::Esc), 10);
+        assert!(a.reply_to.is_none(), "escape cancels the target");
     }
 
     #[test]

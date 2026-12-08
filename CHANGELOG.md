@@ -7,6 +7,7 @@ All notable changes to Agentbench are listed here. The format follows
 ## [Unreleased]
 
 ### Added
+- Replies: any message can be replied to, by the user (`reply_to` on `POST /api/sessions/{id}/messages`, a reply key in the app, `r` in the terminal) and by the supervisor (the `reply_to` tool with status answered, logged, declined or later). The old questions answered log is replaced by an open messages list with a count, a quoted reply chip and a phone sheet; open messages come from the chat itself. API 35. See docs/replies.md.
 - Nodes report capabilities (gpu, gpu_run, cuda_tools, android, mac_ssh, win_ssh, data_disk, core_disk, fonts, display_tools, gh_auth, ram_gb). Issues get needs from a keyword table and a per project setting (`projects set-needs`), placement only uses hosts that have them, `start_session` with a node is refused when it lacks one unless forced, and a node session that reports a missing tool is moved to another host. See docs/cluster.md.
 - A chat view filter (everything, text and tools, text only) with a count line for each hidden run, kept per chat, and a search box in the chat (`Ctrl+F`, `/` in the terminal) with an all chats scope served by `GET /api/search`, API 34. See docs/chat.md.
 - Quota chips show the reset countdown inline (`5h 36% resets 4h12m`), mark stale readings with a dot, and a tap opens a sheet with the clock time in UTC and local time, the pace line and the spend, so phones no longer need hover.

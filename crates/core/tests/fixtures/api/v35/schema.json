@@ -107,6 +107,9 @@
       "waiting_on": []
     }
   ],
+  "message_closed": {
+    "closed": "number"
+  },
   "messages": [
     {
       "created_at": "number",
@@ -165,6 +168,14 @@
       "sessions": "number",
       "state": "string",
       "version": "string"
+    }
+  ],
+  "open_messages": [
+    {
+      "at": "number",
+      "id": "number",
+      "later": "bool",
+      "text": "string"
     }
   ],
   "outbox": {

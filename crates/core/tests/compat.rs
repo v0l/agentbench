@@ -134,11 +134,13 @@ fn reserialised(name: &str, json: &Value) -> Result<Value, String> {
         "node_link" => via::<nodes::NodeLinkMade>(name, json),
         "node_forgotten" => via::<nodes::NodeForgotten>(name, json),
         "search" => via::<SearchResults>(name, json),
+        "open_messages" => via::<Vec<OpenMessage>>(name, json),
+        "message_closed" => via::<MessageClosed>(name, json),
         other => Err(format!("{other} is not a response type")),
     }
 }
 
-const RESPONSES: [&str; 20] = ["search", "overview", "sessions", "issues", "messages", "changes", "pulls", "outbox", "github_settings", "restart_settings", "restarted", "supervisor_log", "supervisor_log_settings", "web_search", "web_search_test", "issue_work", "work_summary", "nodes", "node_link", "node_forgotten"];
+const RESPONSES: [&str; 22] = ["open_messages", "message_closed", "search", "overview", "sessions", "issues", "messages", "changes", "pulls", "outbox", "github_settings", "restart_settings", "restarted", "supervisor_log", "supervisor_log_settings", "web_search", "web_search_test", "issue_work", "work_summary", "nodes", "node_link", "node_forgotten"];
 
 fn fixture_dir(version: u32) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/api/v{version}"))
@@ -260,6 +262,8 @@ fn check(name: &str, json: &Value) -> Result<(), String> {
         "node_link" => response_still_holds::<nodes::NodeLinkMade>(name, json),
         "node_forgotten" => response_still_holds::<nodes::NodeForgotten>(name, json),
         "search" => response_still_holds::<SearchResults>(name, json),
+        "open_messages" => response_still_holds::<Vec<OpenMessage>>(name, json),
+        "message_closed" => response_still_holds::<MessageClosed>(name, json),
         "request_new_node_link" => decodes::<nodes::NewNodeLink>(name, json).map(|_| ()),
         "request_web_search_test" => decodes::<WebSearchTest>(name, json).map(|_| ()),
         "request_restart" => decodes::<RestartRequest>(name, json).map(|_| ()),
