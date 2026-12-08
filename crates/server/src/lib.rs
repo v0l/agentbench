@@ -32,6 +32,7 @@ pub mod iodev;
 pub mod ledger;
 pub mod local;
 pub mod loadread;
+pub mod osread;
 pub mod maindirty;
 pub mod memory;
 pub mod nodes;

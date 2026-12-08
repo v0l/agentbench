@@ -1,0 +1,196 @@
++-o IOBlockStorageDriver  <class IOBlockStorageDriver, id 0x100000a55, registered, matched, active, busy 0 (0 ms), retain 6>
+    {
+      "IOPropertyMatch" = {"device-type"="Generic"}
+      "CFBundleIdentifier" = "com.apple.iokit.IOStorageFamily"
+      "IOProviderClass" = "IOBlockStorageDevice"
+      "IOClass" = "IOBlockStorageDriver"
+      "IOPersonalityPublisher" = "com.apple.iokit.IOStorageFamily"
+      "CFBundleIdentifierKernel" = "com.apple.iokit.IOStorageFamily"
+      "IOProbeScore" = 0
+      "IOMatchedAtBoot" = Yes
+      "Statistics" = {"Operations (Write)"=0,"Latency Time (Write)"=0,"Bytes (Read)"=0,"Errors (Write)"=0,"Total Time (Read)"=0,"Latency Time (Read)"=0,"Retries (Read)"=0,"Errors (Read)"=0,"Total Time (Write)"=0,"Bytes (Write)"=0,"Operations (Read)"=0,"Retries (Write)"=0}
+      "IOMatchCategory" = "IODefaultMatchCategory"
+      "IOPowerManagement" = {"CapabilityFlags"=0,"CurrentPowerState"=0}
+    }
+    
+
++-o IOBlockStorageDriver  <class IOBlockStorageDriver, id 0x1000009b2, registered, matched, active, busy 0 (405 ms), retain 9>
+  | {
+  |   "IOClass" = "IOBlockStorageDriver"
+  |   "CFBundleIdentifier" = "com.apple.iokit.IOStorageFamily"
+  |   "IOProviderClass" = "IOBlockStorageDevice"
+  |   "IOPropertyMatch" = {"device-type"="Generic"}
+  |   "IOPowerManagement" = {"CapabilityFlags"=0,"CurrentPowerState"=0}
+  |   "IOProbeScore" = 0
+  |   "IOMatchedAtBoot" = Yes
+  |   "IOGeneralInterest" = "IOCommand is not serializable"
+  |   "IOMatchCategory" = "IODefaultMatchCategory"
+  |   "Statistics" = {"Operations (Write)"=139502109,"Latency Time (Write)"=0,"Bytes (Read)"=12948507009024,"Errors (Write)"=0,"Total Time (Read)"=419572898206164,"Latency Time (Read)"=0,"Retries (Read)"=0,"Errors (Read)"=0,"Total Time (Write)"=9697967725913,"Bytes (Write)"=3613314613248,"Operations (Read)"=1104005243,"Retries (Write)"=0}
+  |   "IOPersonalityPublisher" = "com.apple.iokit.IOStorageFamily"
+  |   "CFBundleIdentifierKernel" = "com.apple.iokit.IOStorageFamily"
+  | }
+  | 
+  +-o APPLE SSD AP1024R Media  <class IOMedia, id 0x1000009b3, registered, matched, active, busy 0 (406 ms), retain 13>
+    +-o IOMediaBSDClient  <class IOMediaBSDClient, id 0x1000009b5, registered, matched, active, busy 0 (0 ms), retain 6>
+    +-o IOGUIDPartitionScheme  <class IOGUIDPartitionScheme, id 0x1000009b7, !registered, !matched, active, busy 0 (402 ms), retain 8>
+
++-o IOBlockStorageDriver  <class IOBlockStorageDriver, id 0x10002cccc, registered, matched, active, busy 0 (26 ms), retain 8>
+  | {
+  |   "IOClass" = "IOBlockStorageDriver"
+  |   "CFBundleIdentifier" = "com.apple.iokit.IOStorageFamily"
+  |   "IOProviderClass" = "IOBlockStorageDevice"
+  |   "IOPropertyMatch" = {"device-type"="Generic"}
+  |   "IOPowerManagement" = {"CapabilityFlags"=0,"CurrentPowerState"=0}
+  |   "IOProbeScore" = 0
+  |   "IOMatchedAtBoot" = Yes
+  |   "IOGeneralInterest" = "IOCommand is not serializable"
+  |   "IOMatchCategory" = "IODefaultMatchCategory"
+  |   "Statistics" = {"Operations (Write)"=0,"Latency Time (Write)"=0,"Bytes (Read)"=17793024,"Errors (Write)"=0,"Total Time (Read)"=171724128,"Latency Time (Read)"=0,"Retries (Read)"=0,"Errors (Read)"=0,"Total Time (Write)"=0,"Bytes (Write)"=0,"Operations (Read)"=740,"Retries (Write)"=0}
+  |   "IOPersonalityPublisher" = "com.apple.iokit.IOStorageFamily"
+  |   "CFBundleIdentifierKernel" = "com.apple.iokit.IOStorageFamily"
+  | }
+  | 
+  +-o Apple Disk Image Media  <class IOMedia, id 0x10002cccd, registered, matched, active, busy 0 (26 ms), retain 12>
+    +-o IOMediaBSDClient  <class IOMediaBSDClient, id 0x10002cccf, registered, matched, active, busy 0 (1 ms), retain 6>
+    +-o IOGUIDPartitionScheme  <class IOGUIDPartitionScheme, id 0x10002ccd1, !registered, !matched, active, busy 0 (21 ms), retain 6>
+
++-o IOBlockStorageDriver  <class IOBlockStorageDriver, id 0x10002cceb, registered, matched, active, busy 0 (24 ms), retain 8>
+  | {
+  |   "IOClass" = "IOBlockStorageDriver"
+  |   "CFBundleIdentifier" = "com.apple.iokit.IOStorageFamily"
+  |   "IOProviderClass" = "IOBlockStorageDevice"
+  |   "IOPropertyMatch" = {"device-type"="Generic"}
+  |   "IOPowerManagement" = {"CapabilityFlags"=0,"CurrentPowerState"=0}
+  |   "IOProbeScore" = 0
+  |   "IOMatchedAtBoot" = Yes
+  |   "IOGeneralInterest" = "IOCommand is not serializable"
+  |   "IOMatchCategory" = "IODefaultMatchCategory"
+  |   "Statistics" = {"Operations (Write)"=0,"Latency Time (Write)"=0,"Bytes (Read)"=21794816,"Errors (Write)"=0,"Total Time (Read)"=273912808,"Latency Time (Read)"=0,"Retries (Read)"=0,"Errors (Read)"=0,"Total Time (Write)"=0,"Bytes (Write)"=0,"Operations (Read)"=2648,"Retries (Write)"=0}
+  |   "IOPersonalityPublisher" = "com.apple.iokit.IOStorageFamily"
+  |   "CFBundleIdentifierKernel" = "com.apple.iokit.IOStorageFamily"
+  | }
+  | 
+  +-o Apple Disk Image Media  <class IOMedia, id 0x10002ccec, registered, matched, active, busy 0 (24 ms), retain 12>
+    +-o IOMediaBSDClient  <class IOMediaBSDClient, id 0x10002ccee, registered, matched, active, busy 0 (0 ms), retain 6>
+    +-o IOGUIDPartitionScheme  <class IOGUIDPartitionScheme, id 0x10002ccf0, !registered, !matched, active, busy 0 (20 ms), retain 6>
+
++-o IOBlockStorageDriver  <class IOBlockStorageDriver, id 0x10002cd0c, registered, matched, active, busy 0 (20 ms), retain 8>
+  | {
+  |   "IOClass" = "IOBlockStorageDriver"
+  |   "CFBundleIdentifier" = "com.apple.iokit.IOStorageFamily"
+  |   "IOProviderClass" = "IOBlockStorageDevice"
+  |   "IOPropertyMatch" = {"device-type"="Generic"}
+  |   "IOPowerManagement" = {"CapabilityFlags"=0,"CurrentPowerState"=0}
+  |   "IOProbeScore" = 0
+  |   "IOMatchedAtBoot" = Yes
+  |   "IOGeneralInterest" = "IOCommand is not serializable"
+  |   "IOMatchCategory" = "IODefaultMatchCategory"
+  |   "Statistics" = {"Operations (Write)"=0,"Latency Time (Write)"=0,"Bytes (Read)"=2725191680,"Errors (Write)"=0,"Total Time (Read)"=10936320462,"Latency Time (Read)"=0,"Retries (Read)"=0,"Errors (Read)"=0,"Total Time (Write)"=0,"Bytes (Write)"=0,"Operations (Read)"=9704,"Retries (Write)"=0}
+  |   "IOPersonalityPublisher" = "com.apple.iokit.IOStorageFamily"
+  |   "CFBundleIdentifierKernel" = "com.apple.iokit.IOStorageFamily"
+  | }
+  | 
+  +-o Apple Disk Image Media  <class IOMedia, id 0x10002cd0d, registered, matched, active, busy 0 (21 ms), retain 12>
+    +-o IOMediaBSDClient  <class IOMediaBSDClient, id 0x10002cd0f, registered, matched, active, busy 0 (1 ms), retain 6>
+    +-o IOGUIDPartitionScheme  <class IOGUIDPartitionScheme, id 0x10002cd11, !registered, !matched, active, busy 0 (16 ms), retain 6>
+
++-o IOBlockStorageDriver  <class IOBlockStorageDriver, id 0x10002cd2e, registered, matched, active, busy 0 (21 ms), retain 8>
+  | {
+  |   "IOClass" = "IOBlockStorageDriver"
+  |   "CFBundleIdentifier" = "com.apple.iokit.IOStorageFamily"
+  |   "IOProviderClass" = "IOBlockStorageDevice"
+  |   "IOPropertyMatch" = {"device-type"="Generic"}
+  |   "IOPowerManagement" = {"CapabilityFlags"=0,"CurrentPowerState"=0}
+  |   "IOProbeScore" = 0
+  |   "IOMatchedAtBoot" = Yes
+  |   "IOGeneralInterest" = "IOCommand is not serializable"
+  |   "IOMatchCategory" = "IODefaultMatchCategory"
+  |   "Statistics" = {"Operations (Write)"=0,"Latency Time (Write)"=0,"Bytes (Read)"=987783168,"Errors (Write)"=0,"Total Time (Read)"=47017037327,"Latency Time (Read)"=0,"Retries (Read)"=0,"Errors (Read)"=0,"Total Time (Write)"=0,"Bytes (Write)"=0,"Operations (Read)"=58452,"Retries (Write)"=0}
+  |   "IOPersonalityPublisher" = "com.apple.iokit.IOStorageFamily"
+  |   "CFBundleIdentifierKernel" = "com.apple.iokit.IOStorageFamily"
+  | }
+  | 
+  +-o Apple Disk Image Media  <class IOMedia, id 0x10002cd2f, registered, matched, active, busy 0 (21 ms), retain 12>
+    +-o IOMediaBSDClient  <class IOMediaBSDClient, id 0x10002cd31, registered, matched, active, busy 0 (1 ms), retain 6>
+    +-o IOGUIDPartitionScheme  <class IOGUIDPartitionScheme, id 0x10002cd33, !registered, !matched, active, busy 0 (17 ms), retain 6>
+
++-o IOBlockStorageDriver  <class IOBlockStorageDriver, id 0x10002cd50, registered, matched, active, busy 0 (21 ms), retain 8>
+  | {
+  |   "IOClass" = "IOBlockStorageDriver"
+  |   "CFBundleIdentifier" = "com.apple.iokit.IOStorageFamily"
+  |   "IOProviderClass" = "IOBlockStorageDevice"
+  |   "IOPropertyMatch" = {"device-type"="Generic"}
+  |   "IOPowerManagement" = {"CapabilityFlags"=0,"CurrentPowerState"=0}
+  |   "IOProbeScore" = 0
+  |   "IOMatchedAtBoot" = Yes
+  |   "IOGeneralInterest" = "IOCommand is not serializable"
+  |   "IOMatchCategory" = "IODefaultMatchCategory"
+  |   "Statistics" = {"Operations (Write)"=0,"Latency Time (Write)"=0,"Bytes (Read)"=584163221504,"Errors (Write)"=0,"Total Time (Read)"=4743441437021,"Latency Time (Read)"=0,"Retries (Read)"=0,"Errors (Read)"=0,"Total Time (Write)"=0,"Bytes (Write)"=0,"Operations (Read)"=1913009,"Retries (Write)"=0}
+  |   "IOPersonalityPublisher" = "com.apple.iokit.IOStorageFamily"
+  |   "CFBundleIdentifierKernel" = "com.apple.iokit.IOStorageFamily"
+  | }
+  | 
+  +-o Apple Disk Image Media  <class IOMedia, id 0x10002cd51, registered, matched, active, busy 0 (21 ms), retain 12>
+    +-o IOMediaBSDClient  <class IOMediaBSDClient, id 0x10002cd53, registered, matched, active, busy 0 (2 ms), retain 6>
+    +-o IOGUIDPartitionScheme  <class IOGUIDPartitionScheme, id 0x10002cd55, !registered, !matched, active, busy 0 (17 ms), retain 6>
+
++-o IOBlockStorageDriver  <class IOBlockStorageDriver, id 0x10002cd71, registered, matched, active, busy 0 (20 ms), retain 8>
+  | {
+  |   "IOClass" = "IOBlockStorageDriver"
+  |   "CFBundleIdentifier" = "com.apple.iokit.IOStorageFamily"
+  |   "IOProviderClass" = "IOBlockStorageDevice"
+  |   "IOPropertyMatch" = {"device-type"="Generic"}
+  |   "IOPowerManagement" = {"CapabilityFlags"=0,"CurrentPowerState"=0}
+  |   "IOProbeScore" = 0
+  |   "IOMatchedAtBoot" = Yes
+  |   "IOGeneralInterest" = "IOCommand is not serializable"
+  |   "IOMatchCategory" = "IODefaultMatchCategory"
+  |   "Statistics" = {"Operations (Write)"=0,"Latency Time (Write)"=0,"Bytes (Read)"=282988122112,"Errors (Write)"=0,"Total Time (Read)"=29886263025927,"Latency Time (Read)"=0,"Retries (Read)"=0,"Errors (Read)"=0,"Total Time (Write)"=0,"Bytes (Write)"=0,"Operations (Read)"=12073763,"Retries (Write)"=0}
+  |   "IOPersonalityPublisher" = "com.apple.iokit.IOStorageFamily"
+  |   "CFBundleIdentifierKernel" = "com.apple.iokit.IOStorageFamily"
+  | }
+  | 
+  +-o Apple Disk Image Media  <class IOMedia, id 0x10002cd72, registered, matched, active, busy 0 (20 ms), retain 12>
+    +-o IOMediaBSDClient  <class IOMediaBSDClient, id 0x10002cd74, registered, matched, active, busy 0 (1 ms), retain 6>
+    +-o IOGUIDPartitionScheme  <class IOGUIDPartitionScheme, id 0x10002cd76, !registered, !matched, active, busy 0 (17 ms), retain 6>
+
++-o IOBlockStorageDriver  <class IOBlockStorageDriver, id 0x1000370b8, registered, matched, active, busy 0 (22 ms), retain 8>
+  | {
+  |   "IOClass" = "IOBlockStorageDriver"
+  |   "CFBundleIdentifier" = "com.apple.iokit.IOStorageFamily"
+  |   "IOProviderClass" = "IOBlockStorageDevice"
+  |   "IOPropertyMatch" = {"device-type"="Generic"}
+  |   "IOPowerManagement" = {"CapabilityFlags"=0,"CurrentPowerState"=0}
+  |   "IOProbeScore" = 0
+  |   "IOMatchedAtBoot" = Yes
+  |   "IOGeneralInterest" = "IOCommand is not serializable"
+  |   "IOMatchCategory" = "IODefaultMatchCategory"
+  |   "Statistics" = {"Operations (Write)"=0,"Latency Time (Write)"=0,"Bytes (Read)"=192157872128,"Errors (Write)"=0,"Total Time (Read)"=10617082462103,"Latency Time (Read)"=0,"Retries (Read)"=0,"Errors (Read)"=0,"Total Time (Write)"=0,"Bytes (Write)"=0,"Operations (Read)"=8943939,"Retries (Write)"=0}
+  |   "IOPersonalityPublisher" = "com.apple.iokit.IOStorageFamily"
+  |   "CFBundleIdentifierKernel" = "com.apple.iokit.IOStorageFamily"
+  | }
+  | 
+  +-o Apple Disk Image Media  <class IOMedia, id 0x1000370b9, registered, matched, active, busy 0 (22 ms), retain 12>
+    +-o IOMediaBSDClient  <class IOMediaBSDClient, id 0x1000370bb, registered, matched, active, busy 0 (1 ms), retain 6>
+    +-o IOGUIDPartitionScheme  <class IOGUIDPartitionScheme, id 0x1000370bd, !registered, !matched, active, busy 0 (17 ms), retain 6>
+
++-o IOBlockStorageDriver  <class IOBlockStorageDriver, id 0x100174944, registered, matched, active, busy 0 (22 ms), retain 8>
+  | {
+  |   "IOClass" = "IOBlockStorageDriver"
+  |   "CFBundleIdentifier" = "com.apple.iokit.IOStorageFamily"
+  |   "IOProviderClass" = "IOBlockStorageDevice"
+  |   "IOPropertyMatch" = {"device-type"="Generic"}
+  |   "IOPowerManagement" = {"CapabilityFlags"=0,"CurrentPowerState"=0}
+  |   "IOProbeScore" = 0
+  |   "IOMatchedAtBoot" = Yes
+  |   "IOGeneralInterest" = "IOCommand is not serializable"
+  |   "IOMatchCategory" = "IODefaultMatchCategory"
+  |   "Statistics" = {"Operations (Write)"=0,"Latency Time (Write)"=0,"Bytes (Read)"=61824000,"Errors (Write)"=0,"Total Time (Read)"=940446689,"Latency Time (Read)"=0,"Retries (Read)"=0,"Errors (Read)"=0,"Total Time (Write)"=0,"Bytes (Write)"=0,"Operations (Read)"=679,"Retries (Write)"=0}
+  |   "IOPersonalityPublisher" = "com.apple.iokit.IOStorageFamily"
+  |   "CFBundleIdentifierKernel" = "com.apple.iokit.IOStorageFamily"
+  | }
+  | 
+  +-o Apple disk image Media  <class IOMedia, id 0x100174945, registered, matched, active, busy 0 (22 ms), retain 12>
+    +-o IOMediaBSDClient  <class IOMediaBSDClient, id 0x100174947, registered, matched, active, busy 0 (1 ms), retain 7>
+    +-o IOGUIDPartitionScheme  <class IOGUIDPartitionScheme, id 0x100174949, !registered, !matched, active, busy 0 (18 ms), retain 6>
+
