@@ -139,11 +139,12 @@ fn paint_cell(
         egui::vec2(rect.width(), BAR_H),
     );
     bar(&p, bar_rect, a.level.max(0.02), color);
-    if with_culprit && a.state != PressureState::Ok {
-        if let Some(who) = culprit_label(a) {
-            let g = fitted(ui, &who, figure(10.0), color, rect.width());
-            p.galley(pos2(rect.left(), bar_rect.bottom() + 2.0), g, color);
-        }
+    if with_culprit
+        && a.state != PressureState::Ok
+        && let Some(who) = culprit_label(a)
+    {
+        let g = fitted(ui, &who, figure(10.0), color, rect.width());
+        p.galley(pos2(rect.left(), bar_rect.bottom() + 2.0), g, color);
     }
     if open {
         p.rect_stroke(
@@ -195,7 +196,7 @@ fn contributor_rows(ui: &mut Ui, a: &AreaReading, open: &mut Option<agentbench_c
         .size(10.0)
         .tint(LEGEND)
         .gap(8.0)
-        .note(&format!("{of}{ours}"))
+        .note(format!("{of}{ours}"))
         .size(10.5)
         .elided(ui);
     if a.top.is_empty() {
@@ -220,10 +221,10 @@ fn contributor_rows(ui: &mut Ui, a: &AreaReading, open: &mut Option<agentbench_c
             let place =
                 if t.project.is_empty() { String::new() } else { format!(" {}", t.project) };
             let row = Line::new()
-                .measured(&format!("{:.0}%", t.share * 100.0))
+                .measured(format!("{:.0}%", t.share * 100.0))
                 .size(11.0)
                 .gap(6.0)
-                .value(&t.long_label())
+                .value(t.long_label())
                 .size(11.0)
                 .note(&place)
                 .size(10.5)
@@ -320,11 +321,6 @@ pub(super) fn show(ui: &mut Ui, p: &HostPressure) -> Option<agentbench_core::Ses
         });
     }
     open_session
-}
-
-pub(super) fn worst_text(p: &HostPressure) -> Option<String> {
-    let a = worst(&p.areas).filter(|a| a.state != PressureState::Ok)?;
-    Some(format!("{} {}", a.area.short(), culprit_label(a).unwrap_or_else(|| a.text.clone())))
 }
 
 pub(super) fn with_disk(mut p: HostPressure, disk_low_free: u64) -> HostPressure {

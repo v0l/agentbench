@@ -68,21 +68,6 @@ fn open(size: [f32; 2], o: serde_json::Value, sid: serde_json::Value) -> Harness
     h
 }
 
-fn cells<'a>(h: &'a Harness<'_, App>) -> Vec<(String, egui::Rect)> {
-    use egui_kittest::kittest::NodeT as _;
-    ["cpu", "memory", "io", "swap", "disk"]
-        .iter()
-        .filter_map(|n| {
-            h.query_by_label_contains(&format!("{n} ")).map(|c| (n.to_string(), c.rect()))
-        })
-        .filter(|(n, r)| {
-            h.query_by_label_contains(&format!("{n} ok")).is_some()
-                || h.query_by_label_contains(&format!("{n} pressure")).is_some()
-                || r.width() > 0.0
-        })
-        .collect()
-}
-
 #[test]
 fn the_bars_fit_at_eight_widths_without_overlap_or_overflow() {
     for width in [1280.0, 1000.0, 720.0, 600.0, 412.0, 390.0, 320.0, 260.0] {
@@ -95,7 +80,6 @@ fn the_bars_fit_at_eight_widths_without_overlap_or_overflow() {
             .iter()
             .filter_map(|l| h.query_by_label_contains(l).map(|n| (l.to_string(), n)))
             .collect();
-        use egui_kittest::kittest::NodeT as _;
         let rects: Vec<(String, egui::Rect)> =
             found.iter().map(|(l, n)| (l.clone(), n.rect())).collect();
         if width >= 300.0 {
@@ -188,7 +172,6 @@ fn the_ignored_device_note_stays_on_one_line_at_phone_and_desktop_width() {
         let (o, sid) = overview("pressure", false);
         let mut h = open([width, 844.0], o, sid);
         shot(&mut h, &format!("pressure-ignored-{}", width as u32));
-        use egui_kittest::kittest::NodeT as _;
         let note = h.get_by_label_contains("ignored: /core").rect();
         assert!(
             note.max.x <= width + 0.5 && note.height() < 20.0,
@@ -213,5 +196,4 @@ fn an_older_server_without_areas_keeps_the_old_status_sentence() {
         h.state().autopilot().unwrap().status_line(),
         "running, 2 of 8 workers; scaled to 4 of 8: io full 22%"
     );
-    let _ = cells(&h);
 }

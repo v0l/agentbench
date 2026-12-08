@@ -86,6 +86,8 @@ pub struct Attribution {
     prev_stat: Option<(i64, f64)>,
 }
 
+type Seen = (SessionId, SliceNow, Option<(f64, f64)>);
+
 fn session_of(cgroup: &str, ours: &str) -> Option<SessionId> {
     let at = cgroup.find(ours)? + ours.len();
     let id: String = cgroup[at..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
@@ -317,7 +319,7 @@ impl Attribution {
         let procs = self.read_procs();
         let owners = self.owners();
 
-        let mut sessions: Vec<(SessionId, SliceNow, Option<(f64, f64)>)> = Vec::new();
+        let mut sessions: Vec<Seen> = Vec::new();
         let mut next_slices = HashMap::new();
         for (id, s) in slices {
             let rates =
@@ -484,11 +486,7 @@ impl Attribution {
                     process_contributor(n, pid, uid, share(v, cpu_whole), cores_text(v))
                 },
             ));
-            add(
-                PressureArea::Cpu,
-                all,
-                format!("{} of {} cores busy", format!("{busy:.1}"), cores_total as u32),
-            );
+            add(PressureArea::Cpu, all, format!("{busy:.1} of {} cores busy", cores_total as u32));
         }
         out
     }
@@ -554,6 +552,7 @@ mod tests {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn proc(
         root: &Path,
         pid: u32,
@@ -738,7 +737,7 @@ mod tests {
                 4242,
                 "glm-server",
                 1000,
-                (25 * GIB / KB) as u64,
+                25 * GIB / KB,
                 0,
                 0,
                 0,
@@ -749,7 +748,7 @@ mod tests {
                 99,
                 "worker-build",
                 1000,
-                (8 * GIB / KB) as u64,
+                8 * GIB / KB,
                 0,
                 0,
                 0,
@@ -779,8 +778,8 @@ mod tests {
         let rig = Rig::new();
         let c = two_samples(&rig, |r, _| {
             host(&r.proc(), 0);
-            proc(&r.proc(), 10, "chrome", 1000, (4 * GIB / KB) as u64, 0, 0, 0, "/x");
-            proc(&r.proc(), 11, "chrome", 1000, (3 * GIB / KB) as u64, 0, 0, 0, "/x");
+            proc(&r.proc(), 10, "chrome", 1000, 4 * GIB / KB, 0, 0, 0, "/x");
+            proc(&r.proc(), 11, "chrome", 1000, 3 * GIB / KB, 0, 0, 0, "/x");
         });
         let top = &c.get(PressureArea::Memory).unwrap().top[0];
         assert_eq!(

@@ -21,7 +21,8 @@ pub struct Rig {
 
 impl Rig {
     pub fn engine_log(&self) -> String {
-        std::fs::read_to_string(self._dir.path().join("speech-engine/engine.log")).unwrap_or_default()
+        std::fs::read_to_string(self._dir.path().join("speech-engine/engine.log"))
+            .unwrap_or_default()
     }
 }
 
@@ -82,7 +83,9 @@ pub fn speech_settings() -> agentbench_server::engine::Settings {
 pub fn speech_engine() -> Option<String> {
     let p = std::env::var("AGENTBENCH_REAL_ENGINE").ok().filter(|p| Path::new(p).is_file());
     if p.is_none() {
-        eprintln!("speech needs an inference-bench-server with the audio routes: set AGENTBENCH_REAL_ENGINE");
+        eprintln!(
+            "speech needs an inference-bench-server with the audio routes: set AGENTBENCH_REAL_ENGINE"
+        );
     }
     p
 }
@@ -226,10 +229,7 @@ fn rig_model_full(
         let model = model.clone();
         let (extra, echo) = (extra.take().unwrap(), echo.take().unwrap());
         rt.spawn(async move {
-            let config = agentbench_server::Config {
-                model,
-                ..Default::default()
-            };
+            let config = agentbench_server::Config { model, ..Default::default() };
             let model = agentbench_server::agent::native::Shared::new(config.model.clone());
             let mut agents: Vec<Box<dyn agentbench_server::agent::Agent>> = vec![Box::new(echo)];
             agents.push(Box::new(agentbench_server::agent::Native::shared(model.clone())));
@@ -257,7 +257,12 @@ fn hold_gpu_lock() {
     static LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| {
         let path = std::env::temp_dir().join("agentbench-ui-tests.lock");
-        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).expect("open gpu lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .expect("open gpu lock");
         file.lock().expect("take gpu lock");
         file
     });
@@ -271,7 +276,8 @@ pub fn gpu_setup() -> eframe::egui_wgpu::WgpuSetup {
 
 fn shared_gpu_setup() -> eframe::egui_wgpu::WgpuSetup {
     hold_gpu_lock();
-    static SHARED: std::sync::OnceLock<eframe::egui_wgpu::WgpuSetupExisting> = std::sync::OnceLock::new();
+    static SHARED: std::sync::OnceLock<eframe::egui_wgpu::WgpuSetupExisting> =
+        std::sync::OnceLock::new();
     SHARED
         .get_or_init(|| {
             let mut setup = egui_kittest::wgpu::default_wgpu_setup();
@@ -279,7 +285,10 @@ fn shared_gpu_setup() -> eframe::egui_wgpu::WgpuSetup {
                 new.instance_descriptor.flags = eframe::egui_wgpu::wgpu::InstanceFlags::empty();
                 new.instance_descriptor.backends = eframe::egui_wgpu::wgpu::Backends::VULKAN;
             }
-            let state = egui_kittest::wgpu::create_render_state(setup, eframe::egui_wgpu::RendererOptions::PREDICTABLE);
+            let state = egui_kittest::wgpu::create_render_state(
+                setup,
+                eframe::egui_wgpu::RendererOptions::PREDICTABLE,
+            );
             eframe::egui_wgpu::WgpuSetupExisting {
                 instance: state.instance.clone(),
                 adapter: state.adapter.clone(),
@@ -320,15 +329,19 @@ impl Default for Cfg {
 
 pub fn harness_cfg(storage: Vec<(String, String)>, cfg: Cfg) -> Harness<'static, App> {
     let _build = build_lock();
-    let mut h = Harness::builder().with_size(cfg.size).with_pixels_per_point(cfg.ppp).wgpu_setup(gpu_setup()).build_eframe(move |cc| {
-        let mut mem = Mem::default();
-        mem.0.insert("token".into(), TOKEN.into());
-        mem.0.insert("font_size".into(), (agentbench::fonts::BASE * cfg.scale).to_string());
-        for (k, v) in storage {
-            mem.0.insert(k, v);
-        }
-        App::new(&cc.egui_ctx, Some(&mem), None)
-    });
+    let mut h = Harness::builder()
+        .with_size(cfg.size)
+        .with_pixels_per_point(cfg.ppp)
+        .wgpu_setup(gpu_setup())
+        .build_eframe(move |cc| {
+            let mut mem = Mem::default();
+            mem.0.insert("token".into(), TOKEN.into());
+            mem.0.insert("font_size".into(), (agentbench::fonts::BASE * cfg.scale).to_string());
+            for (k, v) in storage {
+                mem.0.insert(k, v);
+            }
+            App::new(&cc.egui_ctx, Some(&mem), None)
+        });
     let [left, top, right, bottom] = cfg.insets;
     if cfg.insets != [0.0; 4] {
         h.input_mut().safe_area_insets =
@@ -422,7 +435,10 @@ pub fn sound_of(pcm: &[f32], rate: u32) -> Sound {
     let crossings = pcm.windows(2).filter(|w| (w[0] >= 0.0) != (w[1] >= 0.0)).count();
     let zcr = crossings as f32 / pcm.len().max(2) as f32;
     let block = (rate / 50) as usize;
-    let levels: Vec<f32> = pcm.chunks(block).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt()).collect();
+    let levels: Vec<f32> = pcm
+        .chunks(block)
+        .map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt())
+        .collect();
     let mean = levels.iter().sum::<f32>() / levels.len().max(1) as f32;
     let var = levels.iter().map(|l| (l - mean).powi(2)).sum::<f32>() / levels.len().max(1) as f32;
     Sound { rms, zcr, swing: var.sqrt() / mean.max(1e-9) }
@@ -433,7 +449,8 @@ pub fn speech_like(s: &Sound) -> bool {
 }
 
 pub fn voice_clip_file() -> String {
-    let path = std::env::temp_dir().join(format!("agentbench-test-voice-{}.wav", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("agentbench-test-voice-{}.wav", std::process::id()));
     if !path.is_file() {
         let part = path.with_extension(format!("{:?}.part", std::thread::current().id()));
         std::fs::write(&part, include_bytes!("../fixtures/voice/speech.wav")).unwrap();
@@ -441,7 +458,6 @@ pub fn voice_clip_file() -> String {
     }
     path.display().to_string()
 }
-
 
 pub fn click(h: &mut Harness<'_, App>, x: f32, y: f32) {
     let pos = egui::pos2(x, y);
@@ -458,24 +474,23 @@ pub fn click(h: &mut Harness<'_, App>, x: f32, y: f32) {
     }
 }
 
-
 pub fn two_quota_server(used_pct: u32, resets_in_secs: i64) -> String {
-    let resets = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-        + resets_in_secs;
-    let entry = format!(r#"{{"summary":{{"used_pct":{used_pct},"window":"7d","resets_at":{resets},"exhausted":false}}}}"#);
+    let resets =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+            as i64
+            + resets_in_secs;
+    let entry = format!(
+        r#"{{"summary":{{"used_pct":{used_pct},"window":"7d","resets_at":{resets},"exhausted":false}}}}"#
+    );
     let body = format!(r#"{{"models":{{"code-high":{entry},"code-x-high":{entry}}}}}"#);
     serve_json(body)
 }
 
 pub fn quota_server(used_pct: u32, resets_in_secs: i64) -> String {
-    let resets = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-        + resets_in_secs;
+    let resets =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+            as i64
+            + resets_in_secs;
     serve_json(format!(r#"{{"window":"5h","used_pct":{used_pct},"resets_at":{resets}}}"#))
 }
 
@@ -497,7 +512,6 @@ fn serve_json(body: String) -> String {
     });
     format!("http://{addr}/v1")
 }
-
 
 pub fn canned_server(overview: String) -> String {
     use std::io::{Read, Write};
@@ -529,12 +543,11 @@ pub fn canned_server(overview: String) -> String {
     addr
 }
 
-
 pub fn recorded_overview() -> serde_json::Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/api/v1/overview.json");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/api/v1/overview.json");
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
-
 
 pub struct SlowOverview {
     pub url: String,
@@ -544,8 +557,8 @@ pub struct SlowOverview {
 
 pub fn slow_overview(upstream: &str) -> SlowOverview {
     use std::io::{Read, Write};
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = listener.local_addr().unwrap().to_string();
     let hold = Arc::new(AtomicU64::new(0));
@@ -569,7 +582,9 @@ pub fn slow_overview(upstream: &str) -> SlowOverview {
                         std::thread::sleep(Duration::from_millis(held.load(Ordering::SeqCst)));
                     }
                     if buf[..n].starts_with(b"POST /api/sessions ") {
-                        std::thread::sleep(Duration::from_millis(held_start.load(Ordering::SeqCst)));
+                        std::thread::sleep(Duration::from_millis(
+                            held_start.load(Ordering::SeqCst),
+                        ));
                     }
                     if to.write_all(&buf[..n]).is_err() {
                         break;
@@ -644,7 +659,6 @@ pub fn long_chat(rig: &Rig, turns: usize) -> agentbench_core::Session {
     s
 }
 
-
 pub fn lsp(
     name: &str,
     dir: &str,
@@ -687,7 +701,6 @@ pub fn give_usage(rig: &Rig) -> agentbench_core::Session {
     session
 }
 
-
 pub fn click_settled(h: &mut Harness<'_, App>, label: &str) {
     let start = Instant::now();
     let mut last = None;
@@ -711,7 +724,6 @@ pub fn click_label(h: &mut Harness<'_, App>, label: &str) {
     h.get_by_label(label).click();
     h.run_steps(3);
 }
-
 
 pub fn add_project_request(rig: &Rig, dir: &std::path::Path) -> agentbench_core::Id {
     let request = agentbench_core::AddProject {
@@ -738,7 +750,6 @@ pub fn add_project_request(rig: &Rig, dir: &std::path::Path) -> agentbench_core:
     rig.store.add_proposal("add_project:test", &proposal).unwrap()
 }
 
-
 pub fn crowd_the_supervisor(rig: &Rig) {
     for i in 0..23 {
         let dir = rig._dir.path().join(format!("crowd-{i}"));
@@ -747,13 +758,11 @@ pub fn crowd_the_supervisor(rig: &Rig) {
     }
 }
 
-
 #[derive(Debug)]
 pub struct Dropped {
     pub path: std::path::PathBuf,
     pub bytes: Vec<u8>,
 }
-
 
 impl egui::DroppedFile for Dropped {
     fn path(&self) -> &std::path::Path {
@@ -764,7 +773,6 @@ impl egui::DroppedFile for Dropped {
         Ok(self.bytes.clone())
     }
 }
-
 
 pub fn drop_file(h: &mut Harness<'_, App>, name: &str, bytes: Vec<u8>) {
     h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped { path: name.into(), bytes }));
@@ -806,13 +814,22 @@ pub fn real_world_rig() -> Rig {
         worktree_row(&rig, project.id, branch);
     }
     let trees = rig.store.worktrees(Some(project.id)).unwrap();
-    let parent = rig.store.add_session(main.id, "native", "Merge JSON mode, working, 14 children", None, None).unwrap();
+    let parent = rig
+        .store
+        .add_session(main.id, "native", "Merge JSON mode, working, 14 children", None, None)
+        .unwrap();
     rig.store
-        .add_usage(parent.id, &agentbench_core::Usage { cost_usd: 947.94, turns: 1, ..Default::default() })
+        .add_usage(
+            parent.id,
+            &agentbench_core::Usage { cost_usd: 947.94, turns: 1, ..Default::default() },
+        )
         .unwrap();
     for i in 0..25 {
         let tree = &trees[i % trees.len()];
-        let s = rig.store.add_session(tree.id, "native", LONG_TITLES[i % LONG_TITLES.len()], None, None).unwrap();
+        let s = rig
+            .store
+            .add_session(tree.id, "native", LONG_TITLES[i % LONG_TITLES.len()], None, None)
+            .unwrap();
         rig.store
             .set_status(s.id, if i < 9 { SessionStatus::Running } else { SessionStatus::Idle })
             .unwrap();
