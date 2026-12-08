@@ -10,9 +10,61 @@ pub struct Tree {
     pub locked: bool,
 }
 
+static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn resolve_program() -> PathBuf {
+    if let Some(p) = std::env::var_os("AGENTBENCH_GIT").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    let exe = if cfg!(windows) { "git.exe" } else { "git" };
+    let found = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .map(|d| d.join(exe))
+        .find(|p| p.is_file());
+    found.unwrap_or_else(|| PathBuf::from("git"))
+}
+
+pub fn program() -> &'static Path {
+    PROGRAM.get_or_init(resolve_program)
+}
+
+static SPAWNS: std::sync::Mutex<Option<std::collections::BTreeMap<String, u64>>> = std::sync::Mutex::new(None);
+static SPAWN_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn count_spawn(dir: &Path, args: &[&str]) {
+    SPAWN_TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let sub = args.iter().find(|a| !a.starts_with('-') && !a.contains('=')).copied().unwrap_or("");
+    let key = format!("{sub} {}", dir.display());
+    let mut map = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+    *map.get_or_insert_with(Default::default).entry(key).or_default() += 1;
+}
+
+pub fn spawn_total() -> u64 {
+    SPAWN_TOTAL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn spawns_under(root: &Path) -> u64 {
+    let map = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+    let root = root.to_string_lossy();
+    map.iter().flatten().filter(|(k, _)| k.split_once(' ').is_some_and(|(_, d)| d.starts_with(root.as_ref()))).map(|(_, n)| *n).sum()
+}
+
+pub fn spawn_counts() -> Vec<(String, u64)> {
+    let map = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rows: Vec<(String, u64)> = map.iter().flatten().map(|(k, v)| (k.clone(), *v)).collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1));
+    rows
+}
+
+pub fn std_command() -> Command {
+    Command::new(program())
+}
+
 fn command(dir: &Path, sign: bool) -> Command {
-    let mut c = Command::new("git");
-    c.arg("-C")
+    let mut c = std_command();
+    c.arg("--no-optional-locks")
+        .arg("-C")
         .arg(dir)
         .arg("-c")
         .arg(format!("commit.gpgsign={sign}"))
@@ -52,6 +104,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     if let Some(host) = crate::node_git::remote(dir) {
         return crate::node_git::run_text(&host, dir, args);
     }
+    count_spawn(dir, args);
     let out = command(dir, false)
         .args(args)
         .output()
@@ -115,8 +168,25 @@ pub fn parse_worktrees(porcelain: &str) -> Vec<Tree> {
     trees
 }
 
+type TreeCache = std::collections::HashMap<PathBuf, (crate::gitfs::Stamp, Vec<Tree>)>;
+
+static TREES: std::sync::Mutex<Option<TreeCache>> = std::sync::Mutex::new(None);
+
 pub fn worktrees(dir: &Path) -> Result<Vec<Tree>, String> {
-    Ok(parse_worktrees(&git(dir, &["worktree", "list", "--porcelain"])?))
+    let stamp = if crate::node_git::remote(dir).is_some() { None } else { crate::gitfs::worktree_stamp(dir) };
+    if let Some(stamp) = &stamp {
+        let cache = TREES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((seen, trees)) = cache.as_ref().and_then(|c| c.get(dir))
+            && seen == stamp
+        {
+            return Ok(trees.clone());
+        }
+    }
+    let trees = parse_worktrees(&git(dir, &["worktree", "list", "--porcelain"])?);
+    if let Some(stamp) = stamp {
+        TREES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(dir.to_path_buf(), (stamp, trees.clone()));
+    }
+    Ok(trees)
 }
 
 pub fn main_worktree(dir: &Path) -> Result<Tree, String> {
@@ -482,7 +552,7 @@ pub fn dirty_files(path: &Path, limit: usize) -> Vec<String> {
 }
 
 pub fn conflicts_with(main: &Path, branch: &str) -> Option<String> {
-    let out = Command::new("git")
+    let out = std_command()
         .arg("-C")
         .arg(main)
         .args(["merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", branch])
@@ -498,18 +568,45 @@ pub fn conflicts_with(main: &Path, branch: &str) -> Option<String> {
     }
 }
 
+type MergedCache = std::collections::HashMap<(PathBuf, String), ((String, String), bool)>;
+
+static MERGED: std::sync::Mutex<Option<MergedCache>> = std::sync::Mutex::new(None);
+
 pub fn is_merged(main: &Path, branch: &str) -> bool {
-    git(main, &["merge-base", "--is-ancestor", branch, "HEAD"]).is_ok()
+    let key = if crate::node_git::remote(main).is_some() {
+        None
+    } else {
+        crate::gitfs::branch_sha(main, branch).zip(crate::gitfs::head_sha(main))
+    };
+    let cache_key = (main.to_path_buf(), branch.to_string());
+    if let Some(key) = &key {
+        let cache = MERGED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((seen, merged)) = cache.as_ref().and_then(|c| c.get(&cache_key))
+            && seen == key
+        {
+            return *merged;
+        }
+    }
+    let merged = git(main, &["merge-base", "--is-ancestor", branch, "HEAD"]).is_ok();
+    if let Some(key) = key {
+        MERGED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(cache_key, (key, merged));
+    }
+    merged
 }
 
 pub fn head(dir: &Path) -> Option<String> {
+    if crate::node_git::remote(dir).is_none()
+        && let Some(sha) = crate::gitfs::head_sha(dir)
+    {
+        return Some(sha);
+    }
     git(dir, &["rev-parse", "HEAD"]).ok()
 }
 
 pub fn clone(remote: &str, dest: &Path) -> Result<(), String> {
     let parent = dest.parent().ok_or_else(|| format!("{} has no parent folder", dest.display()))?;
     std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    let out = Command::new("git")
+    let out = std_command()
         .arg("clone")
         .arg("-q")
         .arg("--")

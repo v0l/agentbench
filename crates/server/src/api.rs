@@ -212,6 +212,7 @@ pub fn router(api: Api) -> Router {
         .route("/api/global-notes", get(get_global_notes).put(put_global_note))
         .route("/api/autopilot", get(get_autopilot).patch(patch_autopilot))
         .route("/api/disk", get(get_disk))
+        .route("/api/debug/spawns", get(get_spawns))
         .route("/api/disk/sweep", post(post_disk_sweep))
         .route("/api/triage/{id}/accept", post(accept_proposal))
         .route("/api/triage/{id}/reject", post(reject_proposal))
@@ -1574,6 +1575,12 @@ async fn set_issue_deps(
     api.runner.store().set_deps(id, &deps)?;
     changed(&api);
     Ok(Json(deps_json(&api.runner.store().issue(id)?)))
+}
+
+async fn get_spawns() -> Json<serde_json::Value> {
+    let by: Vec<serde_json::Value> =
+        crate::git::spawn_counts().into_iter().take(200).map(|(k, n)| json!({ "call": k, "count": n })).collect();
+    Json(json!({ "total": crate::git::spawn_total(), "by_call": by }))
 }
 
 async fn get_disk(State(api): State<Api>) -> Reply<agentbench_core::disk::DiskReport> {

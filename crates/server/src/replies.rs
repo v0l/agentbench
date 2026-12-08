@@ -14,7 +14,7 @@ pub fn cutoff(store: &Store) -> Option<Id> {
 
 pub fn open_for(store: &Store, session: SessionId) -> Vec<Id> {
     let Some(cut) = cutoff(store) else { return Vec::new() };
-    let shown = agentbench_core::shown(&store.messages(session, 0).unwrap_or_default());
+    let shown = agentbench_core::shown(&store.messages(session, cut).unwrap_or_default());
     agentbench_core::reply::open_messages(&shown)
         .into_iter()
         .filter(|id| id.div_euclid(SHOWN_PER_ROW) > cut)
@@ -23,7 +23,8 @@ pub fn open_for(store: &Store, session: SessionId) -> Vec<Id> {
 
 pub fn open_list(store: &Store, session: SessionId) -> Vec<agentbench_core::OpenMessage> {
     let ids = open_for(store, session);
-    let shown = agentbench_core::shown(&store.messages(session, 0).unwrap_or_default());
+    let from = cutoff(store).unwrap_or(0);
+    let shown = agentbench_core::shown(&store.messages(session, from).unwrap_or_default());
     shown
         .iter()
         .filter(|m| ids.contains(&m.id))

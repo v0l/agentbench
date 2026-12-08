@@ -10,6 +10,7 @@ pub mod cli;
 pub mod compact;
 pub mod connect;
 pub mod git;
+pub mod gitfs;
 pub mod heap;
 pub mod github;
 pub mod groom;
@@ -24,6 +25,8 @@ pub(crate) mod test_support;
 mod raw_rows_guard;
 #[cfg(test)]
 mod liveness;
+#[cfg(test)]
+mod spawn_budget;
 #[cfg(test)]
 mod lock_order;
 pub mod attribution;
