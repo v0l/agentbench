@@ -108,7 +108,7 @@ pub enum WorkAction {
 
 #[derive(Subcommand)]
 pub enum DiskAction {
-    /// Delete what the policy lists. Without --yes it only prints what it would delete and why.
+    #[command(about = "Delete what the policy lists. Without --yes it only prints what it would delete and why.")]
     Sweep {
         #[arg(long, help = "Print what would be deleted and delete nothing (the default).")]
         dry_run: bool,
@@ -147,7 +147,8 @@ pub fn disk_text(r: &agentbench_core::disk::DiskReport, now: i64) -> String {
             Some(at) if d.action == "keep" => format!(", deletes in {}", idle_text(at - now)),
             _ => String::new(),
         };
-        out.push_str(&format!("{:<34} {:>8} {:>10} {:<11} {:<6} {} {}{}\n", d.name, size, idle_text(now - d.last_used), d.owner, live, d.action, d.reason, when));
+        let used = if d.last_used == 0 { "-".to_string() } else { idle_text(now - d.last_used) };
+        out.push_str(&format!("{:<34} {:>8} {:>10} {:<11} {:<6} {} {}{}\n", d.name, size, used, d.owner, live, d.action, d.reason, when));
     }
     for c in &r.needs_user {
         out.push_str(&format!("needs you: {c}\n"));

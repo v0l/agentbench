@@ -1681,7 +1681,7 @@ fn disk_section(ui: &mut Ui, report: Option<&agentbench_core::disk::DiskReport>,
             ui.horizontal_wrapped(|ui| {
                 Line::new().set(&d.name).size(12.0).show(ui);
                 let size = if d.sized { gb_text(d.bytes) } else { "measuring".to_string() };
-                note(ui, &format!("{size}, {}", if d.live { "live".to_string() } else { format!("idle {}", idle_text(now - d.last_used)) }), LEGEND);
+                note(ui, format!("{size}, {}", if d.live { "live".to_string() } else { format!("idle {}", idle_text(now - d.last_used)) }), LEGEND);
             });
             hint(ui, &format!("{}: {} {}", d.owner, d.action, d.reason));
         }
