@@ -1548,6 +1548,7 @@ impl App {
             st.page = match page {
                 "speech" => Page::Speech,
                 "autopilot" | "projects" => Page::Autopilot,
+                "disk" => Page::Disk,
                 "agent" => Page::Agent,
                 "titles" => Page::Titles,
                 _ => Page::General,

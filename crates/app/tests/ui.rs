@@ -3196,6 +3196,39 @@ fn the_settings_dialog_has_no_project_rows_and_an_autopilot_page_with_the_defaul
 }
 
 #[test]
+fn the_disk_panel_lists_build_dirs_and_sweeps_only_after_a_confirm() {
+    for (size, tag) in [([1280.0, 800.0], "desktop"), ([390.0, 844.0], "phone")] {
+        let rig = rig();
+        let root = rig._dir.path().join("cargo-target");
+        for name in ["zz-old-one", "zz-old-two"] {
+            std::fs::create_dir_all(root.join(name).join("debug")).unwrap();
+            std::fs::write(root.join(name).join("debug/a"), vec![1u8; 4096]).unwrap();
+        }
+        rig.store.set_setting("cargo_target_root", &root.to_string_lossy()).unwrap();
+        rig.store.set_setting("cargo_target_hand_hours", "1").unwrap();
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_settings_page("disk");
+        h.run_steps(4);
+        until_label(&mut h, "sweep now");
+        shot(&mut h, &format!("settings-disk-{tag}"));
+        let r = h.get_by_label("sweep now").rect();
+        assert!(r.min.x >= 0.0 && r.max.x <= size[0], "sweep now at {size:?}: {r:?}");
+        h.get_by_label("sweep now").click();
+        h.run_steps(2);
+        until_label(&mut h, "yes, sweep");
+        let r = h.get_by_label("yes, sweep").rect();
+        assert!(r.min.x >= 0.0 && r.max.x <= size[0], "confirm at {size:?}: {r:?}");
+        assert!(root.join("zz-old-one").exists(), "nothing is deleted before the confirm");
+        shot(&mut h, &format!("settings-disk-confirm-{tag}"));
+        h.get_by_label("no").click();
+        h.run_steps(2);
+        assert!(root.join("zz-old-one").exists());
+        assert!(h.query_by_label("yes, sweep").is_none());
+    }
+}
+
+#[test]
 fn the_supervisor_header_has_no_level_chip_and_the_panel_no_levels_key() {
     let rig = rig();
     let mut h = harness(rig.url.clone());
