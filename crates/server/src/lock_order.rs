@@ -40,14 +40,20 @@ fn functions(file: &str, text: &str) -> Vec<Function> {
         };
         let base = indent(lines[i]);
         let mut j = i + 1;
-        while j < lines.len() && !(indent(lines[j]) == base && lines[j].trim_start().starts_with('}')) {
+        while j < lines.len()
+            && !(indent(lines[j]) == base && lines[j].trim_start().starts_with('}'))
+        {
             if lines[i].trim_end().ends_with(';') {
                 break;
             }
             j += 1;
         }
         let end = j.min(lines.len() - 1);
-        out.push(Function { file: file.to_string(), name, lines: lines[i..=end].iter().map(|l| l.to_string()).collect() });
+        out.push(Function {
+            file: file.to_string(),
+            name,
+            lines: lines[i..=end].iter().map(|l| l.to_string()).collect(),
+        });
         i += 1;
     }
     out
@@ -58,7 +64,10 @@ fn takes_pressure(line: &str) -> bool {
 }
 
 fn guard_binding(line: &str) -> Option<String> {
-    if !takes_pressure(line) || !line.trim_end().ends_with(GUARD_ENDS) || !line.trim_start().starts_with("let ") {
+    if !takes_pressure(line)
+        || !line.trim_end().ends_with(GUARD_ENDS)
+        || !line.trim_start().starts_with("let ")
+    {
         return None;
     }
     let rest = line.trim_start().strip_prefix("let ")?;
@@ -79,7 +88,8 @@ fn calls_in(line: &str) -> Vec<String> {
             }
             if s < i {
                 let before: String = bytes[s.saturating_sub(6)..s].iter().collect();
-                let named = before.ends_with("::") || before.ends_with("self.") || before.ends_with(".ap.");
+                let named =
+                    before.ends_with("::") || before.ends_with("self.") || before.ends_with(".ap.");
                 if named || s == 0 || bytes[s - 1] == ' ' || bytes[s - 1] == '!' {
                     out.push(bytes[s..i].iter().collect());
                 }
@@ -91,11 +101,19 @@ fn calls_in(line: &str) -> Vec<String> {
 }
 
 fn lockers(all: &[Function]) -> BTreeSet<String> {
-    let mut set: BTreeSet<String> = all.iter().filter(|f| f.lines.iter().any(|l| takes_pressure(l))).map(|f| f.name.clone()).collect();
+    let mut set: BTreeSet<String> = all
+        .iter()
+        .filter(|f| f.lines.iter().any(|l| takes_pressure(l)))
+        .map(|f| f.name.clone())
+        .collect();
     loop {
         let before = set.len();
         for f in all {
-            if f.lines.iter().skip(1).any(|l| calls_in(l).iter().any(|c| set.contains(c) && *c != f.name)) {
+            if f.lines
+                .iter()
+                .skip(1)
+                .any(|l| calls_in(l).iter().any(|c| set.contains(c) && *c != f.name))
+            {
                 set.insert(f.name.clone());
             }
         }
@@ -129,7 +147,10 @@ fn violations(all: &[Function]) -> Vec<String> {
                     }
                 }
                 if takes_pressure(line) {
-                    out.push(format!("{}: {} takes the pressure lock a second time while holding `{guard}`", f.file, f.name));
+                    out.push(format!(
+                        "{}: {} takes the pressure lock a second time while holding `{guard}`",
+                        f.file, f.name
+                    ));
                 }
             }
             i += 1;
@@ -155,12 +176,21 @@ fn sources() -> Vec<(String, String)> {
     files.sort();
     files
         .into_iter()
-        .map(|p| (p.strip_prefix(&root).unwrap().display().to_string(), std::fs::read_to_string(&p).unwrap()))
+        .map(|p| {
+            (
+                p.strip_prefix(&root).unwrap().display().to_string(),
+                std::fs::read_to_string(&p).unwrap(),
+            )
+        })
         .collect()
 }
 
 fn all_functions() -> Vec<Function> {
-    sources().iter().filter(|(file, _)| file != "lock_order.rs" && file != "liveness.rs").flat_map(|(file, text)| functions(file, text)).collect()
+    sources()
+        .iter()
+        .filter(|(file, _)| file != "lock_order.rs" && file != "liveness.rs")
+        .flat_map(|(file, text)| functions(file, text))
+        .collect()
 }
 
 #[test]
@@ -220,10 +250,13 @@ pub fn node_hosts(runner: &Runner) -> Vec<NodeHost> {
 #[test]
 fn the_scan_sees_the_real_pressure_sites() {
     let all = all_functions();
-    let by_file: BTreeMap<&str, usize> = all.iter().filter(|f| f.lines.iter().any(|l| takes_pressure(l))).fold(BTreeMap::new(), |mut m, f| {
-        *m.entry(f.file.as_str()).or_default() += 1;
-        m
-    });
+    let by_file: BTreeMap<&str, usize> = all
+        .iter()
+        .filter(|f| f.lines.iter().any(|l| takes_pressure(l)))
+        .fold(BTreeMap::new(), |mut m, f| {
+            *m.entry(f.file.as_str()).or_default() += 1;
+            m
+        });
     assert!(by_file.get("autopilot.rs").copied().unwrap_or(0) >= 8, "{by_file:?}");
     assert!(by_file.get("placing.rs").copied().unwrap_or(0) >= 1, "{by_file:?}");
 }

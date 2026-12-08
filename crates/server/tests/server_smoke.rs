@@ -28,14 +28,20 @@ fn free_port() -> u16 {
     assert_ne!(port, LIVE_PORT, "refusing to use the live server port");
     drop(listener);
     assert!(
-        std::net::TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse().unwrap(), Duration::from_millis(300)).is_err(),
+        std::net::TcpStream::connect_timeout(
+            &format!("127.0.0.1:{port}").parse().unwrap(),
+            Duration::from_millis(300)
+        )
+        .is_err(),
         "port {port} is already in use, refusing to start"
     );
     port
 }
 
 fn binary() -> std::path::PathBuf {
-    std::env::var_os("AGENTBENCH_SMOKE_BINARY").map(Into::into).unwrap_or_else(|| env!("CARGO_BIN_EXE_agentbench-server").into())
+    std::env::var_os("AGENTBENCH_SMOKE_BINARY")
+        .map(Into::into)
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_agentbench-server").into())
 }
 
 fn command(bin: &Path, dir: &Path) -> Command {
@@ -55,9 +61,15 @@ fn start(bin: &Path) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let out = command(bin, dir.path()).arg("--home").arg(&home).arg("token").output().expect("the token command");
+    let out = command(bin, dir.path())
+        .arg("--home")
+        .arg(&home)
+        .arg("token")
+        .output()
+        .expect("the token command");
     assert!(out.status.success(), "token failed: {}", String::from_utf8_lossy(&out.stderr));
-    let token = String::from_utf8_lossy(&out.stdout).lines().last().unwrap_or_default().trim().to_string();
+    let token =
+        String::from_utf8_lossy(&out.stdout).lines().last().unwrap_or_default().trim().to_string();
     assert!(!token.is_empty());
     let port = free_port();
     let mut child = command(bin, dir.path())
@@ -71,7 +83,13 @@ fn start(bin: &Path) -> Server {
         .spawn()
         .expect("the server binary starts");
     let (tx, rx) = mpsc::channel();
-    for stream in [child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>), child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>)].into_iter().flatten() {
+    for stream in [
+        child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+        child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    {
         let tx = tx.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(stream).lines().map_while(Result::ok) {
@@ -97,7 +115,11 @@ fn start(bin: &Path) -> Server {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(LIMIT)).build().new_agent()
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(LIMIT))
+        .build()
+        .new_agent()
 }
 
 fn get(s: &Server, path: &str) -> (u16, Duration, String) {
@@ -108,7 +130,9 @@ fn get(s: &Server, path: &str) -> (u16, Duration, String) {
         .call()
         .unwrap_or_else(|e| panic!("GET {path} did not answer within {}s: {e}", LIMIT.as_secs()));
     let status = res.status().as_u16();
-    let body = res.body_mut().read_to_string().unwrap_or_else(|e| panic!("GET {path} body did not arrive within {}s: {e}", LIMIT.as_secs()));
+    let body = res.body_mut().read_to_string().unwrap_or_else(|e| {
+        panic!("GET {path} body did not arrive within {}s: {e}", LIMIT.as_secs())
+    });
     (status, started.elapsed(), body)
 }
 
@@ -128,7 +152,17 @@ fn repo(dir: &Path) {
     for args in [
         vec!["init", "-q", "-b", "main"],
         vec!["config", "commit.gpgsign", "false"],
-        vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"],
+        vec![
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
     ] {
         assert!(Command::new("git").arg("-C").arg(dir).args(&args).status().unwrap().success());
     }
@@ -143,7 +177,10 @@ fn seed(s: &Server) {
         .put(&format!("{}/api/projects/{id}/vision", s.base))
         .header("authorization", &format!("Bearer {}", s.token))
         .header("content-type", "application/json")
-        .send(json!({"summary": "ship", "goals": [{"id": "g1", "text": "ship"}], "non_goals": []}).to_string())
+        .send(
+            json!({"summary": "ship", "goals": [{"id": "g1", "text": "ship"}], "non_goals": []})
+                .to_string(),
+        )
         .unwrap();
     assert!(put.status().is_success());
     for (title, state, goal) in [
@@ -154,7 +191,11 @@ fn seed(s: &Server) {
         ("in review", "review", None),
         ("finished", "done", None),
     ] {
-        post(s, "/api/issues", json!({"project_id": id, "title": title, "state": state, "goal": goal}));
+        post(
+            s,
+            "/api/issues",
+            json!({"project_id": id, "title": title, "state": state, "goal": goal}),
+        );
     }
 }
 
@@ -164,18 +205,34 @@ fn run_checks(bin: &Path) {
     assert_eq!(status, 200, "/health: {body}");
     assert!(took < LIMIT);
     seed(&s);
-    for path in ["/api/overview", "/api/autopilot", "/api/sessions", "/api/projects", "/api/issues", "/api/nodes", "/api/usage", "/api/agents", "/api/caps", "/api/approvals", "/api/supervisor/log", "/api/changes"] {
+    for path in [
+        "/api/overview",
+        "/api/autopilot",
+        "/api/sessions",
+        "/api/projects",
+        "/api/issues",
+        "/api/nodes",
+        "/api/usage",
+        "/api/agents",
+        "/api/caps",
+        "/api/approvals",
+        "/api/supervisor/log",
+        "/api/changes",
+    ] {
         let (status, took, body) = get(&s, path);
         assert_eq!(status, 200, "GET {path} answered {status}: {body}");
         assert!(took < LIMIT, "GET {path} took {took:?}");
-        serde_json::from_str::<Value>(&body).unwrap_or_else(|e| panic!("GET {path} is not json: {e}"));
+        serde_json::from_str::<Value>(&body)
+            .unwrap_or_else(|e| panic!("GET {path} is not json: {e}"));
     }
     let (_, _, body) = get(&s, "/api/overview");
-    let overview: agentbench_core::Overview = serde_json::from_str(&body).expect("the overview the terminal app reads");
+    let overview: agentbench_core::Overview =
+        serde_json::from_str(&body).expect("the overview the terminal app reads");
     assert_eq!(overview.api_version, agentbench_core::API_VERSION);
     assert!(overview.issues.len() >= 6, "the seeded issues are in the overview");
     let (_, _, body) = get(&s, "/api/autopilot");
-    let state: agentbench_core::AutopilotState = serde_json::from_str(&body).expect("the autopilot state the terminal app reads");
+    let state: agentbench_core::AutopilotState =
+        serde_json::from_str(&body).expect("the autopilot state the terminal app reads");
     assert!(state.pressure.is_some());
     assert!(!state.waiting_for_host.is_empty(), "the capability waiting issue shows up: {body}");
 }

@@ -22,14 +22,25 @@ struct World {
 
 fn engines(dir: &std::path::Path) -> crate::engine::Engines {
     crate::engine::Engines::new(
-        crate::engine::Settings { program: "/no/engine/in/these/tests".into(), cpu: true, ..Default::default() },
+        crate::engine::Settings {
+            program: "/no/engine/in/these/tests".into(),
+            cpu: true,
+            ..Default::default()
+        },
         dir.join("models"),
         "whisper-base.en",
         dir.join("engine"),
     )
 }
 
-fn issue(store: &Store, project: i64, title: &str, state: IssueState, goal: Option<&str>, deps: Vec<i64>) -> i64 {
+fn issue(
+    store: &Store,
+    project: i64,
+    title: &str,
+    state: IssueState,
+    goal: Option<&str>,
+    deps: Vec<i64>,
+) -> i64 {
     store
         .add_issue(&NewIssue {
             project_id: project,
@@ -53,7 +64,12 @@ fn world() -> World {
         let repo = dir.path().join(format!("repo{i}"));
         crate::git::testing::repo(&repo);
         let p = crate::projects::add(&store, &repo, None, false).unwrap();
-        crate::autopilot::set_project(&store, p.id, &ProjectPatch { automation: Some(Some(*level)), ..Default::default() }).unwrap();
+        crate::autopilot::set_project(
+            &store,
+            p.id,
+            &ProjectPatch { automation: Some(Some(*level)), ..Default::default() },
+        )
+        .unwrap();
         project_ids.push(p.id);
     }
     let sup = crate::projects::ensure_supervisor(&store, &dir.path().join("sup")).unwrap();
@@ -62,7 +78,11 @@ fn world() -> World {
             project_ids[0],
             agentbench_core::VisionBody {
                 summary: "ship".into(),
-                goals: vec![agentbench_core::Goal { id: "g1".into(), text: "ship".into(), status: Default::default() }],
+                goals: vec![agentbench_core::Goal {
+                    id: "g1".into(),
+                    text: "ship".into(),
+                    status: Default::default(),
+                }],
                 non_goals: vec![],
             },
             "user",
@@ -79,10 +99,19 @@ fn world() -> World {
     let doing = issue(&store, p, "in progress", IssueState::Doing, Some("g1"), vec![]);
     issue(&store, p, "in review", IssueState::Review, Some("g1"), vec![]);
     issue(&store, p, "finished", IssueState::Done, Some("g1"), vec![]);
-    let statuses = [SessionStatus::Running, SessionStatus::Idle, SessionStatus::Stopped, SessionStatus::Waiting, SessionStatus::Failed, SessionStatus::Unavailable];
+    let statuses = [
+        SessionStatus::Running,
+        SessionStatus::Idle,
+        SessionStatus::Stopped,
+        SessionStatus::Waiting,
+        SessionStatus::Failed,
+        SessionStatus::Unavailable,
+    ];
     for (i, status) in statuses.iter().enumerate() {
         let tree = store.main_worktree(project_ids[i % project_ids.len()]).unwrap();
-        let s = store.add_session(tree.id, "echo", &format!("session {i}"), None, (i == 0).then_some(doing)).unwrap();
+        let s = store
+            .add_session(tree.id, "echo", &format!("session {i}"), None, (i == 0).then_some(doing))
+            .unwrap();
         store.set_status(s.id, *status).unwrap();
     }
     let tree = store.main_worktree(sup.id).unwrap();
@@ -90,7 +119,12 @@ fn world() -> World {
 
     let runner = Runner::new(store.clone(), vec![]);
     let mut links = Vec::new();
-    let seen = crate::nodes::Seen { version: "1".into(), api_version: agentbench_core::API_VERSION, os: "linux".into(), arch: "x86_64".into() };
+    let seen = crate::nodes::Seen {
+        version: "1".into(),
+        api_version: agentbench_core::API_VERSION,
+        os: "linux".into(),
+        arch: "x86_64".into(),
+    };
     let mut ids = Vec::new();
     for name in ["online", "offline", "revoked"] {
         let (token, _) = store.new_node_link(name).unwrap();
@@ -99,11 +133,23 @@ fn world() -> World {
             crate::nodes::Pair::Refused(why) => panic!("{why}"),
         }
     }
-    let (_, rx) = runner.links.begin(ids[0], "online", "linux", vec!["nvidia".into()], Default::default(), 1 << 30);
+    let (_, rx) = runner.links.begin(
+        ids[0],
+        "online",
+        "linux",
+        vec!["nvidia".into()],
+        Default::default(),
+        1 << 30,
+    );
     links.push(rx);
     store.revoke_node(ids[2]).unwrap();
 
-    let api = Api { runner: runner.clone(), token: TOKEN.into(), model: None, engines: engines(dir.path()) };
+    let api = Api {
+        runner: runner.clone(),
+        token: TOKEN.into(),
+        model: None,
+        engines: engines(dir.path()),
+    };
     World { ap: Autopilot::new(runner), api, project_ids, _dir: dir, _links: links }
 }
 
@@ -119,7 +165,11 @@ type Call = (String, Arc<dyn Fn() + Send + Sync>);
 fn http_get(api: &Api, path: &str) {
     let app = router(api.clone());
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let req = axum::http::Request::builder().uri(path).header("authorization", format!("Bearer {TOKEN}")).body(Body::empty()).unwrap();
+    let req = axum::http::Request::builder()
+        .uri(path)
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
     let res = rt.block_on(app.oneshot(req)).unwrap();
     assert!(res.status().is_success(), "{path} answered {}", res.status());
 }
@@ -193,12 +243,20 @@ fn within_deadline(name: &str, f: Arc<dyn Fn() + Send + Sync>) -> Result<(), Str
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f()));
-        let _ = tx.send(outcome.map_err(|e| e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()));
+        let _ = tx.send(outcome.map_err(|e| {
+            e.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default()
+        }));
     });
     match rx.recv_timeout(DEADLINE) {
         Ok(Ok(())) => Ok(()),
         Ok(Err(why)) => Err(format!("{name} failed: {why}")),
-        Err(RecvTimeoutError::Timeout) => Err(format!("{name} did not return within {}s: a lock is held forever", DEADLINE.as_secs())),
+        Err(RecvTimeoutError::Timeout) => Err(format!(
+            "{name} did not return within {}s: a lock is held forever",
+            DEADLINE.as_secs()
+        )),
         Err(RecvTimeoutError::Disconnected) => Err(format!("{name} died")),
     }
 }
@@ -272,8 +330,17 @@ async fn every_gui_read_returns_while_eight_threads_hammer_them() {
             Ok(()) => finished += 1,
             Err(_) => {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                let stuck: Vec<String> = seen.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|n| !n.is_empty()).cloned().collect();
-                panic!("{} of 8 threads did not finish in 120s; they were inside: {stuck:?}", 8 - finished);
+                let stuck: Vec<String> = seen
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .filter(|n| !n.is_empty())
+                    .cloned()
+                    .collect();
+                panic!(
+                    "{} of 8 threads did not finish in 120s; they were inside: {stuck:?}",
+                    8 - finished
+                );
             }
         }
     }
