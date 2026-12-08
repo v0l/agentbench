@@ -3432,13 +3432,24 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn shown_id(&self, session_id: SessionId, id: Id) -> Result<Id> {
+        let row = self.message_row(session_id, id)?;
+        let shown = agentbench_core::shown(std::slice::from_ref(&row));
+        Ok(if shown.iter().any(|m| m.id == id) {
+            id
+        } else {
+            shown.first().map_or(id, |m| m.id)
+        })
+    }
+
     pub fn add_reply(
         &self,
         session_id: SessionId,
         entry: &Entry,
         reply: &agentbench_core::Reply,
     ) -> Result<Message> {
-        self.message_row(session_id, reply.to)?;
+        let reply = agentbench_core::Reply { to: self.shown_id(session_id, reply.to)?, ..reply.clone() };
+        let reply = &reply;
         let mut message = self.add_message(session_id, entry)?;
         self.set_reply(message.id, reply)?;
         message.reply = Some(reply.clone());

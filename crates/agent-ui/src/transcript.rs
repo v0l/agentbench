@@ -1,7 +1,7 @@
 mod row_tools;
 use crate::form::{field, field_then, secret};
 use crate::widgets::{code_block, option_row, press, rail_block, read_link, size, spinner};
-use egui::{Margin, Sense, Ui, Vec2};
+use egui::{Margin, Sense, Stroke, Ui, Vec2};
 use crate::key::Key;
 use egui_bench::markdown;
 use egui_bench::prelude::*;
@@ -113,6 +113,14 @@ pub enum Item<'a> {
     Summary { title: &'a str, text: &'a str },
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mark {
+    pub quote: Option<(i64, String)>,
+    pub status: Option<String>,
+    pub open: bool,
+    pub can_reply: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Answer(Vec<String>),
@@ -122,6 +130,9 @@ pub enum Action {
     Open,
     Rewind,
     Edit,
+    Reply,
+    Close,
+    Jump(i64),
 }
 
 pub enum Thumb {
@@ -164,9 +175,102 @@ pub struct Show<'a> {
     pub save: bool,
     pub rewind: Option<Option<&'a str>>,
     pub last_you: bool,
+    pub mark: Option<Mark>,
 }
 
 pub fn entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Action> {
+    let Some(mark) = show.mark.take() else { return item_entry(ui, show, id, item) };
+    let mut action = None;
+    let rect_key = ui.scope_id().with(("reply-rect", id));
+    let before: Option<egui::Rect> = ui.ctx().data(|d| d.get_temp(rect_key));
+    let body = before.filter(|_| mark.can_reply).map(|r| ui.interact(r, rect_key.with("hit"), Sense::click()));
+    if body.as_ref().is_some_and(|b| b.secondary_clicked()) {
+        action = Some(Action::Reply);
+    }
+    let hovering = body.as_ref().is_some_and(|b| b.hovered());
+    let start = ui.cursor().min;
+    if let Some((to, line)) = mark.quote {
+        let r = ui
+            .horizontal(|ui| {
+                ui.add_space(13.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("↩ {line}")).font(legend_font(10.0)).color(LEGEND),
+                    )
+                    .truncate()
+                    .sense(Sense::click()),
+                )
+            })
+            .inner
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("jump to quoted message: {line}")));
+        if r.clicked() {
+            action = Some(Action::Jump(to));
+        }
+    }
+    let top = ui.cursor().min.y;
+    let inner = item_entry(ui, show, id, item);
+    let bottom = ui.cursor().min.y;
+    let column = ui.max_rect();
+    if mark.open {
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(column.left() - 6.0, top),
+            egui::pos2(column.left() - 2.0, bottom),
+        );
+        ui.painter().rect_filled(rect, 1.0, READOUT);
+    }
+    if mark.status.is_some() || mark.open {
+        ui.horizontal(|ui| {
+            ui.add_space(13.0);
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if let Some(status) = &mark.status {
+                Line::new().legend("replied").size(10.0).tint(TRACE).gap(6.0).note(status.clone()).size(10.0).show(ui);
+            }
+            if mark.open {
+                Line::new().legend("open").size(10.0).tint(READOUT).show(ui);
+                let phone = crate::key::phone(ui.ctx());
+                let tall = if phone { crate::key::TAP } else { 0.0 };
+                for (text, spoken, which) in [
+                    ("reply", format!("reply to message {id}"), Action::Reply),
+                    ("done", format!("mark message {id} done"), Action::Close),
+                ] {
+                    let r = ui.add_sized(
+                        Vec2::new(0.0, tall),
+                        egui::Label::new(egui::RichText::new(text).font(legend_font(10.0)).color(LEGEND))
+                            .sense(Sense::click()),
+                    );
+                    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, spoken.clone()));
+                    if r.clicked() {
+                        action = Some(which);
+                    }
+                }
+            }
+        });
+    }
+    let whole = egui::Rect::from_min_max(start, egui::pos2(column.right(), ui.cursor().min.y));
+    ui.ctx().data_mut(|d| d.insert_temp(rect_key, whole));
+    if mark.can_reply && hovering && !mark.open && !crate::key::phone(ui.ctx()) {
+        let size = Vec2::new(46.0, 16.0);
+        let at = egui::pos2(whole.right() - 8.0 - size.x, top);
+        if overlay_key(ui, egui::Rect::from_min_size(at, size), "reply", format!("reply to message {id}"), rect_key.with("reply")) {
+            action = Some(Action::Reply);
+        }
+    }
+    action.or(inner)
+}
+
+fn overlay_key(ui: &mut Ui, rect: egui::Rect, text: &str, spoken: String, id: egui::Id) -> bool {
+    let r = ui.interact(rect, id, Sense::click());
+    let tint = if r.hovered() { READOUT } else { LEGEND };
+    ui.painter().rect_filled(rect, 2.0, WELL);
+    ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, if r.hovered() { READOUT } else { ETCH }), egui::StrokeKind::Inside);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, legend_font(10.0), tint);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, spoken.clone()));
+    r.clicked()
+}
+
+fn item_entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Action> {
     match item {
         Item::You { text, files, from, at, queued, spoken } => {
             you(ui, show, id, text, files, from, *at, *queued, *spoken)

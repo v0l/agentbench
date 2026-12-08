@@ -670,6 +670,7 @@ struct Transcript {
     rewound: Vec<Id>,
     open_rewound: HashSet<Id>,
     last_you: Option<Id>,
+    open: Vec<agentbench_core::OpenMessage>,
     /// How tall each message was when last laid out, so the ones scrolled out of sight are not
     /// laid out again, only given their room. Thrown away when the width or the look changes.
     heights: Heights,
@@ -817,6 +818,8 @@ pub struct App {
     transcripts: HashMap<SessionId, Transcript>,
     comments: HashMap<Id, Vec<Comment>>,
     draft: String,
+    reply_target: HashMap<SessionId, (Id, String)>,
+    open_list: Option<SessionId>,
     comment: String,
     add_project: Option<AddProject>,
     file_issue: Option<FileIssue>,
@@ -1078,6 +1081,8 @@ impl App {
             transcripts: HashMap::new(),
             comments: HashMap::new(),
             draft: String::new(),
+            reply_target: HashMap::new(),
+            open_list: None,
             comment: String::new(),
             add_project: None,
             file_issue: None,
@@ -3203,8 +3208,11 @@ impl App {
                     c.overview();
                 }
             }
-            Reply::SupervisorLog(q, log) => self.questions.arrived(q, log),
+            Reply::SupervisorLog(..) => {}
             Reply::Approvals(list) => self.questions.approvals = list,
+            Reply::OpenMessages(sid, list) => {
+                self.transcripts.entry(sid).or_default().open = list;
+            }
             Reply::Search(found) => self.found = Some(found),
             r @ (Reply::GithubStatus(..) | Reply::Outbox(..) | Reply::Pulls(..) | Reply::GithubSettings(..) | Reply::WebhookSecret(..)) => {
                 self.github_replied(r);
@@ -4816,7 +4824,9 @@ impl App {
         if narrow {
             self.drawer_panel(&ctx);
             self.quota_sheet_panel(&ctx);
+            self.open_sheet(&ctx);
         } else {
+            self.open_list = None;
             self.drawer = false;
             self.quota_sheet = false;
             egui::Panel::left("side")

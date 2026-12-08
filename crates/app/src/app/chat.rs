@@ -447,11 +447,7 @@ impl App {
         let open_id = egui::Id::unique("autopilot_open");
         let open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
         let mut toggle_open = false;
-        let log_count = self
-            .client
-            .as_ref()
-            .is_some_and(|c| c.supervisor_log_supported())
-            .then(|| self.questions_open());
+        let log_count = self.questions_supported().then(|| self.open_count());
         let mut toggle_log = false;
         ui.add_space(4.0);
         section_panel(ui, |ui| {
@@ -476,12 +472,12 @@ impl App {
                 flip = key.clicked();
                 if let Some(open_count) = log_count {
                     let text = match open_count {
-                        0 => "log".to_string(),
-                        n => format!("log {n} open"),
+                        0 => "open".to_string(),
+                        n => format!("{n} open"),
                     };
                     let log = ui.add(Key::new(&text).outline(if open_count > 0 { READOUT } else { VALUE }));
                     log.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("questions log, {}", if open_count == 0 { "nothing open".to_string() } else { format!("{open_count} open") }))
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("open messages, {}", if open_count == 0 { "nothing open".to_string() } else { format!("{open_count} open") }))
                     });
                     toggle_log = log.clicked();
                 }
@@ -1005,8 +1001,12 @@ impl App {
                         self.rewind_to = None;
                     } else {
                         let voice = talking || self.take_was_sent(s.id, &text);
+                        let target = self.reply_target.remove(&s.id).map(|(id, _)| id);
                         if let Some(c) = &mut self.client {
-                            c.send_composed(s.id, &text, files, voice);
+                            match target {
+                                Some(to) => c.send_reply(s.id, &text, files, voice, to),
+                                None => c.send_composed(s.id, &text, files, voice),
+                            }
                         }
                     }
                 }

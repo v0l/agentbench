@@ -153,7 +153,7 @@ impl App {
         t.rows.iter().rev().find(|m| matches!(&m.entry, Entry::Approval { decision: None, .. })).cloned()
     }
 
-    fn show_item(&mut self, ui: &mut Ui, session: SessionId, id: Id, item: &Item) -> Option<Action> {
+    fn show_item(&mut self, ui: &mut Ui, session: SessionId, id: Id, item: &Item, mark: Option<shared::Mark>) -> Option<Action> {
         let rewind = self.rewindable(session);
         let last_you = self.transcripts.get(&session).and_then(|t| t.last_you) == Some(id);
         let mut fetch = Fetch { tray: &mut self.tray, client: self.client.as_ref(), session };
@@ -168,8 +168,32 @@ impl App {
             save: !cfg!(target_arch = "wasm32"),
             rewind,
             last_you,
+            mark,
         };
         shared::entry(ui, &mut show, id, item)
+    }
+
+    fn reply_mark(&self, session: SessionId, m: &Message) -> Option<shared::Mark> {
+        if !matches!(m.entry, Entry::User { .. } | Entry::Assistant { .. }) {
+            return None;
+        }
+        let t = self.transcripts.get(&session)?;
+        let supported = self.client.as_ref().is_some_and(|c| c.replies_supported(session));
+        if !supported {
+            return None;
+        }
+        let quote = m.reply.as_ref().map(|r| {
+            let line = t
+                .messages
+                .iter()
+                .find(|x| x.id == r.to)
+                .map_or_else(|| "an earlier message".to_string(), |x| super::questions::quote_line(x.entry.text()));
+            (r.to, line)
+        });
+        let status = t.messages.iter().rev().find_map(|x| x.reply.as_ref().filter(|r| r.to == m.id)).map(|r| r.marker());
+        let open = t.open.iter().any(|o| o.id == m.id);
+        let can_reply = matches!(m.entry, Entry::User { .. } | Entry::Assistant { .. });
+        Some(shared::Mark { quote, status, open, can_reply })
     }
 
     pub(super) fn entry(&mut self, ui: &mut Ui, m: &Message, session: SessionId) {
@@ -251,8 +275,26 @@ impl App {
                 Item::Summary { title: "compacted: the agent carries on from this summary", text }
             }
         };
-        let Some(action) = self.show_item(ui, session, m.id, &item) else { return };
+        let mark = self.reply_mark(session, m);
+        let Some(action) = self.show_item(ui, session, m.id, &item, mark) else { return };
         match (action, &m.entry) {
+            (Action::Reply, _) => self.start_reply(session, m.id),
+            (Action::Close, _) => {
+                if let Some(c) = &mut self.client {
+                    c.close_message(session, m.id);
+                }
+                if let Some(t) = self.transcripts.get_mut(&session) {
+                    t.open.retain(|o| o.id != m.id);
+                }
+            }
+            (Action::Jump(to), _) => {
+                let at = self.transcripts.get(&session).and_then(|t| t.messages.iter().find(|x| x.id == to).map(|x| x.created_at));
+                if let Some(at) = at {
+                    self.seek_transcript(session, at);
+                } else {
+                    self.fetch_older(session);
+                }
+            }
             (Action::Answer(a), Entry::Question { id, .. } | Entry::Questions { id, .. }) => {
                 if let Some(c) = &mut self.client {
                     c.answer(session, id, &a);
@@ -329,6 +371,7 @@ impl App {
             save: !cfg!(target_arch = "wasm32"),
         rewind: None,
         last_you: false,
+        mark: None,
         };
         shared::entry(ui, &mut show, id, &item);
     }

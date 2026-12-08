@@ -88,6 +88,7 @@ pub enum Reply {
     WebhookSecret(Id, agentbench_core::WebhookSecret),
     SupervisorLog(agentbench_core::LogQuery, agentbench_core::SupervisorLog),
     Approvals(Vec<agentbench_core::OpenApproval>),
+    OpenMessages(SessionId, Vec<agentbench_core::OpenMessage>),
     Search(agentbench_core::SearchResults),
     Done(String),
     Failed(String),
@@ -633,6 +634,27 @@ impl Client {
     ) {
         let body = SendMessage { text: text.to_string(), attachments, voice, reply_to: None };
         self.act(Method::POST, &format!("/api/sessions/{session}/messages"), Some(&body), "");
+    }
+
+    pub fn send_reply(
+        &mut self,
+        session: SessionId,
+        text: &str,
+        attachments: Vec<agentbench_core::Upload>,
+        voice: bool,
+        reply_to: Id,
+    ) {
+        let body = SendMessage { text: text.to_string(), attachments, voice, reply_to: Some(reply_to) };
+        self.act(Method::POST, &format!("/api/sessions/{session}/messages"), Some(&body), "");
+    }
+
+    pub fn open_messages(&mut self, session: SessionId) {
+        let req = self.request(Method::GET, &format!("/api/sessions/{session}/open-messages"), None);
+        self.send(req, move |m| Reply::OpenMessages(session, m));
+    }
+
+    pub fn close_message(&mut self, session: SessionId, message: Id) {
+        self.act::<()>(Method::POST, &format!("/api/sessions/{session}/messages/{message}/close"), None, "");
     }
 
     pub fn send_spoken(&mut self, session: SessionId, text: &str) {

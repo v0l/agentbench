@@ -1725,8 +1725,9 @@ pub fn shown(rows: &[Message]) -> Vec<Message> {
             }
             other => entries.push(other.clone()),
         }
+        let carrier = entries.iter().position(|e| matches!(e, Entry::User { .. } | Entry::Assistant { .. })).unwrap_or(0);
         for (i, entry) in entries.into_iter().enumerate() {
-            out.push(Message { id: row.id * SHOWN_PER_ROW + i as i64, entry, ..row.clone() });
+            out.push(Message { id: row.id * SHOWN_PER_ROW + i as i64, entry, reply: row.reply.clone().filter(|_| i == carrier), ..row.clone() });
         }
     }
     out

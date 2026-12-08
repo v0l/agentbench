@@ -1135,9 +1135,10 @@ impl Runner {
         voice: bool,
         reply_to: Option<Id>,
     ) -> Result<(), StoreError> {
-        if let Some(to) = reply_to {
-            self.store.message_row(session.id, to)?;
-        }
+        let reply_to = match reply_to {
+            Some(to) => Some(self.store.shown_id(session.id, to)?),
+            None => None,
+        };
         self.send_inner(session, text, uploads, voice, reply_to)
     }
 

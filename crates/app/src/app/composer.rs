@@ -216,6 +216,26 @@ impl App {
         }
         let compact = self.compact;
         let narrow = self.narrow;
+        if let Some(s) = session
+            && let Some((_, line)) = self.reply_target.get(&s.id).cloned()
+        {
+            let mut cancel = false;
+            egui::Frame::NONE.fill(WELL).stroke(Stroke::new(1.0, ETCH)).corner_radius(2).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let min = if agent_ui::key::phone(ui.ctx()) { agent_ui::key::TAP } else { 0.0 };
+                    let x = ui.add(Key::new("cancel").outline(VALUE).min_width(64.0_f32.max(min)));
+                    x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "cancel reply"));
+                    cancel = x.clicked();
+                    let chip = Line::new().legend("replying to").size(10.0).tint(TRACE).gap(8.0).value(&line).size(11.0).tint(VALUE).elided(ui);
+                    chip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("replying to {line}")));
+                });
+            });
+            ui.add_space(4.0);
+            if cancel {
+                self.reply_target.remove(&s.id);
+            }
+        }
         // While this tile's speech is being listened to or read, the words are written into the
         // draft for it, so typing or sending now would be overwritten or cut the take short.
         let speaking = (self.voice.busy() || self.hearing)

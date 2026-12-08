@@ -1,5 +1,5 @@
 use agentbench::App;
-use agentbench_core::Entry;
+use agentbench_core::{Entry, Reply, ReplyStatus};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 
@@ -9,7 +9,9 @@ use common::*;
 struct Seeded {
     rig: Rig,
     boss: agentbench_core::SessionId,
-    early: agentbench_core::Id,
+    open: Vec<agentbench_core::Id>,
+    answered: agentbench_core::Id,
+    reply: agentbench_core::Id,
 }
 
 fn seeded() -> Seeded {
@@ -17,25 +19,28 @@ fn seeded() -> Seeded {
     let sup = agentbench_server::projects::ensure_supervisor(&rig.store, &rig._dir.path().join("supervisor")).unwrap();
     let tree = rig.store.main_worktree(sup.id).unwrap();
     let boss = rig.store.add_session(tree.id, "echo", "Supervisor", None, None).unwrap();
-    let project = rig.store.projects().unwrap().into_iter().find(|p| p.name == "demo").unwrap();
-    let tree = rig.store.main_worktree(project.id).unwrap();
-    let worker = rig.store.add_session(tree.id, "echo", "say hello", None, None).unwrap();
-    use agentbench_server::ledger::{closed_by, delivered};
-    delivered(&rig.store, boss.id, "user", None, "how is the login fix going");
-    let early = rig.store.add_message(boss.id, &Entry::user("how is the login fix going")).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    rig.store.add_message(boss.id, &Entry::Assistant { text: "It is in review. I judged it this morning.".into() }).unwrap();
-    for n in 0..40 {
-        rig.store.add_message(boss.id, &Entry::Assistant { text: format!("filler reply {n}\n\nmore words to take room\n\nand more") }).unwrap();
+    let answered = rig.store.add_message(boss.id, &Entry::user("how is the login fix going")).unwrap();
+    let reply = rig
+        .store
+        .add_reply(
+            boss.id,
+            &Entry::Assistant { text: "It is in review. I judged it this morning.".into() },
+            &Reply { to: answered.id * agentbench_core::SHOWN_PER_ROW, status: ReplyStatus::Answered, issue: None, due: None },
+        )
+        .unwrap();
+    let reply = reply.id * agentbench_core::SHOWN_PER_ROW;
+    let mut open = Vec::new();
+    for n in 0..2 {
+        let m = rig.store.add_message(boss.id, &Entry::user(format!("is the app build number {n} shipped?"))).unwrap();
+        open.push(m.id * agentbench_core::SHOWN_PER_ROW);
     }
-    agentbench_server::ledger::close_replied(&rig.store, boss.id);
-    delivered(&rig.store, boss.id, "question", Some(worker.id), "which database should the cache use");
-    closed_by(&rig.store, "answer_session", &serde_json::json!({"id": worker.id.to_string(), "answer": "sqlite, it is already a dependency"}), boss.id, &serde_json::Value::Null);
-    delivered(&rig.store, boss.id, "judge", Some(worker.id), "judge the worker on the README issue");
-    Seeded { rig, boss: boss.id, early: early.id }
+    for n in 0..30 {
+        rig.store.add_message(boss.id, &Entry::Notice { text: format!("filler notice {n}") }).unwrap();
+    }
+    Seeded { rig, boss: boss.id, open, answered: answered.id * agentbench_core::SHOWN_PER_ROW, reply }
 }
 
-fn open_log(rig: &Rig, size: [f32; 2]) -> Harness<'static, App> {
+fn open_chat(rig: &Rig, size: [f32; 2]) -> Harness<'static, App> {
     let mut h = harness_at(rig.url.clone(), size);
     until(&mut h, "the overview", |h| h.state().overview().is_some_and(|o| o.supervisor.is_some()));
     let sid = h.state().supervisor_chat().unwrap();
@@ -45,15 +50,20 @@ fn open_log(rig: &Rig, size: [f32; 2]) -> Harness<'static, App> {
         click(&mut h, size[0] - 10.0, 600.0);
         h.run_steps(5);
     }
-    until(&mut h, "the status row", |h| h.query_by_label("questions log, 1 open").is_some() || h.query_by_label("status").is_some());
-    if h.query_by_label("questions log, 1 open").is_none() {
+    until(&mut h, "the status row", |h| h.query_by_label_contains("open messages, 2 open").is_some() || h.query_by_label("status").is_some());
+    if h.query_by_label_contains("open messages, 2 open").is_none() {
         h.get_by_label("status").click();
         h.run_steps(5);
     }
-    until(&mut h, "the open count", |h| h.query_by_label("questions log, 1 open").is_some());
-    h.get_by_label("questions log, 1 open").click();
-    until(&mut h, "the items", |h| h.state().questions_log().is_some_and(|l| l.items.len() == 3));
-    assert!(h.query_by_label("questions log panel, 1 open").is_some());
+    until(&mut h, "the open count", |h| h.query_by_label_contains("open messages, 2 open").is_some());
+    h
+}
+
+fn open_panel(rig: &Rig, size: [f32; 2]) -> Harness<'static, App> {
+    let mut h = open_chat(rig, size);
+    if !h.state().questions_panel_open() {
+        h.get_by_label_contains("open messages, 2 open").click();
+    }
     h.run_steps(5);
     h
 }
@@ -68,83 +78,101 @@ fn sideways(h: &Harness<'_, App>, size: [f32; 2]) -> Vec<String> {
 }
 
 #[test]
-fn the_log_shows_each_question_over_its_answer_with_the_open_one_first() {
+fn the_panel_lists_exactly_the_unreplied_messages_with_a_count() {
     let s = seeded();
-    let h = open_log(&s.rig, [1280.0, 800.0]);
-    let mut h = h;
-    shot(&mut h, "questions-log-1280");
-    assert!(h.query_by_label_contains("judge the worker on the README issue").is_some());
-    assert!(h.query_by_label_contains("you: how is the login fix going").is_some());
-    assert!(h.query_by_label_contains("replied. It is in review.").is_some());
-    assert!(h.query_by_label_contains("answered. sqlite, it is already a dependency").is_some());
-    assert!(h.query_by_label_contains("waiting").is_some(), "the open item shows its age");
-    let judge_y = h.get_by_label_contains("judge the worker on the README").rect().top();
-    let user_y = h.get_by_label_contains("you: how is the login fix going").rect().top();
-    assert!(judge_y < user_y, "open items sort first");
+    let mut h = open_panel(&s.rig, [1280.0, 800.0]);
+    until(&mut h, "the list", |h| h.state().open_message_ids().len() == 2);
+    assert_eq!(h.state().open_message_ids(), s.open);
+    assert!(h.query_by_label_contains("open messages panel, 2 open").is_some());
+    for id in &s.open {
+        assert!(h.query_by_label_contains(&format!("open message {id}:")).is_some());
+    }
+    assert!(!h.state().open_message_ids().contains(&s.answered));
+    shot(&mut h, "open-messages-1280");
     let bad = sideways(&h, [1280.0, 800.0]);
     assert!(bad.is_empty(), "{bad:?}");
 }
 
 #[test]
-fn the_log_filters_by_state_kind_and_search() {
+fn replying_from_the_panel_quotes_the_message_and_sends_reply_to() {
     let s = seeded();
-    let mut h = open_log(&s.rig, [1280.0, 800.0]);
-    h.get_by_label("log state open").click();
-    until(&mut h, "open only", |h| h.state().questions_log().is_some_and(|l| l.items.len() == 1));
-    h.get_by_label("log state all").click();
-    h.get_by_label("log kind workers").click();
-    until(&mut h, "worker questions", |h| {
-        h.state().questions_log().is_some_and(|l| l.items.len() == 1 && l.items[0].kind == "question")
-    });
-    h.get_by_label("log kind any kind").click();
-    until(&mut h, "everything", |h| h.state().questions_log().is_some_and(|l| l.items.len() == 3));
-    h.get_by_label("log search").click();
+    let mut h = open_panel(&s.rig, [1280.0, 800.0]);
+    let target = s.open[0];
+    until(&mut h, "the list", |h| h.state().open_message_ids().len() == 2);
+    h.get_by_label(&format!("reply to open message {target}")).click();
+    h.run_steps(5);
+    assert_eq!(h.state().reply_target(s.boss), Some(target));
+    assert!(h.query_by_label_contains("replying to is the app build number 0").is_some());
+    shot(&mut h, "reply-chip-1280");
+    h.get_by_label("cancel reply").click();
+    h.run_steps(3);
+    assert!(h.state().reply_target(s.boss).is_none());
+    assert!(h.query_by_label_contains("replying to").is_none());
+    h.get_by_label(&format!("reply to open message {target}")).click();
+    h.run_steps(5);
+    let edit = h.get_by_role(egui::accesskit::Role::MultilineTextInput);
+    edit.click();
     h.run_steps(2);
-    h.event(egui::Event::Text("login".into()));
-    until(&mut h, "the search", |h| {
-        h.state().questions_log().is_some_and(|l| l.items.len() == 1 && l.items[0].kind == "user")
+    h.event(egui::Event::Text("yes, it shipped".into()));
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    until(&mut h, "the reply on the server", |_| {
+        s.rig.store.messages(s.boss, 0).unwrap().iter().any(|m| m.reply.as_ref().is_some_and(|r| r.to == target))
     });
+    assert!(h.state().reply_target(s.boss).is_none(), "the chip clears once sent");
+    until(&mut h, "the open count drops", |h| h.state().open_message_ids().is_empty());
 }
 
 #[test]
-fn tapping_an_item_jumps_to_its_place_in_the_transcript() {
+fn done_closes_a_message_by_hand() {
     let s = seeded();
-    let mut h = open_log(&s.rig, [1280.0, 800.0]);
-    until(&mut h, "the transcript", |h| h.state().transcript_len(s.boss) > 40);
+    let mut h = open_panel(&s.rig, [1280.0, 800.0]);
+    until(&mut h, "the list", |h| h.state().open_message_ids().len() == 2);
+    let id = s.open[1];
+    h.get_by_label(&format!("mark open message {id} done")).click();
+    until(&mut h, "it closed", |h| h.state().open_message_ids() == vec![s.open[0]]);
+    assert!(s.rig.store.messages(s.boss, 0).unwrap().iter().any(|m| m.reply.is_some() && m.entry.text().contains("build number 1")));
+}
+
+#[test]
+fn a_reply_shows_as_a_quote_that_jumps_and_the_original_shows_its_status() {
+    let s = seeded();
+    let mut h = open_chat(&s.rig, [1280.0, 800.0]);
+    until(&mut h, "the transcript", |h| h.state().transcript_len(s.boss) > 30);
+    h.run_steps(5);
+    let quoted = h.query_by_label_contains("jump to quoted message");
+    if quoted.is_none() {
+        h.state_mut().seek_message_for_test(s.boss, s.reply);
+        h.run_steps(10);
+    }
     h.run_steps(10);
-    let user = h.state().questions_log().unwrap().items.iter().find(|i| i.kind == "user").unwrap().id;
-    h.get_by_label_contains(&format!("log item {user}:")).click();
-    until(&mut h, "the jump", |h| !h.state().transcript_seeking(s.boss) && h.state().last_seek_target(s.boss).is_some());
+    assert_eq!(h.state().replies_seen(s.boss), vec![(s.reply, s.answered)]);
+    shot(&mut h, "reply-quote-1280");
+    until(&mut h, "the quote", |h| h.query_by_label_contains("jump to quoted message").is_some());
+    let quote = h.get_by_label_contains("jump to quoted message");
+    quote.click();
+    until(&mut h, "the jump", |h| h.state().last_seek_target(s.boss).is_some());
     h.run_steps(5);
-    let target = h.state().last_seek_target(s.boss).unwrap();
-    assert_eq!(target / agentbench_core::SHOWN_PER_ROW, s.early, "the user message the item came from");
-    assert!(h.query_by_label_contains("I judged it this morning").is_some(), "the reply under the question is on screen");
-    assert!(h.query_by_label_contains("filler reply 39").is_none(), "scrolled away from the bottom");
+    assert!(h.query_by_label_contains("It is in review").is_some());
 }
 
 #[test]
-fn the_log_is_a_key_until_opened_and_hides_again() {
-    let s = seeded();
-    let mut h = open_log(&s.rig, [1280.0, 800.0]);
-    h.get_by_label("hide questions log").click();
-    h.run_steps(5);
-    assert!(h.query_by_label("log search").is_none());
-    assert!(h.query_by_label("questions log, 1 open").is_some(), "the count stays on the key");
-}
-
-#[test]
-fn the_log_fits_a_phone() {
+fn the_open_list_is_a_sheet_on_a_phone_and_nothing_scrolls_sideways() {
     for size in [[390.0, 844.0], [412.0, 900.0]] {
         let s = seeded();
-        let mut h = open_log(&s.rig, size);
-        assert!(!h.state().drawer_open());
-        shot(&mut h, &format!("questions-log-{}", size[0] as u32));
-        assert!(h.query_by_label("log search").is_some());
+        let mut h = open_panel(&s.rig, size);
+        until(&mut h, "the sheet", |h| h.query_all_by_label_contains("open message ").count() >= 2);
+        shot(&mut h, &format!("open-messages-{}", size[0] as u32));
         let bad = sideways(&h, size);
-        assert!(bad.is_empty(), "questions log at {size:?}: {bad:?}");
-        let user = h.state().questions_log().unwrap().items.iter().find(|i| i.kind == "user").unwrap().id;
-        h.get_by_label_contains(&format!("log item {user}:")).click();
-        until(&mut h, "the jump", |h| h.state().last_seek_target(s.boss).is_some());
+        assert!(bad.is_empty(), "open list at {size:?}: {bad:?}");
+        let id = s.open[0];
+        h.get_by_label(&format!("reply to open message {id}")).click();
+        h.run_steps(5);
+        assert_eq!(h.state().reply_target(s.boss), Some(id));
+        assert!(h.query_by_label_contains("replying to").is_some());
+        shot(&mut h, &format!("reply-chip-{}", size[0] as u32));
+        let bad = sideways(&h, size);
+        assert!(bad.is_empty(), "reply chip at {size:?}: {bad:?}");
     }
 }
 
@@ -193,7 +221,7 @@ impl agentbench_server::agent::Agent for Approver {
 }
 
 #[test]
-fn an_open_approval_shows_as_a_card_in_the_log_and_closes_once_decided() {
+fn an_open_approval_shows_as_a_card_in_the_panel_and_closes_once_decided() {
     for size in [[1280.0, 800.0], [390.0, 844.0]] {
         let rig = rig_with(vec![Box::new(Approver)]);
         let sup = agentbench_server::projects::ensure_supervisor(&rig.store, &rig._dir.path().join("supervisor")).unwrap();
@@ -211,22 +239,17 @@ fn an_open_approval_shows_as_a_card_in_the_log_and_closes_once_decided() {
             h.run_steps(5);
         }
         until(&mut h, "the card", |h| h.query_all_by_label("Allow once").count() >= 1);
-        if h.query_by_label("log search").is_none() {
-            if h.query_by_label_contains("questions log").is_none() {
-                h.get_by_label("status").click();
-                h.run_steps(5);
-            }
-            h.get_by_label_contains("questions log").click();
+        let phone = size[0] < 720.0;
+        if !phone && h.query_by_label_contains("open messages panel").is_none() {
+            h.get_by_label_contains("open messages").click();
             h.run_steps(5);
         }
-        let phone = size[0] < 720.0;
         let want = if phone { 1 } else { 2 };
         until(&mut h, "the cards", |h| h.query_all_by_label("Allow once").count() >= want);
-        shot(&mut h, &format!("approval-in-log-{}", size[0] as u32));
+        shot(&mut h, &format!("approval-in-panel-{}", size[0] as u32));
         let bad = sideways(&h, size);
-        assert!(bad.is_empty(), "approval in the log at {size:?}: {bad:?}");
+        assert!(bad.is_empty(), "approval in the panel at {size:?}: {bad:?}");
         if phone {
-            assert!(h.query_all_by_label("Allow once").count() == 1, "only the pinned card has buttons on a phone");
             let open = http(&rig.url, "GET", "/api/approvals", "").1;
             let id = open.split("\"id\":\"").nth(1).unwrap().split('"').next().unwrap().to_string();
             assert_eq!(http(&rig.url, "POST", &format!("/api/approvals/{id}"), "{\"choice\":0}").0, 202);

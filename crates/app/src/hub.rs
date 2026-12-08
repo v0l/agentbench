@@ -534,6 +534,29 @@ impl Hub {
         self.link(slot).client.approvals();
     }
 
+    pub fn replies_supported(&self, session: SessionId) -> bool {
+        self.server_has(self.session_slot(session), agentbench_core::API_REPLY)
+    }
+
+    pub fn send_reply(
+        &mut self,
+        session: SessionId,
+        text: &str,
+        attachments: Vec<agentbench_core::Upload>,
+        voice: bool,
+        reply_to: Id,
+    ) {
+        self.by_session(session).send_reply(session, text, attachments, voice, reply_to);
+    }
+
+    pub fn open_messages(&mut self, session: SessionId) {
+        self.by_session(session).open_messages(session);
+    }
+
+    pub fn close_message(&mut self, session: SessionId, message: Id) {
+        self.by_session(session).close_message(session, message);
+    }
+
     pub fn supervisor_log_supported(&self) -> bool {
         self.server_has(self.supervisor_slot(), agentbench_core::API_SUPERVISOR_LOG)
     }

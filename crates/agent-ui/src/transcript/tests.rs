@@ -96,6 +96,7 @@ fn draw(ui: &mut Ui, rig: &mut Rig) {
         save: true,
         rewind: rewind.as_ref().map(|r| r.as_deref()),
         last_you: *last_you,
+        mark: None,
     };
     for (n, o) in items.iter().enumerate() {
         let id = n as i64 + 1;
