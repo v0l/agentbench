@@ -74,6 +74,8 @@ pub struct Node {
     #[serde(default)]
     pub caps: Vec<String>,
     #[serde(default)]
+    pub caps_missing: Vec<String>,
+    #[serde(default)]
     pub outdated: String,
     #[serde(default)]
     pub running: u32,
@@ -213,6 +215,8 @@ pub enum Wire {
         sessions: u32,
         #[serde(default)]
         disks: Vec<DiskRow>,
+        #[serde(default)]
+        caps: Vec<String>,
     },
     Live {
         #[serde(default)]

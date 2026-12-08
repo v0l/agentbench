@@ -191,7 +191,7 @@ async fn old_node(p: &Primary, name: &str, sessions: u32, caps: Vec<String>) -> 
     };
     crate::link::greet(&mut ws, hello).await.unwrap();
     let readings = agentbench_core::PressureReadings::default();
-    crate::link::send(&mut ws, &agentbench_core::nodes::Wire::Readings { readings, sessions, disks: Vec::new() }, &[]).await.unwrap();
+    crate::link::send(&mut ws, &agentbench_core::nodes::Wire::Readings { readings, sessions, disks: Vec::new(), caps: Vec::new() }, &[]).await.unwrap();
     ws
 }
 

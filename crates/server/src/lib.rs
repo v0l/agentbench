@@ -36,6 +36,8 @@ pub mod link;
 pub mod parking;
 pub mod placement;
 pub mod placing;
+pub mod probe;
+pub mod needs;
 pub mod process;
 pub mod proxy;
 pub mod proxy_policy;

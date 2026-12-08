@@ -437,6 +437,8 @@ pub enum NodesAction {
 pub enum ProjectsAction {
     /// Rename a project, by its current name.
     Rename { project: String, name: String },
+    /// Pin a project to hosts with these capabilities, like gpu,fonts. An empty list clears the default pin.
+    SetNeeds { project: String, needs: String },
 }
 
 #[derive(Subcommand)]
@@ -1409,9 +1411,17 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
         Command::Projects { action } => {
-            let ProjectsAction::Rename { project, name } = action;
-            let p = rename_project(&store, &project, &name)?;
-            println!("{} is now {}", project, p.name);
+            match action {
+                ProjectsAction::Rename { project, name } => {
+                    let p = rename_project(&store, &project, &name)?;
+                    println!("{} is now {}", project, p.name);
+                }
+                ProjectsAction::SetNeeds { project, needs } => {
+                    let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;
+                    let list = crate::needs::set_project_needs(&store, p.id, &needs)?;
+                    println!("{} needs {}", project, if list.is_empty() { "nothing".to_string() } else { list.join(", ") });
+                }
+            }
             Ok(())
         }
         Command::Issue { action } => {
