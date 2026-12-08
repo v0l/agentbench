@@ -453,9 +453,13 @@ mod tests {
     fn the_trust_rules_are_seeded_into_an_existing_file_once_in_the_stores_own_temp_dir() {
         let s = Store::memory().unwrap();
         let file = path(&s);
-        let real = std::env::var("HOME").map(|h| std::path::PathBuf::from(h).join(".agents/memory")).unwrap_or_default();
-        assert!(!file.starts_with(&real), "{} is the real guards file", file.display());
-        assert!(file.starts_with(std::env::temp_dir()), "{} is not in a temp dir", file.display());
+        let real = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".agents/memory"));
+        let resolved = std::fs::canonicalize(file.parent().unwrap()).unwrap_or_else(|_| file.parent().unwrap().to_path_buf());
+        if let Some(real) = real.and_then(|r| std::fs::canonicalize(r).ok()) {
+            assert!(!resolved.starts_with(&real), "{} is the real guards file", file.display());
+        }
+        let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        assert!(resolved.starts_with(&temp), "{} is not in a temp dir", file.display());
         let old = DEFAULTS.split("[[rule]]\nid = \"worker-gh-writes\"").next().unwrap();
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, old).unwrap();

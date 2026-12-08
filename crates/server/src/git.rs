@@ -186,8 +186,12 @@ pub fn add_worktree(main: &Path, branch: &str, base: Option<&str>) -> Result<Pat
     Ok(path)
 }
 
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+}
+
 fn reuse_or_clear(main: &Path, branch: &str, path: &Path) -> Result<(), String> {
-    let registered = worktrees(main)?.iter().any(|t| t.path == path && t.branch.as_deref() == Some(branch));
+    let registered = worktrees(main)?.iter().any(|t| same_dir(&t.path, path) && t.branch.as_deref() == Some(branch));
     if !registered {
         return Err(format!("{} already exists", path.display()));
     }

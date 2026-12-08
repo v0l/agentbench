@@ -20,13 +20,14 @@ fn reads_a_variant(line: &str) -> bool {
         && (line.contains("matches!") || line.contains("=>") || line.contains("if let") || line.contains("let Entry"))
 }
 
-fn production_part(text: &str) -> &str {
+fn production_part(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
     let end = ["\n#[cfg(test)]\n", "\n#[cfg(all(test, unix))]\n"]
         .iter()
         .filter_map(|m| text.find(m))
         .min()
         .unwrap_or(text.len());
-    &text[..end]
+    text[..end].to_string()
 }
 
 fn offenders(file: &str, text: &str) -> Vec<(usize, String)> {
@@ -57,7 +58,7 @@ fn server_code_reads_user_and_assistant_rows_through_shown() {
     sources(&root, &mut files);
     let mut bad = Vec::new();
     for f in files {
-        let name = f.strip_prefix(&root).unwrap().to_string_lossy().to_string();
+        let name = f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
         if name == "raw_rows_guard.rs" || name == "test_support.rs" || name.ends_with("_tests.rs") {
             continue;
         }
@@ -78,6 +79,13 @@ fn the_guard_flags_a_raw_read_and_accepts_a_shown_one() {
     assert_eq!(offenders("x.rs", raw).len(), 1);
     let ok = "let rows = shown(&store.messages(id, 0).unwrap());\nrows.iter().any(|m| matches!(m.entry, Entry::User { .. }))\n";
     assert!(offenders("x.rs", ok).is_empty());
+}
+
+#[test]
+fn production_part_stops_at_the_test_module_whatever_the_line_endings() {
+    for text in ["fn a() {}\n#[cfg(test)]\nmod t {}\n", "fn a() {}\r\n#[cfg(test)]\r\nmod t {}\r\n"] {
+        assert_eq!(production_part(text).trim_end(), "fn a() {}");
+    }
 }
 
 #[test]
