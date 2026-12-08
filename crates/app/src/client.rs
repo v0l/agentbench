@@ -90,6 +90,7 @@ pub enum Reply {
     Approvals(Vec<agentbench_core::OpenApproval>),
     OpenMessages(SessionId, Vec<agentbench_core::OpenMessage>),
     Search(agentbench_core::SearchResults),
+    Disk(agentbench_core::disk::DiskReport),
     Done(String),
     Failed(String),
     Offline(String),
@@ -788,6 +789,26 @@ impl Client {
     pub fn set_shell_settings(&mut self, s: &agentbench_core::ShellSettings) {
         let req = self.request(Method::PUT, "/api/settings/shell", Self::json(s));
         self.send(req, Reply::ShellSettings);
+    }
+
+    pub fn disk(&mut self) {
+        let req = self.request(Method::GET, "/api/disk", None);
+        self.dispatch(req, |res| match res.ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+            Some(r) => Reply::Disk(r),
+            None => Reply::Done(String::new()),
+        });
+    }
+
+    pub fn disk_sweep(&mut self) {
+        let body = agentbench_core::disk::DiskSweepRequest { dry_run: false, pressure: false };
+        let req = self.request(Method::POST, "/api/disk/sweep", Self::json(&body)).timeout(Duration::from_secs(120));
+        self.dispatch(req, |res| match res {
+            Ok(b) => match serde_json::from_slice::<agentbench_core::disk::DiskSweep>(&b) {
+                Ok(s) => Reply::Done(format!("freed {} in {} build dirs", agentbench_core::disk::gb_text(s.freed), s.removed.len())),
+                Err(e) => Reply::Failed(e.to_string()),
+            },
+            Err(r) => r,
+        });
     }
 
     pub fn web_search(&mut self) {

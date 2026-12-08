@@ -459,6 +459,7 @@ enum Page {
     General,
     Speech,
     Autopilot,
+    Disk,
     Agent,
     Titles,
 }
@@ -505,6 +506,9 @@ struct Settings {
     restart: Option<agentbench_core::RestartSettings>,
     shell: Option<agentbench_core::ShellSettings>,
     restart_asked: bool,
+    disk: Option<agentbench_core::disk::DiskReport>,
+    disk_asked: bool,
+    disk_polled: i64,
     web_search: Option<agentbench_core::WebSearchStatus>,
     web_test: Option<Result<agentbench_core::WebSearchTestResult, String>>,
     web_testing: bool,
@@ -3348,6 +3352,11 @@ impl App {
             Reply::ShellSettings(r) => {
                 if let Some(st) = self.settings.as_mut() {
                     st.shell = Some(r);
+                }
+            }
+            Reply::Disk(r) => {
+                if let Some(st) = self.settings.as_mut() {
+                    st.disk = Some(r);
                 }
             }
             Reply::WebSearch(s) => {

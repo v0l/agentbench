@@ -495,6 +495,19 @@ CREATE TABLE IF NOT EXISTS target_dirs (
     session TEXT,
     created_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS disk_sizes (
+    path TEXT PRIMARY KEY,
+    bytes INTEGER NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS disk_removals (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    failed INTEGER NOT NULL DEFAULT 0
+);
 "#;
 
 const WIRE_TRANSCRIPTS: &str = "native_transcripts_are_wire";
@@ -2741,6 +2754,49 @@ impl Store {
     pub fn forget_target_dir(&self, path: &str) -> Result<()> {
         self.db().execute("DELETE FROM target_dirs WHERE path = ?1", [path])?;
         Ok(())
+    }
+
+    pub fn set_disk_size(&self, path: &str, bytes: u64, at: i64) -> Result<()> {
+        self.db().execute(
+            "INSERT INTO disk_sizes (path, bytes, at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(path) DO UPDATE SET bytes = excluded.bytes, at = excluded.at",
+            params![path, bytes as i64, at],
+        )?;
+        Ok(())
+    }
+
+    pub fn disk_sizes(&self) -> Result<std::collections::HashMap<String, (u64, i64)>> {
+        let db = self.db();
+        let mut stmt = db.prepare("SELECT path, bytes, at FROM disk_sizes")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)?))))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn forget_disk_size(&self, path: &str) -> Result<()> {
+        self.db().execute("DELETE FROM disk_sizes WHERE path = ?1", [path])?;
+        Ok(())
+    }
+
+    pub fn add_disk_removal(&self, at: i64, path: &str, bytes: u64, reason: &str, failed: bool) -> Result<()> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO disk_removals (at, path, bytes, reason, failed) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![at, path, bytes as i64, reason, failed as i64],
+        )?;
+        db.execute("DELETE FROM disk_removals WHERE id <= (SELECT MAX(id) FROM disk_removals) - 500", [])?;
+        Ok(())
+    }
+
+    pub fn disk_removals(&self, limit: usize) -> Result<Vec<(agentbench_core::disk::DiskRemoval, bool)>> {
+        let db = self.db();
+        let mut stmt = db.prepare("SELECT at, path, bytes, reason, failed FROM disk_removals ORDER BY id DESC LIMIT ?1")?;
+        let rows = stmt.query_map([limit as i64], |r| {
+            Ok((
+                agentbench_core::disk::DiskRemoval { at: r.get(0)?, path: r.get(1)?, bytes: r.get::<_, i64>(2)? as u64, reason: r.get(3)?, dry_run: false },
+                r.get::<_, i64>(4)? != 0,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn remove_worker(&self, session: SessionId) -> Result<()> {

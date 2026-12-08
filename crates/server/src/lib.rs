@@ -55,6 +55,7 @@ pub mod runner;
 pub mod seed;
 pub mod store;
 pub mod supervisor_log;
+pub mod disk;
 pub mod target_dirs;
 pub mod terminal;
 pub mod tls;

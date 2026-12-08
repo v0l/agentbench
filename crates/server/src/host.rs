@@ -166,6 +166,12 @@ impl Reader {
         crate::iodev::unit_of(&self.root, m.dev, &m.source, &m.fstype, &|p| self.pool_members(p))
     }
 
+    pub fn unit_name(&self, path: &str) -> Option<String> {
+        let mounts = self.read("/proc/self/mountinfo").map(|t| mountinfo(&t))?;
+        let m = mount_of(&mounts, path)?;
+        self.unit_for(m).map(|u| u.name)
+    }
+
     fn busy_of(&mut self, disk: &str, io_ms: u64, now: i64) -> Option<(f32, f32)> {
         let samples = self.busy.entry(disk.to_string()).or_default();
         while samples.front().is_some_and(|(at, _)| now - at > BUSY_WINDOW_MS) {

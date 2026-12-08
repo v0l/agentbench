@@ -107,6 +107,116 @@ pub enum WorkAction {
 }
 
 #[derive(Subcommand)]
+pub enum DiskAction {
+    /// Delete what the policy lists. Without --yes it only prints what it would delete and why.
+    Sweep {
+        #[arg(long, help = "Print what would be deleted and delete nothing (the default).")]
+        dry_run: bool,
+        #[arg(long, help = "Really delete.")]
+        yes: bool,
+        #[arg(long, help = "Use the disk pressure order, largest idle first, until the line and one rebuild fit.")]
+        pressure: bool,
+    },
+}
+
+pub fn disk_text(r: &agentbench_core::disk::DiskReport, now: i64) -> String {
+    use agentbench_core::disk::{gb_text, idle_text};
+    let mut out = format!(
+        "{}: {} free of {}{}, line {}, auto sweep {}\nidle days {}, hand named hours {}, issue hours {}, cap per project {}\n",
+        r.root,
+        gb_text(r.free),
+        gb_text(r.total),
+        if r.unit.is_empty() { String::new() } else { format!(" on {}", r.unit) },
+        gb_text(r.line),
+        r.auto,
+        r.idle_days,
+        r.hand_hours,
+        r.issue_hours,
+        if r.max_gb_per_project == 0 { "none".to_string() } else { format!("{} GB", r.max_gb_per_project) },
+    );
+    if r.pressure {
+        out.push_str(&format!("under pressure: a sweep would aim for {} free\n", gb_text(r.line + r.reserve)));
+    }
+    out.push_str(&format!("{:<34} {:>8} {:>10} {:<11} {:<6} {}\n", "directory", "size", "last use", "owner", "state", "policy"));
+    let mut dirs = r.dirs.clone();
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.bytes));
+    for d in &dirs {
+        let size = if d.sized { gb_text(d.bytes) } else if d.bytes > 0 { format!("~{}", gb_text(d.bytes)) } else { "measuring".into() };
+        let live = if d.live { "live" } else { "idle" };
+        let when = match d.delete_at {
+            Some(at) if d.action == "keep" => format!(", deletes in {}", idle_text(at - now)),
+            _ => String::new(),
+        };
+        out.push_str(&format!("{:<34} {:>8} {:>10} {:<11} {:<6} {} {}{}\n", d.name, size, idle_text(now - d.last_used), d.owner, live, d.action, d.reason, when));
+    }
+    for c in &r.needs_user {
+        out.push_str(&format!("needs you: {c}\n"));
+    }
+    out
+}
+
+pub fn disk_sweep_text(s: &agentbench_core::disk::DiskSweep) -> String {
+    use agentbench_core::disk::gb_text;
+    let mut out = String::new();
+    let verb = if s.dry_run { "would delete" } else { "deleted" };
+    for r in &s.removed {
+        out.push_str(&format!("{verb} {}, {}, {}\n", r.path, gb_text(r.bytes), r.reason));
+    }
+    for f in &s.failed {
+        out.push_str(&format!("skipped {f}\n"));
+    }
+    out.push_str(&format!("{} {} in {} dirs", if s.dry_run { "would free" } else { "freed" }, gb_text(s.freed), s.removed.len()));
+    if s.dry_run {
+        out.push_str("\nnothing was deleted, add --yes to delete");
+    }
+    out
+}
+
+pub async fn disk_command(home: &std::path::Path, url: Option<String>, token: Option<String>, action: Option<DiskAction>) -> Result<String, String> {
+    let now = crate::store::now();
+    match resolve_target(home, url, token)? {
+        Target::Remote(server) => match action {
+            None => {
+                let v = remote_call(&server, reqwest::Method::GET, "/api/disk", None).await?;
+                let r: agentbench_core::disk::DiskReport = serde_json::from_value(v).map_err(|e| e.to_string())?;
+                Ok(disk_text(&r, now))
+            }
+            Some(DiskAction::Sweep { yes, pressure, .. }) => {
+                let body = serde_json::json!({"dry_run": !yes, "pressure": pressure});
+                let v = remote_call(&server, reqwest::Method::POST, "/api/disk/sweep", Some(body)).await?;
+                let s: agentbench_core::disk::DiskSweep = serde_json::from_value(v).map_err(|e| e.to_string())?;
+                Ok(disk_sweep_text(&s))
+            }
+        },
+        Target::Local(home) => {
+            let store = Store::open_with_memory(&home.join("agentbench.db"), crate::memory::default_root()).map_err(|e| e.0)?;
+            let ctx = crate::target_dirs::Ctx::system(&store);
+            match action {
+                None => {
+                    let sizer = crate::disk::Sizer::system();
+                    let r = crate::disk::report(&store, &ctx, &sizer);
+                    for _ in 0..600 {
+                        if sizer.idle() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    let r = if r.dirs.iter().all(|d| d.sized) { r } else { crate::disk::report(&store, &ctx, &sizer) };
+                    Ok(disk_text(&r, now))
+                }
+                Some(DiskAction::Sweep { yes, pressure, .. }) => {
+                    let cfg = crate::disk::config(&store);
+                    let root = ctx.root.clone();
+                    let mode = if pressure { crate::disk::Mode::Pressure } else { crate::disk::Mode::Policy };
+                    let s = crate::disk::sweep(&store, &ctx, &cfg, &|| crate::target_dirs::free_space(&root), mode, !yes, false);
+                    Ok(disk_sweep_text(&s))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Subcommand)]
 pub enum IssueAction {
     New {
         title: String,
@@ -475,6 +585,11 @@ pub enum Command {
     },
     #[command(about = "Show the autopilot loop state, with host pressure and the scaled worker cap.")]
     Autopilot,
+    #[command(about = "Show the build directory inventory and what the policy will do.")]
+    Disk {
+        #[command(subcommand)]
+        action: Option<DiskAction>,
+    },
     /// Run a command on the primary through the node proxy; the shims in agents/bin call this.
     #[command(hide = true)]
     NodeProxy {
@@ -1251,6 +1366,12 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
+    if let Some(Command::Disk { .. }) = &cli.command {
+        let Some(Command::Disk { action }) = cli.command else { unreachable!() };
+        let out = disk_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), action).await?;
+        println!("{out}");
+        return Ok(());
+    }
     if let Some(Command::Autopilot) = &cli.command
         && let Some(out) = autopilot_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok()).await?
     {
@@ -1428,6 +1549,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Session { .. } => unreachable!("handled before the store opens"),
         Command::Nodes { .. } => unreachable!("handled before the store opens"),
         Command::Work { .. } => unreachable!("handled before the store opens"),
+        Command::Disk { .. } => unreachable!("handled before the store opens"),
         Command::Autopilot => {
             println!("{}", autopilot_text(&crate::autopilot::state(&store)));
             Ok(())

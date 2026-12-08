@@ -69,6 +69,9 @@ impl App {
             restart: None,
             shell: None,
             restart_asked: false,
+            disk: None,
+            disk_asked: false,
+            disk_polled: 0,
             web_search: None,
             web_test: None,
             web_testing: false,
@@ -140,6 +143,7 @@ impl App {
         let scanning = self.font_scan.is_some();
         let main_list = self.agent_models.get("native").cloned();
         let mut autopilot_action: Option<AutopilotAction> = None;
+        let mut disk_sweep_now = false;
         let default_level = self.default_level();
         let judge_default = self
             .autopilot()
@@ -159,6 +163,7 @@ impl App {
                         (Page::General, "general"),
                         (Page::Speech, "speech"),
                         (Page::Autopilot, "autopilot"),
+                        (Page::Disk, "disk"),
                         (Page::Agent, "agent"),
                         (Page::Titles, "titles"),
                     ]
@@ -260,6 +265,8 @@ impl App {
                     }
                     ui.add_space(8.0);
                     speech_devices(ui, &st.speech, st.audio.as_ref(), can_close);
+                } else if st.page == Page::Disk {
+                    disk_sweep_now = disk_section(ui, st.disk.as_ref(), &mut st.disk_asked);
                 } else if st.page == Page::Autopilot {
                     autopilot_action = autopilot_section(ui, default_level, judge_default);
                 } else if !can_close && st.place == Where::Remote {
@@ -504,6 +511,20 @@ impl App {
         if std::mem::take(&mut st.scan) {
             let ctx = ctx.clone();
             self.scanner = Some(crate::scan::Scanner::start(move || ctx.request_repaint()));
+        }
+        if st.page == Page::Disk
+            && now_ms() - st.disk_polled > 10_000
+            && self.client.as_ref().is_some_and(|h| h.server_has(h.focus().unwrap_or(0), agentbench_core::API_DISK))
+            && let Some(c) = &mut self.client
+        {
+            st.disk_polled = now_ms();
+            c.disk();
+        }
+        if disk_sweep_now
+            && let Some(c) = &mut self.client
+        {
+            c.disk_sweep();
+            st.disk_polled = 0;
         }
         match autopilot_action {
             Some(AutopilotAction::JudgeDefault(on)) => self.set_judge_unset_goals(on),
@@ -1637,6 +1658,59 @@ fn speech_devices(
             );
         }
     });
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+fn disk_section(ui: &mut Ui, report: Option<&agentbench_core::disk::DiskReport>, asked: &mut bool) -> bool {
+    use agentbench_core::disk::{gb_text, idle_text};
+    let mut go = false;
+    let Some(r) = report else {
+        section(ui, "build directories", "the server's build root", |ui| hint(ui, "asking the server"));
+        return false;
+    };
+    let now = now_ms();
+    section(ui, "build directories", &r.root, |ui| {
+        hint(ui, &format!("{} free of {}, sweep line {}, auto sweep {}", gb_text(r.free), gb_text(r.total), gb_text(r.line), r.auto));
+        let mut dirs = r.dirs.clone();
+        dirs.sort_by_key(|d| std::cmp::Reverse(d.bytes));
+        for d in &dirs {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                Line::new().set(&d.name).size(12.0).show(ui);
+                let size = if d.sized { gb_text(d.bytes) } else { "measuring".to_string() };
+                note(ui, &format!("{size}, {}", if d.live { "live".to_string() } else { format!("idle {}", idle_text(now - d.last_used)) }), LEGEND);
+            });
+            hint(ui, &format!("{}: {} {}", d.owner, d.action, d.reason));
+        }
+        for c in &r.needs_user {
+            hint(ui, &format!("needs you: {c}"));
+        }
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if *asked {
+                note(ui, "Delete every directory the policy lists?", LEGEND);
+                let yes = ui.add(Key::new("yes, sweep").solid(FAULT));
+                yes.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "yes, sweep"));
+                if yes.clicked() {
+                    go = true;
+                    *asked = false;
+                }
+                if ui.add(Key::new("no").outline(VALUE)).clicked() {
+                    *asked = false;
+                }
+            } else {
+                let k = ui.add(Key::new("sweep now").outline(VALUE));
+                k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "sweep now"));
+                if k.clicked() {
+                    *asked = true;
+                }
+            }
+        });
+    });
+    go
 }
 
 enum AutopilotAction {

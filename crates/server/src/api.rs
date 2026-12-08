@@ -211,6 +211,8 @@ pub fn router(api: Api) -> Router {
         .route("/api/server/restart", post(restart_server))
         .route("/api/global-notes", get(get_global_notes).put(put_global_note))
         .route("/api/autopilot", get(get_autopilot).patch(patch_autopilot))
+        .route("/api/disk", get(get_disk))
+        .route("/api/disk/sweep", post(post_disk_sweep))
         .route("/api/triage/{id}/accept", post(accept_proposal))
         .route("/api/triage/{id}/reject", post(reject_proposal))
         .route("/api/settings/title", get(get_title).put(put_title))
@@ -1572,6 +1574,37 @@ async fn set_issue_deps(
     api.runner.store().set_deps(id, &deps)?;
     changed(&api);
     Ok(Json(deps_json(&api.runner.store().issue(id)?)))
+}
+
+async fn get_disk(State(api): State<Api>) -> Reply<agentbench_core::disk::DiskReport> {
+    let store = api.runner.store().clone();
+    let sizer = crate::disk::shared_sizer();
+    let report = tokio::task::spawn_blocking(move || crate::disk::report(&store, &crate::target_dirs::Ctx::system(&store), &sizer))
+        .await
+        .map_err(|e| StoreError(e.to_string()))?;
+    Ok(Json(report))
+}
+
+async fn post_disk_sweep(State(api): State<Api>, body: Option<Json<agentbench_core::disk::DiskSweepRequest>>) -> Reply<agentbench_core::disk::DiskSweep> {
+    let req = body.map(|b| b.0).unwrap_or(agentbench_core::disk::DiskSweepRequest { dry_run: true, pressure: false });
+    let store = api.runner.store().clone();
+    let out = tokio::task::spawn_blocking(move || {
+        let ctx = crate::target_dirs::Ctx::system(&store);
+        let cfg = crate::disk::config(&store);
+        let root = ctx.root.clone();
+        let mode = if req.pressure { crate::disk::Mode::Pressure } else { crate::disk::Mode::Policy };
+        let out = crate::disk::sweep(&store, &ctx, &cfg, &|| crate::target_dirs::free_space(&root), mode, req.dry_run, true);
+        if !req.dry_run {
+            for r in &out.removed {
+                let _ = store.log_autopilot(None, None, &crate::disk::log_line(r));
+            }
+        }
+        out
+    })
+    .await
+    .map_err(|e| StoreError(e.to_string()))?;
+    changed(&api);
+    Ok(Json(out))
 }
 
 async fn get_autopilot(State(api): State<Api>) -> Reply<agentbench_core::AutopilotState> {

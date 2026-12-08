@@ -85,6 +85,39 @@ pub fn named_in(text: &str, issue: &Issue) -> Vec<PathBuf> {
         .collect()
 }
 
+pub fn record_session_dirs(store: &Store, session: SessionId) {
+    let Ok(s) = store.session(session) else { return };
+    let Some(issue_id) = s.issue_id else { return };
+    let root = root(store);
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for m in store.messages(session, 0).unwrap_or_default() {
+        let agentbench_core::Entry::Tool { input, .. } = m.entry else { continue };
+        let text = input.to_string();
+        for c in NAMED.captures_iter(&text) {
+            let p = PathBuf::from(c[1].trim_end_matches(['.', ',', ';', ':', ')', '\\']));
+            if p.parent() == Some(root.as_path()) && p.is_dir() && !p.is_symlink() && !seen.contains(&p) {
+                seen.push(p);
+            }
+        }
+    }
+    for p in seen {
+        let _ = store.add_target_dir(&TargetDir {
+            path: p.to_string_lossy().into_owned(),
+            project_id: s.project_id,
+            issue_id,
+            worktree_id: Some(s.worktree_id),
+            session: Some(session),
+        });
+        touch_marker(&p);
+    }
+}
+
+pub fn touch_marker(path: &Path) {
+    if path.is_dir() && !path.is_symlink() {
+        let _ = std::fs::write(path.join(crate::disk::MARKER), crate::store::now().to_string());
+    }
+}
+
 pub fn record(store: &Store, project: &Project, issue: &Issue, tree: &Worktree, session: SessionId, brief: Option<&str>) {
     let root = root(store);
     let mut candidates = vec![issue_dir(&root, &project.name, issue.id)];
@@ -99,11 +132,12 @@ pub fn record(store: &Store, project: &Project, issue: &Issue, tree: &Worktree, 
                 worktree_id: Some(tree.id),
                 session: Some(session),
             });
+            touch_marker(&path);
         }
     }
 }
 
-fn resolve(store: &Store, project: Id, number: i64) -> Option<Issue> {
+pub(crate) fn resolve(store: &Store, project: Id, number: i64) -> Option<Issue> {
     let issues = store.issues().unwrap_or_default();
     issues
         .iter()

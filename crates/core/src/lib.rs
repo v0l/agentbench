@@ -1,4 +1,5 @@
 pub mod approval;
+pub mod disk;
 pub mod nodes;
 pub mod pairing;
 pub mod pin;
@@ -2766,6 +2767,8 @@ pub struct AutopilotState {
     pub nodes: Vec<nodes::NodeHost>,
     #[serde(default)]
     pub waiting_for_host: Vec<WaitingIssue>,
+    #[serde(default)]
+    pub disk_low_free: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2809,6 +2812,10 @@ impl AutopilotState {
             "idle, no eligible issues".to_string()
         } else {
             format!("running, {} of {} workers", self.workers, self.cap)
+        };
+        let base = match self.disk_low_free {
+            0 => base,
+            free => format!("{base}; disk {} free", disk::gb_text(free)),
         };
         match self.pressure.as_ref().and_then(HostPressure::line) {
             Some(p) if self.enabled => format!("{base}; {p}"),
@@ -3127,7 +3134,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 35;
+pub const API_VERSION: u32 = 36;
+pub const API_DISK: u32 = disk::API_DISK;
 pub const API_NODE_SPREAD: u32 = nodes::API_NODE_SPREAD;
 pub const API_NODE_DISKS: u32 = nodes::API_NODE_DISKS;
 pub const API_WORKER_CAP: u32 = 30;

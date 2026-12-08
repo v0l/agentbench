@@ -637,6 +637,8 @@ impl Runner {
             agent.end(session);
         }
         let id = session.to_string();
+        let store = self.store.clone();
+        crate::target_dirs::record_session_dirs(&store, session);
         std::thread::spawn(move || {
             agent_core::leftovers::stop_session(&id);
         });

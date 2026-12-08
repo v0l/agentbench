@@ -217,6 +217,7 @@ pub fn state(store: &Store) -> AutopilotState {
         kept_worktrees: crate::worktree_sweep::load_kept(store),
         nodes: Vec::new(),
         waiting_for_host: Vec::new(),
+        disk_low_free: 0,
     }
 }
 
@@ -228,6 +229,11 @@ pub fn state_for(runner: &Runner) -> AutopilotState {
     let lsp = runner.lsp.total();
     st.nodes = crate::placing::node_hosts(runner);
     st.waiting_for_host = crate::placing::waiting_for_host(runner);
+    if let Some((free, total)) = crate::target_dirs::free_space(&crate::target_dirs::root(store))
+        && crate::target_dirs::is_low(free, total)
+    {
+        st.disk_low_free = free;
+    }
     st.pressure = Some(monitor.current(st.cap, &limits)).map(|mut p| {
         p.enabled &= crate::pressure::enabled(store);
         p.lsp_servers = lsp.servers as u32;
@@ -1264,6 +1270,26 @@ impl Autopilot {
         }
     }
 
+    fn sweep_disk(&self, now: i64) {
+        let store = self.store();
+        let cfg = crate::disk::config(store);
+        if cfg.auto == "off" {
+            return;
+        }
+        let ctx = crate::target_dirs::Ctx { now, ..crate::target_dirs::Ctx::system(store) };
+        let probe = self.disk_probe.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let root = ctx.root.clone();
+        let free = move || probe(&root);
+        let mode = if cfg.auto == "always" { crate::disk::Mode::Policy } else { crate::disk::Mode::Pressure };
+        let out = crate::disk::sweep(store, &ctx, &cfg, &free, mode, false, true);
+        for r in &out.removed {
+            self.log(None, None, &crate::disk::log_line(r));
+        }
+        if !out.removed.is_empty() {
+            self.log(None, None, &format!("build dir sweep freed {} in {} dirs", crate::pressure::gb_text(out.freed), out.removed.len()));
+        }
+    }
+
     fn low_disk(&self) -> bool {
         let store = self.store();
         let root = crate::target_dirs::root(store);
@@ -1295,6 +1321,7 @@ impl Autopilot {
 
     fn sweep_target_dirs(&self, now: i64) {
         let store = self.store();
+        self.sweep_disk(now);
         let ctx = crate::target_dirs::Ctx { now, ..crate::target_dirs::Ctx::system(store) };
         let freed = crate::target_dirs::sweep(store, &ctx);
         for f in &freed {
