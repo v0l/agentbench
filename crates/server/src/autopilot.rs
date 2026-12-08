@@ -228,14 +228,15 @@ pub fn state_for(runner: &Runner) -> AutopilotState {
     let lsp = runner.lsp.total();
     st.nodes = crate::placing::node_hosts(runner);
     st.waiting_for_host = crate::placing::waiting_for_host(runner);
-    let monitor = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((free, total)) = crate::target_dirs::free_space(&crate::target_dirs::root(store))
         && crate::target_dirs::is_low(free, total)
     {
         st.disk_low_free = free;
     }
+    let watching = crate::pressure::enabled(store);
+    let monitor = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
     st.pressure = Some(monitor.current(st.cap, &limits)).map(|mut p| {
-        p.enabled &= crate::pressure::enabled(store);
+        p.enabled &= watching;
         p.lsp_servers = lsp.servers as u32;
         p.lsp_resident = lsp.bytes;
         p

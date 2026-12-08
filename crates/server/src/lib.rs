@@ -21,6 +21,10 @@ mod testing_stub;
 pub(crate) mod test_support;
 #[cfg(test)]
 mod raw_rows_guard;
+#[cfg(test)]
+mod liveness;
+#[cfg(test)]
+mod lock_order;
 pub mod attribution;
 pub mod host;
 pub mod iodev;

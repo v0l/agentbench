@@ -110,9 +110,9 @@ pub fn has_nodes(store: &Store) -> bool {
 pub fn candidates(runner: &Runner, project: Id, primary_cap: u32) -> Vec<Candidate> {
     let store = runner.store();
     let running = running_by_node(runner);
+    let enabled = crate::pressure::enabled(store);
     let (primary_state, primary_reason, primary_mem, primary_largest) = {
         let m = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
-        let enabled = crate::pressure::enabled(store);
         let state = if enabled { m.state() } else { PressureState::Ok };
         (state, m.reason().to_string(), m.readings().mem_available, m.largest_worker())
     };
