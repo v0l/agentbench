@@ -1022,8 +1022,7 @@ pub async fn github_command(
     }
 }
 
-pub async fn ask_restart(server: &crate::tui::Server, drain_secs: Option<u64>) -> Result<agentbench_core::Restarted, String> {
-    let session = std::env::var("AGENTBENCH_SESSION").ok().and_then(|s| s.parse().ok());
+pub async fn ask_restart(server: &crate::tui::Server, drain_secs: Option<u64>, session: Option<agentbench_core::SessionId>) -> Result<agentbench_core::Restarted, String> {
     let ask = agentbench_core::RestartRequest { drain_secs, session };
     let patience = drain_secs.unwrap_or(crate::restart::DRAIN_MAX) + 60;
     let r = server.http()
@@ -1196,7 +1195,8 @@ pub async fn restart_command(
         return Err("the agentbench server is not running, so there is nothing to restart".into());
     };
     eprintln!("waiting for running turns to finish before restarting {}", server.base());
-    let done = ask_restart(&server, drain_secs).await?;
+    let session = std::env::var("AGENTBENCH_SESSION").ok().and_then(|s| s.parse().ok());
+    let done = ask_restart(&server, drain_secs, session).await?;
     println!("{}", done.summary());
     let health = format!("{}/health", server.base());
     let gone = std::time::Instant::now() + std::time::Duration::from_secs(30);
