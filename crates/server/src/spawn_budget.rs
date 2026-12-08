@@ -30,9 +30,11 @@ fn forty() -> Forty {
         crate::git::testing::repo(&repo);
         let p = crate::projects::add(&store, &repo, None, false).unwrap();
         for t in 0..TREES_PER_PROJECT {
-            let w = crate::projects::add_worktree(&store, p.id, &format!("issue-{i}-{t}"), None).unwrap();
+            let w = crate::projects::add_worktree(&store, p.id, &format!("issue-{i}-{t}"), None)
+                .unwrap();
             if t < 3 {
-                let s = store.add_session(w.id, "echo", &format!("worker {n}"), None, None).unwrap();
+                let s =
+                    store.add_session(w.id, "echo", &format!("worker {n}"), None, None).unwrap();
                 store.set_status(s.id, agentbench_core::SessionStatus::Running).unwrap();
                 n += 1;
             }
@@ -44,7 +46,11 @@ fn forty() -> Forty {
         token: TOKEN.into(),
         model: None,
         engines: crate::engine::Engines::new(
-            crate::engine::Settings { program: "/no/engine".into(), cpu: true, ..Default::default() },
+            crate::engine::Settings {
+                program: "/no/engine".into(),
+                cpu: true,
+                ..Default::default()
+            },
             root.join("models"),
             "whisper-base.en",
             root.join("engine"),
@@ -71,18 +77,28 @@ fn spawns(root: &Path) -> u64 {
 #[test]
 fn the_gui_reads_spawn_no_git_with_forty_worktrees() {
     let f = forty();
-    assert_eq!(f.api.runner.store().worktrees(None).unwrap().len(), PROJECTS * (TREES_PER_PROJECT + 1) + 1);
+    assert_eq!(
+        f.api.runner.store().worktrees(None).unwrap().len(),
+        PROJECTS * (TREES_PER_PROJECT + 1) + 1
+    );
     let before = spawns(&f.root);
-    for path in ["/api/overview", "/api/sessions", "/api/autopilot", "/api/projects", "/api/issues"] {
+    for path in ["/api/overview", "/api/sessions", "/api/autopilot", "/api/projects", "/api/issues"]
+    {
         get(&f.api, path);
     }
-    assert_eq!(spawns(&f.root) - before, 0, "a request handler ran git: {:?}", crate::git::spawn_counts());
+    assert_eq!(
+        spawns(&f.root) - before,
+        0,
+        "a request handler ran git: {:?}",
+        crate::git::spawn_counts()
+    );
 }
 
 #[test]
 fn every_gui_read_answers_under_a_second_with_forty_worktrees() {
     let f = forty();
-    let first = f.api.runner.store().projects().unwrap().iter().find(|p| p.has_worktrees()).unwrap().id;
+    let first =
+        f.api.runner.store().projects().unwrap().iter().find(|p| p.has_worktrees()).unwrap().id;
     let paths = [
         "/api/overview".to_string(),
         "/api/sessions".to_string(),
@@ -94,7 +110,11 @@ fn every_gui_read_answers_under_a_second_with_forty_worktrees() {
         get(&f.api, &path);
         let started = std::time::Instant::now();
         get(&f.api, &path);
-        assert!(started.elapsed() < std::time::Duration::from_secs(1), "{path} took {:?}", started.elapsed());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "{path} took {:?}",
+            started.elapsed()
+        );
     }
 }
 
@@ -107,7 +127,10 @@ fn a_minute_of_idle_timers_over_forty_worktrees_stays_inside_the_spawn_budget() 
         crate::autopilot::set_project(
             &store,
             p.id,
-            &agentbench_core::ProjectPatch { automation: Some(Some(agentbench_core::Automation::Ship)), ..Default::default() },
+            &agentbench_core::ProjectPatch {
+                automation: Some(Some(agentbench_core::Automation::Ship)),
+                ..Default::default()
+            },
         )
         .unwrap();
     }

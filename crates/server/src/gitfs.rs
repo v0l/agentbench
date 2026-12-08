@@ -83,7 +83,9 @@ pub fn worktree_stamp(dir: &Path) -> Option<Stamp> {
     for g in gits {
         let head = g.join("HEAD");
         out.push(stamp_of(&head));
-        if let Some(name) = read(&head).and_then(|t| t.strip_prefix("ref:").map(|n| n.trim().to_string())) {
+        if let Some(name) =
+            read(&head).and_then(|t| t.strip_prefix("ref:").map(|n| n.trim().to_string()))
+        {
             out.push(stamp_of(&common.join(name)));
         }
     }
