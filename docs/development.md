@@ -55,6 +55,21 @@ It asks the real server for the same endpoints with a 3 second limit and exits n
 
 It then runs `scripts/gate-check.sh`, which reads the pressure block of `/api/autopilot` and fails when every measure is under its line but the effective cap is below the configured cap.
 
+## Git spawn budget
+
+The server must not run git inside a request handler, and idle timers must not respawn git for a repo that has not changed. `crates/server/src/spawn_budget.rs` builds 4 repos with 40 worktrees and counts every spawn through `git::spawn_counts` (also served at `GET /api/debug/spawns`, grouped by subcommand and directory). It asserts:
+
+- the overview, sessions, autopilot, projects and issues reads spawn 0 git processes;
+- a cold pass spawns at most one process per worktree plus two per repo;
+- four more timer passes with nothing changed spawn 0;
+- touching one worktree index costs exactly one `status` respawn.
+
+Basis for the numbers: on the live server (strace, 8 s, 9 workers, 41 worktrees) 155 git spawns were seen, 114 of them `worktree list --porcelain`, about 19 a second; each also searched 9 PATH entries. The same fixture before the cache measured 21 `worktree list` spawns per repo and 40 `status` plus 40 `merge-base` spawns over 4 timer passes. The git binary is now resolved once (`AGENTBENCH_GIT` overrides it) and read only probes run with `--no-optional-locks`. Cache keys are the HEAD, index, packed-refs and ref file stamps.
+
+The 1 second bound on each GUI read in the same file comes from the issue, not from a measurement.
+
+The open messages read of a session now starts after `reply_cutoff` instead of reading every row. On a `sqlite3 .backup` copy of the live store, the supervisor session has 16651 rows (43 MB of entries): reading all of them took 33 ms in sqlite alone, the rows after the cutoff (2273, 6 MB) took 7 ms; the server also decodes and scans every row in Rust on each call, which is the larger part of the cost.
+
 ## Load gate fixtures
 
 The worker gate is decided by one pure function, `admission::admission`, and nothing else. Its cases live in `crates/server/tests/admission_table.rs`. Whenever a real reading blocks work, save it as JSON under `crates/server/tests/fixtures/pressure/` and add it to `crates/server/tests/platform_readers.rs`, so that reading can never block work again.

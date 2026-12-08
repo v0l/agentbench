@@ -29,8 +29,7 @@ pub fn program() -> &'static Path {
     PROGRAM.get_or_init(resolve_program)
 }
 
-static SPAWNS: std::sync::Mutex<Option<std::collections::BTreeMap<String, u64>>> =
-    std::sync::Mutex::new(None);
+static SPAWNS: std::sync::Mutex<Option<std::collections::BTreeMap<String, u64>>> = std::sync::Mutex::new(None);
 static SPAWN_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn count_spawn(dir: &Path, args: &[&str]) {
@@ -48,17 +47,13 @@ pub fn spawn_total() -> u64 {
 pub fn spawns_under(root: &Path) -> u64 {
     let map = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
     let root = root.to_string_lossy();
-    map.iter()
-        .flatten()
-        .filter(|(k, _)| k.split_once(' ').is_some_and(|(_, d)| d.starts_with(root.as_ref())))
-        .map(|(_, n)| *n)
-        .sum()
+    map.iter().flatten().filter(|(k, _)| k.split_once(' ').is_some_and(|(_, d)| d.starts_with(root.as_ref()))).map(|(_, n)| *n).sum()
 }
 
 pub fn spawn_counts() -> Vec<(String, u64)> {
     let map = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
     let mut rows: Vec<(String, u64)> = map.iter().flatten().map(|(k, v)| (k.clone(), *v)).collect();
-    rows.sort_by_key(|r| std::cmp::Reverse(r.1));
+    rows.sort_by(|a, b| b.1.cmp(&a.1));
     rows
 }
 
@@ -80,10 +75,8 @@ fn command(dir: &Path, sign: bool) -> Command {
 }
 
 pub fn gpg_key_cached() -> bool {
-    let program = std::env::var("AGENTBENCH_GPG_CONNECT_AGENT")
-        .unwrap_or_else(|_| "gpg-connect-agent".into());
-    let Ok(out) = Command::new(program).args(["--no-autostart", "keyinfo --list", "/bye"]).output()
-    else {
+    let program = std::env::var("AGENTBENCH_GPG_CONNECT_AGENT").unwrap_or_else(|_| "gpg-connect-agent".into());
+    let Ok(out) = Command::new(program).args(["--no-autostart", "keyinfo --list", "/bye"]).output() else {
         return false;
     };
     cached_in_keyinfo(&String::from_utf8_lossy(&out.stdout))
@@ -112,8 +105,10 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         return crate::node_git::run_text(&host, dir, args);
     }
     count_spawn(dir, args);
-    let out =
-        command(dir, false).args(args).output().map_err(|e| format!("could not run git: {e}"))?;
+    let out = command(dir, false)
+        .args(args)
+        .output()
+        .map_err(|e| format!("could not run git: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
     } else {
@@ -178,11 +173,7 @@ type TreeCache = std::collections::HashMap<PathBuf, (crate::gitfs::Stamp, Vec<Tr
 static TREES: std::sync::Mutex<Option<TreeCache>> = std::sync::Mutex::new(None);
 
 pub fn worktrees(dir: &Path) -> Result<Vec<Tree>, String> {
-    let stamp = if crate::node_git::remote(dir).is_some() {
-        None
-    } else {
-        crate::gitfs::worktree_stamp(dir)
-    };
+    let stamp = if crate::node_git::remote(dir).is_some() { None } else { crate::gitfs::worktree_stamp(dir) };
     if let Some(stamp) = &stamp {
         let cache = TREES.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((seen, trees)) = cache.as_ref().and_then(|c| c.get(dir))
@@ -193,11 +184,7 @@ pub fn worktrees(dir: &Path) -> Result<Vec<Tree>, String> {
     }
     let trees = parse_worktrees(&git(dir, &["worktree", "list", "--porcelain"])?);
     if let Some(stamp) = stamp {
-        TREES
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(Default::default)
-            .insert(dir.to_path_buf(), (stamp, trees.clone()));
+        TREES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(dir.to_path_buf(), (stamp, trees.clone()));
     }
     Ok(trees)
 }
@@ -270,14 +257,11 @@ pub fn add_worktree(main: &Path, branch: &str, base: Option<&str>) -> Result<Pat
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
 fn reuse_or_clear(main: &Path, branch: &str, path: &Path) -> Result<(), String> {
-    let registered = worktrees(main)?
-        .iter()
-        .any(|t| same_dir(&t.path, path) && t.branch.as_deref() == Some(branch));
+    let registered = worktrees(main)?.iter().any(|t| same_dir(&t.path, path) && t.branch.as_deref() == Some(branch));
     if !registered {
         return Err(format!("{} already exists", path.display()));
     }
@@ -291,12 +275,7 @@ fn reuse_or_clear(main: &Path, branch: &str, path: &Path) -> Result<(), String> 
     Ok(())
 }
 
-fn create_worktree(
-    main: &Path,
-    branch: &str,
-    base: Option<&str>,
-    path: &Path,
-) -> Result<(), String> {
+fn create_worktree(main: &Path, branch: &str, base: Option<&str>, path: &Path) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -380,74 +359,18 @@ pub fn delete_branch(main: &Path, branch: &str) -> Result<(), String> {
     git(main, &["branch", "-d", branch]).map(|_| ())
 }
 
-type AncestorCache =
-    std::collections::HashMap<(PathBuf, String, String), ((Option<String>, Option<String>), bool)>;
-
-static ANCESTOR: std::sync::Mutex<Option<AncestorCache>> = std::sync::Mutex::new(None);
-
-fn default_tips(main: &Path, default: &str) -> (Option<String>, Option<String>) {
-    let Some(gd) = crate::gitfs::git_dir(main) else { return (None, None) };
-    let common = crate::gitfs::common_dir(&gd);
-    let local = crate::gitfs::ref_sha(&common, &format!("refs/heads/{default}"));
-    let remote = crate::gitfs::remote_names(&common)
-        .first()
-        .and_then(|r| crate::gitfs::ref_sha(&common, &format!("refs/remotes/{r}/{default}")));
-    (local, remote)
-}
-
 pub fn merged_into_default(main: &Path, rev: &str, default: &str) -> bool {
-    let tips = if crate::node_git::remote(main).is_some()
-        || rev.len() < 40
-        || !rev.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        None
-    } else {
-        Some(default_tips(main, default)).filter(|t| t.0.is_some())
-    };
-    let key = (main.to_path_buf(), rev.to_string(), default.to_string());
-    if let Some(tips) = &tips {
-        let cache = ANCESTOR.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((seen, merged)) = cache.as_ref().and_then(|c| c.get(&key))
-            && seen == tips
-        {
-            return *merged;
-        }
-    }
-    let merged = merged_into_default_uncached(main, rev, default);
-    if let Some(tips) = tips {
-        ANCESTOR
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(Default::default)
-            .insert(key, (tips, merged));
-    }
-    merged
-}
-
-fn merged_into_default_uncached(main: &Path, rev: &str, default: &str) -> bool {
     if git(main, &["merge-base", "--is-ancestor", rev, &format!("refs/heads/{default}")]).is_ok() {
         return true;
     }
     push_remote(main).is_some_and(|remote| {
-        git(
-            main,
-            &["merge-base", "--is-ancestor", rev, &format!("refs/remotes/{remote}/{default}")],
-        )
-        .is_ok()
+        git(main, &["merge-base", "--is-ancestor", rev, &format!("refs/remotes/{remote}/{default}")]).is_ok()
     })
 }
 
 pub fn in_origin(main: &Path, rev: &str, default: &str) -> Option<String> {
     let remote = push_remote(main)?;
-    let _ = git(
-        main,
-        &[
-            "fetch",
-            "-q",
-            &remote,
-            &format!("+refs/heads/{default}:refs/remotes/{remote}/{default}"),
-        ],
-    );
+    let _ = git(main, &["fetch", "-q", &remote, &format!("+refs/heads/{default}:refs/remotes/{remote}/{default}")]);
     git(main, &["merge-base", "--is-ancestor", rev, &format!("refs/remotes/{remote}/{default}")])
         .ok()
         .map(|_| format!("{remote}/{default}"))
@@ -462,47 +385,14 @@ pub fn prune_worktrees(main: &Path) -> Result<(), String> {
 }
 
 pub fn commits_ahead(main: &Path, rev: &str, default: &str) -> usize {
-    let tip = crate::gitfs::branch_sha(main, default);
-    let key = (main.to_path_buf(), rev.to_string(), default.to_string());
-    let pinned = rev.len() >= 40
-        && rev.bytes().all(|b| b.is_ascii_hexdigit())
-        && crate::node_git::remote(main).is_none();
-    if pinned && let Some(tip) = &tip {
-        let cache = AHEAD.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((seen, n)) = cache.as_ref().and_then(|c| c.get(&key))
-            && seen == tip
-        {
-            return *n;
-        }
-    }
-    let n = commits_ahead_uncached(main, rev, default);
-    if pinned && let Some(tip) = tip {
-        AHEAD
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(Default::default)
-            .insert(key, (tip, n));
-    }
-    n
-}
-
-type AheadCache = std::collections::HashMap<(PathBuf, String, String), (String, usize)>;
-
-static AHEAD: std::sync::Mutex<Option<AheadCache>> = std::sync::Mutex::new(None);
-
-fn commits_ahead_uncached(main: &Path, rev: &str, default: &str) -> usize {
     git(main, &["rev-list", "--count", &format!("refs/heads/{default}..{rev}")])
         .ok()
         .and_then(|n| n.trim().parse().ok())
         .unwrap_or(0)
 }
 
-type StatusCache =
-    std::collections::HashMap<PathBuf, (crate::gitfs::Stamp, (Vec<String>, Vec<String>))>;
-
-static STATUS: std::sync::Mutex<Option<StatusCache>> = std::sync::Mutex::new(None);
-
-fn parse_status(out: &str) -> (Vec<String>, Vec<String>) {
+pub fn tracked_and_untracked(path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+    let out = git(path, &["status", "--porcelain"])?;
     let mut tracked = Vec::new();
     let mut untracked = Vec::new();
     for l in out.lines().filter(|l| l.len() > 3) {
@@ -513,43 +403,10 @@ fn parse_status(out: &str) -> (Vec<String>, Vec<String>) {
             tracked.push(file);
         }
     }
-    (tracked, untracked)
+    Ok((tracked, untracked))
 }
 
-pub fn tracked_and_untracked_fresh(path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
-    Ok(parse_status(&git(path, &["status", "--porcelain"])?))
-}
-
-pub fn tracked_and_untracked(path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
-    let stamp = if crate::node_git::remote(path).is_some() {
-        None
-    } else {
-        crate::gitfs::status_stamp(path)
-    };
-    if let Some(stamp) = &stamp {
-        let cache = STATUS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((seen, found)) = cache.as_ref().and_then(|c| c.get(path))
-            && seen == stamp
-        {
-            return Ok(found.clone());
-        }
-    }
-    let found = tracked_and_untracked_fresh(path)?;
-    if let Some(stamp) = stamp {
-        STATUS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(Default::default)
-            .insert(path.to_path_buf(), (stamp, found.clone()));
-    }
-    Ok(found)
-}
-
-pub fn delete_merged_branch(
-    main: &Path,
-    branch: &str,
-    default: Option<&str>,
-) -> Result<(), String> {
+pub fn delete_merged_branch(main: &Path, branch: &str, default: Option<&str>) -> Result<(), String> {
     if delete_branch(main, branch).is_ok() {
         return Ok(());
     }
@@ -584,11 +441,7 @@ pub fn merge_branch_signing(main: &Path, branch: &str, sign_commits: bool) -> Re
         String::from_utf8_lossy(&out.stderr).trim()
     );
     let text = text.trim();
-    Err(if text.is_empty() {
-        format!("git merge --no-edit {branch} failed")
-    } else {
-        text.to_string()
-    })
+    Err(if text.is_empty() { format!("git merge --no-edit {branch} failed") } else { text.to_string() })
 }
 
 pub fn default_branch(main: &Path, configured: Option<&str>) -> Option<String> {
@@ -630,8 +483,7 @@ impl TempTree {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir()
-            .join(format!("agentbench-merge-{}-{nanos}-{seq}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("agentbench-merge-{}-{nanos}-{seq}", std::process::id()));
         let path_text = path.to_string_lossy().into_owned();
         let mut args = vec!["worktree", "add", path_text.as_str()];
         args.extend_from_slice(what);
@@ -661,13 +513,7 @@ pub fn is_protected_rejection(text: &str) -> bool {
         || t.contains("gh013")
 }
 
-pub fn open_pull_request(
-    dir: &Path,
-    branch: &str,
-    base: &str,
-    title: &str,
-    body: &str,
-) -> Result<String, String> {
+pub fn open_pull_request(dir: &Path, branch: &str, base: &str, title: &str, body: &str) -> Result<String, String> {
     let out = Command::new(std::env::var("AGENTBENCH_GH").unwrap_or_else(|_| "gh".into()))
         .current_dir(dir)
         .args(["pr", "create", "--head", branch, "--base", base, "--title", title, "--body", body])
@@ -677,9 +523,7 @@ pub fn open_pull_request(
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     let url = |text: &str| {
-        text.split_whitespace()
-            .find(|w| w.starts_with("http://") || w.starts_with("https://"))
-            .map(str::to_string)
+        text.split_whitespace().find(|w| w.starts_with("http://") || w.starts_with("https://")).map(str::to_string)
     };
     if out.status.success() {
         return url(&stdout).ok_or_else(|| "gh pr create printed no URL".to_string());
@@ -745,11 +589,7 @@ pub fn is_merged(main: &Path, branch: &str) -> bool {
     }
     let merged = git(main, &["merge-base", "--is-ancestor", branch, "HEAD"]).is_ok();
     if let Some(key) = key {
-        MERGED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(Default::default)
-            .insert(cache_key, (key, merged));
+        MERGED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(cache_key, (key, merged));
     }
     merged
 }
@@ -881,11 +721,7 @@ impl Blocking {
     }
 
     pub fn kind(&self) -> &'static str {
-        if self.tracked.is_empty() {
-            "untracked files that would be overwritten"
-        } else {
-            "tracked changes"
-        }
+        if self.tracked.is_empty() { "untracked files that would be overwritten" } else { "tracked changes" }
     }
 
     pub fn paths(&self) -> Vec<String> {
@@ -895,12 +731,7 @@ impl Blocking {
 
 pub fn blocking_dirt(main: &Path, branch: Option<&str>) -> Blocking {
     let tracked = git(main, &["status", "--porcelain", "-uno"])
-        .map(|o| {
-            o.lines()
-                .filter(|l| l.len() > 3)
-                .map(|l| l[3..].trim_matches('"').to_string())
-                .collect()
-        })
+        .map(|o| o.lines().filter(|l| l.len() > 3).map(|l| l[3..].trim_matches('"').to_string()).collect())
         .unwrap_or_default();
     let untracked: Vec<String> = git(main, &["ls-files", "--others", "--exclude-standard"])
         .map(|o| o.lines().map(str::to_string).collect())
@@ -911,8 +742,7 @@ pub fn blocking_dirt(main: &Path, branch: Option<&str>) -> Blocking {
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    let colliding =
-        untracked.into_iter().filter(|f| branch.is_none() || added.contains(f)).collect();
+    let colliding = untracked.into_iter().filter(|f| branch.is_none() || added.contains(f)).collect();
     Blocking { tracked, colliding }
 }
 
@@ -940,12 +770,7 @@ pub fn big_untracked(main: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn commit_paths(
-    main: &Path,
-    message: &str,
-    paths: &[String],
-    sign_commits: bool,
-) -> Result<String, String> {
+pub fn commit_paths(main: &Path, message: &str, paths: &[String], sign_commits: bool) -> Result<String, String> {
     let mut add = vec!["add", "-A"];
     if !paths.is_empty() {
         add.push("--");
@@ -997,12 +822,7 @@ pub fn dirty_count(path: &Path) -> Result<usize, String> {
 pub fn newest_dirty_edit(path: &Path) -> i64 {
     let Ok(out) = git(path, &["status", "--porcelain", "-uall"]) else { return 0 };
     if let Some(host) = crate::node_git::remote(path) {
-        let files = out
-            .lines()
-            .take(5000)
-            .filter_map(|l| l.get(3..))
-            .map(|p| p.rsplit(" -> ").next().unwrap_or(p).trim_matches('"').to_string())
-            .collect();
+        let files = out.lines().take(5000).filter_map(|l| l.get(3..)).map(|p| p.rsplit(" -> ").next().unwrap_or(p).trim_matches('"').to_string()).collect();
         return crate::node_git::newest_edit(&host, path, files);
     }
     out.lines()
@@ -1019,20 +839,13 @@ pub fn newest_dirty_edit(path: &Path) -> i64 {
 pub fn commit_times(path: &Path, limit: usize) -> Vec<i64> {
     let n = format!("-{limit}");
     git(path, &["log", &n, "--format=%ct"])
-        .map(|out| {
-            out.lines().filter_map(|l| l.trim().parse::<i64>().ok()).map(|t| t * 1000).collect()
-        })
+        .map(|out| out.lines().filter_map(|l| l.trim().parse::<i64>().ok()).map(|t| t * 1000).collect())
         .unwrap_or_default()
 }
 
 pub fn last_commit_at(path: &Path, branch: Option<&str>) -> Option<i64> {
     let rev = branch.filter(|b| !b.trim().is_empty()).unwrap_or("HEAD");
-    git(path, &["log", "-1", "--format=%ct", rev, "--"])
-        .ok()?
-        .trim()
-        .parse::<i64>()
-        .ok()
-        .map(|t| t * 1000)
+    git(path, &["log", "-1", "--format=%ct", rev, "--"]).ok()?.trim().parse::<i64>().ok().map(|t| t * 1000)
 }
 
 pub fn valid_branch(main: &Path, branch: &str) -> bool {
@@ -1117,8 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn a_leftover_worktree_is_recreated_when_clean_and_merged_reused_with_commits_and_refused_when_dirty()
-     {
+    fn a_leftover_worktree_is_recreated_when_clean_and_merged_reused_with_commits_and_refused_when_dirty() {
         let dir = tempfile::tempdir().unwrap();
         let main = dir.path().join("r");
         testing::repo(&main);
@@ -1128,20 +940,7 @@ mod tests {
         assert!(again.is_dir());
 
         std::fs::write(wt.join("work.txt"), "x").unwrap();
-        for args in [
-            vec!["add", "."],
-            vec![
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-qm",
-                "work",
-            ],
-        ] {
+        for args in [vec!["add", "."], vec!["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "work"]] {
             assert!(Command::new("git").arg("-C").arg(&wt).args(&args).status().unwrap().success());
         }
         let reused = add_worktree(&main, "issue-1", None).unwrap();
@@ -1209,11 +1008,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         testing::repo(dir);
         let fake = dir.join("fake-gpg");
-        std::fs::write(
-            &fake,
-            format!("#!/bin/sh\ntouch '{}'\nsleep 20\n", dir.join("gpg-started").display()),
-        )
-        .unwrap();
+        std::fs::write(&fake, format!("#!/bin/sh\ntouch '{}'\nsleep 20\n", dir.join("gpg-started").display())).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         for args in [
             vec!["config", "commit.gpgsign", "true"],
@@ -1263,10 +1058,7 @@ mod tests {
         let marker = repo.join("gpg-started");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !marker.exists() {
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "git exited before the signing program started"
-            );
+            assert!(child.try_wait().unwrap().is_none(), "git exited before the signing program started");
             assert!(std::time::Instant::now() < deadline, "the signing program never started");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

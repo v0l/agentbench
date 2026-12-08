@@ -149,11 +149,6 @@ fn check(
     if let Some(why) = in_use(&users, s, tree) {
         return Some(kept(project, tree, format!("merged and clean, but {why}")));
     }
-    let untracked = match git::tracked_and_untracked_fresh(path) {
-        Ok((tracked, untracked)) if tracked.is_empty() && untracked.iter().all(|f| is_build_output(f)) => untracked,
-        Ok(_) => return Some(kept(project, tree, "it changed while it was being checked".into())),
-        Err(e) => return Some(kept(project, tree, format!("git status failed: {e}"))),
-    };
     if let Err(e) = crate::projects::remove_worktree(store, tree.id, !untracked.is_empty()) {
         return Some(kept(project, tree, format!("merged and clean, but removal failed: {}", e.0)));
     }
