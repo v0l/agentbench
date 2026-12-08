@@ -1,0 +1,6 @@
+29 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw,errors=remount-ro
+25 29 0:23 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw
+47 29 0:42 / /tmp rw,nosuid,nodev shared:49 - tmpfs tmpfs rw,size=32791560k
+50 29 259:1 / /boot/efi rw,relatime shared:88 - vfat /dev/nvme0n1p1 rw,fmask=0077
+60 29 259:5 / /mnt/data rw,relatime shared:90 - ext4 /dev/nvme1n1p1 rw
+70 29 0:50 / /core rw,xattr - zfs core/media rw,xattr,posixacl
