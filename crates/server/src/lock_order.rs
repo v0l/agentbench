@@ -79,9 +79,8 @@ fn calls_in(line: &str) -> Vec<String> {
             }
             if s < i {
                 let before: String = bytes[s.saturating_sub(6)..s].iter().collect();
-                if before.ends_with("::") || before.ends_with("self.") || before.ends_with(".ap.") {
-                    out.push(bytes[s..i].iter().collect());
-                } else if s == 0 || bytes[s - 1] == ' ' || bytes[s - 1] == '!' {
+                let named = before.ends_with("::") || before.ends_with("self.") || before.ends_with(".ap.");
+                if named || s == 0 || bytes[s - 1] == ' ' || bytes[s - 1] == '!' {
                     out.push(bytes[s..i].iter().collect());
                 }
             }
