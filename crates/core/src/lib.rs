@@ -2771,6 +2771,14 @@ pub struct AutopilotState {
     pub waiting_for_host: Vec<WaitingIssue>,
     #[serde(default)]
     pub disk_low_free: u64,
+    #[serde(default)]
+    pub pressure_disk_pct: f32,
+    #[serde(default)]
+    pub pressure_cpu_pct: f32,
+    #[serde(default)]
+    pub pressure_ram_pct: f32,
+    #[serde(default)]
+    pub pressure_hold_secs: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -3052,6 +3060,10 @@ pub struct AutopilotPatch {
     pub pressure_ram_pct: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressure_hold_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure_stall_pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset_pressure_lines: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

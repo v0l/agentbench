@@ -231,6 +231,12 @@ impl Backend for Loop {
                 self.spawn(async move { Ok(Some(Reply::Sessions(net.sessions().await?))) })
             }
             Cmd::Refresh => self.refresh(app),
+            Cmd::PressureLines(patch) => {
+                self.spawn(async move {
+                    net.set_pressure_lines(&patch).await?;
+                    Ok(net.pressure().await.ok().map(Reply::Pressure))
+                });
+            }
         }
         false
     }

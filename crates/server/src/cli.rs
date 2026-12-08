@@ -107,6 +107,37 @@ pub enum WorkAction {
 }
 
 #[derive(Subcommand)]
+pub enum AutopilotAction {
+    #[command(about = "Change the pressure lines. A line is a percent from 1 to 100; 100 means that measure never counts as pressure.")]
+    Set {
+        #[arg(long, help = "Disk busy percent line.")]
+        pressure_disk: Option<f32>,
+        #[arg(long, help = "CPU busy percent line.")]
+        pressure_cpu: Option<f32>,
+        #[arg(long, help = "Memory used percent line.")]
+        pressure_ram: Option<f32>,
+        #[arg(long, help = "Seconds a measure stays over its line before it counts.")]
+        pressure_hold: Option<u64>,
+        #[arg(long, help = "Put every pressure line and the hold time back to the default.")]
+        reset_pressure: bool,
+    },
+}
+
+impl AutopilotAction {
+    pub fn patch(&self) -> agentbench_core::AutopilotPatch {
+        let AutopilotAction::Set { pressure_disk, pressure_cpu, pressure_ram, pressure_hold, reset_pressure } = self;
+        agentbench_core::AutopilotPatch {
+            pressure_disk_pct: *pressure_disk,
+            pressure_cpu_pct: *pressure_cpu,
+            pressure_ram_pct: *pressure_ram,
+            pressure_hold_secs: *pressure_hold,
+            reset_pressure_lines: *reset_pressure,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Subcommand)]
 pub enum DiskAction {
     #[command(about = "Delete what the policy lists. Without --yes it only prints what it would delete and why.")]
     Sweep {
@@ -585,7 +616,10 @@ pub enum Command {
         url: Option<String>,
     },
     #[command(about = "Show the autopilot loop state, with host pressure and the scaled worker cap.")]
-    Autopilot,
+    Autopilot {
+        #[command(subcommand)]
+        action: Option<AutopilotAction>,
+    },
     #[command(about = "Show the build directory inventory and what the policy will do.")]
     Disk {
         #[command(subcommand)]
@@ -1181,6 +1215,12 @@ pub async fn restart_command(
 
 pub fn autopilot_text(a: &agentbench_core::AutopilotState) -> String {
     let mut out = format!("autopilot: {}", a.status_line());
+    if a.pressure_disk_pct > 0.0 {
+        out.push_str(&format!(
+            "\npressure lines: disk {}, cpu {}, ram {}, hold {} s",
+            a.pressure_disk_pct, a.pressure_cpu_pct, a.pressure_ram_pct, a.pressure_hold_secs
+        ));
+    }
     if let Some(p) = &a.pressure
         && p.enabled
     {
@@ -1256,10 +1296,13 @@ fn lsp_text(p: &agentbench_core::HostPressure) -> String {
     )
 }
 
-pub async fn autopilot_command(home: &std::path::Path, url: Option<String>, token: Option<String>) -> Result<Option<String>, String> {
+pub async fn autopilot_command(home: &std::path::Path, url: Option<String>, token: Option<String>, action: Option<&AutopilotAction>) -> Result<Option<String>, String> {
     match resolve_target(home, url, token)? {
         Target::Remote(server) => {
-            let v = remote_call(&server, reqwest::Method::GET, "/api/autopilot", None).await?;
+            let v = match action {
+                Some(a) => remote_call(&server, reqwest::Method::PATCH, "/api/autopilot", Some(serde_json::to_value(a.patch()).map_err(|e| e.to_string())?)).await?,
+                None => remote_call(&server, reqwest::Method::GET, "/api/autopilot", None).await?,
+            };
             let a: agentbench_core::AutopilotState = serde_json::from_value(v).map_err(|e| e.to_string())?;
             Ok(Some(autopilot_text(&a)))
         }
@@ -1373,8 +1416,8 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
-    if let Some(Command::Autopilot) = &cli.command
-        && let Some(out) = autopilot_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok()).await?
+    if let Some(Command::Autopilot { action }) = &cli.command
+        && let Some(out) = autopilot_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), action.as_ref()).await?
     {
         println!("{out}");
         return Ok(());
@@ -1551,7 +1594,10 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Nodes { .. } => unreachable!("handled before the store opens"),
         Command::Work { .. } => unreachable!("handled before the store opens"),
         Command::Disk { .. } => unreachable!("handled before the store opens"),
-        Command::Autopilot => {
+        Command::Autopilot { action } => {
+            if let Some(a) = &action {
+                crate::autopilot::apply(&store, &a.patch()).map_err(|e| e.0)?;
+            }
             println!("{}", autopilot_text(&crate::autopilot::state(&store)));
             Ok(())
         }
@@ -1709,7 +1755,11 @@ mod tests {
 
     #[test]
     fn the_autopilot_command_prints_the_scaled_cap_and_the_reason() {
-        assert!(matches!(Cli::try_parse_from(["agentbench", "autopilot"]).unwrap().command, Some(Command::Autopilot)));
+        assert!(matches!(Cli::try_parse_from(["agentbench", "autopilot"]).unwrap().command, Some(Command::Autopilot { action: None })));
+        let set = Cli::try_parse_from(["agentbench", "autopilot", "set", "--pressure-disk", "90", "--pressure-hold", "30"]).unwrap();
+        let Some(Command::Autopilot { action: Some(a) }) = set.command else { panic!("set parses") };
+        let p = a.patch();
+        assert_eq!((p.pressure_disk_pct, p.pressure_cpu_pct, p.pressure_hold_secs), (Some(90.0), None, Some(30)));
         let a = agentbench_core::AutopilotState {
             enabled: true,
             cap: 8,

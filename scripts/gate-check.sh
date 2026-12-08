@@ -27,6 +27,9 @@ enabled=$(echo "$body" | jq -r '.pressure.enabled')
 echo "state $state, effective cap $effective of $configured"
 echo "$body" | jq -r '.pressure.measures[]? | "\(.measure): 10 s \(.ten // "no reading"), 60 s \(.sixty // "no reading"), line \(.line)\(if .note != "" then " (" + .note + ")" else "" end)"'
 
+lines=$(echo "$body" | jq -r '"disk \(.pressure_disk_pct // "?"), cpu \(.pressure_cpu_pct // "?"), ram \(.pressure_ram_pct // "?"), hold \(.pressure_hold_secs // "?") s"')
+echo "configured lines: $lines (from the API)"
+
 holding=$(echo "$body" | jq -r '[.pressure.measures[]? | select(.ten != null and .sixty != null and .ten >= .line and .sixty >= .line) | .measure] | join(", ")')
 
 if [ "$enabled" != "true" ]; then

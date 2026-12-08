@@ -424,6 +424,7 @@ impl App {
         let mut flip = false;
         let mut new_default = None;
         let mut new_close = None;
+        let mut new_lines = None;
         let open_id = egui::Id::unique("autopilot_open");
         let open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
         let mut toggle_open = false;
@@ -501,6 +502,7 @@ impl App {
                     new_default = level_slider(ui, "default automation", a.default_level, false, 150.0f32.min((ui.available_width() - 100.0).max(60.0)));
                     Line::new().set(a.default_level.label()).size(11.0).show(ui);
                 });
+                new_lines = pressure_bars::lines_editor(ui, &a);
             }
             if open {
                 for line in a.activity.iter().take(4) {
@@ -526,6 +528,9 @@ impl App {
         }
         if let Some(l) = new_default {
             self.set_default_level(l);
+        }
+        if let Some(p) = new_lines {
+            self.set_pressure_lines(p);
         }
         if flip {
             self.toggle_autopilot();

@@ -180,6 +180,7 @@ pub fn adopt(store: &Store, id: SessionId, supervisor: SessionId) -> Result<(), 
 
 pub fn state(store: &Store) -> AutopilotState {
     let workers = store.workers().unwrap_or_default();
+    let lines = crate::pressure::limits(store);
     AutopilotState {
         enabled: flag(store, ENABLED),
         cap: number(store, CAP, DEFAULT_CAP),
@@ -218,6 +219,10 @@ pub fn state(store: &Store) -> AutopilotState {
         nodes: Vec::new(),
         waiting_for_host: Vec::new(),
         disk_low_free: 0,
+        pressure_disk_pct: lines.disk_pct,
+        pressure_cpu_pct: lines.cpu_pct,
+        pressure_ram_pct: lines.ram_pct,
+        pressure_hold_secs: lines.hold_ms as u64 / 1000,
     }
 }
 
@@ -306,8 +311,14 @@ pub fn apply(store: &Store, patch: &AutopilotPatch) -> Result<AutopilotState, St
         store.set_setting(crate::pressure::SETTING, if on { "on" } else { "off" })?;
         store.log_autopilot(None, None, if on { "host pressure watch is on" } else { "host pressure watch is off" })?;
     }
+    if patch.reset_pressure_lines {
+        for key in ["disk_pct", "cpu_pct", "ram_pct", "hold_secs", "stall_pct"] {
+            store.set_setting(&format!("{}_{key}", crate::pressure::SETTING), "")?;
+        }
+        store.log_autopilot(None, None, "pressure lines reset to the defaults")?;
+    }
     for (key, name, value) in [
-        ("disk_pct", "disk", patch.pressure_disk_pct),
+        ("disk_pct", "disk", patch.pressure_disk_pct.or(patch.pressure_stall_pct)),
         ("cpu_pct", "cpu", patch.pressure_cpu_pct),
         ("ram_pct", "ram", patch.pressure_ram_pct),
     ] {
@@ -2688,6 +2699,27 @@ mod tests {
     use super::*;
     use crate::agent::JsonCommand;
     use crate::store::testing;
+
+    #[test]
+    fn pressure_lines_validate_on_write_alias_stall_log_and_reset() {
+        let s = Store::memory().unwrap();
+        let st = state(&s);
+        assert_eq!((st.pressure_disk_pct, st.pressure_cpu_pct, st.pressure_ram_pct, st.pressure_hold_secs), (80.0, 80.0, 80.0, 60));
+        for bad in [0.0, -5.0, 101.0, f32::NAN, f32::INFINITY] {
+            let p = AutopilotPatch { pressure_cpu_pct: Some(bad), ..Default::default() };
+            assert!(apply(&s, &p).is_err(), "{bad}");
+        }
+        for bad in [0, 3601] {
+            assert!(apply(&s, &AutopilotPatch { pressure_hold_secs: Some(bad), ..Default::default() }).is_err());
+        }
+        let st = apply(&s, &AutopilotPatch { pressure_disk_pct: Some(90.0), pressure_ram_pct: Some(100.0), pressure_hold_secs: Some(30), ..Default::default() }).unwrap();
+        assert_eq!((st.pressure_disk_pct, st.pressure_cpu_pct, st.pressure_ram_pct, st.pressure_hold_secs), (90.0, 80.0, 100.0, 30));
+        assert!(st.activity.iter().any(|a| a.text == "pressure line disk 90 percent"), "{:?}", st.activity);
+        let st = apply(&s, &AutopilotPatch { pressure_stall_pct: Some(70.0), ..Default::default() }).unwrap();
+        assert_eq!(st.pressure_disk_pct, 70.0);
+        let st = apply(&s, &AutopilotPatch { reset_pressure_lines: true, ..Default::default() }).unwrap();
+        assert_eq!((st.pressure_disk_pct, st.pressure_ram_pct, st.pressure_hold_secs), (80.0, 80.0, 60));
+    }
 
     fn issue(id: Id, project: Id, priority: i64, created: i64, state: IssueState) -> Issue {
         Issue {

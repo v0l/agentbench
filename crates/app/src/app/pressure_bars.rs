@@ -335,3 +335,86 @@ pub(super) fn with_disk(mut p: HostPressure, disk_low_free: u64) -> HostPressure
     }
     p
 }
+
+const DEFAULT_LINE: f32 = 80.0;
+const DEFAULT_HOLD: f32 = 60.0;
+
+fn measure_now(a: &agentbench_core::AutopilotState, name: &str) -> String {
+    let ten = a.pressure.as_ref().and_then(|p| p.measures.iter().find(|m| m.measure == name)).and_then(|m| m.ten);
+    ten.map_or("no reading".to_string(), |v| format!("{v:.0} now"))
+}
+
+fn patch_for(name: &str, value: f32) -> agentbench_core::AutopilotPatch {
+    let mut p = agentbench_core::AutopilotPatch::default();
+    match name {
+        "disk" => p.pressure_disk_pct = Some(value),
+        "cpu" => p.pressure_cpu_pct = Some(value),
+        "ram" => p.pressure_ram_pct = Some(value),
+        _ => p.pressure_hold_secs = Some(value as u64),
+    }
+    p
+}
+
+fn line_row(ui: &mut Ui, name: &str, text: &str, saved: f32, default: f32, hold: bool) -> Option<agentbench_core::AutopilotPatch> {
+    let id = ui.scope_id().with(("pressure_line_draft", name));
+    let mut draft: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(saved);
+    let mut patch = None;
+    let narrow = ui.available_width() < 360.0;
+    let say = |ui: &mut Ui| {
+        Line::new().note(text).size(10.5).elided(ui).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    };
+    let mut edit = |ui: &mut Ui| {
+        let drag = if hold {
+            egui::DragValue::new(&mut draft).range(1.0..=3600.0).fixed_decimals(0).suffix(" s")
+        } else {
+            egui::DragValue::new(&mut draft).range(1.0..=100.0).speed(0.5).fixed_decimals(0).suffix("%")
+        };
+        let r = ui.add(drag);
+        let label = if hold { "pressure hold seconds".to_string() } else { format!("{name} pressure line") };
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, label.clone()));
+        if r.changed() {
+            ui.ctx().data_mut(|d| d.insert_temp(id, draft));
+        }
+        if r.drag_stopped() || r.lost_focus() {
+            ui.ctx().data_mut(|d| d.remove::<f32>(id));
+            if (draft - saved).abs() > f32::EPSILON {
+                patch = Some(patch_for(name, draft));
+            }
+        }
+        if (saved - default).abs() > f32::EPSILON {
+            let key = ui.add(Key::new("reset").outline(VALUE));
+            key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("reset {name} pressure")));
+            if key.clicked() {
+                ui.ctx().data_mut(|d| d.remove::<f32>(id));
+                patch = Some(patch_for(name, default));
+            }
+        }
+    };
+    if narrow {
+        say(ui);
+        ui.horizontal(|ui| edit(ui));
+    } else {
+        ui.horizontal(|ui| {
+            ui.allocate_ui(Vec2::new(200.0, 18.0), |ui| {
+                ui.set_width(200.0);
+                say(ui);
+            });
+            edit(ui);
+        });
+    }
+    patch
+}
+
+pub(super) fn lines_editor(ui: &mut Ui, a: &agentbench_core::AutopilotState) -> Option<agentbench_core::AutopilotPatch> {
+    if a.pressure_disk_pct <= 0.0 {
+        return None;
+    }
+    let mut patch = None;
+    for (name, saved) in [("disk", a.pressure_disk_pct), ("cpu", a.pressure_cpu_pct), ("ram", a.pressure_ram_pct)] {
+        let text = format!("{name} {}, line {saved:.0}", measure_now(a, name));
+        patch = line_row(ui, name, &text, saved, DEFAULT_LINE, false).or(patch);
+    }
+    let hold = a.pressure_hold_secs as f32;
+    let text = format!("hold {hold:.0} s over the line");
+    line_row(ui, "hold", &text, hold, DEFAULT_HOLD, true).or(patch)
+}
