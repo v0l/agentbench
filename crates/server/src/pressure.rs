@@ -1,5 +1,6 @@
+use crate::attribution::Culprits;
 use crate::store::Store;
-use agentbench_core::{HostPressure, IoDevice, PressureReadings, PressureState, SessionId};
+use agentbench_core::{AreaReading, Contributor, HostPressure, IoDevice, PressureArea, PressureReadings, PressureState, SessionId};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -263,6 +264,46 @@ fn percentile(mut v: Vec<f32>, p: f32) -> Option<f32> {
     Some(v[rank - 1])
 }
 
+pub fn culprit_reason(areas: &[AreaReading]) -> Option<String> {
+    let rank = |s: PressureState| match s {
+        PressureState::Critical => 2,
+        PressureState::Pressure => 1,
+        _ => 0,
+    };
+    let worst = areas
+        .iter()
+        .filter(|a| rank(a.state) > 0 && !a.top.is_empty())
+        .max_by(|a, b| rank(a.state).cmp(&rank(b.state)).then(a.level.total_cmp(&b.level)))?;
+    Some(culprit_text(worst))
+}
+
+pub fn culprit_text(a: &AreaReading) -> String {
+    let Some(top) = a.top.first() else { return format!("{} {}", a.area.as_str(), a.text) };
+    let of = if a.of.is_empty() { String::new() } else { format!(" of {}", a.of) };
+    let who = top.long_label();
+    let outside = if top.is_session() { String::new() } else { format!(", our sessions {:.0}%", a.ours * 100.0) };
+    format!("{}: {who} {}{of}{outside}", a.area.as_str(), top.value_text)
+}
+
+pub fn largest_contributor(areas: &[AreaReading], session: SessionId) -> Option<&AreaReading> {
+    areas.iter().filter(|a| a.state != PressureState::Ok).find(|a| a.top.first().is_some_and(|t| t.session_id == Some(session)))
+}
+
+pub fn advice_for(areas: &[AreaReading], session: SessionId) -> String {
+    if let Some(a) = largest_contributor(areas, session) {
+        let top = &a.top[0];
+        return format!("You are the largest contributor to the host {} pressure ({} {}): finish or reduce your own heavy run.", a.area.as_str(), top.value_text, a.of);
+    }
+    match worst_contributor(areas) {
+        Some((a, top)) => format!("The host is busy on {} because of {} ({} {}), not you.", a.area.as_str(), top.long_label(), top.value_text, a.of),
+        None => String::new(),
+    }
+}
+
+pub fn worst_contributor(areas: &[AreaReading]) -> Option<(&AreaReading, &Contributor)> {
+    areas.iter().filter(|a| a.state != PressureState::Ok).max_by(|a, b| a.level.total_cmp(&b.level)).and_then(|a| Some((a, a.top.first()?)))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Changed { from: PressureState, to: PressureState, reason: String, cap: u32 },
@@ -283,6 +324,7 @@ pub struct Monitor {
     started: Option<i64>,
     history: HashMap<&'static str, VecDeque<(i64, f32)>>,
     resident: VecDeque<(i64, u64)>,
+    culprits: Culprits,
     last_cap: Option<u32>,
     last_at: i64,
     pub(crate) notified: bool,
@@ -379,9 +421,9 @@ impl Monitor {
     }
 
     fn remember(&mut self, r: &PressureReadings, l: &Limits, now: i64) {
-        for s in Stall::ALL {
-            let Some(v) = s.some(r).0 else { continue };
-            let history = self.history.entry(s.key()).or_default();
+        let cpu = r.cpu_some10.map(|v| ("cpu", v));
+        for (key, v) in Stall::ALL.into_iter().filter_map(|s| Some((s.key(), s.some(r).0?))).chain(cpu) {
+            let history = self.history.entry(key).or_default();
             while history.front().is_some_and(|(at, _)| now - at > l.history_ms) {
                 history.pop_front();
             }
@@ -542,10 +584,17 @@ impl Monitor {
     }
 
     pub fn snapshot(&self, configured: u32, now: i64, l: &Limits) -> HostPressure {
+        let areas = self.areas(l, now);
+        let reason = match self.state {
+            PressureState::Ok => self.reason.clone(),
+            _ => culprit_reason(&areas).unwrap_or_else(|| self.reason.clone()),
+        };
         HostPressure {
             enabled: self.enabled,
             state: self.state,
-            reason: self.reason.clone(),
+            reason,
+            reason_detail: self.reason.clone(),
+            areas,
             since: self.since,
             readings: self.readings.clone(),
             effective_cap: self.effective_cap(configured, now, l),
@@ -553,6 +602,65 @@ impl Monitor {
             ignored: ignored_note(&self.readings),
             ..HostPressure::default()
         }
+    }
+
+    pub fn set_culprits(&mut self, c: Culprits) {
+        self.culprits = c;
+    }
+
+    pub fn areas(&self, l: &Limits, now: i64) -> Vec<AreaReading> {
+        let r = &self.readings;
+        if !r.known {
+            return Vec::new();
+        }
+        let hit = |keys: &[&str]| keys.iter().any(|k| self.held.contains_key(k));
+        let crit = |key: &str| self.state == PressureState::Critical && self.held.contains_key(key);
+        let state = |pressure: bool, critical: bool| match (critical, pressure) {
+            (true, _) => PressureState::Critical,
+            (_, true) => PressureState::Pressure,
+            _ => PressureState::Ok,
+        };
+        let pct = |v: Option<f32>| v.map(|v| (v / 100.0).clamp(0.0, 1.0));
+        let named = |area: PressureArea, level: f32, state: PressureState, text: String| {
+            let ranked = self.culprits.get(area);
+            AreaReading {
+                area,
+                level,
+                state,
+                text,
+                of: ranked.map(|c| c.of.clone()).unwrap_or_default(),
+                ours: ranked.map_or(0.0, |c| c.ours),
+                top: ranked.map(|c| c.top.clone()).unwrap_or_default(),
+            }
+        };
+        let mut out = Vec::new();
+        if let Some(level) = pct(r.cpu_some10) {
+            let line = self.stall_line("cpu", l, now);
+            let over = self.held.contains_key("cpu") || matches!((r.cpu_some10, r.cpu_some60), (Some(a), Some(b)) if a > line && b > line);
+            let text = r.load_per_core.map(|v| format!("load {v:.1}")).unwrap_or_default();
+            out.push(named(PressureArea::Cpu, level, state(over, false), text));
+        }
+        if let Some(level) = pct(r.memory_some10) {
+            let text = r.mem_available.map(|m| format!("{} free", gb_text(m))).unwrap_or_default();
+            out.push(named(PressureArea::Memory, level, state(hit(&["memory", "memory_full"]), crit("c_memory")), text));
+        }
+        let io_level = match worst_device(r) {
+            Some(d) => Some((d.busy10 / 100.0).clamp(0.0, 1.0)),
+            None => pct(r.io_some10),
+        };
+        if let Some(level) = io_level {
+            let text = match worst_device(r) {
+                Some(d) => format!("{} {:.0}%", d.device, d.busy10),
+                None => format!("{:.0}%", level * 100.0),
+            };
+            out.push(named(PressureArea::Io, level, state(hit(&["io", "io_workers"]), false), text));
+        }
+        if let (Some(used), Some(total)) = (r.swap_used, r.swap_total.filter(|t| *t > 0)) {
+            let level = (used as f32 / total as f32).clamp(0.0, 1.0);
+            let text = format!("swap {:.0}%", level * 100.0);
+            out.push(named(PressureArea::Swap, level, state(swap_full(r, l).is_some(), crit("c_swap_full")), text));
+        }
+        out
     }
 }
 
@@ -1165,6 +1273,96 @@ pub(crate) mod tests {
         observe_all(&mut m, &Limits::default(), &vec![busy(); 8], 0);
         assert_eq!(m.state(), PressureState::Pressure);
         assert!(!m.memory_strained());
+    }
+
+    fn session_contributor(n: u128, issue: i64, title: &str, share: f32, value: &str) -> Contributor {
+        Contributor {
+            kind: agentbench_core::ContributorKind::Session,
+            session_id: Some(SessionId(uuid::Uuid::from_u128(n))),
+            title: title.into(),
+            issue: Some(issue),
+            share,
+            value_text: value.into(),
+            ..Default::default()
+        }
+    }
+
+    fn memory_culprits(top: Vec<Contributor>, ours: f32) -> Culprits {
+        let mut c = Culprits::default();
+        c.by.insert(PressureArea::Memory, crate::attribution::Ranked { top, ours, of: "41G used".into() });
+        c
+    }
+
+    fn memory_pressure_monitor(culprits: Culprits) -> Monitor {
+        let mut m = Monitor::default();
+        m.set_culprits(culprits);
+        let r = PressureReadings { memory_some10: Some(30.0), memory_some60: Some(30.0), ..calm() };
+        observe_all(&mut m, &Limits::default(), &vec![r; 8], 0);
+        m
+    }
+
+    #[test]
+    fn the_reason_names_the_session_that_is_the_largest_contributor() {
+        let top = vec![session_contributor(1, 2043, "Basalt comparison", 0.34, "14G"), session_contributor(2, 2050, "Other", 0.1, "4.0G")];
+        let m = memory_pressure_monitor(memory_culprits(top, 0.44));
+        let snap = m.snapshot(5, 80 * S, &Limits::default());
+        assert_eq!(snap.state, PressureState::Pressure);
+        assert_eq!(snap.reason, "memory: session #2043 Basalt comparison 14G of 41G used");
+        assert_eq!(snap.reason_detail, "memory stall 30 percent");
+        let memory = snap.areas.iter().find(|a| a.area == PressureArea::Memory).unwrap();
+        assert_eq!(memory.state, PressureState::Pressure);
+        assert_eq!(memory.top.len(), 2);
+        assert!((memory.level - 0.3).abs() < 1e-6);
+        assert!(snap.line().unwrap().starts_with("scaled to 2 of 5: memory: session #2043"));
+    }
+
+    #[test]
+    fn without_culprits_the_old_reason_text_is_kept() {
+        let m = memory_pressure_monitor(Culprits::default());
+        let snap = m.snapshot(5, 80 * S, &Limits::default());
+        assert_eq!(snap.reason, "memory stall 30 percent");
+        assert_eq!(snap.reason, snap.reason_detail);
+    }
+
+    #[test]
+    fn a_process_that_is_not_ours_is_named_with_the_share_of_our_sessions() {
+        let glm = Contributor {
+            kind: agentbench_core::ContributorKind::Process,
+            name: "glm-server".into(),
+            pid: Some(4242),
+            share: 0.6,
+            value_text: "25G".into(),
+            ..Default::default()
+        };
+        let m = memory_pressure_monitor(memory_culprits(vec![glm], 0.03));
+        let snap = m.snapshot(5, 80 * S, &Limits::default());
+        assert_eq!(snap.reason, "memory: glm-server (pid 4242, not ours) 25G of 41G used, our sessions 3%");
+    }
+
+    #[test]
+    fn a_worker_is_told_whether_it_is_the_cause() {
+        let a = SessionId(uuid::Uuid::from_u128(1));
+        let b = SessionId(uuid::Uuid::from_u128(2));
+        let top = vec![session_contributor(1, 2043, "Basalt comparison", 0.34, "14G"), session_contributor(2, 2050, "Other", 0.1, "4.0G")];
+        let m = memory_pressure_monitor(memory_culprits(top, 0.44));
+        let areas = m.snapshot(5, 80 * S, &Limits::default()).areas;
+        assert!(advice_for(&areas, a).starts_with("You are the largest contributor to the host memory pressure"), "{}", advice_for(&areas, a));
+        let other = advice_for(&areas, b);
+        assert!(other.starts_with("The host is busy on memory because of session #2043 Basalt comparison"), "{other}");
+        assert!(other.ends_with("not you."));
+    }
+
+    #[test]
+    fn the_area_levels_are_the_hosts_own_readings() {
+        let mut m = Monitor::default();
+        let r = PressureReadings { cpu_some10: Some(12.0), swap_used: Some(7 * GIB), swap_total: Some(10 * GIB), ..calm() };
+        observe_all(&mut m, &Limits::default(), &[r], 0);
+        let areas = m.snapshot(5, 0, &Limits::default()).areas;
+        let get = |a: PressureArea| areas.iter().find(|x| x.area == a).unwrap();
+        assert!((get(PressureArea::Cpu).level - 0.12).abs() < 1e-6);
+        assert!((get(PressureArea::Swap).level - 0.7).abs() < 1e-6);
+        assert_eq!(get(PressureArea::Swap).text, "swap 70%");
+        assert!(areas.iter().all(|a| a.state == PressureState::Ok));
     }
 
     #[test]

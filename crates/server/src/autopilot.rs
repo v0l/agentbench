@@ -1031,6 +1031,11 @@ impl Autopilot {
         for e in &events {
             match e {
                 Event::Changed { from, to, reason, cap } => {
+                    let named = crate::pressure::culprit_reason(&self.pressure_areas());
+                    let reason = &match named {
+                        Some(n) if *to != PressureState::Ok => format!("{n} ({reason})"),
+                        _ => reason.clone(),
+                    };
                     let line = match to {
                         PressureState::Critical => format!("host pressure {} to critical on the primary: {reason}; no new workers start (0 of {configured})", from.as_str()),
                         PressureState::Pressure => format!("host pressure {} to pressure on the primary: {reason}; scaled to {cap} of {configured} workers", from.as_str()),
@@ -1053,6 +1058,12 @@ impl Autopilot {
             self.notify(&format!("the host is under sustained load ({reason}): {what} until it clears"));
         }
         self.pause_and_resume_hosts(&limits);
+    }
+
+    pub fn pressure_areas(&self) -> Vec<agentbench_core::AreaReading> {
+        let limits = crate::pressure::limits(self.store());
+        let configured = number(self.store(), CAP, DEFAULT_CAP);
+        self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).current(configured, &limits).areas
     }
 
     fn pause_and_resume_hosts(&self, limits: &crate::pressure::Limits) {
@@ -1083,12 +1094,25 @@ impl Autopilot {
         }
     }
 
+    pub fn session_info(&self, id: SessionId) -> Option<crate::attribution::SessionInfo> {
+        let store = self.store();
+        let s = store.session(id).ok()?;
+        let project = store.project(s.project_id).map(|p| p.name).unwrap_or_default();
+        Some(crate::attribution::SessionInfo { title: s.title, project, issue: s.issue_id })
+    }
+
     fn pause_for_pressure(&self, host: Id, name: &str, text: &str) {
+        let areas = if host == 0 { Some(self.pressure_areas()) } else { None };
         for s in self.pressure_targets(host) {
             let fresh = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).messaged.insert(s.id);
             if !fresh {
                 continue;
             }
+            let text = match &areas {
+                Some(a) => format!("{} {text}", crate::pressure::advice_for(a, s.id)).trim_start().to_string(),
+                None => text.to_string(),
+            };
+            let text = text.as_str();
             match self.runner.tell(&s, text, Origin::new("autopilot", Some(s.id))) {
                 Ok(()) => self.log(Some(s.project_id), s.issue_id, &format!("host pressure: told session {} on {name} to pause test and build runs", s.id)),
                 Err(e) => self.log(Some(s.project_id), s.issue_id, &format!("host pressure: could not tell session {}: {}", s.id, clip(&e.0, 160))),
@@ -2578,14 +2602,18 @@ pub fn spawn(runner: Runner) {
     ap.sweep_leftovers(true);
     let watcher = ap.clone();
     tokio::spawn(async move {
-        let mut reader = Some(crate::host::Reader::system());
+        let mut reader = Some((crate::host::Reader::system(), crate::attribution::Attribution::system()));
         loop {
             let this = watcher.clone();
-            let Some(mut r) = reader.take() else { break };
+            let Some((mut r, mut attribution)) = reader.take() else { break };
             let (back, _) = tokio::task::spawn_blocking(move || {
                 if crate::pressure::enabled(this.store()) {
                     let readings = r.sample(&crate::pressure::devices(this.store()));
-                    this.observe_pressure(readings, crate::store::now());
+                    let now = crate::store::now();
+                    let io_rate = readings.disks.iter().map(|d| d.bytes_rate as f64).sum();
+                    let culprits = attribution.sample(now, io_rate, &|id| this.session_info(id));
+                    this.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).set_culprits(culprits);
+                    this.observe_pressure(readings, now);
                 } else {
                     this.observe_pressure(Default::default(), crate::store::now());
                 }
@@ -2598,10 +2626,11 @@ pub fn spawn(runner: Runner) {
                         let _ = this.store().log_autopilot(None, None, &note);
                     }
                 }
-                (r, 0)
+                (r, attribution)
             })
             .await
             .ok()
+            .map(|b| (b, 0))
             .unzip();
             reader = back;
             tokio::time::sleep(crate::pressure::SAMPLE_EVERY).await;

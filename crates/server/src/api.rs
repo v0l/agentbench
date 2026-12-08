@@ -4200,6 +4200,20 @@ mod tests {
         keep("request_new_node_link", &json!(agentbench_core::nodes::NewNodeLink { name: Some("builder".into()), url: None }));
         keep("node_link", &json!(agentbench_core::nodes::NodeLinkMade { link: "agentbench://pair?url=https%3A%2F%2Fa&token=t".into(), name: "builder".into(), expires_at: 1_764_158_400_000, url: "https://a".into(), source: "the --url you gave".into() }));
         keep("node_forgotten", &json!(agentbench_core::nodes::NodeForgotten { id: 1, name: "builder".into(), placements_removed: 2, orphans_removed: 2 }));
+        let session_top = agentbench_core::Contributor { kind: agentbench_core::ContributorKind::Session, session_id: Some(agentbench_core::SessionId(uuid::Uuid::from_u128(7))), title: "Basalt comparison".into(), project: "demo".into(), issue: Some(2043), name: "00000000".into(), pid: Some(1), share: 0.34, value_text: "14G".into(), detail: "peak 20G".into(), ..Default::default() };
+        let outside = agentbench_core::Contributor { kind: agentbench_core::ContributorKind::Process, session_id: Some(agentbench_core::SessionId(uuid::Uuid::from_u128(8))), issue: Some(1), title: "glm".into(), project: "demo".into(), name: "glm-server".into(), pid: Some(4242), owner: "kieran".into(), share: 0.5, value_text: "25G".into(), ..Default::default() };
+        let area = |area, level, state, top| agentbench_core::AreaReading { area, level, state, text: "3 GB free".into(), of: "41G used".into(), ours: 0.34, top };
+        let pressure = agentbench_core::HostPressure {
+            enabled: true,
+            state: agentbench_core::PressureState::Pressure,
+            reason: "memory: session #2043 Basalt comparison 14G of 41G used".into(),
+            reason_detail: "memory stall 30 percent".into(),
+            effective_cap: 2,
+            configured_cap: 4,
+            areas: vec![area(agentbench_core::PressureArea::Memory, 0.3, agentbench_core::PressureState::Pressure, vec![session_top, outside]), area(agentbench_core::PressureArea::Cpu, 0.02, agentbench_core::PressureState::Ok, vec![])],
+            ..Default::default()
+        };
+        keep("autopilot", &json!(agentbench_core::AutopilotState { enabled: true, cap: 4, workers: 2, pressure: Some(pressure), ..Default::default() }));
         keep("nodes", &json!([agentbench_core::nodes::Node { id: 1, name: "builder".into(), running: 1, cap: 4, last_placed: true, created_at: 1, last_seen: 2, version: "0.1.0".into(), api_version: 24, os: "linux".into(), arch: "x86_64".into(), ..Default::default() }]));
     }
 

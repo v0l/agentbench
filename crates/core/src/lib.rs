@@ -2941,6 +2941,10 @@ pub struct HostPressure {
     pub lsp_servers: u32,
     #[serde(default)]
     pub lsp_resident: u64,
+    #[serde(default)]
+    pub areas: Vec<AreaReading>,
+    #[serde(default)]
+    pub reason_detail: String,
 }
 
 impl HostPressure {
@@ -3136,7 +3140,7 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 36;
+pub const API_VERSION: u32 = 37;
 pub const API_DISK: u32 = disk::API_DISK;
 pub const API_NODE_SPREAD: u32 = nodes::API_NODE_SPREAD;
 pub const API_NODE_DISKS: u32 = nodes::API_NODE_DISKS;

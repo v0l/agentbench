@@ -117,6 +117,8 @@ pub struct AreaReading {
     #[serde(default)]
     pub text: String,
     #[serde(default)]
+    pub of: String,
+    #[serde(default)]
     pub ours: f32,
     #[serde(default)]
     pub top: Vec<Contributor>,
