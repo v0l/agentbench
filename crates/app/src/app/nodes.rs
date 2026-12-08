@@ -337,7 +337,17 @@ fn node_card(
         |ui| {
             let about = [n.os.as_str(), n.arch.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
             let about = if n.version.is_empty() { about } else { format!("{about}, agentbench {}", n.version) };
-            Line::new().note(about).size(10.5).elided(ui);
+            let host: Vec<&str> = n.caps.iter().map(String::as_str).filter(|c| agentbench_core::nodes::host_cap(c)).collect();
+            let about = if n.online && !n.lost {
+                let caps = if host.is_empty() { "caps none reported, an older build".to_string() } else { format!("caps {}", host.join(", ")) };
+                format!("{about}. {caps}")
+            } else {
+                about
+            };
+            let about = n.caps_missing.iter().fold(about, |a, m| format!("{a}. lacks {m}"));
+            let r = Line::new().note(&about).size(10.5).elided(ui);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{} about {about}", n.name)));
+            r.on_hover_text(&about);
             if !n.reason.is_empty() {
                 let tint = if n.lost || n.revoked { FAULT } else if n.state == PressureState::Ok { LEGEND } else { WARN };
                 let r = ui.add(egui::Label::new(Line::new().note(&n.reason).size(11.0).tint(tint).job()).wrap());
@@ -380,15 +390,6 @@ fn node_card(
             }
             if !n.gpus.is_empty() {
                 meter_row(ui, who, "gpu", None, &n.gpus.join(", "));
-            }
-            if n.online && !n.lost {
-                let host: Vec<&str> = n.caps.iter().map(String::as_str).filter(|c| agentbench_core::nodes::host_cap(c)).collect();
-                let text = if host.is_empty() { "none reported, an older build".to_string() } else { host.join(", ") };
-                meter_row(ui, who, "caps", None, &text);
-            }
-            for m in &n.caps_missing {
-                let r = ui.add(egui::Label::new(Line::new().note(format!("lacks {m}")).size(11.0).tint(WARN).job()).wrap());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{who} lacks {m}")));
             }
             ui.add_space(2.0);
             Line::new().legend("sessions").measured(sessions.len().to_string()).gap(8.0).size(10.0).show(ui);

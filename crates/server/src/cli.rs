@@ -437,7 +437,7 @@ pub enum NodesAction {
 pub enum ProjectsAction {
     /// Rename a project, by its current name.
     Rename { project: String, name: String },
-    /// Pin a project to hosts with these capabilities, like gpu,fonts. An empty list clears the default pin.
+    #[command(about = "Pin a project to hosts with these capabilities, like gpu,fonts; an empty list clears the default pin")]
     SetNeeds { project: String, needs: String },
 }
 

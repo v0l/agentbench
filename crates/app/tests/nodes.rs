@@ -42,6 +42,14 @@ fn nodes_body(forgotten: bool, api: u32) -> String {
             all.as_array_mut().unwrap().retain(|n| n["id"] != 4);
         }
     }
+    if api >= 32 {
+        for n in all.as_array_mut().unwrap() {
+            if n["id"] == 3 || n["id"] == 4 {
+                n["caps"] = serde_json::json!(["node-proxy", "fonts", "gpu"]);
+                n["caps_missing"] = serde_json::json!(["android: no Android SDK on this node"]);
+            }
+        }
+    }
     all.to_string()
 }
 
@@ -233,9 +241,12 @@ fn each_node_lists_its_caps_and_what_it_was_found_to_lack_at_both_widths() {
         h.state_mut().open_nodes();
         until(&mut h, "the nodes", |h| h.state().nodes_shown() == 4);
         h.run_steps(3);
-        h.get_by_label("build-1 caps fonts, ram_gb:64");
-        h.get_by_label("gpu-box caps gpu, gpu_run, data_disk");
-        h.get_by_label("build-1 lacks gpu: this node has no GPU");
+        h.get_by_label_contains("build-1 about");
+        h.get_by_label_contains("caps fonts, ram_gb:64");
+        h.get_by_label_contains("gpu-box about");
+        h.get_by_label_contains("caps gpu, gpu_run, data_disk");
+        h.get_by_label_contains("build-1 about");
+        h.get_by_label_contains("lacks gpu: this node has no GPU");
         let bad = sideways(&h, size);
         assert!(bad.is_empty(), "nodes at {size:?}: {bad:?}");
         shot(&mut h, &format!("nodes-caps-{}", size[0] as u32));
@@ -290,6 +301,32 @@ fn forget_shows_on_revoked_and_offline_cards_only_and_confirms_before_sending() 
         until(&mut h, "the card to go", |h| h.state().nodes_shown() == 3);
         assert!(h.query_by_label("forget old-mac").is_none());
         shot(&mut h, &format!("forget-after-{tag}"));
+    }
+}
+
+#[test]
+fn forget_and_its_confirmation_work_on_cards_that_carry_caps_and_caps_missing() {
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        let f = fake(32, true);
+        let mut h = harness_at(f.addr.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_nodes();
+        until(&mut h, "the nodes", |h| h.state().nodes_shown() == 4);
+        h.run_steps(3);
+        h.get_by_label_contains("old-mac about");
+        assert_eq!(h.query_all_by_label_contains("lacks android").count(), 2);
+        h.get_by_label("forget old-mac");
+        h.get_by_label("forget laptop");
+        assert!(h.query_by_label("forget build-1").is_none());
+        assert!(h.query_by_label("forget gpu-box").is_none());
+        h.get_by_label("forget old-mac").scroll_to_me();
+        h.run_steps(3);
+        click_label(&mut h, "forget old-mac");
+        h.get_by_label_contains("FORGET OLD-MAC?");
+        let bad = sideways(&h, size);
+        assert!(bad.is_empty(), "modal at {size:?}: {bad:?}");
+        click_label(&mut h, "forget");
+        until(&mut h, "the forget", |_| f.forgets.load(Ordering::SeqCst) == 1);
     }
 }
 

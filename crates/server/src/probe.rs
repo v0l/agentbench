@@ -125,7 +125,7 @@ pub fn ssh_alias(r: &Root, alias: &str) -> bool {
 
 pub fn ssh_connects(alias: &str) -> bool {
     let child = std::process::Command::new("ssh")
-        .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=1", "-o", "StrictHostKeyChecking=accept-new", alias, "true"])
+        .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=1", "-o", "StrictHostKeyChecking=accept-new", alias, "exit 0"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

@@ -14,7 +14,7 @@ pub const RULES: &[Rule] = &[
     Rule { commands: &["adb", "-gpu guest", "android emulator"], words: &["emulator", "apk"], needs: &[ANDROID] },
     Rule { commands: &["ssh mac", "aarch64-apple"], words: &["mac test", "the macbook", "metal"], needs: &[MAC_SSH] },
     Rule { commands: &["ssh win"], words: &["windows box", "windows test box"], needs: &[WIN_SSH] },
-    Rule { commands: &["hf download"], words: &["/core", "hf_hub_cache", "model weights"], needs: &[CORE_DISK] },
+    Rule { commands: &["hf download"], words: &["/core/", "hf_hub_cache", "model weights"], needs: &[CORE_DISK] },
     Rule { commands: &[], words: &["/mnt/data", "cargo-target"], needs: &[DATA_DISK] },
     Rule { commands: &["headless sway"], words: &["screenshot", "screenshots", "kittest", "lavapipe", "egui test", "egui tests"], needs: &[FONTS, DISPLAY_TOOLS] },
 ];
@@ -54,6 +54,18 @@ pub fn docs_only(title: &str, labels: &[String]) -> bool {
     t.starts_with("docs") || t.starts_with("doc:") || labels.iter().any(|l| l.eq_ignore_ascii_case("docs") || l.eq_ignore_ascii_case("documentation"))
 }
 
+pub fn soft_work(title: &str, labels: &[String]) -> bool {
+    const SOFT: [&str; 6] = ["docs", "doc", "documentation", "ci", "test", "tests"];
+    let lower = title.to_ascii_lowercase();
+    let mut tokens: Vec<String> = lower.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).map(String::from).collect();
+    tokens.extend(labels.iter().map(|l| l.to_ascii_lowercase()));
+    tokens.iter().any(|t| SOFT.contains(&t.as_str()))
+}
+
+pub fn names_gpu_command(text: &str) -> bool {
+    ["gpu-run", "nvidia-smi", "ncu", "nsys", "nvcc", "waiting-gpu"].iter().any(|k| mentions(text, k))
+}
+
 pub fn code_spans(body: &str) -> String {
     body.split('`').enumerate().filter(|(i, _)| i % 2 == 1).map(|(_, s)| s).collect::<Vec<_>>().join("\n")
 }
@@ -72,7 +84,11 @@ pub fn derive(title: &str, body: &str, labels: &[String], project: &str, project
             rule.needs.iter().for_each(|n| add(n));
         }
     }
-    if project.eq_ignore_ascii_case("inference-bench") && mentions(&focus, "perf") {
+    if code_spans(body).lines().any(|l| l.trim() == "/core") {
+        add(CORE_DISK);
+    }
+    let gpu_command = names_gpu_command(&text);
+    if project.eq_ignore_ascii_case("inference-bench") && mentions(&focus, "perf") && !(soft_work(title, labels) && !gpu_command) {
         add(GPU);
         add(GPU_RUN);
     }
@@ -80,6 +96,7 @@ pub fn derive(title: &str, body: &str, labels: &[String], project: &str, project
         Some(list) => list.iter().for_each(|n| add(n)),
         None => {
             if !docs_only(title, labels)
+                && !(project.eq_ignore_ascii_case("inference-bench") && soft_work(title, labels) && !gpu_command)
                 && let Some((_, pinned)) = PINNED_PROJECTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(project))
             {
                 pinned.iter().for_each(|n| add(n));
@@ -207,6 +224,8 @@ mod tests {
         assert_eq!(d("download with hf download", ""), [CORE_DISK]);
         assert_eq!(d("put it under `/core/models`", ""), [CORE_DISK]);
         assert!(d("x", "an io stall from /core halves the cap").is_empty());
+        assert!(d("an io stall from /core halves the cap", "").is_empty());
+        assert_eq!(d("x", "weights live on `/core`"), [CORE_DISK]);
         assert_eq!(d("x", "CARGO_TARGET_DIR=`/mnt/data/cargo-target/x`"), [DATA_DISK]);
         assert_eq!(d("CARGO_TARGET_DIR=/mnt/data/cargo-target/x", ""), [DATA_DISK]);
         assert_eq!(d("add a kittest", ""), [FONTS, DISPLAY_TOOLS]);
@@ -222,6 +241,15 @@ mod tests {
     fn perf_on_inference_bench_needs_the_gpu() {
         assert_eq!(derive("perf regression", "", &[], "inference-bench", Some(&[])), [GPU, GPU_RUN]);
         assert!(derive("perf regression", "", &[], "agentbench", None).is_empty());
+    }
+
+    #[test]
+    fn soft_work_on_inference_bench_is_not_pinned_unless_it_names_a_gpu_command() {
+        assert!(derive("Master is red: docs_links fails", "paths in docs/perf/basalt.md", &[], "inference-bench", None).is_empty());
+        assert!(derive("CI is red", "perf job", &[], "inference-bench", None).is_empty());
+        assert!(derive("x", "a perf test", &["test".to_string()], "inference-bench", None).is_empty());
+        assert_eq!(derive("CI perf", "run `gpu-run any -- bench`", &[], "inference-bench", None), [GPU, GPU_RUN]);
+        assert_eq!(derive("Decode is slow", "", &[], "inference-bench", None), [GPU]);
     }
 
     #[test]
