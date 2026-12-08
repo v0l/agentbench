@@ -1,5 +1,5 @@
 use crate::store::Store;
-use agentbench_core::{Entry, Id, Reply, ReplyStatus, SessionId, SHOWN_PER_ROW};
+use agentbench_core::{Entry, Id, Reply, ReplyStatus, SHOWN_PER_ROW, SessionId};
 
 pub const CUTOFF_SETTING: &str = "reply_cutoff";
 pub const MIGRATED_SETTING: &str = "reply_migrated";
@@ -99,7 +99,8 @@ pub fn migrate(store: &Store) -> usize {
             }
         }
         if let Some((_, id)) = best {
-            let reply = Reply { to: id, status: ReplyStatus::Answered, issue: item.issue_id, due: None };
+            let reply =
+                Reply { to: id, status: ReplyStatus::Answered, issue: item.issue_id, due: None };
             if store.set_reply_if_none(id.div_euclid(SHOWN_PER_ROW), &reply).unwrap_or(false) {
                 made += 1;
             }
@@ -137,7 +138,14 @@ mod tests {
     fn log(w: &World, question: &str, close: bool) {
         let id = w
             .store
-            .add_log(&NewLogItem { supervisor: Some(w.boss), kind: "user", asker: "user", question, needs_answer: true, ..Default::default() })
+            .add_log(&NewLogItem {
+                supervisor: Some(w.boss),
+                kind: "user",
+                asker: "user",
+                question,
+                needs_answer: true,
+                ..Default::default()
+            })
             .unwrap();
         if close {
             w.store.close_log(id, &crate::store::Closing::new("replied")).unwrap();
@@ -164,6 +172,42 @@ mod tests {
     }
 
     #[test]
+    fn an_open_message_before_the_cutoff_is_not_open_and_one_after_it_is_found_with_its_later_reply()
+     {
+        let w = world();
+        let before = w.store.add_message(w.boss, &Entry::user("asked before the cutoff?")).unwrap();
+        w.store.set_setting(CUTOFF_SETTING, &before.id.to_string()).unwrap();
+        let after = w.store.add_message(w.boss, &Entry::user("asked after the cutoff?")).unwrap();
+        let open: Vec<Id> = open_list(&w.store, w.boss).into_iter().map(|m| m.id).collect();
+        assert_eq!(
+            open,
+            vec![after.id * SHOWN_PER_ROW],
+            "only the message after the cutoff is listed"
+        );
+        let reply = Reply {
+            to: after.id * SHOWN_PER_ROW,
+            status: ReplyStatus::Answered,
+            issue: None,
+            due: None,
+        };
+        w.store.add_reply(w.boss, &Entry::Assistant { text: "yes".into() }, &reply).unwrap();
+        assert!(open_list(&w.store, w.boss).is_empty());
+    }
+
+    #[test]
+    fn a_session_with_no_reply_lists_its_open_message_the_same_as_a_full_scan() {
+        let w = world();
+        w.store.set_setting(CUTOFF_SETTING, "0").unwrap();
+        let a = w.store.add_message(w.boss, &Entry::user("first?")).unwrap();
+        let b = w.store.add_message(w.boss, &Entry::user("second?")).unwrap();
+        let listed: Vec<Id> = open_list(&w.store, w.boss).into_iter().map(|m| m.id).collect();
+        let full = agentbench_core::shown(&w.store.messages(w.boss, 0).unwrap());
+        let expected: Vec<Id> = agentbench_core::reply::open_messages(&full);
+        assert_eq!(listed, expected);
+        assert_eq!(listed, vec![a.id * SHOWN_PER_ROW, b.id * SHOWN_PER_ROW]);
+    }
+
+    #[test]
     fn the_nudge_ignores_messages_from_before_the_cutoff_and_fires_once() {
         let w = world();
         for n in 0..5 {
@@ -179,7 +223,12 @@ mod tests {
         let text = nudge(&w.store, w.boss).unwrap();
         assert!(text.starts_with("You have 1 open messages"), "{text}");
         assert!(nudge(&w.store, w.boss).is_none(), "once for the same open set");
-        let reply = Reply { to: fresh.id * SHOWN_PER_ROW, status: ReplyStatus::Answered, issue: None, due: None };
+        let reply = Reply {
+            to: fresh.id * SHOWN_PER_ROW,
+            status: ReplyStatus::Answered,
+            issue: None,
+            due: None,
+        };
         w.store.add_reply(w.boss, &Entry::Assistant { text: "yes".into() }, &reply).unwrap();
         assert_eq!(open_count(&w.store), 0);
         assert!(nudge(&w.store, w.boss).is_none());

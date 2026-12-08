@@ -65,6 +65,34 @@ pub fn branch_sha(dir: &Path, branch: &str) -> Option<String> {
     ref_sha(&common, &format!("refs/heads/{branch}"))
 }
 
+pub fn remote_names(common: &Path) -> Vec<String> {
+    let text = read(&common.join("config")).unwrap_or_default();
+    let mut names: Vec<String> = text
+        .lines()
+        .filter_map(|l| {
+            l.trim().strip_prefix("[remote \"")?.strip_suffix("\"]").map(str::to_string)
+        })
+        .collect();
+    if let Some(i) = names.iter().position(|n| n == "origin") {
+        names.swap(0, i);
+    }
+    names
+}
+
+pub fn status_stamp(dir: &Path) -> Option<Stamp> {
+    let gd = git_dir(dir)?;
+    let common = common_dir(&gd);
+    let head = gd.join("HEAD");
+    let mut out =
+        vec![stamp_of(&head), stamp_of(&gd.join("index")), stamp_of(&common.join("packed-refs"))];
+    if let Some(name) =
+        read(&head).and_then(|t| t.strip_prefix("ref:").map(|n| n.trim().to_string()))
+    {
+        out.push(stamp_of(&common.join(name)));
+    }
+    Some(out)
+}
+
 pub fn worktree_stamp(dir: &Path) -> Option<Stamp> {
     let gd = git_dir(dir)?;
     let common = common_dir(&gd);
