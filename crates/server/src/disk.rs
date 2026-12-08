@@ -957,7 +957,7 @@ mod tests {
         let free = line - 1;
         let out = run(&r, 7 * HOUR_MS, Mode::Pressure, false, Some((free, total)));
         let order: Vec<&str> =
-            out.removed.iter().map(|x| x.path.rsplit('/').next().unwrap()).collect();
+            out.removed.iter().map(|x| std::path::Path::new(&x.path).file_name().unwrap().to_str().unwrap()).collect();
         assert_eq!(order.first(), Some(&"zz-big"), "{order:?}");
         assert!(!big.exists());
         assert!(order.len() < 4, "stopped once there was room: {order:?}");

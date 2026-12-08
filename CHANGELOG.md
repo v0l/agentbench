@@ -6,7 +6,24 @@ All notable changes to Agentbench are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-09
+
 ### Added
+- Cluster nodes: another machine can run workers for the server. Pair it with a link, the server pins its certificate, and the Nodes view shows each node with its running sessions, cap, last placement and capabilities. Nodes can be forgotten, link drops are survived, and a session on a lost node is held instead of failed. Linux, macOS and Windows nodes report their temperature, memory and disk readings.
+- Node workers run git, gh, code, browser and mcp calls through a command proxy on the primary, with an allow list of commands and options. Only reads are allowed for `gh pr` and `gh issue`.
+- Rewind a chat to an earlier message, or edit a message and send it again. The rewound turns collapse into a marker in the desktop, phone and terminal apps, and agents can rewind only when the flag allows it.
+- A copy button on files an agent sends, and in the viewer.
+- A waiting for GPU label on issues that wait for a free GPU, with a filter, a chip and a count.
+- A worker memory cap that follows the host: workers share a systemd slice sized to the memory the rest of the desktop leaves free, with a setting in the app.
+- Host pressure bars on the desktop, phone and terminal name the sessions and processes that cause the stall, and a pressure notice is per host.
+- A loop guard: a tool call that repeats with the same result is stopped, and a fourth repeat ends the turn.
+- Spoken messages are tagged as speech in the chat.
+- Icons on the chat rows for rewind and edit, and a phone status line with the frame stats overlay as a setting.
+- The server trims freed memory and caps malloc arenas, so a long running server stays smaller.
+- A per issue work record with estimates, shown in a Work section and a table in the app.
+- Workspace icons can be set from a picker, including SVG and ICO files.
+- The release workflow downloads only the build artifacts.
+- API 37.
 - Build directories are inventoried and reclaimed by idle time and under disk pressure: shared project, hand named and closed session directories, never live, linked, foreign or non child paths. `agentbench disk`, `agentbench disk sweep` (dry run unless `--yes`), a Disk panel in Settings, `GET /api/disk`, `POST /api/disk/sweep`, API 36. See docs/disk.md.
 - Host pressure counts only the disks workers use for io stalls (worktrees, build dir, temp, swap, agentbench home), names the device and mounts in the notice, and shows an ignored busy disk such as a data pool as ignored. New `io_devices` readings and `ignored` field, no API bump. See docs/pressure.md.
 - Replies: any message can be replied to, by the user (`reply_to` on `POST /api/sessions/{id}/messages`, a reply key in the app, `r` in the terminal) and by the supervisor (the `reply_to` tool with status answered, logged, declined or later). The old questions answered log is replaced by an open messages list with a count, a quoted reply chip and a phone sheet; open messages come from the chat itself. API 35. See docs/replies.md.
@@ -15,6 +32,13 @@ All notable changes to Agentbench are listed here. The format follows
 - Quota chips show the reset countdown inline (`5h 36% resets 4h12m`), mark stale readings with a dot, and a tap opens a sheet with the clock time in UTC and local time, the pace line and the spend, so phones no longer need hover.
 - Approvals for restart, risky actions, merges, sessions in another project and automation changes are typed cards with facts the server computes and fixed choices, in the desktop, phone and terminal clients. `GET /api/approvals`, `POST /api/approvals/{id}`, API 33. See docs/approvals.md.
 - The server serves https with a self signed certificate it makes on first start. The window pins it: the pairing link carries the fingerprint (`fp`), adding a workspace by hand asks to trust the certificate once, and a changed certificate is refused with both fingerprints; settings offers "trust new certificate" after the token is typed again. `agentbench-server tls fingerprint` and `tls rotate`, `--fingerprint` / `AGENTBENCH_FINGERPRINT`, a pairing link accepted as `--url`, `[tls]` settings, `tls_warnings` in `/health`, and the key file restricted to the account and Administrators on Windows.
+
+### Changed
+- A worker that dies from a signal reports exit 128 plus the signal instead of minus one.
+- The triage review panel and run are removed.
+- Settings no longer lists levels or projects, and projects can be renamed.
+- An answer to an idle worker resumes it. Workers paused by pressure resume instead of being judged, and a user driven turn no longer triggers a judge request.
+- Board cards and the backlog fold were fixed on the phone, and quota chips, the status line and folded rows keep a full tap height.
 
 ### Upgrade
 - Workspaces that reach the server over plain http from another machine (the phone, the Windows box) stop connecting. Pair again with the https link from `agentbench-server connect`, or set `[tls] allow_plain = true`. The server logs `plain http refused from <addr>; pair again or set [tls] allow_plain` once per address.

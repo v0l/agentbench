@@ -31,7 +31,7 @@ pub(crate) struct Live {
     questions: Waiting,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn live_of(stop: CancellationToken) -> Live {
     Live {
         stop,
@@ -40,7 +40,7 @@ pub(crate) fn live_of(stop: CancellationToken) -> Live {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Runner {
     pub(crate) fn test_live(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Live>> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
@@ -671,7 +671,7 @@ impl Runner {
         self.live().contains_key(&session)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn mark_live(&self, session: SessionId) {
         self.live().insert(
             session,

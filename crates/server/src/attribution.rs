@@ -151,6 +151,16 @@ fn host_busy_ticks(text: &str) -> Option<(f64, u32)> {
     Some((busy?, cores.max(1)))
 }
 
+#[cfg(unix)]
+fn clock_ticks() -> f64 {
+    unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64
+}
+
+#[cfg(not(unix))]
+fn clock_ticks() -> f64 {
+    100.0
+}
+
 impl Attribution {
     pub fn system() -> Attribution {
         Attribution {
@@ -160,7 +170,7 @@ impl Attribution {
             parent: None,
             parent_fixed: false,
             root_slice: agent_core::cap::root_slice().to_string(),
-            hz: unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64,
+            hz: clock_ticks(),
             prev_slices: HashMap::new(),
             prev_procs: HashMap::new(),
             prev_stat: None,

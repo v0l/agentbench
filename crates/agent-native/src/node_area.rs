@@ -112,7 +112,22 @@ fn space(path: &Path) -> Option<(u64, u64)> {
     Some((s.f_bavail as u64 * unit, s.f_blocks as u64 * unit))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn space(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut at = path;
+    while !at.exists() {
+        at = at.parent()?;
+    }
+    let wide: Vec<u16> = at.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let (mut free, mut total, mut total_free) = (0u64, 0u64, 0u64);
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut total_free)
+    };
+    (ok != 0).then_some((free, total))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn space(_: &Path) -> Option<(u64, u64)> {
     None
 }
@@ -216,7 +231,6 @@ mod tests {
         assert!(fresh.exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_disk_rows_report_the_temp_area_and_the_target_base() {
         let home = tempfile::tempdir().unwrap();

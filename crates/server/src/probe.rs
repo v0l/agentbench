@@ -307,6 +307,7 @@ mod tests {
         assert_eq!(caps, ["ram_gb:62"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn gpu_needs_a_card_under_proc() {
         let (dir, r) = fake();
@@ -396,6 +397,7 @@ mod tests {
         assert_eq!(ram_gb(&r), Some(16));
     }
 
+    #[cfg(unix)]
     #[test]
     fn ssh_probe_treats_a_cmd_exe_host_as_reachable_and_a_dead_one_as_not() {
         use std::os::unix::fs::PermissionsExt;

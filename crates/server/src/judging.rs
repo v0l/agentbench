@@ -8,7 +8,7 @@ pub const SETTING: &str = "autopilot_judge_unset_goals";
 pub const LABEL: &str = "needs-judgement";
 pub const SOURCE: &str = "judge_issues";
 const STARTED: &str = "judge_unset_goals_started";
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) const STARTED_KEY: &str = STARTED;
 const SENT_TIMES: &str = "judge_unset_goals_batches";
 const SEEN: &str = "seen";

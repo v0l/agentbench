@@ -578,10 +578,12 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
     const ZFS_MOUNTS: &str = "22 1 259:2 / / rw - ext4 /dev/nvme0n1p2 rw\n\
         40 22 259:5 / /mnt/data rw - ext4 /dev/nvme1n1p1 rw\n\
         50 22 0:50 / /core rw - zfs core/media rw\n";
 
+    #[cfg(unix)]
     fn stats(nvme0: u64, nvme1: u64, sda: u64, sdb: u64) -> String {
         let row = |maj: u32, min: u32, name: &str, ticks: u64| format!(" {maj} {min} {name} 1 0 8 5 1 0 8 5 0 {ticks} {ticks} 0 0 0 0\n");
         [row(259, 0, "nvme0n1", nvme0), row(259, 1, "nvme1n1", nvme1), row(8, 0, "sda", sda), row(8, 16, "sdb", sdb)].concat()

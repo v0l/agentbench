@@ -158,7 +158,8 @@ async fn the_nodes_command_lists_drains_links_and_revokes_against_a_primary() {
     assert!(!listed.lines().find(|l| l.starts_with("beta")).unwrap().contains("drained"), "{listed}");
     let nodes = p.nodes().await;
     assert!(nodes.iter().all(|n| if n.name == "alpha" { n.drained } else { !n.drained }), "{nodes:?}");
-    assert!(nodes[0].disk_free > 0 && !nodes[0].reason.is_empty());
+    let alpha = nodes.iter().find(|n| n.name == "alpha").unwrap();
+    assert!(alpha.disk_free > 0 && alpha.reason.contains("drained"), "{alpha:?}");
 
     let link = run(Some(crate::cli::NodesAction::Link { name: Some("gamma".into()), url: None })).await.unwrap();
     assert!(link.starts_with("agentbench://pair?") && link.contains("gamma"), "{link}");
