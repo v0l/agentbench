@@ -454,7 +454,8 @@ mod tests {
         let s = Store::memory().unwrap();
         let file = path(&s);
         let real = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".agents/memory"));
-        let resolved = std::fs::canonicalize(file.parent().unwrap()).unwrap_or_else(|_| file.parent().unwrap().to_path_buf());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let resolved = std::fs::canonicalize(file.parent().unwrap()).unwrap();
         if let Some(real) = real.and_then(|r| std::fs::canonicalize(r).ok()) {
             assert!(!resolved.starts_with(&real), "{} is the real guards file", file.display());
         }
