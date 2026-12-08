@@ -388,9 +388,15 @@ impl Monitor {
         self.normal(key, l, now).map_or(NOTICEABLE_STALL_PCT, |n| n.max(NOTICEABLE_STALL_PCT))
     }
 
+    fn server_io_top(&self) -> Option<&Contributor> {
+        self.culprits.get(PressureArea::Io).and_then(|r| r.top.first()).filter(|c| c.is_server())
+    }
+
     fn stall_hits(&self, r: &PressureReadings, l: &Limits, now: i64) -> Vec<Hit> {
+        let server_io = self.server_io_top().is_some();
         Stall::ALL
             .into_iter()
+            .filter(|s| !(server_io && matches!(s, Stall::Io | Stall::IoWorkers)))
             .filter_map(|s| {
                 let line = self.stall_line(s.key(), l, now);
                 match s.some(r) {
@@ -599,9 +605,15 @@ impl Monitor {
             readings: self.readings.clone(),
             effective_cap: self.effective_cap(configured, now, l),
             configured_cap: configured,
-            ignored: ignored_note(&self.readings),
+            ignored: self.server_io_note().unwrap_or_else(|| ignored_note(&self.readings)),
             ..HostPressure::default()
         }
+    }
+
+    pub fn server_io_note(&self) -> Option<String> {
+        let ranked = self.culprits.get(PressureArea::Io)?;
+        let top = ranked.top.first().filter(|c| c.is_server())?;
+        Some(format!("io from {} {} of {}, not counted against workers", top.long_label(), top.value_text, ranked.of))
     }
 
     pub fn set_culprits(&mut self, c: Culprits) {
@@ -909,6 +921,28 @@ pub(crate) mod tests {
         assert_eq!(m.effective_cap(8, 60 * S, &l), 4);
         assert_eq!(m.effective_cap(1, 60 * S, &l), 1);
         assert_eq!(m.effective_cap(3, 60 * S, &l), 1);
+    }
+
+    #[test]
+    fn io_stall_caused_by_the_server_itself_leaves_the_cap_and_says_so() {
+        let server = Contributor {
+            kind: agentbench_core::ContributorKind::Process,
+            name: agentbench_core::areas::SERVER_PROCESS.into(),
+            pid: Some(1552878),
+            share: 0.9,
+            value_text: "85MB/s".into(),
+            ..Default::default()
+        };
+        let mut culprits = Culprits::default();
+        culprits.by.insert(PressureArea::Io, crate::attribution::Ranked { top: vec![server], ours: 0.0, of: "88MB/s total".into() });
+        let mut m = Monitor::default();
+        m.set_culprits(culprits);
+        let l = Limits::default();
+        run(&mut m, &busy(), 0, 120 * S);
+        assert_eq!(m.state(), PressureState::Ok);
+        assert_eq!(m.effective_cap(4, 120 * S, &l), 4);
+        let note = m.snapshot(4, 120 * S, &l).ignored;
+        assert_eq!(note, "io from the agentbench server (pid 1552878) 85MB/s of 88MB/s total, not counted against workers");
     }
 
     #[test]

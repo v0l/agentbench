@@ -253,14 +253,31 @@ pub fn done_names(store: &Store) -> Vec<String> {
     out
 }
 
-pub fn free_space(path: &Path) -> Option<(u64, u64)> {
-    let path = dunce::canonicalize(path).ok()?;
+#[cfg(unix)]
+pub fn filesystem_space(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        return None;
+    }
+    let unit = s.f_frsize as u64;
+    Some((s.f_bavail as u64 * unit, s.f_blocks as u64 * unit))
+}
+
+#[cfg(not(unix))]
+pub fn filesystem_space(path: &Path) -> Option<(u64, u64)> {
     let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
     disks
         .iter()
         .filter(|d| path.starts_with(d.mount_point()))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| (d.available_space(), d.total_space()))
+}
+
+pub fn free_space(path: &Path) -> Option<(u64, u64)> {
+    let path = dunce::canonicalize(path).ok()?;
+    filesystem_space(&path)
 }
 
 pub fn is_low(free: u64, total: u64) -> bool {

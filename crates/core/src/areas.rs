@@ -76,9 +76,15 @@ pub struct Contributor {
     pub detail: String,
 }
 
+pub const SERVER_PROCESS: &str = "the agentbench server";
+
 impl Contributor {
     pub fn is_session(&self) -> bool {
         self.kind == ContributorKind::Session
+    }
+
+    pub fn is_server(&self) -> bool {
+        self.kind == ContributorKind::Process && self.name == SERVER_PROCESS
     }
 
     pub fn short_label(&self) -> String {
@@ -98,6 +104,10 @@ impl Contributor {
                     if self.title.is_empty() { &self.name } else { &self.title }
                 )
             }
+            _ if self.is_server() => match self.pid {
+                Some(pid) => format!("{} (pid {pid})", self.name),
+                None => self.name.clone(),
+            },
             _ => match self.pid {
                 Some(pid) => format!("{} (pid {pid}, not ours)", self.name),
                 None => format!("{} (not ours)", self.name),

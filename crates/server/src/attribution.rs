@@ -415,7 +415,7 @@ impl Attribution {
                 title: String::new(),
                 project: String::new(),
                 issue: None,
-                name,
+                name: if pid == std::process::id() { agentbench_core::areas::SERVER_PROCESS.to_string() } else { name },
                 pid: Some(pid),
                 owner: owners.get(&uid).cloned().unwrap_or_else(|| uid.to_string()),
                 share,

@@ -1174,6 +1174,8 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "OFF")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.pragma_update(None, "cache_size", -65536)?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if (version.max(0) as usize) < SCHEMA.len() {
             Store::archive_legacy_notes(&conn, dir)?;
@@ -3846,6 +3848,33 @@ mod tests {
         store
             .add_issue(&NewIssue { project_id, title: title.into(), ..Default::default() })
             .unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn thread_wchar() -> u64 {
+        std::fs::read_to_string("/proc/thread-self/io")
+            .unwrap()
+            .lines()
+            .find_map(|l| l.strip_prefix("wchar: ")?.trim().parse().ok())
+            .unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn polling_the_issue_list_of_a_large_store_writes_no_temp_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("f.db")).unwrap();
+        let (p, _) = project(&s, "/r");
+        for n in 0..1500 {
+            s.add_issue(&NewIssue { project_id: p.id, title: format!("t{n}"), body: "x".repeat(4000), ..Default::default() }).unwrap();
+        }
+        s.issues().unwrap();
+        let before = thread_wchar();
+        for _ in 0..10 {
+            s.issues().unwrap();
+        }
+        let written = thread_wchar() - before;
+        assert!(written < 256 * 1024, "ten polls wrote {written} bytes");
     }
 
     fn vision_body(goals: &[(&str, &str)]) -> VisionBody {

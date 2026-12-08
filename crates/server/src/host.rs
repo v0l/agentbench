@@ -1,7 +1,9 @@
 use agentbench_core::{DiskReading, Host, IoDevice, PressureReadings};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use sysinfo::{Disks, System};
+use sysinfo::System;
+#[cfg(not(unix))]
+use sysinfo::Disks;
 
 pub fn sample() -> Host {
     let mut host = Host {
@@ -14,6 +16,12 @@ pub fn sample() -> Host {
         host.mem_total = sys.total_memory();
         host.mem_used = sys.total_memory().saturating_sub(sys.available_memory());
     }
+    #[cfg(unix)]
+    if let Some((free, total)) = crate::target_dirs::filesystem_space(Path::new("/")) {
+        host.disk_total = total;
+        host.disk_free = free;
+    }
+    #[cfg(not(unix))]
     if let Ok(disks) = Disks::new_with_refreshed_list() {
         let root = disks
             .iter()
@@ -37,6 +45,8 @@ struct DiskCounters {
     io_ms: u64,
 }
 
+type UnitCache = HashMap<((u32, u32), String, String), Option<crate::iodev::Unit>>;
+
 pub struct Reader {
     root: PathBuf,
     cores: u32,
@@ -46,6 +56,7 @@ pub struct Reader {
     vm: VecDeque<(i64, u64, u64)>,
     busy: HashMap<String, VecDeque<(i64, u64)>>,
     zfs: bool,
+    units: std::cell::RefCell<UnitCache>,
     workers_of: Option<u32>,
 }
 
@@ -72,12 +83,13 @@ impl Reader {
             vm: VecDeque::new(),
             busy: HashMap::new(),
             zfs: true,
+            units: Default::default(),
             workers_of: Some(std::process::id()),
         }
     }
 
     pub fn at(root: &Path, cores: u32) -> Reader {
-        Reader { root: root.to_path_buf(), cores: cores.max(1), live: true, native: false, last: HashMap::new(), vm: VecDeque::new(), busy: HashMap::new(), zfs: false, workers_of: None }
+        Reader { root: root.to_path_buf(), cores: cores.max(1), live: true, native: false, last: HashMap::new(), vm: VecDeque::new(), busy: HashMap::new(), zfs: false, units: Default::default(), workers_of: None }
     }
 
     fn read(&self, path: &str) -> Option<String> {
@@ -163,7 +175,13 @@ impl Reader {
     }
 
     fn unit_for(&self, m: &Mount) -> Option<crate::iodev::Unit> {
-        crate::iodev::unit_of(&self.root, m.dev, &m.source, &m.fstype, &|p| self.pool_members(p))
+        let key = (m.dev, m.source.clone(), m.fstype.clone());
+        if let Some(hit) = self.units.borrow().get(&key) {
+            return hit.clone();
+        }
+        let unit = crate::iodev::unit_of(&self.root, m.dev, &m.source, &m.fstype, &|p| self.pool_members(p));
+        self.units.borrow_mut().insert(key, unit.clone());
+        unit
     }
 
     pub fn unit_name(&self, path: &str) -> Option<String> {
@@ -603,6 +621,30 @@ pub(crate) mod tests {
         );
         let reader = Reader::at(dir.path(), 8);
         (dir, reader)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_sys_tree_is_read_once_per_device_not_every_tick() {
+        let (dir, mut reader) = io_rig(&stats(0, 0, 0, 0));
+        let wanted = ["/mnt/data".to_string()];
+        reader.sample_at(&wanted, 0);
+        fake_proc(dir.path(), &[("proc/diskstats", &stats(0, 50, 0, 0))]);
+        let first = reader.sample_at(&wanted, 5_000);
+        assert!(first.io_devices.iter().any(|d| d.device == "nvme1n1"));
+        std::fs::remove_dir_all(dir.path().join("sys")).unwrap();
+        fake_proc(dir.path(), &[("proc/diskstats", &stats(0, 100, 0, 0))]);
+        let second = reader.sample_at(&wanted, 10_000);
+        assert!(second.io_devices.iter().any(|d| d.device == "nvme1n1"), "{:?}", second.io_devices);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn free_space_reads_the_filesystem_without_listing_disks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (free, total) = crate::target_dirs::filesystem_space(dir.path()).unwrap();
+        assert!(total > 0 && free <= total);
+        assert!(crate::target_dirs::filesystem_space(&dir.path().join("missing")).is_none());
     }
 
     #[cfg(unix)]
