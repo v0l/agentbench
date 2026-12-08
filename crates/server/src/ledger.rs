@@ -181,7 +181,14 @@ fn close_items(store: &Store, items: &[OpenItem], closing: &Closing) {
 }
 
 pub fn duplicate_judge(store: &Store, worker: SessionId) -> bool {
-    store.session(worker).is_ok_and(|s| crate::autopilot::already_judged(store, &s))
+    match store.session(worker) {
+        Ok(s) => crate::autopilot::already_judged(store, &s),
+        Err(e) if e.is_missing() => true,
+        Err(e) => {
+            let _ = store.log_autopilot(None, None, &format!("could not read session {worker} to check a judge request: {e}"));
+            false
+        }
+    }
 }
 
 fn close_where(store: &Store, supervisor: SessionId, closing: &Closing, pick: impl Fn(&OpenItem) -> bool) {

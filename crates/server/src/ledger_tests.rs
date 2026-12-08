@@ -55,6 +55,16 @@ fn an_item_older_than_a_minute_shows_in_the_pending_block_oldest_first() {
 }
 
 #[test]
+fn a_store_error_that_is_not_a_missing_session_does_not_drop_a_judge_request() {
+    let w = world();
+    w.store.db().execute_batch("ALTER TABLE sessions RENAME TO sessions_gone").unwrap();
+    let err = w.store.session(w.worker.id).unwrap_err();
+    assert!(!err.is_missing(), "{err}");
+    assert!(!duplicate_judge(&w.store, w.worker.id));
+    assert!(w.store.autopilot_log(10).unwrap().iter().any(|a| a.text.contains("could not read session")));
+}
+
+#[test]
 fn judge_session_closes_the_judge_item() {
     let w = world();
     delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");

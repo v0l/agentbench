@@ -769,6 +769,8 @@ impl Runner {
             && self.is_supervisor(session)
             && crate::ledger::duplicate_judge(&self.store, worker)
         {
+            let why = if self.store.session(worker).is_ok() { "head already judged" } else { "session closed" };
+            let _ = self.store.log_autopilot(None, None, &format!("dropped a judge request for {worker}: {why}"));
             return Ok(());
         }
         self.store.defer(session.id, &origin.source, origin.worker, origin.urgent, text)?;
@@ -5809,6 +5811,19 @@ mod deferred_tests {
         started(&r, &r.worker_log).await;
         idle(&r.runner, r.worker.id).await;
         assert_eq!(r.store.open_items(r.boss.id).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_judge_request_for_a_closed_session_is_dropped_and_logged() {
+        let r = rig();
+        r.store.set_setting(crate::ledger::HOLD_SETTING, "1").unwrap();
+        r.store.delete_session(r.worker.id).unwrap();
+        r.runner.tell(&r.boss, "judge worker", Origin::new("judge", Some(r.worker.id))).unwrap();
+        idle(&r.runner, r.boss.id).await;
+        assert!(log(&r.boss_log).iter().all(|l| !l.contains("judge worker")), "{:?}", log(&r.boss_log));
+        assert!(r.store.open_items(r.boss.id).unwrap().is_empty());
+        let feed = r.store.autopilot_log(20).unwrap_or_default();
+        assert!(format!("{feed:?}").contains("session closed"), "{feed:?}");
     }
 
     #[tokio::test]
