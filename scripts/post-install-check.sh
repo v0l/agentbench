@@ -26,7 +26,11 @@ for path in $ENDPOINTS; do
 done
 
 if [ "$failed" -eq 0 ]; then
-  echo "OK: every endpoint of $URL answered within ${LIMIT}s"
+  "$(dirname "$0")/gate-check.sh" || failed=1
+fi
+
+if [ "$failed" -eq 0 ]; then
+  echo "OK: every endpoint of $URL answered within ${LIMIT}s and the gate admits at its cap"
   exit 0
 fi
 

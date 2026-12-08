@@ -1,0 +1,20 @@
+{
+  "name": "i9 node, 10 Dec: nvme busy 60 percent from qemu reads, kernel stall 2 percent",
+  "source": "read by the supervisor on 10.100.2.73: psi io some 2.15, nvme0n1 busy about 60, load 3.1, mem available 44 of 64 GB",
+  "configured_cap": 8,
+  "running": 0,
+  "readings": {
+    "known": true,
+    "cpu_busy10": 10.0,
+    "mem_total": 68719476736,
+    "mem_available": 47244640256,
+    "load_per_core": 0.13,
+    "io_some10": 2.15,
+    "io_some60": 1.94,
+    "io_full10": 2.15,
+    "io_devices": [
+      {"device": "nvme0n1", "paths": ["/"], "busy10": 60.0, "busy60": 60.0, "ignored": false}
+    ]
+  },
+  "expect": {"state": "ok", "admit": true, "effective_cap": 8}
+}

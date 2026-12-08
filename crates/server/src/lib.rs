@@ -31,6 +31,7 @@ pub mod host;
 pub mod iodev;
 pub mod ledger;
 pub mod local;
+pub mod loadread;
 pub mod maindirty;
 pub mod memory;
 pub mod nodes;

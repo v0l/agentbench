@@ -1,0 +1,15 @@
+{
+  "source": "ssh win, Get-Counter two samples one second apart plus Win32_OperatingSystem, 10 Dec",
+  "disk_time_pct": [1.35984911824068, 3.85259131889734],
+  "processor_time_pct": [25.2879596249766, 27.0928236557129],
+  "available_mbytes": 17870,
+  "total_visible_kb": 33476160,
+  "free_physical_kb": 18293560,
+  "system_times": {
+    "before": {"idle": 1000000000, "kernel": 1400000000, "user": 600000000},
+    "after": {"idle": 1000750000, "kernel": 1400900000, "user": 600600000},
+    "elapsed_100ns": 10000000
+  },
+  "disk_idle_before": 5000000000,
+  "disk_idle_after": 5009500000
+}

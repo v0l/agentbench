@@ -58,6 +58,7 @@ pub struct Reader {
     zfs: bool,
     units: std::cell::RefCell<UnitCache>,
     workers_of: Option<u32>,
+    cpu_prev: Option<crate::loadread::CpuTicks>,
 }
 
 const SWAP_WINDOW_MS: i64 = 60_000;
@@ -85,11 +86,12 @@ impl Reader {
             zfs: true,
             units: Default::default(),
             workers_of: Some(std::process::id()),
+            cpu_prev: None,
         }
     }
 
     pub fn at(root: &Path, cores: u32) -> Reader {
-        Reader { root: root.to_path_buf(), cores: cores.max(1), live: true, native: false, last: HashMap::new(), vm: VecDeque::new(), busy: HashMap::new(), zfs: false, units: Default::default(), workers_of: None }
+        Reader { root: root.to_path_buf(), cores: cores.max(1), live: true, native: false, last: HashMap::new(), vm: VecDeque::new(), busy: HashMap::new(), zfs: false, units: Default::default(), workers_of: None, cpu_prev: None }
     }
 
     fn read(&self, path: &str) -> Option<String> {
@@ -140,11 +142,17 @@ impl Reader {
             let kb = meminfo(&text);
             let get = |k: &str| kb.get(k).map(|v| v * 1024);
             r.mem_available = get("MemAvailable");
+            r.mem_total = get("MemTotal");
             if let (Some(total), Some(free)) = (get("SwapTotal"), get("SwapFree")) {
                 r.swap_used = Some(total.saturating_sub(free));
                 r.swap_total = Some(total);
             }
             r.known |= r.mem_available.is_some();
+        }
+        if let Some(ticks) = self.read("/proc/stat").and_then(|t| crate::loadread::linux_cpu_ticks(&t)) {
+            r.cpu_busy10 = self.cpu_prev.and_then(|p| crate::loadread::busy_between(p, ticks));
+            self.cpu_prev = Some(ticks);
+            r.known = true;
         }
         if let Some(load) = self.read("/proc/loadavg").and_then(|t| t.split_whitespace().next()?.parse::<f32>().ok()) {
             r.load_per_core = Some(load / self.cores as f32);
@@ -297,6 +305,7 @@ pub(crate) fn windows_readings(m: MemoryStatus) -> PressureReadings {
     PressureReadings {
         known: true,
         mem_available: Some(m.available_physical),
+        mem_total: Some(m.total_physical),
         swap_total: Some(pagefile),
         swap_used: Some(commit_charge.saturating_sub(m.total_physical).min(pagefile)),
         ..PressureReadings::default()
@@ -331,6 +340,7 @@ pub(crate) fn sysinfo_readings() -> PressureReadings {
     PressureReadings {
         known: true,
         mem_available: Some(system.available_memory()),
+        mem_total: Some(system.total_memory()),
         swap_total: Some(system.total_swap()),
         swap_used: Some(system.used_swap()),
         load_per_core: load.map(|l| (l / cores) as f32),

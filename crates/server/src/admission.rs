@@ -260,10 +260,9 @@ impl History {
         }
         let to = if !c_held.is_empty() && self.state != PressureState::Critical {
             Some(PressureState::Critical)
-        } else if !p_held.is_empty() && self.state == PressureState::Ok {
-            Some(PressureState::Pressure)
-        } else if self.state == PressureState::Critical
-            && self.critical_quiet_since.is_some_and(|at| now - at >= l.hold_ms)
+        } else if (!p_held.is_empty() && self.state == PressureState::Ok)
+            || (self.state == PressureState::Critical
+                && self.critical_quiet_since.is_some_and(|at| now - at >= l.hold_ms))
         {
             Some(PressureState::Pressure)
         } else if self.state == PressureState::Pressure

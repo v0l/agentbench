@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+URL=${AGENTBENCH_URL:-http://127.0.0.1:7420}
+LIMIT=${AGENTBENCH_CHECK_LIMIT:-3}
+
+if [ -z "${AGENTBENCH_TOKEN:-}" ]; then
+  echo "set AGENTBENCH_TOKEN (and AGENTBENCH_URL if the server is not on $URL)" >&2
+  exit 2
+fi
+if ! command -v jq >/dev/null 2>&1; then
+  echo "gate-check needs jq" >&2
+  exit 2
+fi
+
+body=$(curl -s -m "$LIMIT" -H "Authorization: Bearer $AGENTBENCH_TOKEN" "$URL/api/autopilot") || { echo "FAIL GET /api/autopilot did not answer"; exit 1; }
+if ! echo "$body" | jq -e '.pressure' >/dev/null 2>&1; then
+  echo "FAIL /api/autopilot has no pressure block: $(echo "$body" | head -c 200)"
+  exit 1
+fi
+
+configured=$(echo "$body" | jq '.pressure.configured_cap')
+effective=$(echo "$body" | jq '.pressure.effective_cap')
+state=$(echo "$body" | jq -r '.pressure.state')
+enabled=$(echo "$body" | jq -r '.pressure.enabled')
+
+echo "state $state, effective cap $effective of $configured"
+echo "$body" | jq -r '.pressure.measures[]? | "\(.measure): 10 s \(.ten // "no reading"), 60 s \(.sixty // "no reading"), line \(.line)\(if .note != "" then " (" + .note + ")" else "" end)"'
+
+holding=$(echo "$body" | jq -r '[.pressure.measures[]? | select(.ten != null and .sixty != null and .ten >= .line and .sixty >= .line) | .measure] | join(", ")')
+
+if [ "$enabled" != "true" ]; then
+  echo "OK: the pressure watch is off, nothing can block starts"
+  exit 0
+fi
+
+if [ -n "$holding" ]; then
+  echo "OK: $holding at or above its line on both averages, so the graded cap ($effective of $configured) is expected"
+  exit 0
+fi
+
+if [ "$effective" = "$configured" ] && [ "$state" = "ok" ]; then
+  echo "OK: every measure is under its line and the cap is the full $configured"
+  exit 0
+fi
+
+echo "FAIL: every measure is under its line but the cap is $effective of $configured (state $state)."
+echo "If pressure only just eased this is the five minute cooldown: run it again in six minutes before rolling back."
+echo "$body" | jq -r '.pressure.reason'
+exit 1

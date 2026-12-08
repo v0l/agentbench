@@ -1,0 +1,23 @@
+{
+  "name": "primary desktop, 10 Dec: disk 49, ram 78, swapping, torrent client on the disk",
+  "source": "numbers read from the live autopilot reading by the supervisor, issue 2213",
+  "configured_cap": 8,
+  "running": 0,
+  "readings": {
+    "known": true,
+    "cpu_busy10": 11.0,
+    "mem_total": 68719476736,
+    "mem_available": 15119636480,
+    "swap_total": 53687091200,
+    "swap_used": 12884901888,
+    "swap_in_rate": 130.0,
+    "swap_out_rate": 130.0,
+    "io_some10": 1.44,
+    "io_some60": 1.4,
+    "io_full10": 1.4,
+    "io_devices": [
+      {"device": "nvme0n1", "paths": ["/"], "busy10": 49.0, "busy60": 31.0, "ignored": false}
+    ]
+  },
+  "expect": {"state": "ok", "admit": true, "effective_cap": 8}
+}

@@ -52,3 +52,9 @@ scripts/post-install-check.sh <tag>
 ```
 
 It asks the real server for the same endpoints with a 3 second limit and exits non zero on a timeout or any status other than 200. On failure it prints the rollback: copy `agentbench-server.bak-pre-<tag>` back over the binary, then restart. A failure means roll back at once, then investigate.
+
+It then runs `scripts/gate-check.sh`, which reads the pressure block of `/api/autopilot` and fails when every measure is under its line but the effective cap is below the configured cap.
+
+## Load gate fixtures
+
+The worker gate is decided by one pure function, `admission::admission`, and nothing else. Its cases live in `crates/server/tests/admission_table.rs`. Whenever a real reading blocks work, save it as JSON under `crates/server/tests/fixtures/pressure/` and add it to `crates/server/tests/platform_readers.rs`, so that reading can never block work again.

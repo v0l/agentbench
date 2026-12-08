@@ -210,6 +210,7 @@ fn rows() -> Vec<Row> {
         Row::new("cpu reading absent"),
         Row::new("ram reading absent"),
         Row::new("every reading absent"),
+        Row::new("a windows style host with memory only"),
         Row::new("line 90 with disk at 85").disk(85.0, 85.0).line(90.0, 80.0, 80.0),
         Row::new("line 50 with disk at 55")
             .disk(55.0, 55.0)
@@ -235,6 +236,7 @@ fn adjust(row: &mut Row) {
         "cpu reading absent" => row.cpu = None,
         "ram reading absent" => row.ram = None,
         "every reading absent" => (row.disk, row.cpu, row.ram) = (None, None, None),
+        "a windows style host with memory only" => (row.disk, row.cpu) = (None, None),
         "pressure, cap 1, 0 running" => row.cap = 1,
         "pressure with 3 running at the halved cap of 3" => row.cap = 6,
         "foreign load never cuts below the running count" => row.cap = 8,
@@ -372,7 +374,7 @@ fn random(rng: &mut Lcg, under: bool) -> Row {
     let mut row = Row::new("random");
     let pair = |rng: &mut Lcg, under: bool| {
         if under {
-            if rng.next() % 2 == 0 {
+            if rng.next().is_multiple_of(2) {
                 (rng.below(80.0), rng.pct())
             } else {
                 (rng.pct(), rng.below(80.0))
@@ -388,7 +390,7 @@ fn random(rng: &mut Lcg, under: bool) -> Row {
     row.swap_space = Some(rng.below(85.0));
     row.running = (rng.next() % 12) as u32;
     row.cap = (rng.next() % 12) as u32 + 1;
-    row.foreign = rng.next() % 2 == 0;
+    row.foreign = rng.next().is_multiple_of(2);
     row.hold_secs = 600;
     row
 }
@@ -400,7 +402,7 @@ fn any_measure_under_its_line_on_either_average_admits_at_the_full_cap() {
     for i in 0..10_000 {
         let mut row = random(&mut rng, true);
         row.running = row.running.min(row.cap.saturating_sub(1));
-        if rng.next() % 3 == 0 {
+        if rng.next().is_multiple_of(3) {
             row.disk = None;
         }
         let r = readings(&row);
