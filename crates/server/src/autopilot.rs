@@ -1857,6 +1857,15 @@ impl Autopilot {
             );
             return;
         }
+        if already_judged(store, session) {
+            let _ = store.set_worker_asked(w.session, now.max(1));
+            self.log_once(
+                Some(w.project),
+                Some(w.issue),
+                &format!("#{}: head already judged, so it is not sent for judging again", w.issue),
+            );
+            return;
+        }
         let _ = store.settle_verdicts(w.session);
         let Some(sup) = self.runner.supervisor_session() else {
             let _ = store.set_worker_asked(w.session, 0);
