@@ -71,6 +71,75 @@ pub fn macos_swap_usage(text: &str) -> Option<(u64, u64)> {
     Some((value("total")?, value("used")?))
 }
 
+pub fn macos_cpu_ticks(user: u64, system: u64, idle: u64, nice: u64) -> CpuTicks {
+    let total = user + system + idle + nice;
+    CpuTicks { busy: total.saturating_sub(idle), total }
+}
+
+pub fn macos_swap_counts(vm_stat: &str) -> Option<(u64, u64)> {
+    let get = |key: &str| -> Option<u64> {
+        let line = vm_stat.lines().find(|l| l.starts_with(key))?;
+        line.split(':').nth(1)?.trim().trim_end_matches('.').parse().ok()
+    };
+    Some((get("Swapins")?, get("Swapouts")?))
+}
+
+pub fn macos_memsize(text: &str) -> Option<u64> {
+    text.trim().parse().ok()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskTotal {
+    pub name: String,
+    pub busy_ms: u64,
+}
+
+pub fn macos_disk_totals(ioreg: &str) -> Vec<DiskTotal> {
+    let stat = |line: &str, key: &str| -> Option<u64> {
+        let rest = line.split(&format!("\"{key}\"=")).nth(1)?;
+        rest.split([',', '}']).next()?.trim().parse().ok()
+    };
+    let mut out = Vec::new();
+    for block in ioreg.split("+-o IOBlockStorageDriver").skip(1) {
+        let total = block.lines().find_map(|l| {
+            let l = l.split_once("\"Statistics\" = ")?.1;
+            Some(stat(l, "Total Time (Read)")? + stat(l, "Total Time (Write)")?)
+        });
+        let name = block.lines().find_map(|l| {
+            let v = l.trim_start().strip_prefix("+-o ")?;
+            let media = v.split_once("  <class IOMedia")?.0;
+            Some(media.to_string())
+        });
+        if let (Some(ns), Some(name)) = (total, name) {
+            if name.to_lowercase().contains("disk image") {
+                continue;
+            }
+            out.push(DiskTotal { name, busy_ms: ns / 1_000_000 });
+        }
+    }
+    out
+}
+
+pub fn macos_memory(vm_stat: &str, swapusage: &str, memsize: &str) -> agentbench_core::PressureReadings {
+    let (swap_total, swap_used) = match macos_swap_usage(swapusage) {
+        Some((total, used)) => (Some(total), Some(used)),
+        None => (None, None),
+    };
+    let mem_available = macos_available_bytes(vm_stat);
+    agentbench_core::PressureReadings {
+        known: mem_available.is_some(),
+        mem_available,
+        mem_total: macos_memsize(memsize),
+        swap_total,
+        swap_used,
+        ..Default::default()
+    }
+}
+
+pub fn windows_busy_ms(query_time: i64, idle_time: i64) -> u64 {
+    (query_time - idle_time).max(0) as u64 / 10_000
+}
+
 pub fn proc_meminfo_total(text: &str) -> Option<u64> {
     let line = text.lines().find(|l| l.starts_with("MemTotal:"))?;
     Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024)

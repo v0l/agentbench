@@ -1,0 +1,20 @@
+{
+  "name": "macbook m1 pro live reading through Reader::system on 10 Dec",
+  "source": "ssh mac, cargo test live_native_readings_on_this_machine",
+  "configured_cap": 8,
+  "running": 0,
+  "readings": {
+    "known": true,
+    "mem_available": 3319463936,
+    "swap_used": 9039899525,
+    "swap_total": 10737418240,
+    "swap_in_rate": 0.0,
+    "swap_out_rate": 0.0,
+    "io_devices": [
+      {"device": "APPLE SSD AP1024R Media", "paths": [], "busy10": 3.6789298, "busy60": 3.6789298, "ignored": false}
+    ],
+    "cpu_busy10": 19.80057,
+    "mem_total": 17179869184
+  },
+  "expect": {"state": "pressure", "pressure": true, "admit": true, "effective_cap": 4}
+}

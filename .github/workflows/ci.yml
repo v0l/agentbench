@@ -84,8 +84,21 @@ jobs:
         run: cargo test --locked -p agent-core -p agent-native --lib
       - name: Unit tests of the server
         run: cargo test --locked -p agentbench-server --lib
+      - name: Admission table and platform readers
+        run: cargo test --locked -p agentbench-server --test admission_table --test platform_readers -- --nocapture
       - name: Liveness of every GUI read
         timeout-minutes: 10
         run: cargo test --locked -p agentbench-server --lib liveness
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  macos:
+    name: macos load readers
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Admission table and platform readers
+        run: cargo test --locked -p agentbench-server --test admission_table --test platform_readers -- --nocapture

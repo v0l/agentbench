@@ -121,7 +121,7 @@ impl Reader {
             return r;
         }
         if self.native {
-            return native_readings(self.workers_of);
+            return self.native_sample(now);
         }
         if let Some(text) = self.read("/proc/pressure/cpu") {
             let p = psi(&text);
@@ -169,6 +169,31 @@ impl Reader {
             r.disks = self.disks(&stats, &mounts, &wanted, now);
             r.io_devices = self.io_devices(&stats, &mounts, &wanted, now);
         }
+        if let Some(root) = self.workers_of {
+            r.worker_resident = Some(agent_core::limits::largest_child(root));
+        }
+        r
+    }
+
+    fn native_sample(&mut self, now: i64) -> PressureReadings {
+        let raw = crate::osread::native_raw();
+        let mut r = raw.memory;
+        if let Some(ticks) = raw.cpu {
+            r.cpu_busy10 = self.cpu_prev.and_then(|p| crate::loadread::busy_between(p, ticks));
+            self.cpu_prev = Some(ticks);
+            r.known = true;
+        }
+        if let Some((pin, pout)) = raw.swap_counts {
+            (r.swap_in_rate, r.swap_out_rate) = self.swap_rates(&format!("pswpin {pin}\npswpout {pout}\n"), now);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for d in raw.disks {
+            seen.insert(d.name.clone());
+            if let Some((busy10, busy60)) = self.busy_of(&d.name, d.busy_ms, now) {
+                r.io_devices.push(IoDevice { device: d.name.clone(), paths: vec![], busy10, busy60, ignored: false });
+            }
+        }
+        self.busy.retain(|k, _| seen.contains(k));
         if let Some(root) = self.workers_of {
             r.worker_resident = Some(agent_core::limits::largest_child(root));
         }
@@ -292,6 +317,7 @@ impl Reader {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(crate) struct MemoryStatus {
     pub total_physical: u64,
     pub available_physical: u64,
@@ -299,6 +325,7 @@ pub(crate) struct MemoryStatus {
     pub commit_available: u64,
 }
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(crate) fn windows_readings(m: MemoryStatus) -> PressureReadings {
     let commit_charge = m.commit_limit.saturating_sub(m.commit_available);
     let pagefile = m.commit_limit.saturating_sub(m.total_physical);
@@ -325,11 +352,6 @@ fn memory_status() -> Option<MemoryStatus> {
     })
 }
 
-#[cfg(not(windows))]
-fn memory_status() -> Option<MemoryStatus> {
-    None
-}
-
 pub(crate) fn sysinfo_readings() -> PressureReadings {
     let Ok(mut system) = sysinfo::System::new() else {
         return PressureReadings::default();
@@ -348,16 +370,9 @@ pub(crate) fn sysinfo_readings() -> PressureReadings {
     }
 }
 
-fn native_readings(workers_of: Option<u32>) -> PressureReadings {
-    let mut r = if cfg!(windows) {
-        memory_status().map(windows_readings).unwrap_or_default()
-    } else {
-        sysinfo_readings()
-    };
-    if let Some(root) = workers_of {
-        r.worker_resident = Some(agent_core::limits::largest_child(root));
-    }
-    r
+#[cfg(windows)]
+pub(crate) fn windows_memory_readings() -> Option<PressureReadings> {
+    memory_status().map(windows_readings)
 }
 
 pub fn default_devices() -> Vec<String> {

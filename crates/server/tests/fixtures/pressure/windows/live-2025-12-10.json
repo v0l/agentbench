@@ -1,0 +1,18 @@
+{
+  "name": "windows 11 test box live reading through Reader::system on 10 Dec",
+  "source": "ssh win, cargo test live_native_readings_on_this_machine",
+  "configured_cap": 8,
+  "running": 0,
+  "readings": {
+    "known": true,
+    "mem_available": 17743106048,
+    "swap_used": 0,
+    "swap_total": 2147483648,
+    "io_devices": [
+      {"device": "PhysicalDrive0", "paths": [], "busy10": 5.2473764, "busy60": 5.2473764, "ignored": false}
+    ],
+    "cpu_busy10": 33.26823,
+    "mem_total": 34279587840
+  },
+  "expect": {"state": "ok", "admit": true, "effective_cap": 8}
+}

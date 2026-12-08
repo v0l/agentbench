@@ -90,7 +90,7 @@ fn golden(name: &str) {
     }
     let d = m.decision(configured, running, 600_000, &limits);
     let want = &v["expect"];
-    assert_eq!(m.state(), PressureState::Ok, "{name}: {}", d.reason.text);
+    assert_eq!(m.state() == PressureState::Pressure, want["pressure"].as_bool().unwrap_or(false), "{name}: {}", d.reason.text);
     assert_eq!(d.admit, want["admit"].as_bool().unwrap(), "{name}");
     assert_eq!(d.effective_cap, want["effective_cap"].as_u64().unwrap() as u32, "{name}");
 }
@@ -103,6 +103,16 @@ fn the_real_primary_reading_that_blocked_work_admits_at_the_full_cap() {
 #[test]
 fn the_real_i9_reading_that_blocked_work_admits_at_the_full_cap() {
     golden("i9-2025-12-10.json");
+}
+
+#[test]
+fn the_live_macos_reading_is_ram_pressure_and_halves_the_cap() {
+    golden("macos/live-2025-12-10.json");
+}
+
+#[test]
+fn the_live_windows_reading_admits_at_the_full_cap() {
+    golden("windows/live-2025-12-10.json");
 }
 
 #[test]
@@ -125,4 +135,59 @@ fn a_host_that_reports_only_memory_still_admits_and_says_what_it_cannot_measure(
     let counted = DiskLoad { device: "d".into(), paths: vec![], counted: true, busy: None };
     let r = Readings { disks: vec![counted], ..r };
     assert!(admission(&r, &l, 0, 8, &h).admit);
+}
+
+#[test]
+fn macos_disk_totals_come_from_ioreg_block_storage_statistics() {
+    let disks = macos_disk_totals(&fixture("macos/ioreg.txt"));
+    assert_eq!(disks.len(), 1, "{disks:?}");
+    let main = &disks[0];
+    assert_eq!(main.name, "APPLE SSD AP1024R Media");
+    assert_eq!(main.busy_ms, (419572898206164u64 + 9697967725913) / 1_000_000);
+    assert!(macos_disk_totals("nothing").is_empty());
+}
+
+#[test]
+fn macos_cpu_ticks_and_swap_counts() {
+    let a = macos_cpu_ticks(100, 50, 800, 50);
+    let b = macos_cpu_ticks(150, 100, 900, 50);
+    assert_eq!(busy_between(a, b), Some(50.0));
+    assert_eq!(macos_swap_counts(&fixture("macos/vm_stat.txt")), Some((70784770, 76116863)));
+    assert_eq!(macos_swap_counts("x"), None);
+}
+
+#[test]
+fn macos_memory_reading_fills_ram_and_swap_and_leaves_the_rest_none() {
+    let r = macos_memory(&fixture("macos/vm_stat.txt"), &fixture("macos/swapusage.txt"), "17179869184\n");
+    assert_eq!(r.mem_total, Some(17179869184));
+    assert_eq!(r.mem_available, Some((94261 + 152690 + 473) * 16384));
+    assert_eq!(r.swap_total, Some(10240 << 20));
+    assert!(r.known);
+    assert!(r.cpu_busy10.is_none() && r.io_devices.is_empty());
+    let empty = macos_memory("", "", "");
+    assert!(!empty.known && empty.mem_total.is_none() && empty.swap_used.is_none());
+}
+
+#[test]
+fn windows_disk_busy_from_ioctl_disk_performance_times() {
+    assert_eq!(windows_busy_ms(10_000_000, 9_500_000), 50);
+    assert_eq!(windows_busy_ms(10_000_000, 10_000_000), 0);
+    assert_eq!(windows_busy_ms(5, 10), 0);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn live_native_readings_on_this_machine() {
+    let mut reader = agentbench_server::host::Reader::system();
+    let _ = reader.sample(&[]);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let r = reader.sample(&[]);
+    println!("LIVE {}", serde_json::to_string(&r).unwrap());
+    assert!(r.known);
+    assert!(r.mem_total.unwrap_or(0) > 0);
+    assert!(r.mem_available.unwrap_or(0) > 0);
+    let cpu = r.cpu_busy10.expect("cpu busy");
+    assert!((0.0..=100.0).contains(&cpu));
+    assert!(!r.io_devices.is_empty(), "no disk readings");
+    assert!(r.io_devices.iter().all(|d| (0.0..=100.0).contains(&d.busy10)));
 }
