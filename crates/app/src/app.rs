@@ -3864,6 +3864,26 @@ impl App {
         }
     }
 
+    pub fn set_pressure_lines(&mut self, patch: agentbench_core::AutopilotPatch) {
+        if let Some(a) = self.overview.as_mut().and_then(|o| o.autopilot.as_mut()) {
+            if let Some(v) = patch.pressure_disk_pct {
+                a.pressure_disk_pct = v;
+            }
+            if let Some(v) = patch.pressure_cpu_pct {
+                a.pressure_cpu_pct = v;
+            }
+            if let Some(v) = patch.pressure_ram_pct {
+                a.pressure_ram_pct = v;
+            }
+            if let Some(v) = patch.pressure_hold_secs {
+                a.pressure_hold_secs = v;
+            }
+        }
+        if let Some(c) = &mut self.client {
+            c.autopilot(&patch);
+        }
+    }
+
     pub fn set_auto_close(&mut self, on: bool) {
         if let Some(a) = self.overview.as_mut().and_then(|o| o.autopilot.as_mut()) {
             a.auto_close = on;

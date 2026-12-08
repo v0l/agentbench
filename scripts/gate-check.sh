@@ -2,7 +2,8 @@
 set -uo pipefail
 
 URL=${AGENTBENCH_URL:-http://127.0.0.1:7420}
-LIMIT=${AGENTBENCH_CHECK_LIMIT:-3}
+LIMIT=${AGENTBENCH_CHECK_LIMIT:-10}
+SLOW=${AGENTBENCH_CHECK_SLOW:-2}
 
 if [ -z "${AGENTBENCH_TOKEN:-}" ]; then
   echo "set AGENTBENCH_TOKEN (and AGENTBENCH_URL if the server is not on $URL)" >&2
@@ -13,7 +14,12 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 2
 fi
 
-body=$(curl -s -m "$LIMIT" -H "Authorization: Bearer $AGENTBENCH_TOKEN" "$URL/api/autopilot") || { echo "FAIL GET /api/autopilot did not answer"; exit 1; }
+started=$(date +%s)
+body=$(curl -s -m "$LIMIT" -H "Authorization: Bearer $AGENTBENCH_TOKEN" "$URL/api/autopilot") || { echo "FAIL GET /api/autopilot did not answer within ${LIMIT} s"; exit 1; }
+took=$(( $(date +%s) - started ))
+if [ "$took" -ge "$SLOW" ]; then
+  echo "slow, took ${took} s (the server answered, so this is not a dead server)"
+fi
 if ! echo "$body" | jq -e '.pressure' >/dev/null 2>&1; then
   echo "FAIL /api/autopilot has no pressure block: $(echo "$body" | head -c 200)"
   exit 1
@@ -26,6 +32,9 @@ enabled=$(echo "$body" | jq -r '.pressure.enabled')
 
 echo "state $state, effective cap $effective of $configured"
 echo "$body" | jq -r '.pressure.measures[]? | "\(.measure): 10 s \(.ten // "no reading"), 60 s \(.sixty // "no reading"), line \(.line)\(if .note != "" then " (" + .note + ")" else "" end)"'
+
+lines=$(echo "$body" | jq -r '"disk \(.pressure_disk_pct // "?"), cpu \(.pressure_cpu_pct // "?"), ram \(.pressure_ram_pct // "?"), hold \(.pressure_hold_secs // "?") s"')
+echo "configured lines: $lines (from the API)"
 
 blind=$(echo "$body" | jq -r --arg os "$(uname -s)" '[.pressure.measures[]? | select(.ten == null or .sixty == null) | select($os == "Linux" or .measure == "ram") | .measure] | join(", ")')
 if [ "$enabled" = "true" ] && [ -n "$blind" ]; then

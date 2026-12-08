@@ -133,5 +133,27 @@ fn the_monitor_reports_three_numbers_after_two_samples_of_the_live_reader() {
     }
     let disk = snap.measures.iter().find(|m| m.measure == "disk").unwrap();
     assert_eq!(disk.ten, Some(70.0));
-    assert_eq!(disk.note, "nvme1n1");
+    assert_eq!(disk.note, "nvme1n1, history 10 s of 60");
+    let cpu = snap.measures.iter().find(|m| m.measure == "cpu").unwrap();
+    assert_eq!(cpu.note, "history 10 s of 60");
+}
+
+#[test]
+fn a_history_shorter_than_the_window_still_gives_both_values_and_says_so() {
+    let dir = rig();
+    let mut reader = Reader::at(dir.path(), 48);
+    let mut monitor = Monitor::default();
+    let limits = Limits::default();
+    let wanted = vec!["/".to_string(), "/mnt/data".to_string()];
+    feed(dir.path(), "proc_stat_a.txt", "diskstats_a.txt");
+    monitor.observe(reader.sample_at(&wanted, 0), &limits, 3, 0);
+    feed(dir.path(), "proc_stat_b.txt", "diskstats_b.txt");
+    monitor.observe(reader.sample_at(&wanted, 10_000), &limits, 3, 10_000);
+    let early = monitor.snapshot(3, 0, 10_000, &limits);
+    assert!(early.measures.iter().all(|m| m.ten.is_some() && m.sixty.is_some() && m.note.contains("history 10 s of 60")), "{:?}", early.measures);
+    for t in 2..=7 {
+        monitor.observe(reader.sample_at(&wanted, t * 10_000), &limits, 3, t * 10_000);
+    }
+    let full = monitor.snapshot(3, 0, 70_000, &limits);
+    assert!(full.measures.iter().all(|m| !m.note.contains("history")), "{:?}", full.measures);
 }

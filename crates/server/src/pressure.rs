@@ -359,9 +359,17 @@ impl Monitor {
             .filter(|d| d.counted)
             .filter_map(|d| Some((d, d.busy?)))
             .max_by(|a, b| a.1.1.total_cmp(&b.1.1));
+        let history = Some(self.last_at - self.since).filter(|span| *span < SIXTY_SECONDS);
+        let short = |note: String| match history {
+            Some(span) => {
+                let part = format!("history {} s of 60", span / 1000);
+                if note.is_empty() { part } else { format!("{note}, {part}") }
+            }
+            None => note,
+        };
         let disk = match worst {
             Some((d, (ten, sixty))) => {
-                MeasureReading { measure: "disk".into(), ten: Some(ten), sixty: Some(sixty), line: l.line(Measure::Disk), note: d.device.clone() }
+                MeasureReading { measure: "disk".into(), ten: Some(ten), sixty: Some(sixty), line: l.line(Measure::Disk), note: short(d.device.clone()) }
             }
             None => MeasureReading {
                 measure: "disk".into(),
@@ -376,7 +384,7 @@ impl Monitor {
             ten: value.map(|v| v.0),
             sixty: value.map(|v| v.1),
             line,
-            note: if value.is_none() { "no reading".into() } else { String::new() },
+            note: if value.is_none() { "no reading".into() } else { short(String::new()) },
         };
         vec![disk, pair("cpu", r.cpu, l.line(Measure::Cpu)), pair("ram", r.ram, l.line(Measure::Ram))]
     }

@@ -69,6 +69,36 @@ fn open(size: [f32; 2], o: serde_json::Value, sid: serde_json::Value) -> Harness
 }
 
 #[test]
+fn the_pressure_line_rows_show_the_reading_and_fit_at_desktop_and_phone_width() {
+    for width in [1280.0, 390.0] {
+        let (mut o, sid) = overview("ok", false);
+        o["autopilot"]["pressure_disk_pct"] = 90.0.into();
+        o["autopilot"]["pressure_cpu_pct"] = 80.0.into();
+        o["autopilot"]["pressure_ram_pct"] = 80.0.into();
+        o["autopilot"]["pressure_hold_secs"] = 60.into();
+        o["autopilot"]["pressure"]["measures"] = serde_json::json!([
+            {"measure": "disk", "ten": 49.0, "sixty": 40.0, "line": 90.0, "note": ""},
+            {"measure": "cpu", "ten": 11.0, "sixty": 10.0, "line": 80.0, "note": ""},
+            {"measure": "ram", "ten": null, "sixty": null, "line": 80.0, "note": "no reading"}
+        ]);
+        let mut h = open([width, 844.0], o, sid);
+        h.get_by_label("expand supervisor panels").click();
+        h.run_steps(5);
+        shot(&mut h, &format!("pressure-lines-{}", width as u32));
+        for text in ["disk 49 now, line 90", "cpu 11 now, line 80", "ram no reading, line 80", "hold 60 s over the line"] {
+            let n = h.query_by_label_contains(text).unwrap_or_else(|| panic!("{text} at {width}"));
+            let r = n.rect();
+            assert!(r.min.x >= 0.0 && r.max.x <= width + 0.5, "{text} inside the window at {width}: {r:?}");
+        }
+        for label in ["disk pressure line", "cpu pressure line", "ram pressure line", "pressure hold seconds", "reset disk pressure"] {
+            let r = h.get_by_label(label).rect();
+            assert!(r.max.x <= width + 0.5 && r.width() >= 20.0, "{label} fits at {width}: {r:?}");
+        }
+        assert!(h.query_by_label("reset cpu pressure").is_none(), "a line at the default has no reset");
+    }
+}
+
+#[test]
 fn the_bars_fit_at_eight_widths_without_overlap_or_overflow() {
     for width in [1280.0, 1000.0, 720.0, 600.0, 412.0, 390.0, 320.0, 260.0] {
         let (o, sid) = overview("pressure", false);

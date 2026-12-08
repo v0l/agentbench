@@ -61,6 +61,7 @@ pub enum Cmd {
     Delete(SessionId),
     Sessions,
     Refresh,
+    PressureLines(agentbench_core::AutopilotPatch),
 }
 
 pub enum Reply {
@@ -128,6 +129,7 @@ pub struct App {
     pub reply_to: Option<(Id, String)>,
     pub report: Option<agentbench_core::UsageReport>,
     pub pressure: Option<agentbench_core::HostPressure>,
+    pub line_at: usize,
     pub standalone: bool,
     pub filter: ChatFilter,
     pub open_runs: std::collections::HashSet<Id>,
@@ -187,6 +189,7 @@ impl App {
             reply_to: None,
             report: None,
             pressure: None,
+            line_at: 0,
             prompts: std::cell::RefCell::new(None),
             standalone: false,
             filter: ChatFilter::Everything,
@@ -540,7 +543,7 @@ impl App {
             }
             (KeyCode::Char('c'), true) => return self.interrupt_or_quit(),
             (KeyCode::Char('d'), true) if self.editor.is_empty() => return Some(Cmd::Quit),
-            (KeyCode::Char('p'), true) if self.pressure.as_ref().is_some_and(|p| !p.areas.is_empty()) => {
+            (KeyCode::Char('p'), true) if self.pressure.is_some() => {
                 self.overlay = Overlay::Pressure;
                 return None;
             }
@@ -725,9 +728,69 @@ impl App {
         }
     }
 
+    fn pressure_key(&mut self, k: KeyEvent) -> Option<Cmd> {
+        let Some(p) = self.pressure.as_mut() else {
+            self.overlay = Overlay::None;
+            return None;
+        };
+        let rows = 4;
+        let step = if k.modifiers.contains(KeyModifiers::SHIFT) { 10.0 } else { 1.0 };
+        let delta = match k.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.line_at = self.line_at.saturating_sub(1);
+                return None;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.line_at = (self.line_at + 1).min(rows - 1);
+                return None;
+            }
+            KeyCode::Left | KeyCode::Char('-') => -step,
+            KeyCode::Right | KeyCode::Char('+') | KeyCode::Char('=') => step,
+            KeyCode::Char('r') => {
+                let default = agentbench_core::PressureLines::default();
+                let at = self.line_at;
+                let value = [default.disk, default.cpu, default.ram, default.hold_secs as f32][at];
+                return Some(Cmd::PressureLines(Self::line_edit(p, at, value)));
+            }
+            _ => {
+                self.overlay = Overlay::None;
+                return None;
+            }
+        };
+        let at = self.line_at;
+        let now = [p.lines.disk, p.lines.cpu, p.lines.ram, p.lines.hold_secs as f32][at];
+        let (low, high) = if at == 3 { (1.0, 3600.0) } else { (1.0, 100.0) };
+        let next = (now + delta * if at == 3 { 5.0 } else { 1.0 }).clamp(low, high);
+        Some(Cmd::PressureLines(Self::line_edit(p, at, next)))
+    }
+
+    fn line_edit(p: &mut agentbench_core::HostPressure, at: usize, value: f32) -> agentbench_core::AutopilotPatch {
+        let mut patch = agentbench_core::AutopilotPatch::default();
+        match at {
+            0 => {
+                p.lines.disk = value;
+                patch.pressure_disk_pct = Some(value);
+            }
+            1 => {
+                p.lines.cpu = value;
+                patch.pressure_cpu_pct = Some(value);
+            }
+            2 => {
+                p.lines.ram = value;
+                patch.pressure_ram_pct = Some(value);
+            }
+            _ => {
+                p.lines.hold_secs = value as u64;
+                patch.pressure_hold_secs = Some(value as u64);
+            }
+        }
+        patch
+    }
+
     fn overlay_key(&mut self, k: KeyEvent) -> Option<Cmd> {
         match &mut self.overlay {
-            Overlay::Help | Overlay::Pressure => {
+            Overlay::Pressure => self.pressure_key(k),
+            Overlay::Help => {
                 self.overlay = Overlay::None;
                 None
             }

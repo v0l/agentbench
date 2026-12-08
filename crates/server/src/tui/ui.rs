@@ -57,6 +57,21 @@ pub fn pressure_rows(app: &App, width: usize) -> Vec<Line<'static>> {
 fn pressure_overlay(app: &App, width: usize) -> Vec<Line<'static>> {
     let mut rows = vec![line(piece("host pressure, top contributors", Style::default().add_modifier(Modifier::BOLD)))];
     let Some(p) = &app.pressure else { return rows };
+    rows.push(line(piece("pressure lines, up down pick, left right change, r reset", dim())));
+    let now = |name: &str| {
+        p.measures.iter().find(|m| m.measure == name).and_then(|m| m.ten).map_or("no reading".to_string(), |v| format!("{v:.0} now"))
+    };
+    let entries = [
+        format!("disk {}, line {:.0}", now("disk"), p.lines.disk),
+        format!("cpu {}, line {:.0}", now("cpu"), p.lines.cpu),
+        format!("ram {}, line {:.0}", now("ram"), p.lines.ram),
+        format!("hold {} s", p.lines.hold_secs),
+    ];
+    for (i, text) in entries.iter().enumerate() {
+        let on = i == app.line_at;
+        let style = if on { Style::default().fg(ACCENT) } else { Style::default() };
+        rows.push(line(piece(&truncate(&format!("{} {text}", if on { ">" } else { " " }), width), style)));
+    }
     for a in &p.areas {
         let head = format!("{} {:.0}% {}", a.area.as_str(), a.level * 100.0, a.of);
         rows.push(line(piece(&truncate(head.trim(), width), Style::default().fg(state_color(a.state)))));
@@ -1291,6 +1306,35 @@ mod tests {
         a.key(with(crossterm::event::KeyCode::Char('p'), crossterm::event::KeyModifiers::CONTROL), 10);
         let list = joined(&render(&mut a, 60, 14));
         assert!(list.contains("top contributors") && list.contains("34% session #2043 Basalt comparison 14G"), "{list}");
+    }
+
+    #[test]
+    fn the_pressure_overlay_lists_the_lines_and_arrows_change_them() {
+        use agentbench_core::{HostPressure, MeasureReading, PressureLines};
+        use crate::tui::app::Cmd;
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let mut a = app();
+        a.open(session(SessionStatus::Idle), vec![]);
+        a.pressure = Some(HostPressure {
+            enabled: true,
+            lines: PressureLines { disk: 80.0, cpu: 80.0, ram: 80.0, hold_secs: 60 },
+            measures: vec![MeasureReading { measure: "disk".into(), ten: Some(49.0), sixty: Some(40.0), line: 80.0, note: String::new() }],
+            ..Default::default()
+        });
+        a.key(with(KeyCode::Char('p'), KeyModifiers::CONTROL), 10);
+        let list = joined(&render(&mut a, 60, 16));
+        assert!(list.contains("> disk 49 now, line 80"), "{list}");
+        assert!(list.contains("  cpu no reading, line 80") && list.contains("hold 60 s"), "{list}");
+        let cmd = a.key(with(KeyCode::Right, KeyModifiers::NONE), 10);
+        let Some(Cmd::PressureLines(p)) = cmd else { panic!("arrow sends a patch") };
+        assert_eq!(p.pressure_disk_pct, Some(81.0));
+        a.key(with(KeyCode::Down, KeyModifiers::NONE), 10);
+        a.key(with(KeyCode::Down, KeyModifiers::NONE), 10);
+        a.key(with(KeyCode::Down, KeyModifiers::NONE), 10);
+        let Some(Cmd::PressureLines(p)) = a.key(with(KeyCode::Char('r'), KeyModifiers::NONE), 10) else { panic!("reset sends a patch") };
+        assert_eq!(p.pressure_hold_secs, Some(60));
+        let narrow = render(&mut a, 30, 16);
+        assert!(narrow.iter().all(|r| r.chars().count() <= 30), "{narrow:?}");
     }
 
     #[test]

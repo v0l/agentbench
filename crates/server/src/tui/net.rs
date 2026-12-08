@@ -132,6 +132,11 @@ impl Net {
         Ok(state.pressure.filter(|p| p.enabled))
     }
 
+    pub async fn set_pressure_lines(&self, patch: &agentbench_core::AutopilotPatch) -> Result<(), String> {
+        let r = self.request(reqwest::Method::PATCH, "/api/autopilot").json(patch).send().await.map_err(|e| reason(&e))?;
+        done(r).await
+    }
+
     pub async fn overview(&self) -> Result<Overview, String> {
         self.get("/api/overview").await
     }
