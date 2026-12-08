@@ -22,6 +22,7 @@ pub(crate) mod test_support;
 #[cfg(test)]
 mod raw_rows_guard;
 pub mod host;
+pub mod iodev;
 pub mod ledger;
 pub mod local;
 pub mod maindirty;

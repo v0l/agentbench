@@ -2853,6 +2853,19 @@ pub struct DiskReading {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct IoDevice {
+    pub device: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub busy10: f32,
+    #[serde(default)]
+    pub busy60: f32,
+    #[serde(default)]
+    pub ignored: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PressureReadings {
     #[serde(default)]
     pub known: bool,
@@ -2894,10 +2907,14 @@ pub struct PressureReadings {
     pub disks: Vec<DiskReading>,
     #[serde(default)]
     pub worker_resident: Option<u64>,
+    #[serde(default)]
+    pub io_devices: Vec<IoDevice>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HostPressure {
+    #[serde(default)]
+    pub ignored: String,
     #[serde(default)]
     pub enabled: bool,
     pub state: PressureState,
@@ -2924,6 +2941,7 @@ impl HostPressure {
             PressureState::Critical => Some(format!("starts paused, 0 of {of}: {}", self.reason)),
             PressureState::Pressure => Some(format!("scaled to {on} of {of}: {}", self.reason)),
             _ if self.enabled && on < of => Some(format!("recovering, {on} of {of}")),
+            _ if self.enabled && !self.ignored.is_empty() => Some(self.ignored.clone()),
             _ => None,
         }
     }

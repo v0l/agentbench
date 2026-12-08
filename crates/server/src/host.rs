@@ -1,4 +1,4 @@
-use agentbench_core::{DiskReading, Host, PressureReadings};
+use agentbench_core::{DiskReading, Host, IoDevice, PressureReadings};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use sysinfo::{Disks, System};
@@ -34,6 +34,7 @@ struct DiskCounters {
     write_ms: u64,
     weighted_ms: u64,
     sectors: u64,
+    io_ms: u64,
 }
 
 pub struct Reader {
@@ -43,10 +44,13 @@ pub struct Reader {
     native: bool,
     last: HashMap<String, (i64, DiskCounters)>,
     vm: VecDeque<(i64, u64, u64)>,
+    busy: HashMap<String, VecDeque<(i64, u64)>>,
+    zfs: bool,
     workers_of: Option<u32>,
 }
 
 const SWAP_WINDOW_MS: i64 = 60_000;
+const BUSY_WINDOW_MS: i64 = 60_000;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or_default()
@@ -66,12 +70,14 @@ impl Reader {
             native: cfg!(any(windows, target_os = "macos")),
             last: HashMap::new(),
             vm: VecDeque::new(),
+            busy: HashMap::new(),
+            zfs: true,
             workers_of: Some(std::process::id()),
         }
     }
 
     pub fn at(root: &Path, cores: u32) -> Reader {
-        Reader { root: root.to_path_buf(), cores: cores.max(1), live: true, native: false, last: HashMap::new(), vm: VecDeque::new(), workers_of: None }
+        Reader { root: root.to_path_buf(), cores: cores.max(1), live: true, native: false, last: HashMap::new(), vm: VecDeque::new(), busy: HashMap::new(), zfs: false, workers_of: None }
     }
 
     fn read(&self, path: &str) -> Option<String> {
@@ -141,11 +147,91 @@ impl Reader {
             let mut wanted = devices.to_vec();
             wanted.extend(r.swap_device.clone());
             r.disks = self.disks(&stats, &mounts, &wanted, now);
+            r.io_devices = self.io_devices(&stats, &mounts, &wanted, now);
         }
         if let Some(root) = self.workers_of {
             r.worker_resident = Some(agent_core::limits::largest_child(root));
         }
         r
+    }
+
+    fn pool_members(&self, pool: &str) -> Vec<String> {
+        if self.zfs {
+            return crate::iodev::zpool_members(pool);
+        }
+        self.read(&format!("zpool/{pool}")).map(|t| crate::iodev::pool_members_from_status(&t)).unwrap_or_default()
+    }
+
+    fn unit_for(&self, m: &Mount) -> Option<crate::iodev::Unit> {
+        crate::iodev::unit_of(&self.root, m.dev, &m.source, &m.fstype, &|p| self.pool_members(p))
+    }
+
+    fn busy_of(&mut self, disk: &str, io_ms: u64, now: i64) -> Option<(f32, f32)> {
+        let samples = self.busy.entry(disk.to_string()).or_default();
+        while samples.front().is_some_and(|(at, _)| now - at > BUSY_WINDOW_MS) {
+            samples.pop_front();
+        }
+        let pct = |(at, ms): &(i64, u64)| (now > *at).then(|| (io_ms.saturating_sub(*ms) as f32 * 100.0 / (now - at) as f32).min(100.0));
+        let out = samples.back().and_then(pct).zip(samples.front().and_then(pct));
+        samples.push_back((now, io_ms));
+        out
+    }
+
+    fn io_devices(&mut self, stats: &str, mounts: &[Mount], wanted: &[String], now: i64) -> Vec<IoDevice> {
+        let rows = diskstats(stats);
+        let mut units: Vec<(crate::iodev::Unit, Vec<String>, bool)> = Vec::new();
+        let mut add = |unit: crate::iodev::Unit, point: String, matters: bool| match units.iter_mut().find(|u| u.0.name == unit.name) {
+            Some(u) => {
+                if matters && !u.2 {
+                    u.1.clear();
+                }
+                if !u.1.contains(&point) && (matters || !u.2) {
+                    u.1.push(point);
+                }
+                u.2 |= matters;
+            }
+            None => units.push((unit, vec![point], matters)),
+        };
+        for m in mounts.iter().filter(|m| crate::iodev::is_disk_mount(&m.source, &m.fstype) && !m.point.starts_with("/boot")) {
+            if let Some(unit) = self.unit_for(m) {
+                add(unit, m.point.clone(), false);
+            }
+        }
+        for path in wanted {
+            if !path.contains('/') {
+                let members = crate::iodev::disks_named(&self.root, path);
+                if !members.is_empty() {
+                    add(crate::iodev::Unit { name: members.join("+"), members }, format!("swap on {path}"), true);
+                }
+                continue;
+            }
+            let Some(m) = mount_of(mounts, path) else { continue };
+            if let Some(unit) = self.unit_for(m) {
+                add(unit, m.point.clone(), true);
+            } else if let Some(row) = find_row(&rows, mounts, path) {
+                let members = crate::iodev::disks_named(&self.root, &row.name);
+                if !members.is_empty() {
+                    add(crate::iodev::Unit { name: members.join("+"), members }, m.point.clone(), true);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (unit, paths, matters) in units {
+            let mut worst: Option<(f32, f32)> = None;
+            for member in &unit.members {
+                let Some(row) = rows.iter().find(|r| &r.name == member) else { continue };
+                seen.insert(member.clone());
+                if let Some((ten, sixty)) = self.busy_of(member, row.counters.io_ms, now) {
+                    worst = Some(worst.map_or((ten, sixty), |w| (w.0.max(ten), w.1.max(sixty))));
+                }
+            }
+            if let Some((busy10, busy60)) = worst {
+                out.push(IoDevice { device: unit.name, paths, busy10, busy60, ignored: !matters });
+            }
+        }
+        self.busy.retain(|k, _| seen.contains(k));
+        out
     }
 
     fn disks(&mut self, stats: &str, mounts: &[Mount], devices: &[String], now: i64) -> Vec<DiskReading> {
@@ -297,6 +383,7 @@ struct Mount {
     dev: (u32, u32),
     point: String,
     source: String,
+    fstype: String,
 }
 
 fn unescape(s: &str) -> String {
@@ -313,6 +400,7 @@ fn mountinfo(text: &str) -> Vec<Mount> {
                 dev: (maj.parse().ok()?, min.parse().ok()?),
                 point: unescape(f.get(4)?),
                 source: tail.split_whitespace().nth(1).unwrap_or_default().to_string(),
+                fstype: tail.split_whitespace().next().unwrap_or_default().to_string(),
             })
         })
         .collect()
@@ -372,6 +460,7 @@ fn diskstats(text: &str) -> Vec<Row> {
                     write_ms: n(10)?,
                     weighted_ms: n(13)?,
                     sectors: n(5)? + n(9)?,
+                    io_ms: n(12).unwrap_or_default(),
                 },
             })
         })
@@ -461,6 +550,97 @@ pub(crate) mod tests {
         let data = r.disks.iter().find(|d| d.device == "nvme1n1p1").unwrap();
         assert_eq!(data.write_ms, 15.0);
         assert_eq!(r.disks.len(), 2, "{:?}", r.disks);
+    }
+
+    #[cfg(unix)]
+    fn fake_sys(dir: &Path) {
+        use std::os::unix::fs::symlink;
+        let dev = |p: &str| std::fs::create_dir_all(dir.join("sys/devices").join(p)).unwrap();
+        let link = |from: &str, to: &str| {
+            std::fs::create_dir_all(dir.join(from).parent().unwrap()).unwrap();
+            symlink(dir.join("sys/devices").join(to), dir.join(from)).unwrap();
+        };
+        for disk in ["nvme0n1", "nvme1n1", "sda", "sdb"] {
+            dev(disk);
+            link(&format!("sys/class/block/{disk}"), disk);
+        }
+        for (part, disk, num) in [("nvme0n1p2", "nvme0n1", "259:2"), ("nvme1n1p1", "nvme1n1", "259:5")] {
+            dev(&format!("{disk}/{part}"));
+            std::fs::write(dir.join("sys/devices").join(disk).join(part).join("partition"), "1").unwrap();
+            link(&format!("sys/class/block/{part}"), &format!("{disk}/{part}"));
+            link(&format!("sys/dev/block/{num}"), &format!("{disk}/{part}"));
+        }
+    }
+
+    const ZFS_MOUNTS: &str = "22 1 259:2 / / rw - ext4 /dev/nvme0n1p2 rw\n\
+        40 22 259:5 / /mnt/data rw - ext4 /dev/nvme1n1p1 rw\n\
+        50 22 0:50 / /core rw - zfs core/media rw\n";
+
+    fn stats(nvme0: u64, nvme1: u64, sda: u64, sdb: u64) -> String {
+        let row = |maj: u32, min: u32, name: &str, ticks: u64| format!(" {maj} {min} {name} 1 0 8 5 1 0 8 5 0 {ticks} {ticks} 0 0 0 0\n");
+        [row(259, 0, "nvme0n1", nvme0), row(259, 1, "nvme1n1", nvme1), row(8, 0, "sda", sda), row(8, 16, "sdb", sdb)].concat()
+    }
+
+    #[cfg(unix)]
+    fn io_rig(first: &str) -> (tempfile::TempDir, Reader) {
+        let dir = tempfile::tempdir().unwrap();
+        fake_sys(dir.path());
+        fake_proc(
+            dir.path(),
+            &[
+                ("proc/self/mountinfo", ZFS_MOUNTS),
+                ("proc/diskstats", first),
+                ("zpool/core", "  pool: core\n config:\n\tNAME  STATE\n\tcore  ONLINE\n\t  raidz1-0  ONLINE\n\t    sda  ONLINE\n\t    sdb  ONLINE\n"),
+            ],
+        );
+        let reader = Reader::at(dir.path(), 8);
+        (dir, reader)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_zfs_pool_busy_alone_is_ignored_and_named_by_its_mount() {
+        let (dir, mut reader) = io_rig(&stats(0, 0, 0, 0));
+        let wanted = ["/mnt/data/cargo-target".to_string(), "/tmp".to_string()];
+        reader.sample_at(&wanted, 0);
+        fake_proc(dir.path(), &[("proc/diskstats", &stats(300, 0, 9900, 9800))]);
+        let r = reader.sample_at(&wanted, 10_000);
+        let core = r.io_devices.iter().find(|d| d.device == "core").expect("the pool is a unit");
+        assert!(core.ignored && core.busy10 >= 98.0, "{core:?}");
+        assert_eq!(core.paths, vec!["/core".to_string()]);
+        let data = r.io_devices.iter().find(|d| d.device == "nvme1n1").unwrap();
+        assert!(!data.ignored && data.busy10 == 0.0 && data.paths == vec!["/mnt/data".to_string()], "{data:?}");
+        assert_eq!(crate::pressure::ignored_note(&r), "ignored: /core (not used by workers), io busy on core 99 percent");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_on_the_pool_counts_it() {
+        let (dir, mut reader) = io_rig(&stats(0, 0, 0, 0));
+        let wanted = ["/mnt/data".to_string(), "/core/work/tree".to_string()];
+        reader.sample_at(&wanted, 0);
+        fake_proc(dir.path(), &[("proc/diskstats", &stats(0, 0, 9000, 9000))]);
+        let r = reader.sample_at(&wanted, 10_000);
+        assert!(r.io_devices.iter().any(|d| d.device == "core" && !d.ignored), "{:?}", r.io_devices);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_device_that_disappears_is_dropped() {
+        let (dir, mut reader) = io_rig(&stats(0, 0, 0, 0));
+        let wanted = ["/mnt/data".to_string()];
+        reader.sample_at(&wanted, 0);
+        let only_nvme = " 259 1 nvme1n1 1 0 8 5 1 0 8 5 0 10 10 0 0 0 0\n 259 0 nvme0n1 1 0 8 5 1 0 8 5 0 10 10 0 0 0 0\n";
+        fake_proc(dir.path(), &[("proc/diskstats", only_nvme)]);
+        let r = reader.sample_at(&wanted, 10_000);
+        assert!(r.io_devices.iter().all(|d| d.device != "core"), "{:?}", r.io_devices);
+        assert!(!reader.busy.contains_key("sda"));
+    }
+
+    #[test]
+    fn zpool_status_members_are_the_disks_only() {
+        let text = "\tNAME  STATE\n\tcore  ONLINE\n\t  raidz1-0  ONLINE\n\t    sda  ONLINE\n\t    /dev/sdb1  ONLINE\n\t    nvme2n1p3 ONLINE\n";
+        assert_eq!(crate::iodev::pool_members_from_status(text), vec!["sda", "sdb1", "nvme2n1p3"]);
     }
 
     #[test]

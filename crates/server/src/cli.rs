@@ -1092,6 +1092,12 @@ pub fn autopilot_text(a: &agentbench_core::AutopilotState) -> String {
             for d in &r.disks {
                 out.push_str(&format!("\n{} ({}): writes {:.1} ms, queue {:.1} ms", d.device, d.path, d.write_ms, d.queue_ms));
             }
+            for d in &r.io_devices {
+                out.push_str(&format!("\nio {} ({}): busy {:.0}%{}", d.device, d.paths.join(", "), d.busy10, if d.ignored { ", ignored" } else { "" }));
+            }
+            if !p.ignored.is_empty() {
+                out.push_str(&format!("\n{}", p.ignored));
+            }
         } else {
             out.push_str("\nreadings unknown on this host");
         }

@@ -1,5 +1,5 @@
 use crate::store::Store;
-use agentbench_core::{HostPressure, PressureReadings, PressureState, SessionId};
+use agentbench_core::{HostPressure, IoDevice, PressureReadings, PressureState, SessionId};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -77,7 +77,18 @@ pub fn devices(store: &Store) -> Vec<String> {
         .map(|d| d.trim().to_string())
         .filter(|d| !d.is_empty())
         .collect();
-    if set.is_empty() { crate::host::default_devices() } else { set }
+    if set.is_empty() { harness_paths(store) } else { set }
+}
+
+pub fn harness_paths(store: &Store) -> Vec<String> {
+    let mut out = crate::host::default_devices();
+    out.push(crate::target_dirs::root(store).display().to_string());
+    out.push(crate::home().display().to_string());
+    out.push(crate::data_dir().display().to_string());
+    out.extend(store.worktrees(None).unwrap_or_default().into_iter().filter(|w| !w.missing && w.node == 0).map(|w| w.path));
+    out.sort();
+    out.dedup();
+    out
 }
 
 pub const LSP_MAX: &str = "lsp_max_servers";
@@ -119,16 +130,52 @@ enum Stall {
     Memory,
     MemoryFull,
     Io,
+    IoWorkers,
+}
+
+fn counted_devices(r: &PressureReadings) -> Vec<&IoDevice> {
+    r.io_devices.iter().filter(|d| !d.ignored).collect()
+}
+
+fn worst_device(r: &PressureReadings) -> Option<&IoDevice> {
+    counted_devices(r).into_iter().max_by(|a, b| a.busy10.total_cmp(&b.busy10))
+}
+
+fn worst_counted(r: &PressureReadings) -> (Option<f32>, Option<f32>) {
+    let counted = counted_devices(r);
+    if counted.is_empty() {
+        return (None, None);
+    }
+    let max = |f: fn(&IoDevice) -> f32| counted.iter().map(|d| f(d)).fold(0.0, f32::max);
+    (Some(max(|d| d.busy10)), Some(max(|d| d.busy60)))
+}
+
+fn paths_text(paths: &[String]) -> String {
+    match paths {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+pub fn ignored_note(r: &PressureReadings) -> String {
+    r.io_devices
+        .iter()
+        .filter(|d| d.ignored && d.busy10 >= NOTICEABLE_STALL_PCT && d.busy60 >= NOTICEABLE_STALL_PCT)
+        .map(|d| format!("ignored: {} (not used by workers), io busy on {} {:.0} percent", d.paths.first().cloned().unwrap_or_default(), d.device, d.busy10))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 impl Stall {
-    const ALL: [Stall; 3] = [Stall::Memory, Stall::MemoryFull, Stall::Io];
+    const ALL: [Stall; 4] = [Stall::Memory, Stall::MemoryFull, Stall::Io, Stall::IoWorkers];
 
     fn key(self) -> &'static str {
         match self {
             Stall::Memory => "memory",
             Stall::MemoryFull => "memory_full",
             Stall::Io => "io",
+            Stall::IoWorkers => "io_workers",
         }
     }
 
@@ -136,19 +183,28 @@ impl Stall {
         match self {
             Stall::Memory => "memory stall",
             Stall::MemoryFull => "memory full stall",
-            Stall::Io => "io stall",
+            Stall::Io | Stall::IoWorkers => "io stall",
         }
     }
 
     fn is_memory(self) -> bool {
-        !matches!(self, Stall::Io)
+        !matches!(self, Stall::Io | Stall::IoWorkers)
     }
 
     fn some(self, r: &PressureReadings) -> (Option<f32>, Option<f32>) {
         match self {
             Stall::Memory => (r.memory_some10, r.memory_some60),
             Stall::MemoryFull => (r.memory_full10, r.memory_full60),
-            Stall::Io => (r.io_some10, r.io_some60),
+            Stall::Io if r.io_devices.is_empty() => (r.io_some10, r.io_some60),
+            Stall::Io => (None, None),
+            Stall::IoWorkers => worst_counted(r),
+        }
+    }
+
+    fn place(self, r: &PressureReadings) -> String {
+        match self {
+            Stall::IoWorkers => worst_device(r).map(|d| format!(" on {} ({})", d.device, paths_text(&d.paths))).unwrap_or_default(),
+            _ => String::new(),
         }
     }
 }
@@ -297,7 +353,7 @@ impl Monitor {
                 let line = self.stall_line(s.key(), l, now);
                 match s.some(r) {
                     (Some(ten), Some(sixty)) if ten > line && sixty > line => {
-                        Some(Hit { key: s.key(), text: format!("{} {ten:.0} percent", s.label()) })
+                        Some(Hit { key: s.key(), text: format!("{} {ten:.0} percent{}", s.label(), s.place(r)) })
                     }
                     _ => None,
                 }
@@ -440,13 +496,15 @@ impl Monitor {
             "the larger of 5 percent and this host's own 95th percentile over its history"
         };
         let mut causes = Vec::new();
+        let note = ignored_note(r);
         let (mut memory, mut io) = (false, false);
         for s in Stall::ALL.into_iter().filter(|s| self.held.contains_key(s.key())) {
             let (Some(ten), Some(sixty)) = s.some(r) else { continue };
             let line = self.stall_line(s.key(), l, self.last_at);
             causes.push(format!(
-                "{} {ten:.1} percent over 10 seconds and {sixty:.1} percent over 60 seconds, above the {line:.1} percent line ({source})",
-                s.label()
+                "{}{} {ten:.1} percent over 10 seconds and {sixty:.1} percent over 60 seconds, above the {line:.1} percent line ({source})",
+                s.label(),
+                s.place(r)
             ));
             memory |= s.is_memory();
             io |= !s.is_memory();
@@ -468,8 +526,9 @@ impl Monitor {
             (true, false) => ("memory", "/proc/pressure/memory and free -g"),
             _ => ("io", "/proc/pressure/io"),
         };
+        let ignored = if note.is_empty() { String::new() } else { format!(" ({note})") };
         Some(format!(
-            "{host} is under heavy {kind} pressure: {}. Keep editing, committing and reading, and {PAUSE_MARK} on {host}. Check {files} on {host} itself, not on another machine, before each one, and continue by yourself when the numbers recover. Do not end your turn or report BLOCKED because of this",
+            "{host} is under heavy {kind} pressure: {}{ignored}. Keep editing, committing and reading, and {PAUSE_MARK} on {host}. Check {files} on {host} itself, not on another machine, before each one, and continue by yourself when the numbers recover. Do not end your turn or report BLOCKED because of this",
             causes.join(", ")
         ))
     }
@@ -491,6 +550,7 @@ impl Monitor {
             readings: self.readings.clone(),
             effective_cap: self.effective_cap(configured, now, l),
             configured_cap: configured,
+            ignored: ignored_note(&self.readings),
             ..HostPressure::default()
         }
     }
@@ -525,6 +585,7 @@ pub(crate) mod tests {
             load_per_core: Some(0.2),
             disks: vec![],
             worker_resident: None,
+            io_devices: vec![],
         }
     }
 
@@ -680,6 +741,54 @@ pub(crate) mod tests {
         run(&mut m, &PressureReadings { worker_resident: Some(GIB), ..calm() }, 60 * S, 200 * S);
         assert_eq!(m.state(), PressureState::Ok);
         assert_eq!(m.effective_cap(8, 200 * S, &l), 8);
+    }
+
+    fn dev(name: &str, path: &str, busy: f32, ignored: bool) -> agentbench_core::IoDevice {
+        agentbench_core::IoDevice { device: name.into(), paths: vec![path.into()], busy10: busy, busy60: busy, ignored }
+    }
+
+    fn system_stalled_by_the_pool(nvme: f32) -> PressureReadings {
+        PressureReadings {
+            io_some10: Some(96.0),
+            io_some60: Some(96.0),
+            io_devices: vec![dev("core", "/core", 99.0, true), dev("nvme1n1", "/mnt/data", nvme, false)],
+            ..calm()
+        }
+    }
+
+    #[test]
+    fn a_stall_from_the_ignored_pool_alone_leaves_the_cap_and_says_so() {
+        let mut m = Monitor::default();
+        let l = Limits::default();
+        let ev = run(&mut m, &system_stalled_by_the_pool(2.0), 0, 600 * S);
+        assert!(ev.is_empty(), "{ev:?}");
+        assert_eq!(m.state(), PressureState::Ok);
+        assert_eq!(m.effective_cap(8, 600 * S, &l), 8);
+        assert_eq!(m.pause_notice("this host", &l), None);
+        let snap = m.snapshot(8, 600 * S, &l);
+        assert_eq!(snap.ignored, "ignored: /core (not used by workers), io busy on core 99 percent");
+        assert_eq!(snap.line().unwrap(), snap.ignored);
+    }
+
+    #[test]
+    fn the_same_system_stall_with_a_busy_worker_disk_halves_the_cap_and_names_it() {
+        let mut m = Monitor::default();
+        let l = Limits::default();
+        run(&mut m, &system_stalled_by_the_pool(90.0), 0, 60 * S);
+        assert_eq!(m.state(), PressureState::Pressure);
+        assert_eq!(m.effective_cap(8, 60 * S, &l), 4);
+        assert_eq!(m.reason(), "io stall 90 percent on nvme1n1 (/mnt/data)");
+        let notice = m.pause_notice("this host", &l).unwrap();
+        assert!(notice.contains("on nvme1n1 (/mnt/data)") && notice.contains("ignored: /core"), "{notice}");
+    }
+
+    #[test]
+    fn the_worker_io_history_is_its_own_key() {
+        let mut m = Monitor::default();
+        run(&mut m, &system_stalled_by_the_pool(2.0), 0, 20 * S);
+        assert!(m.history.contains_key("io_workers"));
+        assert_eq!(m.history["io_workers"].back().unwrap().1, 2.0);
+        assert!(!m.history.contains_key("io"));
     }
 
     #[test]
