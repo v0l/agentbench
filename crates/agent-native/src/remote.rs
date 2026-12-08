@@ -393,12 +393,14 @@ impl RemoteHost {
     }
 }
 
-pub fn git_identity_env(dir: &Path) -> Vec<(String, String)> {
+pub fn git_identity_env(_dir: &Path) -> Vec<(String, String)> {
+    static IDENTITY: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    IDENTITY.get_or_init(read_git_identity).clone()
+}
+
+fn read_git_identity() -> Vec<(String, String)> {
     let read = |key: &str| {
         let mut cmd = std::process::Command::new("git");
-        if dir.is_dir() {
-            cmd.arg("-C").arg(dir);
-        }
         let out = cmd.args(["config", key]).output().ok()?;
         let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (out.status.success() && !value.is_empty()).then_some(value)

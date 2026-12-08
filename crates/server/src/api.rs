@@ -1578,9 +1578,14 @@ async fn set_issue_deps(
 }
 
 async fn get_spawns() -> Json<serde_json::Value> {
-    let by: Vec<serde_json::Value> =
-        crate::git::spawn_counts().into_iter().take(200).map(|(k, n)| json!({ "call": k, "count": n })).collect();
-    Json(json!({ "total": crate::git::spawn_total(), "by_call": by }))
+    let mut by_name: std::collections::BTreeMap<String, u64> = Default::default();
+    for (call, n) in crate::git::spawn_counts() {
+        let name = call.split(' ').next().unwrap_or_default().to_string();
+        *by_name.entry(name).or_default() += n;
+    }
+    let by_call: Vec<serde_json::Value> =
+        by_name.into_iter().map(|(k, n)| json!({ "call": k, "count": n })).collect();
+    Json(json!({ "total": crate::git::spawn_total(), "by_call": by_call }))
 }
 
 async fn get_disk(State(api): State<Api>) -> Reply<agentbench_core::disk::DiskReport> {
@@ -2286,6 +2291,23 @@ mod tests {
     use axum::body::Body;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn the_spawn_counts_need_the_bearer_token_and_name_no_directories() {
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("secret-repo-name");
+        crate::git::testing::repo(&repo);
+        let _ = crate::git::worktrees(&repo);
+        assert_eq!(call(&f.app, "GET", "/api/debug/spawns", None, None).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(&f.app, "GET", "/api/debug/spawns", None, Some("wrong")).await.0, StatusCode::UNAUTHORIZED);
+        let (status, body) = call(&f.app, "GET", "/api/debug/spawns", None, Some("secret")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["total"].as_u64().unwrap() > 0, "{body}");
+        let text = body.to_string();
+        assert!(!text.contains("secret-repo-name") && !text.contains('/'), "{text}");
+        assert!(body["by_call"].as_array().unwrap().iter().any(|r| r["call"] == "worktree"), "{text}");
+    }
 
     #[tokio::test]
     async fn responses_carry_nosniff() {
