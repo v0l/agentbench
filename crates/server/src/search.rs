@@ -75,4 +75,15 @@ mod tests {
         assert_eq!(found.hits.len(), 1);
         assert_eq!(found.scanned, 20_001);
     }
+
+    #[test]
+    #[ignore]
+    fn the_scan_time_on_a_copy_of_a_real_store() {
+        let path = std::env::var("AGENTBENCH_SCAN_DB").expect("AGENTBENCH_SCAN_DB");
+        let store = Store::open(std::path::Path::new(&path)).unwrap();
+        for word in ["approval", "zzzznotthere"] {
+            let found = search(&store, word, None).unwrap();
+            println!("SCAN {word}: {} messages, {} hits in {} ms", found.scanned, found.hits.len(), found.ms);
+        }
+    }
 }
