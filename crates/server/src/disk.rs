@@ -462,7 +462,8 @@ pub fn sweep(store: &Store, ctx: &Ctx, cfg: &Config, free_now: &dyn Fn() -> Opti
                 return out;
             }
             let goal = target_free(line, &rows.iter().map(|r| (*r).clone()).collect::<Vec<_>>());
-            let mut candidates: Vec<&&Row> = rows.iter().filter(|r| !r.dir.live && !r.dir.needs_user && r.dir.owner != OWNER_LINK).collect();
+            let floor = cfg.issue_hours as i64 * HOUR_MS;
+            let mut candidates: Vec<&&Row> = rows.iter().filter(|r| !r.dir.live && !r.dir.needs_user && r.dir.owner != OWNER_LINK && ctx.now - r.dir.last_used >= floor).collect();
             candidates.sort_by_key(|r| std::cmp::Reverse(if r.dir.sized { r.dir.bytes } else { cached_or_measured(store, &r.path) }));
             let mut have = free;
             for r in candidates {
@@ -694,14 +695,14 @@ mod tests {
         let big = build(&r.root, "zz-big", 512);
         let mid = build(&r.root, "zz-mid", 64);
         let shared = build(&r.root, "demo", 128);
-        let c = ctx(&r, HOUR_MS);
+        let c = ctx(&r, 7 * HOUR_MS);
         for p in [&small, &big, &mid, &shared] {
             r.store.set_disk_size(&p.to_string_lossy(), size(p), c.now).unwrap();
         }
         let total = 100 * 1024 * 1024u64;
         let line = line_of(total);
         let free = line - 1;
-        let out = run(&r, HOUR_MS, Mode::Pressure, false, Some((free, total)));
+        let out = run(&r, 7 * HOUR_MS, Mode::Pressure, false, Some((free, total)));
         let order: Vec<&str> = out.removed.iter().map(|x| x.path.rsplit('/').next().unwrap()).collect();
         assert_eq!(order.first(), Some(&"zz-big"), "{order:?}");
         assert!(!big.exists());
@@ -713,9 +714,12 @@ mod tests {
     fn the_sweep_stops_once_the_condition_clears() {
         let r = rig();
         build(&r.root, "zz-a", 8);
-        let out = run(&r, HOUR_MS, Mode::Pressure, false, Some((60, 100)));
+        let out = run(&r, 7 * HOUR_MS, Mode::Pressure, false, Some((60, 100)));
         assert!(out.removed.is_empty(), "plenty of room, nothing goes under pressure mode");
         assert!(r.root.join("zz-a").exists());
+        let fresh = build(&r.root, "zz-fresh", 8);
+        let out = run(&r, HOUR_MS, Mode::Pressure, false, Some((1, 100)));
+        assert!(out.removed.is_empty() && fresh.exists(), "a directory touched an hour ago survives even under pressure");
     }
 
     #[test]

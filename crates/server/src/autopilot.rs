@@ -4707,10 +4707,10 @@ mod tests {
         assert!(r.store.workers().unwrap().is_empty(), "no worker starts on a nearly full disk");
         assert_eq!(r.store.issue(waiting).unwrap().state, IssueState::Todo);
         assert!(!root.join(format!("demo-{finished}")).exists(), "swept at once");
-        assert!(shared.exists(), "the shared project dir is never touched");
+        assert!(!shared.exists(), "under pressure an idle shared dir with no live user goes too, after the done issue dir");
         let lines = feed(&r);
         assert!(lines.iter().any(|l| l.starts_with("low disk: ") && l.contains("under 10 percent")), "{lines:?}");
-        assert!(lines.iter().any(|l| l.contains(&format!("of done issue #{finished}, freed "))), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains(&format!("demo-{finished}, ")) && l.contains("disk pressure")), "{lines:?}");
         r.ap.tick_at(later);
         assert_eq!(feed(&r).iter().filter(|l| l.starts_with("low disk: ")).count(), 1, "said once per episode");
         *free.lock().unwrap() = 50;
