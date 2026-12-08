@@ -1,4 +1,5 @@
 pub mod approval;
+pub mod areas;
 pub mod disk;
 pub mod nodes;
 pub mod pairing;
@@ -12,6 +13,7 @@ pub use approval::{
     API_APPROVALS, Approval, ApprovalChoice, ApprovalDecision, ApprovalKind, ChoiceKind, Decide, Fact, FactList,
     OpenApproval, Risk,
 };
+pub use areas::{API_PRESSURE_AREAS, AreaReading, Contributor, ContributorKind, PressureArea};
 pub use reply::{API_REPLY, MessageClosed, OpenMessage, Reply, ReplyStatus};
 pub use view::{API_SEARCH, ChatFilter, SearchHit, SearchResults};
 pub use supervisor_log::{LogItem, LogQuery, LogSettings, SupervisorLog};
