@@ -211,7 +211,7 @@ pub(super) fn usage_badges(
         }
         let phone = narrow || ui.ctx().content_rect().width() < 720.0 || ui.ctx().content_rect().height() < 480.0;
         let tap = if phone {
-            r.rect.expand2(Vec2::new(0.0, ((agent_ui::key::TAP - r.rect.height()) / 2.0).max(0.0)))
+            r.rect.expand2(Vec2::new(0.0, ((agent_ui::key::TAP - r.rect.height()) / 2.0).max(0.0))).intersect(ui.ctx().content_rect())
         } else {
             r.rect
         };
