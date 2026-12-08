@@ -45,6 +45,11 @@ fn open_log(rig: &Rig, size: [f32; 2]) -> Harness<'static, App> {
         click(&mut h, size[0] - 10.0, 600.0);
         h.run_steps(5);
     }
+    until(&mut h, "the status row", |h| h.query_by_label("questions log, 1 open").is_some() || h.query_by_label("status").is_some());
+    if h.query_by_label("questions log, 1 open").is_none() {
+        h.get_by_label("status").click();
+        h.run_steps(5);
+    }
     until(&mut h, "the open count", |h| h.query_by_label("questions log, 1 open").is_some());
     h.get_by_label("questions log, 1 open").click();
     until(&mut h, "the items", |h| h.state().questions_log().is_some_and(|l| l.items.len() == 3));
