@@ -1,0 +1,187 @@
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+const LIMIT: Duration = Duration::from_secs(3);
+const LIVE_PORT: u16 = 7420;
+
+struct Server {
+    child: Child,
+    base: String,
+    token: String,
+    _dir: tempfile::TempDir,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let port = listener.local_addr().unwrap().port();
+    assert_ne!(port, LIVE_PORT, "refusing to use the live server port");
+    drop(listener);
+    assert!(
+        std::net::TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse().unwrap(), Duration::from_millis(300)).is_err(),
+        "port {port} is already in use, refusing to start"
+    );
+    port
+}
+
+fn binary() -> std::path::PathBuf {
+    std::env::var_os("AGENTBENCH_SMOKE_BINARY").map(Into::into).unwrap_or_else(|| env!("CARGO_BIN_EXE_agentbench-server").into())
+}
+
+fn command(bin: &Path, dir: &Path) -> Command {
+    let mut cmd = Command::new(bin);
+    cmd.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", dir)
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("AGENTBENCH_HOME", dir.join("home"))
+        .env("AGENTBENCH_MEMORY", dir.join("memory"))
+        .env("RUST_LOG", "info");
+    cmd
+}
+
+fn start(bin: &Path) -> Server {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let out = command(bin, dir.path()).arg("--home").arg(&home).arg("token").output().expect("the token command");
+    assert!(out.status.success(), "token failed: {}", String::from_utf8_lossy(&out.stderr));
+    let token = String::from_utf8_lossy(&out.stdout).lines().last().unwrap_or_default().trim().to_string();
+    assert!(!token.is_empty());
+    let port = free_port();
+    let mut child = command(bin, dir.path())
+        .arg("--home")
+        .arg(&home)
+        .arg("--listen")
+        .arg(format!("127.0.0.1:{port}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the server binary starts");
+    let (tx, rx) = mpsc::channel();
+    for stream in [child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>), child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>)].into_iter().flatten() {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+    }
+    let mut server = Server { child, base: format!("http://127.0.0.1:{port}"), token, _dir: dir };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut seen = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(line) if line.contains("listening on") => break,
+            Ok(line) => seen.push(line),
+            Err(_) => {
+                let _ = server.child.kill();
+                panic!("the server never said listening on; it printed:\n{}", seen.join("\n"));
+            }
+        }
+    }
+    server
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(LIMIT)).build().new_agent()
+}
+
+fn get(s: &Server, path: &str) -> (u16, Duration, String) {
+    let started = Instant::now();
+    let mut res = agent()
+        .get(&format!("{}{path}", s.base))
+        .header("authorization", &format!("Bearer {}", s.token))
+        .call()
+        .unwrap_or_else(|e| panic!("GET {path} did not answer within {}s: {e}", LIMIT.as_secs()));
+    let status = res.status().as_u16();
+    let body = res.body_mut().read_to_string().unwrap_or_else(|e| panic!("GET {path} body did not arrive within {}s: {e}", LIMIT.as_secs()));
+    (status, started.elapsed(), body)
+}
+
+fn post(s: &Server, path: &str, body: Value) -> Value {
+    let mut res = agent()
+        .post(&format!("{}{path}", s.base))
+        .header("authorization", &format!("Bearer {}", s.token))
+        .header("content-type", "application/json")
+        .send(body.to_string())
+        .unwrap_or_else(|e| panic!("POST {path} failed: {e}"));
+    assert!(res.status().is_success(), "POST {path} answered {}", res.status());
+    serde_json::from_str(&res.body_mut().read_to_string().unwrap()).unwrap_or(Value::Null)
+}
+
+fn repo(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["config", "commit.gpgsign", "false"],
+        vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        assert!(Command::new("git").arg("-C").arg(dir).args(&args).status().unwrap().success());
+    }
+}
+
+fn seed(s: &Server) {
+    let repo_dir = s._dir.path().join("demo");
+    repo(&repo_dir);
+    let project = post(s, "/api/projects", json!({"path": repo_dir.display().to_string()}));
+    let id = project["id"].as_i64().expect("the project id");
+    let put = agent()
+        .put(&format!("{}/api/projects/{id}/vision", s.base))
+        .header("authorization", &format!("Bearer {}", s.token))
+        .header("content-type", "application/json")
+        .send(json!({"summary": "ship", "goals": [{"id": "g1", "text": "ship"}], "non_goals": []}).to_string())
+        .unwrap();
+    assert!(put.status().is_success());
+    for (title, state, goal) in [
+        ("plain backlog", "backlog", None),
+        ("a todo with a goal", "todo", Some("g1")),
+        ("profile with nvidia-smi", "todo", Some("g1")),
+        ("build the apk on the android emulator", "todo", Some("g1")),
+        ("in review", "review", None),
+        ("finished", "done", None),
+    ] {
+        post(s, "/api/issues", json!({"project_id": id, "title": title, "state": state, "goal": goal}));
+    }
+}
+
+fn run_checks(bin: &Path) {
+    let s = start(bin);
+    let (status, took, body) = get(&s, "/health");
+    assert_eq!(status, 200, "/health: {body}");
+    assert!(took < LIMIT);
+    seed(&s);
+    for path in ["/api/overview", "/api/autopilot", "/api/sessions", "/api/projects", "/api/issues", "/api/nodes", "/api/usage", "/api/agents", "/api/caps", "/api/approvals", "/api/supervisor/log", "/api/changes"] {
+        let (status, took, body) = get(&s, path);
+        assert_eq!(status, 200, "GET {path} answered {status}: {body}");
+        assert!(took < LIMIT, "GET {path} took {took:?}");
+        serde_json::from_str::<Value>(&body).unwrap_or_else(|e| panic!("GET {path} is not json: {e}"));
+    }
+    let (_, _, body) = get(&s, "/api/overview");
+    let overview: agentbench_core::Overview = serde_json::from_str(&body).expect("the overview the terminal app reads");
+    assert_eq!(overview.api_version, agentbench_core::API_VERSION);
+    assert!(overview.issues.len() >= 6, "the seeded issues are in the overview");
+    let (_, _, body) = get(&s, "/api/autopilot");
+    let state: agentbench_core::AutopilotState = serde_json::from_str(&body).expect("the autopilot state the terminal app reads");
+    assert!(state.pressure.is_some());
+    assert!(!state.waiting_for_host.is_empty(), "the capability waiting issue shows up: {body}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_built_server_answers_every_gui_read_in_three_seconds() {
+    run_checks(&binary());
+}

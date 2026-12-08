@@ -37,6 +37,42 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+  liveness:
+    name: liveness and smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libgl1-mesa-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxi-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libasound2-dev
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build the server tests
+        run: cargo test --locked -p agentbench-server --no-run
+      - name: Liveness of every GUI read
+        timeout-minutes: 10
+        run: cargo test --locked -p agentbench-server --lib liveness
+      - name: Pressure lock order
+        timeout-minutes: 5
+        run: cargo test --locked -p agentbench-server --lib lock_order
+      - name: Real server smoke test
+        timeout-minutes: 10
+        run: cargo test --locked -p agentbench-server --test server_smoke
+      - name: All server tests
+        timeout-minutes: 30
+        run: cargo test --locked -p agentbench-server
+
   windows:
     name: windows agent tests
     runs-on: windows-latest
@@ -48,5 +84,8 @@ jobs:
         run: cargo test --locked -p agent-core -p agent-native --lib
       - name: Unit tests of the server
         run: cargo test --locked -p agentbench-server --lib
+      - name: Liveness of every GUI read
+        timeout-minutes: 10
+        run: cargo test --locked -p agentbench-server --lib liveness
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings

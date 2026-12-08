@@ -14,6 +14,10 @@ The app and the server are installed separately, so an old app talks to a new se
 - A new endpoint or feature gets a capability constant (like `API_ISSUE_DEPS`) in core, `API_VERSION` rises to it, and the app hides the feature when the server's `api_version` is lower.
 - A break that cannot be avoided bumps `API_VERSION` and `MIN_CLIENT_API` in `crates/core/src/lib.rs` on purpose, and the PR says so. The app then shows an out-of-date banner for that workspace.
 
+## Installing a server build
+
+Run `scripts/install-check.sh <new agentbench-server>` before replacing a binary and `scripts/post-install-check.sh <tag>` after the restart. A failure means roll back at once. Details in `docs/development.md`.
+
 ## Answering a waiting_on_user question
 
 Answer with `comment_on_issue` only: the autopilot resumes the idle worker with the answer, or starts a new one only when no live session is left, so do not also `send_message` to it.
