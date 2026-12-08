@@ -123,19 +123,31 @@ pub fn ssh_alias(r: &Root, alias: &str) -> bool {
     crate::placement::ssh_aliases(&config).iter().any(|a| a.eq_ignore_ascii_case(alias))
 }
 
+pub const PROBE_COMMAND: &str = "echo reachable";
+
 pub fn ssh_connects(alias: &str) -> bool {
-    let child = std::process::Command::new("ssh")
-        .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=1", "-o", "StrictHostKeyChecking=accept-new", alias, "exit 0"])
+    ssh_connects_with("ssh", alias)
+}
+
+pub fn ssh_connects_with(program: &str, alias: &str) -> bool {
+    let child = std::process::Command::new(program)
+        .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=2", "-o", "StrictHostKeyChecking=accept-new", alias, PROBE_COMMAND])
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn();
     let Ok(mut child) = child else { return false };
     let started = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if started.elapsed() < Duration::from_secs(3) => std::thread::sleep(Duration::from_millis(50)),
+            Ok(Some(status)) => {
+                let mut said = String::new();
+                if let Some(mut out) = child.stdout.take() {
+                    let _ = std::io::Read::read_to_string(&mut out, &mut said);
+                }
+                return status.success() && said.contains("reachable");
+            }
+            Ok(None) if started.elapsed() < Duration::from_secs(4) => std::thread::sleep(Duration::from_millis(50)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -219,21 +231,32 @@ fn ssh_cache() -> std::sync::Arc<SshCache> {
     CACHE.get_or_init(Default::default).clone()
 }
 
-fn refresh_ssh_in_background(r: &Root) {
+fn refresh_ssh_in_background(r: &Root) -> Option<std::thread::JoinHandle<()>> {
     use std::sync::atomic::Ordering;
     let cache = ssh_cache();
     let now = Instant::now();
     let due: Vec<&str> = ["mac", "win"].into_iter().filter(|a| ssh_alias(r, a) && cache.stale(a, now)).collect();
     if due.is_empty() || REFRESHING.swap(true, Ordering::SeqCst) {
-        return;
+        return None;
     }
+    let cold = due.iter().any(|a| cache.peek(a).is_none());
     let due: Vec<String> = due.into_iter().map(String::from).collect();
-    std::thread::spawn(move || {
-        for alias in due {
-            cache.reach(&alias, Instant::now(), &ssh_connects);
+    let handle = std::thread::spawn(move || {
+        let threads: Vec<_> = due
+            .into_iter()
+            .map(|alias| {
+                let cache = cache.clone();
+                std::thread::spawn(move || {
+                    cache.reach(&alias, Instant::now(), &ssh_connects);
+                })
+            })
+            .collect();
+        for t in threads {
+            let _ = t.join();
         }
         REFRESHING.store(false, Ordering::SeqCst);
     });
+    cold.then_some(handle)
 }
 
 pub fn caps_with(root: Root, cache: std::sync::Arc<SshCache>, deadline: Duration) -> Vec<String> {
@@ -244,7 +267,14 @@ pub fn caps_with(root: Root, cache: std::sync::Arc<SshCache>, deadline: Duration
 
 pub fn system_caps() -> Vec<String> {
     let root = Root::system();
-    refresh_ssh_in_background(&root);
+    if let Some(first) = refresh_ssh_in_background(&root) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = first.join();
+            let _ = tx.send(());
+        });
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+    }
     let caps = caps_with(root, ssh_cache(), PROBE_DEADLINE);
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(caps.clone());
     caps
@@ -364,6 +394,28 @@ mod tests {
         touch(&dir.path().join("proc/meminfo"));
         std::fs::write(dir.path().join("proc/meminfo"), "MemTotal:       16777216 kB\nMemFree: 1 kB\n").unwrap();
         assert_eq!(ram_gb(&r), Some(16));
+    }
+
+    #[test]
+    fn ssh_probe_treats_a_cmd_exe_host_as_reachable_and_a_dead_one_as_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = |name: &str, body: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let cmd_exe = fake(
+            "ssh-win",
+            "#!/bin/sh\nfor last; do :; done\ncase \"$last\" in\n  'echo reachable') echo reachable; exit 0;;\n  *) echo \"'$last' is not recognized as an internal or external command,\"; exit 1;;\nesac\n",
+        );
+        let dead = fake("ssh-dead", "#!/bin/sh\nexit 255\n");
+        let silent = fake("ssh-silent", "#!/bin/sh\nexit 0\n");
+        assert!(ssh_connects_with(&cmd_exe, "win"));
+        assert!(!ssh_connects_with(&dead, "win"));
+        assert!(!ssh_connects_with(&silent, "win"));
+        assert!(!ssh_connects_with("/no/such/ssh", "win"));
     }
 
     #[test]
