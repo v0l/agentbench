@@ -12,6 +12,7 @@ pub use crate::admission::{Limits, gb_text, pressure_cap};
 pub const SETTING: &str = "autopilot_pressure";
 pub const DEVICES: &str = "autopilot_pressure_devices";
 pub const SAMPLE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+pub const WARM_UP: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub const PAUSE_MARK: &str = "hold only the heavy build and test commands";
 pub const RESUME_TEXT: &str = "the host pressure has eased: carry on with your task, including build and test runs";

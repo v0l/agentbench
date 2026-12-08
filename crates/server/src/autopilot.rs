@@ -2628,6 +2628,18 @@ pub fn spawn(runner: Runner) {
     let watcher = ap.clone();
     tokio::spawn(async move {
         let mut reader = Some((crate::host::Reader::system(), crate::attribution::Attribution::system()));
+        if let Some((r, _)) = reader.as_mut() {
+            let store = watcher.store().clone();
+            let mut primed = std::mem::replace(r, crate::host::Reader::system());
+            let primed = tokio::task::spawn_blocking(move || {
+                primed.warm_up(&crate::pressure::devices(&store), crate::pressure::WARM_UP);
+                primed
+            })
+            .await;
+            if let Ok(p) = primed {
+                *r = p;
+            }
+        }
         loop {
             let this = watcher.clone();
             let Some((mut r, mut attribution)) = reader.take() else { break };

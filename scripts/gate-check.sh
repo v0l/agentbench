@@ -27,6 +27,12 @@ enabled=$(echo "$body" | jq -r '.pressure.enabled')
 echo "state $state, effective cap $effective of $configured"
 echo "$body" | jq -r '.pressure.measures[]? | "\(.measure): 10 s \(.ten // "no reading"), 60 s \(.sixty // "no reading"), line \(.line)\(if .note != "" then " (" + .note + ")" else "" end)"'
 
+blind=$(echo "$body" | jq -r --arg os "$(uname -s)" '[.pressure.measures[]? | select(.ten == null or .sixty == null) | select($os == "Linux" or .measure == "ram") | .measure] | join(", ")')
+if [ "$enabled" = "true" ] && [ -n "$blind" ]; then
+  echo "FAIL: no reading for $blind, so that line protects nothing (on Linux disk, cpu and ram must all be measured; give the server a minute after a start)"
+  exit 1
+fi
+
 holding=$(echo "$body" | jq -r '[.pressure.measures[]? | select(.ten != null and .sixty != null and .ten >= .line and .sixty >= .line) | .measure] | join(", ")')
 
 if [ "$enabled" != "true" ]; then
