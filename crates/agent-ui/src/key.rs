@@ -86,7 +86,7 @@ impl Widget for Key {
 }
 
 fn slop_rect(ui: &Ui, rect: egui::Rect) -> egui::Rect {
-    let key = ui.id().with("key slop");
+    let key = ui.scope_id().with("key slop");
     let pass = ui.ctx().cumulative_pass_nr();
     let previous: Option<(u64, egui::Rect)> = ui.ctx().data(|d| d.get_temp(key));
     ui.ctx().data_mut(|d| d.insert_temp(key, (pass, rect)));
