@@ -183,11 +183,10 @@ pub fn entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Actio
     let mut action = None;
     let rect_key = ui.scope_id().with(("reply-rect", id));
     let before: Option<egui::Rect> = ui.ctx().data(|d| d.get_temp(rect_key));
-    let body = before.filter(|_| mark.can_reply).map(|r| ui.interact(r, rect_key.with("hit"), Sense::click()));
-    if body.as_ref().is_some_and(|b| b.secondary_clicked()) {
+    if mark.can_reply && before.is_some_and(|r| long_pressed(ui, r, rect_key)) {
         action = Some(Action::Reply);
     }
-    let hovering = body.as_ref().is_some_and(|b| b.hovered());
+    let hovering = before.is_some_and(|r| ui.rect_contains_pointer(r));
     let start = ui.cursor().min;
     if let Some((to, line)) = mark.quote {
         let r = ui
@@ -235,7 +234,7 @@ pub fn entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Actio
                     ("done", format!("mark message {id} done"), Action::Close),
                 ] {
                     let r = ui.add_sized(
-                        Vec2::new(0.0, tall),
+                        Vec2::new(if phone { crate::key::TAP } else { 0.0 }, tall),
                         egui::Label::new(egui::RichText::new(text).font(legend_font(10.0)).color(LEGEND))
                             .sense(Sense::click()),
                     );
@@ -258,6 +257,44 @@ pub fn entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Actio
         }
     }
     action.or(inner)
+}
+
+fn long_pressed(ui: &Ui, rect: egui::Rect, key: egui::Id) -> bool {
+    const HOLD: f64 = 0.55;
+    const SLOP: f32 = 12.0;
+    let state = key.with("hold");
+    let (down, touch, origin, pos, now) = ui.input(|i| {
+        (
+            i.pointer.primary_down(),
+            i.any_touches(),
+            i.pointer.press_origin(),
+            i.pointer.latest_pos(),
+            i.time,
+        )
+    });
+    let held: Option<(f64, bool)> = ui.ctx().data(|d| d.get_temp(state));
+    let inside = origin.is_some_and(|o| rect.contains(o));
+    if !(down && touch && inside) {
+        if held.is_some() {
+            ui.ctx().data_mut(|d| d.remove_temp::<(f64, bool)>(state));
+        }
+        return false;
+    }
+    let moved = matches!((origin, pos), (Some(o), Some(p)) if o.distance(p) > SLOP);
+    let (since, fired) = held.unwrap_or((now, false));
+    if moved {
+        ui.ctx().data_mut(|d| d.insert_temp(state, (since, true)));
+        return false;
+    }
+    if !fired && now - since >= HOLD {
+        ui.ctx().data_mut(|d| d.insert_temp(state, (since, true)));
+        return true;
+    }
+    if held.is_none() {
+        ui.ctx().data_mut(|d| d.insert_temp(state, (since, false)));
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    false
 }
 
 fn overlay_key(ui: &mut Ui, rect: egui::Rect, text: &str, spoken: String, id: egui::Id) -> bool {

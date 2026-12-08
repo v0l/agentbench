@@ -157,6 +157,31 @@ fn a_reply_shows_as_a_quote_that_jumps_and_the_original_shows_its_status() {
 }
 
 #[test]
+fn a_long_press_on_a_message_under_touch_starts_a_reply() {
+    let s = seeded();
+    let size = [390.0, 844.0];
+    let mut h = open_chat(&s.rig, size);
+    until(&mut h, "the transcript", |h| h.state().transcript_len(s.boss) > 30);
+    h.state_mut().seek_message_for_test(s.boss, s.open[0]);
+    h.run_steps(10);
+    let at = h.get_by_label_contains("is the app build number 0").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase: egui::TouchPhase::Start, pos: at, force: None });
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.run_steps(3);
+    assert!(h.state().reply_target(s.boss).is_none(), "a short press is not a reply");
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.event(egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase: egui::TouchPhase::End, pos: at, force: None });
+    h.run_steps(5);
+    assert_eq!(h.state().reply_target(s.boss), Some(s.open[0]));
+    shot(&mut h, "long-press-reply-390");
+}
+
+#[test]
 fn the_open_list_is_a_sheet_on_a_phone_and_nothing_scrolls_sideways() {
     for size in [[390.0, 844.0], [412.0, 900.0]] {
         let s = seeded();

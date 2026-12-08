@@ -650,6 +650,9 @@ impl App {
         }
         self.search_bar(ui, s.id);
         let panels = crate::probe::span(crate::probe::Part::Panels);
+        if self.supervisor_chat() == Some(s.id) {
+            self.questions_fetch();
+        }
         if !collapsed && self.supervisor_chat() == Some(s.id) {
             self.autopilot_panel(ui);
             self.questions_panel(ui, s.id);

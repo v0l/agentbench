@@ -222,12 +222,15 @@ impl App {
             let mut cancel = false;
             egui::Frame::NONE.fill(WELL).stroke(Stroke::new(1.0, ETCH)).corner_radius(2).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let min = if agent_ui::key::phone(ui.ctx()) { agent_ui::key::TAP } else { 0.0 };
-                    let x = ui.add(Key::new("cancel").outline(VALUE).min_width(64.0_f32.max(min)));
-                    x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "cancel reply"));
-                    cancel = x.clicked();
-                    let chip = Line::new().legend("replying to").size(10.0).tint(TRACE).gap(8.0).value(&line).size(11.0).tint(VALUE).elided(ui);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        let min = if agent_ui::key::phone(ui.ctx()) { agent_ui::key::TAP } else { 0.0 };
+                        let x = ui.add(Key::new("cancel").outline(VALUE).min_width(64.0_f32.max(min)));
+                        x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "cancel reply"));
+                        cancel = x.clicked();
+                        Line::new().legend("replying to").size(10.0).tint(TRACE).elided(ui);
+                    });
+                    let chip = Line::new().value(&line).size(11.0).tint(VALUE).elided(ui);
                     chip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("replying to {line}")));
                 });
             });
