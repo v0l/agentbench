@@ -227,20 +227,11 @@ pub fn entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Actio
             }
             if mark.open {
                 Line::new().legend("open").size(10.0).tint(READOUT).show(ui);
-                let phone = crate::key::phone(ui.ctx());
-                let tall = if phone { crate::key::TAP } else { 0.0 };
                 for (text, spoken, which) in [
                     ("reply", format!("reply to message {id}"), Action::Reply),
                     ("done", format!("mark message {id} done"), Action::Close),
                 ] {
-                    let r = ui.add_sized(
-                        Vec2::new(if phone { crate::key::TAP } else { 0.0 }, tall),
-                        egui::Label::new(egui::RichText::new(text).font(legend_font(10.0)).color(LEGEND))
-                            .sense(Sense::click()),
-                    );
-                    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, spoken.clone()));
-                    if r.clicked() {
+                    if legend_button(ui, id, text, spoken) {
                         action = Some(which);
                     }
                 }
@@ -257,6 +248,22 @@ pub fn entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Actio
         }
     }
     action.or(inner)
+}
+
+fn legend_button(ui: &mut Ui, id: i64, text: &str, spoken: String) -> bool {
+    let shown = Line::new().legend(text).size(10.0).tint(LEGEND).show(ui);
+    let hit = if crate::key::phone(ui.ctx()) {
+        egui::Rect::from_center_size(
+            shown.rect.center(),
+            Vec2::new(shown.rect.width().max(crate::key::TAP), crate::key::TAP),
+        )
+    } else {
+        shown.rect
+    };
+    let r = ui.interact(hit, ui.scope_id().with(("legend-button", id, text)), Sense::click());
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, spoken.clone()));
+    r.clicked()
 }
 
 fn long_pressed(ui: &Ui, rect: egui::Rect, key: egui::Id) -> bool {

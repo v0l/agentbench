@@ -67,6 +67,7 @@ struct Rig {
     rewind: Option<Option<String>>,
     last_you: bool,
     used: f32,
+    mark: Option<Mark>,
 }
 
 enum Owned {
@@ -84,7 +85,7 @@ enum Owned {
 }
 
 fn draw(ui: &mut Ui, rig: &mut Rig) {
-    let Rig { md, items, actions, thinking, rewind, last_you, used } = rig;
+    let Rig { md, items, actions, thinking, rewind, last_you, used, mark } = rig;
     let top = ui.cursor().min.y;
     let mut show = Show {
         markdown: md,
@@ -96,7 +97,7 @@ fn draw(ui: &mut Ui, rig: &mut Rig) {
         save: true,
         rewind: rewind.as_ref().map(|r| r.as_deref()),
         last_you: *last_you,
-        mark: None,
+        mark: mark.clone(),
     };
     for (n, o) in items.iter().enumerate() {
         let id = n as i64 + 1;
@@ -164,6 +165,7 @@ fn harness_at(width: f32, items: Vec<Owned>) -> Harness<'static, Rig> {
         rewind: None,
         last_you: false,
         used: 0.0,
+        mark: None,
     };
     let mut h = Harness::builder().with_size([width, 900.0]).build_ui_state(
         |ui, rig: &mut Rig| {
@@ -538,6 +540,53 @@ fn the_row_tools_act_as_before() {
     h.get_by_label("edit and resend").click();
     h.run_steps(2);
     assert_eq!(h.state().actions, vec![(0, Action::Rewind), (0, Action::Edit)]);
+}
+
+fn origins(h: &Harness<'_, Rig>, words: &[&str]) -> Vec<(String, f32)> {
+    fn walk(s: &egui::Shape, out: &mut Vec<(String, f32)>) {
+        match s {
+            egui::Shape::Text(t) => out.push((t.galley.text().to_lowercase(), t.pos.y)),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for c in &h.output().shapes {
+        walk(&c.shape, &mut found);
+    }
+    words
+        .iter()
+        .map(|w| found.iter().find(|(t, _)| t == w).cloned().unwrap_or_else(|| panic!("{w} not painted")))
+        .collect()
+}
+
+#[test]
+fn open_reply_and_done_share_one_baseline_at_both_widths() {
+    for width in [1280.0, 390.0] {
+        let mut h = harness_at(width, one_you());
+        h.state_mut().mark = Some(Mark { open: true, can_reply: true, ..Default::default() });
+        h.run_steps(3);
+        let at = origins(&h, &["open", "reply", "done"]);
+        for (word, y) in &at {
+            assert!((y - at[0].1).abs() <= 1.0, "{word} at {width}: {at:?}");
+        }
+        if width < 500.0 {
+            let r = h.get_by_label("reply to message 1").rect();
+            assert!(r.width() >= 44.0 && r.height() >= 44.0, "{r:?}");
+        }
+    }
+}
+
+#[test]
+fn open_reply_and_done_still_act() {
+    let mut h = harness_at(1280.0, one_you());
+    h.state_mut().mark = Some(Mark { open: true, can_reply: true, ..Default::default() });
+    h.run_steps(3);
+    h.get_by_label("reply to message 1").click();
+    h.run_steps(2);
+    h.get_by_label("mark message 1 done").click();
+    h.run_steps(2);
+    assert_eq!(h.state().actions, vec![(0, Action::Reply), (0, Action::Close)]);
 }
 
 #[test]
