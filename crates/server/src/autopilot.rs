@@ -225,10 +225,10 @@ pub fn state_for(runner: &Runner) -> AutopilotState {
     let store = runner.store();
     let mut st = state(store);
     let limits = crate::pressure::limits(store);
-    let monitor = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
     let lsp = runner.lsp.total();
     st.nodes = crate::placing::node_hosts(runner);
     st.waiting_for_host = crate::placing::waiting_for_host(runner);
+    let monitor = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((free, total)) = crate::target_dirs::free_space(&crate::target_dirs::root(store))
         && crate::target_dirs::is_low(free, total)
     {
@@ -3429,6 +3429,18 @@ mod tests {
         assert!(stopped[0].contains("stopped 1 language server, freed 3.0 GB"), "{}", stopped[0]);
         let st = state_for(&r.ap.runner).pressure.unwrap();
         assert_eq!((st.lsp_servers, st.lsp_resident), (1, 4 << 30));
+    }
+
+    #[tokio::test]
+    async fn the_state_is_readable_while_an_issue_waits_for_a_capability() {
+        let r = pressure_rig(4, 0);
+        todo(&r, "profile with nvidia-smi", 5, &[]);
+        let runner = r.ap.runner.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(state_for(&runner).pressure.is_some());
+        });
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)), Ok(true));
     }
 
     #[tokio::test]
