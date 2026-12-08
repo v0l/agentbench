@@ -436,11 +436,14 @@ impl App {
     fn autopilot_panel(&mut self, ui: &mut Ui) {
         let Some(a) = self.autopilot().cloned() else { return };
         let narrow_now = self.narrow;
-        let pressure_line = a.pressure.as_ref().and_then(|p| p.line()).filter(|_| a.enabled && narrow_now);
-        let status = match &pressure_line {
-            Some(_) => agentbench_core::AutopilotState { pressure: None, ..a.clone() }.status_line(),
-            None => a.status_line(),
+        let bars = a.pressure.clone().filter(|p| a.enabled && p.enabled && !p.areas.is_empty()).map(|p| pressure_bars::with_disk(p, a.disk_low_free));
+        let pressure_line = a.pressure.as_ref().and_then(|p| p.line()).filter(|_| a.enabled && narrow_now && bars.is_none());
+        let status = match (&pressure_line, &bars) {
+            (_, Some(_)) => pressure_bars::short_status(&a),
+            (Some(_), _) => agentbench_core::AutopilotState { pressure: None, ..a.clone() }.status_line(),
+            _ => a.status_line(),
         };
+        let mut open_from_bars = None;
         let mut flip = false;
         let mut new_default = None;
         let mut new_close = None;
@@ -502,6 +505,10 @@ impl App {
                     Line::new().legend("host").size(10.0).tint(LEGEND).gap(8.0).value(p).size(11.0).tint(FAULT).wrapped(ui);
                 }
             }
+            if let Some(p) = &bars {
+                ui.add_space(2.0);
+                open_from_bars = pressure_bars::show(ui, p);
+            }
             if open {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -530,6 +537,11 @@ impl App {
         }
         if toggle_log {
             self.toggle_questions();
+        }
+        if let Some(sid) = open_from_bars
+            && let Some(project) = self.session_by_id(sid).map(|s| s.project_id)
+        {
+            self.open_session(sid, project);
         }
         if let Some(on) = new_close {
             self.set_auto_close(on);

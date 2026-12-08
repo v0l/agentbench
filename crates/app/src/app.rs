@@ -28,6 +28,7 @@ mod onboarding;
 mod pairing;
 mod projects;
 mod questions;
+mod pressure_bars;
 mod settings;
 mod side;
 mod transcript;
