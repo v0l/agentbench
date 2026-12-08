@@ -4405,6 +4405,10 @@ impl App {
                     let c = chip(ui, &text, TRACE, false);
                     c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
                 }
+                if let Some(text) = self.overview.as_ref().and_then(|o| o.autopilot.as_ref()).and_then(|a| crate::app::projects::host_wait_chip(&a.waiting_for_host, issue)) {
+                    let c = chip(ui, &text, WARN, true).on_hover_text("no linked host has this yet, the autopilot starts it when one does");
+                    c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+                }
                 for lc in crate::app::projects::label_chips(issue) {
                     let c = chip(ui, lc.text, WARN, true).on_hover_text(lc.hover);
                     c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, lc.hover));

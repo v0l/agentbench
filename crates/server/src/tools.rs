@@ -1443,6 +1443,14 @@ impl Api for StoreApi {
                     None => place,
                     Some(name) => {
                         let node = self.linked_node(&name)?;
+                        if let Some(i) = issue
+                            && !args.get("force").and_then(Value::as_bool).unwrap_or(false)
+                        {
+                            let wanted = crate::needs::of_issue(s, &own(i)?);
+                            if let Some(why) = crate::needs::node_refusal(&node, &wanted) {
+                                return Err(why);
+                            }
+                        }
                         if let Place::Existing { worktree_id } = &place {
                             let on = s.worktree(*worktree_id).map_err(|e| e.0)?.node;
                             if on != node.id {

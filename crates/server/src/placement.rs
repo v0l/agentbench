@@ -16,6 +16,7 @@ pub struct Candidate {
     pub cap: u32,
     pub has_clone: bool,
     pub outdated: String,
+    pub caps: Vec<String>,
 }
 
 impl Candidate {
@@ -55,6 +56,7 @@ pub enum Need {
     Windows,
     Node(String),
     Proxy,
+    Cap(String),
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -113,6 +115,7 @@ fn meets(c: &Candidate, need: &Need) -> bool {
         Need::Windows => c.os.eq_ignore_ascii_case("windows"),
         Need::Node(name) => c.node.is_some() && c.name.eq_ignore_ascii_case(name),
         Need::Proxy => c.outdated.is_empty(),
+        Need::Cap(cap) => c.caps.iter().any(|h| h == cap),
     }
 }
 
@@ -131,6 +134,22 @@ fn by_load(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
 fn after_last(c: &Candidate, last: Option<Id>) -> (bool, Id) {
     let key = c.node.unwrap_or(0);
     (last.is_some_and(|l| key <= l), key)
+}
+
+fn unmet(candidates: &[Candidate], needs: &[Need]) -> Option<String> {
+    let lacking: Vec<&str> = needs
+        .iter()
+        .filter_map(|n| match n {
+            Need::Cap(cap) if !candidates.iter().any(|c| c.caps.iter().any(|h| h == cap)) => Some(cap.as_str()),
+            _ => None,
+        })
+        .collect();
+    (!lacking.is_empty()).then(|| format!("needs {}: no host has it", lacking.join(", ")))
+}
+
+pub fn caps_chip(needs: &[Need]) -> String {
+    let caps: Vec<&str> = needs.iter().filter_map(|n| if let Need::Cap(c) = n { Some(c.as_str()) } else { None }).collect();
+    format!("waiting for a host with {}", caps.join(", "))
 }
 
 pub fn place(candidates: &[Candidate], needs: &[Need], last: Option<Id>) -> Outcome {
@@ -153,7 +172,7 @@ pub fn place(candidates: &[Candidate], needs: &[Need], last: Option<Id>) -> Outc
                 return Outcome::Nowhere(format!("it needs the command proxy ({})", old.join("; ")));
             }
         }
-        return Outcome::Nowhere("no host has what it needs".into());
+        return Outcome::Nowhere(unmet(candidates, needs).unwrap_or_else(|| "no host has what it needs".into()));
     }
     let best = fits
         .iter()
@@ -190,7 +209,55 @@ mod tests {
             cap: 4,
             has_clone: false,
             outdated: String::new(),
+            caps: Vec::new(),
         }
+    }
+
+    fn with_caps(mut h: Candidate, caps: &[&str]) -> Candidate {
+        h.caps = caps.iter().map(|c| c.to_string()).collect();
+        h
+    }
+
+    fn cap(name: &str) -> Need {
+        Need::Cap(name.into())
+    }
+
+    #[test]
+    fn a_node_that_reports_no_caps_gets_only_jobs_that_need_nothing() {
+        let old = host("i9", Some(1), 60, 4);
+        let all = [old.clone(), with_caps(host("primary", None, 30, 4), &["fonts"])];
+        assert_eq!(place(&all, &[cap("fonts")], None), Outcome::Primary);
+        assert_eq!(place(&all, &[cap("fonts")], Some(0)), Outcome::Primary);
+        assert_eq!(place(&[old.clone(), host("primary", None, 30, 4)], &[], Some(0)), Outcome::Node(1));
+        assert!(matches!(place(&[old], &[cap("gpu")], None), Outcome::Nowhere(_)));
+    }
+
+    #[test]
+    fn a_cap_need_lands_only_on_a_host_that_reports_it() {
+        let primary = with_caps(host("primary", None, 30, 4), &["gpu", "fonts"]);
+        let i9 = with_caps(host("i9", Some(1), 60, 4), &["fonts"]);
+        let all = [i9.clone(), primary.clone()];
+        assert_eq!(place(&all, &[cap("gpu")], None), Outcome::Primary);
+        assert_eq!(place(&all, &[cap("gpu"), cap("fonts")], None), Outcome::Primary);
+        assert_eq!(place(&[i9, primary], &[cap("fonts")], Some(0)), Outcome::Node(1));
+    }
+
+    #[test]
+    fn a_need_no_host_has_says_which_cap_is_missing() {
+        let all = [with_caps(host("primary", None, 30, 4), &["fonts"]), host("i9", Some(1), 60, 4)];
+        match place(&all, &[cap("fonts"), cap("android")], None) {
+            Outcome::Nowhere(why) => assert_eq!(why, "needs android: no host has it"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(caps_chip(&[cap("android"), cap("gpu")]), "waiting for a host with android, gpu");
+    }
+
+    #[test]
+    fn a_host_with_the_cap_that_is_busy_waits_instead_of_falling_to_one_without() {
+        let mut gpu = with_caps(host("primary", None, 30, 4), &["gpu"]);
+        gpu.running = 4;
+        let all = [gpu, host("i9", Some(1), 60, 4)];
+        assert!(matches!(place(&all, &[cap("gpu")], None), Outcome::Nowhere(w) if w.contains("at its cap")));
     }
 
     #[test]

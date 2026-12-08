@@ -216,6 +216,7 @@ pub fn state(store: &Store) -> AutopilotState {
         pressure: None,
         kept_worktrees: crate::worktree_sweep::load_kept(store),
         nodes: Vec::new(),
+        waiting_for_host: Vec::new(),
     }
 }
 
@@ -226,6 +227,7 @@ pub fn state_for(runner: &Runner) -> AutopilotState {
     let monitor = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
     let lsp = runner.lsp.total();
     st.nodes = crate::placing::node_hosts(runner);
+    st.waiting_for_host = crate::placing::waiting_for_host(runner);
     st.pressure = Some(monitor.current(st.cap, &limits)).map(|mut p| {
         p.enabled &= crate::pressure::enabled(store);
         p.lsp_servers = lsp.servers as u32;
@@ -1675,11 +1677,43 @@ impl Autopilot {
                 self.release(w);
             }
             SessionStatus::Unavailable => self.resume_when_provider_answers(w, session),
+            _ if self.node_lacked_a_tool(w, session) => {}
             _ if self.paused_by_pressure(w.session, now) => {
                 self.log_once(Some(w.project), Some(w.issue), &format!("#{}: paused for host pressure, it gets the resume message when the host recovers", w.issue));
             }
             _ => self.ask(w, session, now),
         }
+    }
+
+    fn node_lacked_a_tool(&self, w: &Worker, session: &Session) -> bool {
+        let store = self.store();
+        let node = self.node_of_session(session);
+        if node == 0 {
+            return false;
+        }
+        let reply = last_reply(store, w.session);
+        let Ok(issue) = store.issue(w.issue) else { return false };
+        let last = reply.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default();
+        if last.starts_with("DONE") {
+            return false;
+        }
+        let missing = crate::needs::missing_from_reply(&reply, &format!("{}\n{}", issue.title, issue.body));
+        if missing.is_empty() {
+            return false;
+        }
+        for cap in &missing {
+            crate::placing::record_missing(store, node, cap, &clip(last, 160));
+        }
+        let _ = store.set_setting(&crate::needs::unplaceable_key(w.issue, node), &missing.join(","));
+        self.runner.interrupt(w.session);
+        let _ = store.remove_worker(w.session);
+        self.set_state(w.issue, IssueState::Todo);
+        self.comment(
+            w.issue,
+            &format!("autopilot: node {node} lacks {} ({}); stopped session {} and the issue goes to another host.", missing.join(", "), clip(last, 160), w.session),
+        );
+        self.log(Some(w.project), Some(w.issue), &format!("#{} needs {}: node {node} lacks it, moved off that node", w.issue, missing.join(", ")));
+        true
     }
 
     fn paused_by_pressure(&self, session: SessionId, now: i64) -> bool {
@@ -1964,7 +1998,7 @@ impl Autopilot {
                 None
             }
             crate::placement::Outcome::Nowhere(why) => {
-                self.log_once(Some(issue.project_id), Some(issue.id), &format!("skipped #{}: {why}", issue.id));
+                self.log_once(Some(issue.project_id), Some(issue.id), &if why.starts_with("needs ") { format!("issue {} {why}", issue.id) } else { format!("skipped #{}: {why}", issue.id) });
                 None
             }
         }
@@ -4186,6 +4220,47 @@ mod tests {
             r.ap.tick();
         }
         assert_eq!(boss_told(&r).await.len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_explicit_node_that_lacks_a_needed_cap_is_refused_unless_forced() {
+        let r = rig(LONG);
+        let id = pair_builder(&r);
+        let home = tempfile::tempdir().unwrap();
+        bring_online(&r, id, home.path());
+        let a = todo(&r, "profile it with gpu-run", 0, &[]);
+        on(&r);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let args = serde_json::json!({"project": r.project, "issue": a, "agent": "echo", "node": "builder"});
+        let e = r.ap.runner.tools().call("start_session", &args, r.boss.unwrap()).unwrap_err();
+        assert!(e.contains("node builder lacks gpu, gpu_run") && e.contains("force"), "{e}");
+        assert!(r.store.sessions().unwrap().iter().all(|s| s.issue_id != Some(a)));
+        let forced = serde_json::json!({"project": r.project, "issue": a, "agent": "echo", "node": "builder", "force": true});
+        r.ap.runner.tools().call("start_session", &forced, r.boss.unwrap()).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_session_that_reports_no_gpu_is_stopped_and_the_node_marked() {
+        let r = rig(r#"echo '{"text":"BLOCKED #1 this node has no GPU"}'"#);
+        let id = pair_builder(&r);
+        let home = tempfile::tempdir().unwrap();
+        bring_online(&r, id, home.path());
+        let a = todo(&r, "measure the kernel on the GPU", 0, &[]);
+        let forced = serde_json::json!({"project": r.project, "issue": a, "agent": "echo", "node": "builder", "force": true});
+        on(&r);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        r.ap.runner.tools().call("start_session", &forced, r.boss.unwrap()).unwrap();
+        settle(&r).await;
+        for _ in 0..3 {
+            r.ap.tick();
+        }
+        assert!(r.store.workers().unwrap().is_empty());
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Todo);
+        assert!(crate::needs::unplaceable(&r.store, a, id).is_some());
+        assert!(crate::placing::missing_caps(&r.store, id)[0].starts_with("gpu: "));
+        let note = r.store.comments(a).unwrap().into_iter().any(|c| c.body.contains("lacks gpu"));
+        assert!(note);
+        assert!(boss_told(&r).await.is_empty());
     }
 
     #[tokio::test]

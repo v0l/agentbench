@@ -4812,6 +4812,26 @@ fn a_waiting_gpu_issue_shows_a_chip_and_the_projects_view_counts_them() {
 }
 
 #[test]
+fn an_issue_no_host_can_take_shows_a_waiting_for_a_host_chip_at_both_widths() {
+    for (size, name) in [([1280.0, 800.0], "waiting-host-desktop"), ([390.0, 844.0], "waiting-host-phone")] {
+        let mut o = recorded_overview();
+        let id = o["issues"][0]["id"].clone();
+        o["issues"][0]["state"] = "todo".into();
+        o["autopilot"]["waiting_for_host"] = serde_json::json!([{"issue_id": id, "caps": ["gpu"]}]);
+        let mut h = harness_at(canned_server(o.to_string()), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().set_issues_first(true);
+        h.run_steps(8);
+        if h.query_by_label("waiting for a host with gpu").is_none() {
+            h.get_by_label("todo 1").click();
+            h.run_steps(5);
+        }
+        h.get_by_label("waiting for a host with gpu");
+        shot(&mut h, name);
+    }
+}
+
+#[test]
 fn a_current_server_shows_the_dependency_ui() {
     let mut o = recorded_overview();
     o["issues"][0]["waiting_on"] = serde_json::json!([2]);

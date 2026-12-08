@@ -105,7 +105,10 @@ impl Worker {
         let credential = if self.saved.node_id == 0 { self.token.clone() } else { self.saved.secret.clone() };
         let mut capacity = link::capacity();
         capacity.held = agent_native::remote::Node::held(&self.home.join("agents"));
-        let hello = link::hello_with(self.saved.node_id, &credential, &self.name, &self.version, capacity);
+        let mut hello = link::hello_with(self.saved.node_id, &credential, &self.name, &self.version, capacity);
+        if let Wire::Hello { caps, .. } = &mut hello {
+            caps.extend(tokio::task::spawn_blocking(crate::probe::system_caps).await.unwrap_or_default());
+        }
         let welcome = link::greet(&mut ws, hello).await?;
         if self.saved.node_id == 0 {
             self.saved.node_id = welcome.node_id;
@@ -141,7 +144,8 @@ impl Worker {
                     _ = tick.tick() => {
                         let readings = reader.sample(&devices);
                         let disks = agent_native::node_area::disks(&area_home);
-                        link::send(ws, &Wire::Readings { readings, sessions: 0, disks }, &[]).await?;
+                        let caps = tokio::task::spawn_blocking(crate::probe::system_caps).await.unwrap_or_default();
+                        link::send(ws, &Wire::Readings { readings, sessions: 0, disks, caps }, &[]).await?;
                     }
                     got = link::recv(ws) => match got {
                         None => return Err("the primary closed the link".into()),

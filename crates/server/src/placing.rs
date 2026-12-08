@@ -73,6 +73,7 @@ pub fn node_list(runner: &Runner) -> Vec<agentbench_core::nodes::Node> {
         n.last_placed = last == Some(n.id);
         n.outdated = outdated_of(&n.name, &s);
         n.caps = s.caps.clone();
+        n.caps_missing = missing_caps(runner.store(), n.id);
         if s.online && !s.version.is_empty() {
             n.version = s.version.clone();
         }
@@ -130,6 +131,7 @@ pub fn candidates(runner: &Runner, project: Id, primary_cap: u32) -> Vec<Candida
         cap: primary_cap,
         has_clone: true,
         outdated: String::new(),
+        caps: crate::probe::system_caps(),
     }];
     let cloned: Vec<Id> = store.worktrees(Some(project)).unwrap_or_default().into_iter().filter(|w| w.node != 0).map(|w| w.node).collect();
     let hosts = node_hosts(runner);
@@ -151,6 +153,7 @@ pub fn candidates(runner: &Runner, project: Id, primary_cap: u32) -> Vec<Candida
             cap,
             has_clone: cloned.contains(&n.id),
             outdated: outdated_of(&n.name, &s),
+            caps: s.caps.iter().filter(|c| !missing_caps(store, n.id).iter().any(|m| m.split(':').next() == Some(c.as_str()))).cloned().collect(),
         });
     }
     out
@@ -163,6 +166,37 @@ pub fn outdated_of(name: &str, s: &crate::link::State) -> String {
     agentbench_core::nodes::outdated_line(name, &s.version, &s.caps)
 }
 
+pub fn waiting_for_host(runner: &Runner) -> Vec<agentbench_core::WaitingIssue> {
+    let store = runner.store();
+    let todo: Vec<agentbench_core::Issue> = store.issues().unwrap_or_default().into_iter().filter(|i| i.state == agentbench_core::IssueState::Todo).collect();
+    let wanted: Vec<(Id, Vec<String>)> = todo.iter().map(|i| (i.id, crate::needs::of_issue(store, i))).filter(|(_, c)| !c.is_empty()).collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let hosts = candidates(runner, 0, 1);
+    wanted
+        .into_iter()
+        .filter_map(|(issue_id, caps)| {
+            let lacking: Vec<String> = caps.into_iter().filter(|c| !hosts.iter().any(|h| h.caps.iter().any(|x| x == c))).collect();
+            (!lacking.is_empty()).then_some(agentbench_core::WaitingIssue { issue_id, caps: lacking })
+        })
+        .collect()
+}
+
+pub fn missing_key(node: Id) -> String {
+    format!("node_caps_missing_{node}")
+}
+
+pub fn missing_caps(store: &Store, node: Id) -> Vec<String> {
+    store.setting(&missing_key(node)).ok().flatten().map(|v| v.lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect()).unwrap_or_default()
+}
+
+pub fn record_missing(store: &Store, node: Id, cap: &str, reason: &str) {
+    let mut rows: Vec<String> = missing_caps(store, node).into_iter().filter(|r| r.split(':').next() != Some(cap)).collect();
+    rows.push(format!("{cap}: {}", reason.replace('\n', " ")));
+    let _ = store.set_setting(&missing_key(node), &rows.join("\n"));
+}
+
 pub fn needs_for(store: &Store, issue: &agentbench_core::Issue) -> Vec<Need> {
     let project_tags = store.project(issue.project_id).map(|p| p.tags).unwrap_or_default();
     let mut needs = crate::placement::needs_of(issue.labels.iter().chain(project_tags.iter()));
@@ -170,6 +204,9 @@ pub fn needs_for(store: &Store, issue: &agentbench_core::Issue) -> Vec<Need> {
     let aliases = dirs::home_dir().and_then(|h| std::fs::read_to_string(h.join(".ssh").join("config")).ok()).map(|c| crate::placement::ssh_aliases(&c)).unwrap_or_default();
     if crate::placement::needs_proxy(&text, &crate::proxy::allowlist(store), &aliases) {
         needs.push(Need::Proxy);
+    }
+    for cap in crate::needs::of_issue(store, issue) {
+        needs.push(Need::Cap(cap));
     }
     needs
 }
@@ -191,10 +228,11 @@ pub fn decide(store: &Store, candidates: &[Candidate], needs: &[Need]) -> Outcom
 pub fn choose(runner: &Runner, issue: &agentbench_core::Issue, primary_cap: u32, started_on: &HashMap<Id, u32>) -> Outcome {
     let store = runner.store();
     let needs = needs_for(store, issue);
-    if needs.is_empty() && !has_nodes(store) {
+    if !has_nodes(store) {
         return Outcome::Primary;
     }
     let mut candidates = candidates(runner, issue.project_id, primary_cap);
+    candidates.retain(|c| c.node.is_none_or(|n| crate::needs::unplaceable(store, issue.id, n).is_none()));
     for c in candidates.iter_mut() {
         c.running += started_on.get(&c.node.unwrap_or(0)).copied().unwrap_or(0);
     }

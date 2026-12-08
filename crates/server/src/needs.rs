@@ -1,0 +1,362 @@
+use crate::probe::{ANDROID, CORE_DISK, CUDA_TOOLS, DATA_DISK, DISPLAY_TOOLS, FONTS, GPU, GPU_RUN, MAC_SSH, WIN_SSH};
+use crate::store::Store;
+use agentbench_core::{Id, Issue};
+
+pub struct Rule {
+    pub commands: &'static [&'static str],
+    pub words: &'static [&'static str],
+    pub needs: &'static [&'static str],
+}
+
+pub const RULES: &[Rule] = &[
+    Rule { commands: &["gpu-run", "nvidia-smi", "waiting-gpu"], words: &["cuda", "gpu0", "gpu1"], needs: &[GPU, GPU_RUN] },
+    Rule { commands: &["ncu", "nsys", "nvcc"], words: &[], needs: &[GPU, GPU_RUN, CUDA_TOOLS] },
+    Rule { commands: &["adb", "-gpu guest", "android emulator"], words: &["emulator", "apk"], needs: &[ANDROID] },
+    Rule { commands: &["ssh mac", "aarch64-apple"], words: &["mac test", "the macbook", "metal"], needs: &[MAC_SSH] },
+    Rule { commands: &["ssh win"], words: &["windows box", "windows test box"], needs: &[WIN_SSH] },
+    Rule { commands: &["hf download"], words: &["/core/", "hf_hub_cache", "model weights"], needs: &[CORE_DISK] },
+    Rule { commands: &[], words: &["/mnt/data", "cargo-target"], needs: &[DATA_DISK] },
+    Rule { commands: &["headless sway"], words: &["screenshot", "screenshots", "kittest", "lavapipe", "egui test", "egui tests"], needs: &[FONTS, DISPLAY_TOOLS] },
+];
+
+pub const PINNED_PROJECTS: &[(&str, &[&str])] = &[
+    ("inference-bench", &[GPU]),
+    ("tvbench", &[GPU]),
+    ("hwmedia", &[GPU]),
+    ("diagbench", &[GPU]),
+];
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn mentions(text: &str, keyword: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = text[from..].find(keyword) {
+        let start = from + at;
+        let end = start + keyword.len();
+        let before_ok = match text[..start].chars().next_back() {
+            None => true,
+            Some(p) if keyword.starts_with(is_word) => !is_word(p),
+            Some(p) => p.is_whitespace() || "\"'=(`".contains(p),
+        };
+        let after_ok = !keyword.ends_with(is_word) || !text[end..].chars().next().is_some_and(is_word);
+        if before_ok && after_ok {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
+pub fn docs_only(title: &str, labels: &[String]) -> bool {
+    let t = title.trim().to_ascii_lowercase();
+    t.starts_with("docs") || t.starts_with("doc:") || labels.iter().any(|l| l.eq_ignore_ascii_case("docs") || l.eq_ignore_ascii_case("documentation"))
+}
+
+pub fn soft_work(title: &str, labels: &[String]) -> bool {
+    const SOFT: [&str; 6] = ["docs", "doc", "documentation", "ci", "test", "tests"];
+    let lower = title.to_ascii_lowercase();
+    let mut tokens: Vec<String> = lower.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).map(String::from).collect();
+    tokens.extend(labels.iter().map(|l| l.to_ascii_lowercase()));
+    tokens.iter().any(|t| SOFT.contains(&t.as_str()))
+}
+
+pub fn names_gpu_command(text: &str) -> bool {
+    ["gpu-run", "nvidia-smi", "ncu", "nsys", "nvcc", "waiting-gpu"].iter().any(|k| mentions(text, k))
+}
+
+pub fn code_spans(body: &str) -> String {
+    body.split('`').enumerate().filter(|(i, _)| i % 2 == 1).map(|(_, s)| s).collect::<Vec<_>>().join("\n")
+}
+
+pub fn derive(title: &str, body: &str, labels: &[String], project: &str, project_needs: Option<&[String]>) -> Vec<String> {
+    let focus = format!("{title}\n{}\n{}", code_spans(body), labels.join("\n")).to_ascii_lowercase();
+    let text = format!("{title}\n{body}\n{}", labels.join("\n")).to_ascii_lowercase();
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |n: &str| {
+        if !out.iter().any(|o| o == n) {
+            out.push(n.to_string());
+        }
+    };
+    for rule in RULES {
+        if rule.commands.iter().any(|k| mentions(&text, k)) || rule.words.iter().any(|k| mentions(&focus, k)) {
+            rule.needs.iter().for_each(|n| add(n));
+        }
+    }
+    if code_spans(body).lines().any(|l| l.trim() == "/core") {
+        add(CORE_DISK);
+    }
+    let gpu_command = names_gpu_command(&text);
+    if project.eq_ignore_ascii_case("inference-bench") && mentions(&focus, "perf") && !(soft_work(title, labels) && !gpu_command) {
+        add(GPU);
+        add(GPU_RUN);
+    }
+    match project_needs {
+        Some(list) => list.iter().for_each(|n| add(n)),
+        None => {
+            if !docs_only(title, labels)
+                && !(project.eq_ignore_ascii_case("inference-bench") && soft_work(title, labels) && !gpu_command)
+                && let Some((_, pinned)) = PINNED_PROJECTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(project))
+            {
+                pinned.iter().for_each(|n| add(n));
+            }
+        }
+    }
+    out
+}
+
+pub fn project_needs_key(project: Id) -> String {
+    format!("project_needs_{project}")
+}
+
+pub fn project_needs(store: &Store, project: Id) -> Option<Vec<String>> {
+    let raw = store.setting(&project_needs_key(project)).ok().flatten()?;
+    Some(parse_list(&raw))
+}
+
+pub fn parse_list(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in raw.split(|c: char| c == ',' || c.is_whitespace()).map(|n| n.trim().to_ascii_lowercase()).filter(|n| !n.is_empty()) {
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+pub fn set_project_needs(store: &Store, project: Id, raw: &str) -> Result<Vec<String>, String> {
+    let list = parse_list(raw);
+    if let Some(bad) = list.iter().find(|n| !crate::probe::ALL.contains(&n.as_str())) {
+        return Err(format!("{bad} is not a capability; the known ones are {}", crate::probe::ALL.join(", ")));
+    }
+    store.set_setting(&project_needs_key(project), &list.join(",")).map_err(|e| e.0)?;
+    Ok(list)
+}
+
+pub fn of_issue(store: &Store, issue: &Issue) -> Vec<String> {
+    let project = store.project(issue.project_id).map(|p| p.name).unwrap_or_default();
+    let set = project_needs(store, issue.project_id);
+    derive(&issue.title, &issue.body, &issue.labels, &project, set.as_deref())
+}
+
+pub fn node_refusal(node: &agentbench_core::nodes::Node, wanted: &[String]) -> Option<String> {
+    let lacking: Vec<&str> = wanted.iter().map(String::as_str).filter(|w| !node.caps.iter().any(|c| c == w)).collect();
+    (!lacking.is_empty()).then(|| format!("node {} lacks {}; pass force: true to place it there anyway", node.name, lacking.join(", ")))
+}
+
+pub fn unplaceable_key(issue: Id, node: Id) -> String {
+    format!("unplaceable_{issue}_{node}")
+}
+
+pub fn unplaceable(store: &Store, issue: Id, node: Id) -> Option<String> {
+    store.setting(&unplaceable_key(issue, node)).ok().flatten().filter(|v| !v.is_empty())
+}
+
+const MISSING_PHRASES: &[&str] = &["no gpu", "not installed", "no such file", "not on this node", "no android sdk", "command not found", "has no gpu", "no fonts", "cannot find a font"];
+
+pub fn missing_from_reply(reply: &str, issue_text: &str) -> Vec<String> {
+    let lower = reply.to_ascii_lowercase();
+    if !MISSING_PHRASES.iter().any(|p| lower.contains(p)) {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for (words, cap) in [
+        (&["gpu", "cuda", "nvidia", "nvcc", "ncu", "gpu-run"][..], GPU),
+        (&["android", "emulator", "adb"][..], ANDROID),
+        (&["font", "fonts"][..], FONTS),
+        (&["/mnt/data"][..], DATA_DISK),
+        (&["/core"][..], CORE_DISK),
+        (&["ssh mac", "macbook"][..], MAC_SSH),
+        (&["ssh win"][..], WIN_SSH),
+        (&["sway", "grim"][..], DISPLAY_TOOLS),
+    ] {
+        let said = words.iter().any(|w| mentions(&lower, w));
+        let named = words.iter().any(|w| mentions(&issue_text.to_ascii_lowercase(), w)) || cap == FONTS;
+        if said && named && !out.iter().any(|o| o == cap) {
+            out.push(cap.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(title: &str, body: &str) -> Vec<String> {
+        derive(title, body, &[], "agentbench", None)
+    }
+
+    #[test]
+    fn gpu_keywords_need_gpu_and_the_lock_helper() {
+        assert_eq!(d("profile the kernel", "run it with gpu-run any"), [GPU, GPU_RUN]);
+        assert_eq!(d("needs CUDA", ""), [GPU, GPU_RUN]);
+        assert!(d("x", "the GPU and CUDA are described in a plain sentence").is_empty());
+        assert_eq!(d("x", "run `CUDA` on"), [GPU, GPU_RUN]);
+        let with_label = derive("x", "", &["waiting-gpu".to_string()], "agentbench", None);
+        assert_eq!(with_label, [GPU, GPU_RUN]);
+    }
+
+    #[test]
+    fn profilers_also_need_the_cuda_tools() {
+        assert_eq!(d("ncu report", ""), [GPU, GPU_RUN, CUDA_TOOLS]);
+    }
+
+    #[test]
+    fn android_keywords() {
+        assert_eq!(d("run the Android emulator step", ""), [ANDROID]);
+        assert_eq!(d("adb logcat", ""), [ANDROID]);
+        assert_eq!(d("build the APK", ""), [ANDROID]);
+        assert_eq!(d("run with -gpu guest", ""), [ANDROID]);
+    }
+
+    #[test]
+    fn mac_and_windows_keywords() {
+        assert_eq!(d("test on ssh mac", ""), [MAC_SSH]);
+        assert_eq!(d("aarch64-apple-darwin build", ""), [MAC_SSH]);
+        assert_eq!(d("Metal shader", ""), [MAC_SSH]);
+        assert_eq!(d("check the Windows box", ""), [WIN_SSH]);
+    }
+
+    #[test]
+    fn disks_and_display() {
+        assert_eq!(d("download with hf download", ""), [CORE_DISK]);
+        assert_eq!(d("put it under `/core/models`", ""), [CORE_DISK]);
+        assert!(d("x", "an io stall from /core halves the cap").is_empty());
+        assert!(d("an io stall from /core halves the cap", "").is_empty());
+        assert_eq!(d("x", "weights live on `/core`"), [CORE_DISK]);
+        assert_eq!(d("x", "CARGO_TARGET_DIR=`/mnt/data/cargo-target/x`"), [DATA_DISK]);
+        assert_eq!(d("CARGO_TARGET_DIR=/mnt/data/cargo-target/x", ""), [DATA_DISK]);
+        assert_eq!(d("add a kittest", ""), [FONTS, DISPLAY_TOOLS]);
+        assert_eq!(d("take screenshots headless", ""), [FONTS, DISPLAY_TOOLS]);
+    }
+
+    #[test]
+    fn a_core_crate_path_or_a_plain_word_is_not_a_need() {
+        assert!(d("edit crates/core/src/lib.rs", "the corelib and a metallic finish and apkg").is_empty());
+    }
+
+    #[test]
+    fn perf_on_inference_bench_needs_the_gpu() {
+        assert_eq!(derive("perf regression", "", &[], "inference-bench", Some(&[])), [GPU, GPU_RUN]);
+        assert!(derive("perf regression", "", &[], "agentbench", None).is_empty());
+    }
+
+    #[test]
+    fn soft_work_on_inference_bench_is_not_pinned_unless_it_names_a_gpu_command() {
+        assert!(derive("Master is red: docs_links fails", "paths in docs/perf/basalt.md", &[], "inference-bench", None).is_empty());
+        assert!(derive("CI is red", "perf job", &[], "inference-bench", None).is_empty());
+        assert!(derive("x", "a perf test", &["test".to_string()], "inference-bench", None).is_empty());
+        assert_eq!(derive("CI perf", "run `gpu-run any -- bench`", &[], "inference-bench", None), [GPU, GPU_RUN]);
+        assert_eq!(derive("Decode is slow", "", &[], "inference-bench", None), [GPU]);
+    }
+
+    #[test]
+    fn a_pinned_project_needs_its_caps_unless_the_issue_is_docs_only() {
+        assert_eq!(derive("fix the loader", "", &[], "tvbench", None), [GPU]);
+        assert!(derive("docs: describe the loader", "", &[], "tvbench", None).is_empty());
+        assert!(derive("fix the loader", "", &["docs".to_string()], "diagbench", None).is_empty());
+    }
+
+    #[test]
+    fn a_project_setting_replaces_the_default_pin_and_adds_to_the_keywords() {
+        let set = ["fonts".to_string()];
+        assert_eq!(derive("fix the loader", "", &[], "tvbench", Some(&set)), [FONTS]);
+        assert_eq!(derive("fix the loader", "", &[], "tvbench", Some(&[])), Vec::<String>::new());
+        assert_eq!(derive("gpu-run it", "", &[], "x", Some(&set)), [GPU, GPU_RUN, FONTS]);
+    }
+
+    #[test]
+    fn the_project_setting_is_stored_and_validated() {
+        let store = Store::memory().unwrap();
+        assert_eq!(project_needs(&store, 5), None);
+        assert_eq!(set_project_needs(&store, 5, "GPU, fonts gpu").unwrap(), ["gpu", "fonts"]);
+        assert_eq!(project_needs(&store, 5), Some(vec!["gpu".to_string(), "fonts".to_string()]));
+        assert!(set_project_needs(&store, 5, "gpu,wings").is_err());
+        assert_eq!(set_project_needs(&store, 6, "").unwrap(), Vec::<String>::new());
+        assert_eq!(project_needs(&store, 6), Some(Vec::new()));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_report_on_this_host_and_a_copy_of_the_store() {
+        println!("REAL PROBE: {:?}", crate::probe::system_caps());
+        let path = std::env::var("AB_COPY").unwrap();
+        let store = Store::open(std::path::Path::new(&path)).unwrap();
+        let names: std::collections::HashMap<Id, String> = store.projects().unwrap().into_iter().map(|p| (p.id, p.name)).collect();
+        let mut issues = store.issues().unwrap();
+        issues.sort_by_key(|i| std::cmp::Reverse(i.id));
+        let last: Vec<_> = issues.into_iter().take(60).collect();
+        let mut pinned = 0;
+        let mut shown = 0;
+        for i in &last {
+            let project = names.get(&i.project_id).cloned().unwrap_or_default();
+            let got = derive(&i.title, &i.body, &i.labels, &project, Some(&[]));
+            let with_pins = derive(&i.title, &i.body, &i.labels, &project, None);
+            if got.is_empty() && !with_pins.is_empty() {
+                println!("PROJECT PIN #{} [{project}] {:?}", i.id, i.title);
+            }
+            if !got.is_empty() {
+                pinned += 1;
+                if shown < 10 {
+                    shown += 1;
+                    let text = format!("{} {}", i.title, i.body).to_ascii_lowercase();
+                    let hit: Vec<&str> = RULES.iter().flat_map(|r| r.commands.iter().chain(r.words.iter()).copied()).filter(|k| mentions(&text, k)).collect();
+                    println!("PINNED #{} [{project}] {:?} -> {got:?} via {hit:?}", i.id, i.title);
+                }
+            }
+        }
+        println!("CORPUS: {pinned} of {} pinned", last.len());
+    }
+
+    #[test]
+    fn three_real_shaped_issues_are_placed_on_the_capable_node_or_the_primary_never_the_i9() {
+        use crate::placement::{Candidate, Need, Outcome, place};
+        let host = |name: &str, node: Option<Id>, caps: &[&str]| Candidate {
+            node,
+            name: name.into(),
+            os: "linux".into(),
+            gpu: false,
+            online: true,
+            barred: false,
+            state: agentbench_core::PressureState::Ok,
+            reason: String::new(),
+            mem_available: Some(40 << 30),
+            largest_worker: Some(4 << 30),
+            running: 0,
+            cap: 4,
+            has_clone: true,
+            outdated: String::new(),
+            caps: caps.iter().map(|c| c.to_string()).collect(),
+        };
+        let all = crate::probe::ALL;
+        let capable = host("capable", Some(1), &all);
+        let i9 = host("i9", Some(2), &["gh_auth"]);
+        let hosts = [capable, i9];
+        let cases = [
+            ("inference-bench", "Decode attention perf", "Profile with `gpu-run any -- ncu` and compare to the baseline", Outcome::Node(1)),
+            ("agentbench", "Quota timer on mobile", "Check it in the `Android emulator` with `adb`", Outcome::Node(1)),
+            ("agentbench", "docs: describe the node caps", "Explain the GPU and CUDA caps in plain words", Outcome::Node(1)),
+        ];
+        for (project, title, body, _) in &cases {
+            let needs: Vec<Need> = derive(title, body, &[], project, None).into_iter().map(Need::Cap).collect();
+            let got = place(&hosts, &needs, Some(1));
+            println!("PLACE [{project}] {title:?} needs {needs:?} -> {got:?}");
+            if needs.is_empty() {
+                assert_eq!(got, Outcome::Node(2), "a job that needs nothing may take the i9");
+            } else {
+                assert_eq!(got, Outcome::Node(1), "{title}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reply_naming_a_missing_tool_the_issue_uses_yields_the_cap() {
+        let issue = "profile with ncu on the GPU and run the Android emulator";
+        assert_eq!(missing_from_reply("BLOCKED #1 this node has no GPU", issue), [GPU]);
+        assert_eq!(missing_from_reply("adb: command not found", issue), [ANDROID]);
+        assert!(missing_from_reply("BLOCKED #1 needs the API token", issue).is_empty());
+        assert!(missing_from_reply("no GPU here", "rename a field").is_empty());
+    }
+}

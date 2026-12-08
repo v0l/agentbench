@@ -163,6 +163,17 @@ impl Links {
         }
     }
 
+    pub(crate) fn note_host_caps(&self, id: Id, conn: u64, host: Vec<String>) {
+        if host.is_empty() {
+            return;
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
+            l.caps.retain(|c| !crate::probe::is_host_cap(c));
+            l.caps.extend(host);
+        }
+    }
+
     fn updated(&self, id: Id, ok: bool, reason: String) {
         let waiting = self.updates.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         if let Some(tx) = waiting {
@@ -371,7 +382,8 @@ where
     tracing::info!("node {id} linked");
     let node_version = seen.version.clone();
     let (conn, mut commands) = links.begin(id, &name, &seen.os, capacity.gpus, capacity.held, capacity.disk_free);
-    links.note_build(id, conn, &node_version, caps);
+    links.note_build(id, conn, &node_version, caps.iter().filter(|c| !crate::probe::is_host_cap(c)).cloned().collect());
+    links.note_host_caps(id, conn, caps.into_iter().filter(|c| crate::probe::is_host_cap(c)).collect());
     let barred = excluded(&store, &name);
     let mut mirror = tokio::time::interval(links.mirror_every);
     let mut live = tokio::time::interval(LIVE_EVERY);
@@ -431,7 +443,8 @@ where
                             let _ = out.send(reply.frame(call));
                         });
                     }
-                    Wire::Readings { readings, sessions, disks } => {
+                    Wire::Readings { readings, sessions, disks, caps } => {
+                        links.note_host_caps(id, conn, caps);
                         links.note_disks(id, conn, disks);
                         let limits = crate::pressure::limits(&store);
                         let configured = crate::placing::node_cap(&store);
