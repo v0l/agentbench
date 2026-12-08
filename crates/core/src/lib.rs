@@ -2918,6 +2918,10 @@ pub struct PressureReadings {
     pub worker_resident: Option<u64>,
     #[serde(default)]
     pub io_devices: Vec<IoDevice>,
+    #[serde(default)]
+    pub cpu_busy10: Option<f32>,
+    #[serde(default)]
+    pub mem_total: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2945,6 +2949,44 @@ pub struct HostPressure {
     pub areas: Vec<AreaReading>,
     #[serde(default)]
     pub reason_detail: String,
+    #[serde(default)]
+    pub lines: PressureLines,
+    #[serde(default)]
+    pub measures: Vec<MeasureReading>,
+    #[serde(default)]
+    pub not_workers: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PressureLines {
+    #[serde(default)]
+    pub disk: f32,
+    #[serde(default)]
+    pub cpu: f32,
+    #[serde(default)]
+    pub ram: f32,
+    #[serde(default)]
+    pub hold_secs: u64,
+}
+
+impl Default for PressureLines {
+    fn default() -> PressureLines {
+        PressureLines { disk: 80.0, cpu: 80.0, ram: 80.0, hold_secs: 60 }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MeasureReading {
+    #[serde(default)]
+    pub measure: String,
+    #[serde(default)]
+    pub ten: Option<f32>,
+    #[serde(default)]
+    pub sixty: Option<f32>,
+    #[serde(default)]
+    pub line: f32,
+    #[serde(default)]
+    pub note: String,
 }
 
 impl HostPressure {
@@ -3002,6 +3044,14 @@ pub struct AutopilotPatch {
     pub judge_unset_goals: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressure: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure_disk_pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure_cpu_pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure_ram_pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure_hold_secs: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

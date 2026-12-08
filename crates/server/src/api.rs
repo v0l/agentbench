@@ -3970,17 +3970,22 @@ mod tests {
         assert_eq!(a["pressure"]["state"], "ok");
         let ap = crate::autopilot::Autopilot::new(f.api.runner.clone());
         f.api.runner.store().set_setting("autopilot_cap", "8").unwrap();
-        let busy = agentbench_core::PressureReadings { known: true, io_some10: Some(22.0), io_some60: Some(22.0), ..Default::default() };
+        let busy = agentbench_core::PressureReadings {
+            known: true,
+            io_devices: vec![agentbench_core::IoDevice { device: "nvme0n1".into(), paths: vec!["/".into()], busy10: 90.0, busy60: 90.0, ignored: false }],
+            ..Default::default()
+        };
         for t in 0..=6 {
             ap.observe_pressure(busy.clone(), t * 10_000);
         }
         let (_, a) = call(&f.app, "GET", "/api/autopilot", None, T).await;
         let p = &a["pressure"];
         assert_eq!((p["state"].as_str(), p["effective_cap"].as_u64(), p["configured_cap"].as_u64()), (Some("pressure"), Some(4), Some(8)), "{a}");
-        assert_eq!(p["reason"], "io stall 22 percent");
+        assert!(p["reason"].as_str().unwrap().starts_with("disk nvme0n1 (/) busy 90 percent"), "{a}");
         assert_eq!(p["since"], 60_000);
-        assert_eq!(p["readings"]["io_some10"], 22.0);
-        assert!(a["activity"].as_array().unwrap().iter().any(|l| l["text"].as_str().unwrap().contains("host pressure ok to pressure on the primary: io stall 22 percent")), "{a}");
+        assert_eq!(p["lines"]["disk"], 80.0);
+        assert_eq!(p["measures"][0]["ten"], 90.0);
+        assert!(a["activity"].as_array().unwrap().iter().any(|l| l["text"].as_str().unwrap().contains("host pressure ok to pressure on the primary: disk nvme0n1")), "{a}");
         let (_, o) = call(&f.app, "GET", "/api/overview", None, T).await;
         assert_eq!(o["autopilot"]["pressure"]["effective_cap"], 4);
     }

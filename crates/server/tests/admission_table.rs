@@ -139,7 +139,7 @@ fn drive(row: &Row, r: &Readings, l: &Limits) -> History {
     let mut h = History::default();
     let mut t = 0;
     while t <= row.hold_secs * 1000 {
-        h.observe(r, l, t);
+        h.observe(r, l, row.cap, t);
         t += 1000;
     }
     h
@@ -171,7 +171,11 @@ fn rows() -> Vec<Row> {
             .swap(90_000.0, 40.0)
             .ram(70.0, 70.0)
             .disk(60.0, 60.0),
-        Row::new("swap space at 86 percent").swap(0.0, 86.0).expect(true, 4, m(Measure::SwapSpace)),
+        Row::new("swap space at 86 percent").swap(100.0, 86.0).expect(
+            true,
+            4,
+            m(Measure::SwapSpace),
+        ),
         Row::new("pressure with 0 running admits one").disk(90.0, 90.0).expect(
             true,
             4,
@@ -324,7 +328,7 @@ fn critical_memory_refuses_every_start() {
     let mut h = History::default();
     let mut t = 0;
     while t <= 60_000 {
-        h.observe(&r, &l, t);
+        h.observe(&r, &l, 8, t);
         t += 1000;
     }
     let d = admission(&r, &l, 0, 8, &h);

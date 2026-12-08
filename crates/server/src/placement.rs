@@ -31,9 +31,15 @@ impl Candidate {
         if self.barred {
             return Some("excluded in settings".into());
         }
-        if self.state != PressureState::Ok {
-            let why = if self.reason.is_empty() { String::new() } else { format!(": {}", self.reason) };
-            return Some(format!("{}{why}", self.state.as_str()));
+        let why = if self.reason.is_empty() { String::new() } else { format!(": {}", self.reason) };
+        match self.state {
+            PressureState::Ok => {}
+            PressureState::Pressure => {
+                if self.running >= self.cap {
+                    return Some(format!("at its pressure cap, {} of {}{why}", self.running, self.cap));
+                }
+            }
+            state => return Some(format!("{}{why}", state.as_str())),
         }
         if self.running >= self.cap {
             return Some(format!("at its cap, {} of {}", self.running, self.cap));
@@ -286,13 +292,56 @@ mod tests {
     }
 
     #[test]
-    fn a_node_in_pressure_is_skipped() {
+    fn a_node_in_pressure_at_its_pressure_cap_is_skipped() {
         let mut busy = host("busy", Some(1), 60, 4);
         busy.state = PressureState::Pressure;
-        busy.reason = "io stall 22 percent".into();
+        busy.cap = 2;
+        busy.running = 2;
+        busy.reason = "disk nvme0n1 busy 90 percent".into();
         let calm = host("calm", Some(2), 20, 4);
         assert_eq!(place(&[host("primary", None, 10, 4), busy.clone(), calm.clone()], &[], None), Outcome::Primary);
         assert_eq!(place(&[host("primary", None, 10, 4), busy, calm], &[], Some(0)), Outcome::Node(2));
+    }
+
+    fn pressured(running: u32, cap: u32, reason: &str) -> Candidate {
+        let mut p = host("primary", None, 30, 4);
+        p.state = PressureState::Pressure;
+        p.running = running;
+        p.cap = cap;
+        p.reason = reason.into();
+        p
+    }
+
+    #[test]
+    fn pressure_with_zero_workers_running_admits_a_start() {
+        let p = pressured(0, 1, "io busy 90 percent, transmission-da, not caused by workers");
+        assert_eq!(p.refusal(), None);
+        assert_eq!(place(&[p], &[], None), Outcome::Primary);
+    }
+
+    #[test]
+    fn pressure_with_room_under_the_pressure_cap_admits_a_start() {
+        assert_eq!(pressured(1, 4, "disk busy").refusal(), None);
+    }
+
+    #[test]
+    fn pressure_at_the_pressure_cap_refuses_with_the_cap_text_and_the_cause() {
+        let why = pressured(3, 3, "disk nvme0n1 busy 90 percent (our sessions)").refusal().unwrap();
+        assert!(why.starts_with("at its pressure cap, 3 of 3") && why.contains("our sessions"), "{why}");
+    }
+
+    #[test]
+    fn the_refusal_for_foreign_pressure_says_not_caused_by_workers() {
+        let why = pressured(3, 3, "disk nvme0n1 busy 90 percent (transmission-da, not caused by workers)").refusal().unwrap();
+        assert!(why.contains("not caused by workers"), "{why}");
+    }
+
+    #[test]
+    fn critical_refuses_every_start_even_with_nothing_running() {
+        let mut p = pressured(0, 0, "critical memory: 2.0 GB available");
+        p.state = PressureState::Critical;
+        assert!(p.refusal().unwrap().starts_with("critical"));
+        assert!(matches!(place(&[p], &[], None), Outcome::Nowhere(_)));
     }
 
     #[test]
@@ -446,9 +495,11 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_node_in_pressure_waits_instead_of_falling_back() {
+    fn a_pinned_node_at_its_pressure_cap_waits_instead_of_falling_back() {
         let mut busy = host("builder", Some(1), 50, 4);
         busy.state = PressureState::Pressure;
+        busy.cap = 1;
+        busy.running = 1;
         let needs = needs_of(&["node:builder".to_string()]);
         assert!(matches!(place(&[host("primary", None, 90, 0), busy], &needs, None), Outcome::Nowhere(_)));
     }

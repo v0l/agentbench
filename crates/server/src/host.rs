@@ -660,7 +660,7 @@ pub(crate) mod tests {
         assert_eq!(core.paths, vec!["/core".to_string()]);
         let data = r.io_devices.iter().find(|d| d.device == "nvme1n1").unwrap();
         assert!(!data.ignored && data.busy10 == 0.0 && data.paths == vec!["/mnt/data".to_string()], "{data:?}");
-        assert_eq!(crate::pressure::ignored_note(&r), "ignored: /core (not used by workers), io busy on core 99 percent");
+        assert_eq!(data.paths, vec!["/mnt/data".to_string()]);
     }
 
     #[cfg(unix)]

@@ -234,8 +234,9 @@ pub fn state_for(runner: &Runner) -> AutopilotState {
         st.disk_low_free = free;
     }
     let watching = crate::pressure::enabled(store);
+    let running = crate::placing::running_by_node(runner).get(&0).copied().unwrap_or(0);
     let monitor = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
-    st.pressure = Some(monitor.current(st.cap, &limits)).map(|mut p| {
+    st.pressure = Some(monitor.current(st.cap, running, &limits)).map(|mut p| {
         p.enabled &= watching;
         p.lsp_servers = lsp.servers as u32;
         p.lsp_resident = lsp.bytes;
@@ -304,6 +305,26 @@ pub fn apply(store: &Store, patch: &AutopilotPatch) -> Result<AutopilotState, St
     if let Some(on) = patch.pressure {
         store.set_setting(crate::pressure::SETTING, if on { "on" } else { "off" })?;
         store.log_autopilot(None, None, if on { "host pressure watch is on" } else { "host pressure watch is off" })?;
+    }
+    for (key, name, value) in [
+        ("disk_pct", "disk", patch.pressure_disk_pct),
+        ("cpu_pct", "cpu", patch.pressure_cpu_pct),
+        ("ram_pct", "ram", patch.pressure_ram_pct),
+    ] {
+        if let Some(v) = value {
+            if !v.is_finite() || !(1.0..=100.0).contains(&v) {
+                return Err(StoreError(format!("the pressure line for {name} must be between 1 and 100, got {v}")));
+            }
+            store.set_setting(&format!("{}_{key}", crate::pressure::SETTING), &v.to_string())?;
+            store.log_autopilot(None, None, &format!("pressure line {name} {v} percent"))?;
+        }
+    }
+    if let Some(n) = patch.pressure_hold_secs {
+        if n == 0 || n > 3600 {
+            return Err(StoreError(format!("the pressure hold time must be between 1 and 3600 seconds, got {n}")));
+        }
+        store.set_setting(&format!("{}_hold_secs", crate::pressure::SETTING), &n.to_string())?;
+        store.log_autopilot(None, None, &format!("pressure hold {n} seconds"))?;
     }
     if let Some(on) = patch.auto_close {
         store.set_setting(AUTO_CLOSE, if on { "1" } else { "0" })?;
@@ -1032,11 +1053,7 @@ impl Autopilot {
         for e in &events {
             match e {
                 Event::Changed { from, to, reason, cap } => {
-                    let named = crate::pressure::culprit_reason(&self.pressure_areas());
-                    let reason = &match named {
-                        Some(n) if *to != PressureState::Ok => format!("{n} ({reason})"),
-                        _ => reason.clone(),
-                    };
+                    let reason = &reason.clone();
                     let line = match to {
                         PressureState::Critical => format!("host pressure {} to critical on the primary: {reason}; no new workers start (0 of {configured})", from.as_str()),
                         PressureState::Pressure => format!("host pressure {} to pressure on the primary: {reason}; scaled to {cap} of {configured} workers", from.as_str()),
@@ -1064,7 +1081,12 @@ impl Autopilot {
     pub fn pressure_areas(&self) -> Vec<agentbench_core::AreaReading> {
         let limits = crate::pressure::limits(self.store());
         let configured = number(self.store(), CAP, DEFAULT_CAP);
-        self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).current(configured, &limits).areas
+        let running = self.running_workers();
+        self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).current(configured, running, &limits).areas
+    }
+
+    fn running_workers(&self) -> u32 {
+        self.store().workers().unwrap_or_default().iter().filter(|w| is_active(&w.state) && self.runner.is_running(w.session)).count() as u32
     }
 
     fn pause_and_resume_hosts(&self, limits: &crate::pressure::Limits) {
@@ -1158,7 +1180,9 @@ impl Autopilot {
             return configured;
         }
         let limits = crate::pressure::limits(store);
-        self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).cap(configured, &limits)
+        let running = self.running_workers();
+        let m = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
+        m.decision(configured, running, m.last_at(), &limits).effective_cap
     }
 
     pub fn tick_at(&self, now: i64) {
@@ -3573,7 +3597,7 @@ mod tests {
     }
 
     fn memory_only() -> agentbench_core::PressureReadings {
-        agentbench_core::PressureReadings { memory_some10: Some(30.0), memory_some60: Some(30.0), swap_used: Some(32 << 30), ..crate::pressure::tests::calm() }
+        agentbench_core::PressureReadings { mem_total: Some(64 << 30), mem_available: Some(8 << 30), swap_used: Some(32 << 30), ..crate::pressure::tests::calm() }
     }
 
     fn pause_texts(r: &Rig, sid: agentbench_core::SessionId) -> Vec<String> {
@@ -3595,12 +3619,10 @@ mod tests {
         assert!(pause_texts(&r, h.node).is_empty(), "the node is healthy");
         let text = &on_primary[0];
         assert!(text.starts_with("the primary is under heavy memory pressure"), "{text}");
-        assert!(text.contains("memory stall 30.0 percent over 10 seconds and 30.0 percent over 60 seconds"), "{text}");
-        assert!(text.contains("32 GB of swap in use") && text.contains("/proc/pressure/memory"), "{text}");
-        assert!(!text.contains("IO") && !text.contains("io") && !text.contains("/proc/pressure/io"), "{text}");
-        assert!(text.contains("the larger of 5 percent and this host's own 95th percentile"), "{text}");
+        assert!(text.contains("ram used 88 percent over 10 s and 88 percent over 60 s"), "{text}");
+        assert!(!text.contains("/proc/pressure/io"), "{text}");
         let lines = feed(&r);
-        assert!(lines.iter().any(|l| l.contains("on the primary") && l.contains("memory stall")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("on the primary") && l.contains("ram used")), "{lines:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3621,13 +3643,13 @@ mod tests {
         use crate::pressure::tests::calm;
         let r = rig(LONG);
         let h = one_session_per_host(&r);
-        let io = agentbench_core::PressureReadings { io_some10: Some(22.0), io_some60: Some(22.0), ..calm() };
+        let io = agentbench_core::PressureReadings { io_devices: vec![crate::pressure::tests::dev("nvme0n1", "/", 90.0, false)], ..calm() };
         load_hosts(&r, &h, &calm(), &io, 0, 100 * S);
         let on_node = pause_texts(&r, h.node);
         assert_eq!(on_node.len(), 1, "{on_node:?}");
         let text = &on_node[0];
         assert!(text.starts_with("builder is under heavy io pressure"), "{text}");
-        assert!(text.contains("io stall 22.0 percent") && text.contains("/proc/pressure/io"), "{text}");
+        assert!(text.contains("disk nvme0n1 (/) busy 90 percent over 10 s and 90 percent over 60 s"), "{text}");
         assert!(!text.contains("memory") && !text.contains("swap") && !text.contains("free -g"), "{text}");
         assert!(pause_texts(&r, h.primary).is_empty());
     }
@@ -3822,11 +3844,11 @@ mod tests {
         let st = state_for(&r.ap.runner);
         let p = st.pressure.clone().unwrap();
         assert_eq!((p.state, p.effective_cap, p.configured_cap), (agentbench_core::PressureState::Pressure, 2, 4));
-        assert_eq!(p.reason, "io stall 22 percent");
-        assert!(st.status_line().contains("scaled to 2 of 4: io stall 22 percent"), "{}", st.status_line());
+        assert!(p.reason.starts_with("disk nvme1n1 (/mnt/data) busy 90 percent over 10 s and 90 percent over 60 s"), "{}", p.reason);
+        assert!(st.status_line().contains("scaled to 2 of 4: disk nvme1n1"), "{}", st.status_line());
         let changes: Vec<String> = feed(&r).into_iter().filter(|l| l.contains("host pressure ok to pressure on the primary")).collect();
         assert_eq!(changes.len(), 1, "{changes:?}");
-        assert!(changes[0].contains("io stall 22 percent") && changes[0].contains("scaled to 2 of 4"), "{}", changes[0]);
+        assert!(changes[0].contains("disk nvme1n1") && changes[0].contains("scaled to 2 of 4"), "{}", changes[0]);
     }
 
     #[tokio::test]
@@ -3947,8 +3969,8 @@ mod tests {
         }
         let p = state_for(&r.ap.runner).pressure.unwrap();
         assert_eq!((p.state, p.effective_cap), (agentbench_core::PressureState::Critical, 0));
-        assert_eq!(p.reason, "swap 91 percent full while memory stall rises to 3.0 percent");
-        assert!(feed(&r).iter().any(|l| l.contains("to critical on the primary: swap 91 percent full")), "{:?}", feed(&r));
+        assert!(p.reason.contains("swap 91 percent full while memory stall rises to 3.0 percent"), "{}", p.reason);
+        assert!(feed(&r).iter().any(|l| l.contains("to critical on the primary") && l.contains("swap 91 percent full")), "{:?}", feed(&r));
 
         let off = pressure_rig(2, 4);
         off.store.set_setting("autopilot_pressure_swap_full_pct", "0").unwrap();
@@ -3956,7 +3978,7 @@ mod tests {
         off.ap.tick();
         let p = state_for(&off.ap.runner).pressure.unwrap();
         assert_eq!(p.state, agentbench_core::PressureState::Ok);
-        assert_eq!(p.reason, "swap 42 GB used, idle");
+        assert_eq!(p.reason, "no measure at or above its line");
         assert_eq!(running_issues(&off), 2);
     }
 

@@ -1878,6 +1878,10 @@ impl Api for StoreApi {
                     untrusted_turns_per_day: num("untrusted_turns_per_day"),
                     judge_unset_goals: flag("judge_unset_goals"),
                     pressure: flag("pressure"),
+                    pressure_disk_pct: args.get("pressure_disk_pct").and_then(Value::as_f64).map(|v| v as f32),
+                    pressure_cpu_pct: args.get("pressure_cpu_pct").and_then(Value::as_f64).map(|v| v as f32),
+                    pressure_ram_pct: args.get("pressure_ram_pct").and_then(Value::as_f64).map(|v| v as f32),
+                    pressure_hold_secs: args.get("pressure_hold_secs").and_then(Value::as_u64),
                 };
                 let mut state = crate::autopilot::apply(s, &patch).map_err(|e| e.0)?;
                 if let Ok(runner) = self.runner.get() {

@@ -14,6 +14,7 @@ pub struct Limits {
     pub hold_ms: i64,
     pub critical_hold_ms: i64,
     pub cooldown_ms: i64,
+    pub step_ms: i64,
 }
 
 impl Default for Limits {
@@ -27,6 +28,7 @@ impl Default for Limits {
             hold_ms: 60_000,
             critical_hold_ms: 30_000,
             cooldown_ms: 300_000,
+            step_ms: 120_000,
         }
     }
 }
@@ -158,8 +160,10 @@ pub fn hits(r: &Readings, l: &Limits) -> Vec<Hit> {
     if let Some((ten, sixty)) = over(r.ram, l.line(Measure::Ram)) {
         out.push(Hit { measure: Measure::Ram, detail: "used".into(), ten, sixty });
     }
-    if let Some(pct) =
-        r.swap_space_pct.filter(|p| l.swap_full_pct > 0.0 && *p > l.line(Measure::SwapSpace))
+    let swapping = r.swap_rate.is_some_and(|rate| rate > 0.0);
+    if let Some(pct) = r
+        .swap_space_pct
+        .filter(|p| swapping && l.swap_full_pct > 0.0 && *p > l.line(Measure::SwapSpace))
     {
         out.push(Hit { measure: Measure::SwapSpace, detail: "used".into(), ten: pct, sixty: pct });
     }
@@ -205,10 +209,11 @@ pub struct History {
     pub state: PressureState,
     pub since: i64,
     pub foreign: bool,
+    pub recover: Option<(u32, i64)>,
     held: BTreeMap<Measure, i64>,
     calm_since: Option<i64>,
     critical_quiet_since: Option<i64>,
-    now: i64,
+    pub now: i64,
 }
 
 impl History {
@@ -224,6 +229,7 @@ impl History {
         &mut self,
         r: &Readings,
         l: &Limits,
+        configured: u32,
         now: i64,
     ) -> Option<(PressureState, PressureState)> {
         self.now = now;
@@ -271,6 +277,10 @@ impl History {
         to.map(|to| {
             self.state = to;
             self.since = now;
+            self.recover = match to {
+                PressureState::Ok => Some((pressure_cap(configured), now)),
+                _ => None,
+            };
             (from, to)
         })
     }
@@ -404,7 +414,13 @@ pub fn admission(
             let cap = if h.foreign { base.max(running.min(configured_cap)) } else { base };
             if configured_cap == 0 { 0 } else { cap.max(1) }
         }
-        _ => configured_cap,
+        _ => match h.recover {
+            Some((base, at)) => {
+                let steps = ((h.now - at).max(0) / l.step_ms.max(1)) as u32;
+                base.saturating_add(steps).min(configured_cap)
+            }
+            None => configured_cap,
+        },
     };
     Decision { admit: running < effective_cap, effective_cap, reason }
 }

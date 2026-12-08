@@ -12,7 +12,7 @@ pub fn node_cap(store: &Store) -> u32 {
     crate::autopilot::number(store, NODE_CAP, global)
 }
 
-fn running_by_node(runner: &Runner) -> HashMap<Id, u32> {
+pub(crate) fn running_by_node(runner: &Runner) -> HashMap<Id, u32> {
     let store = runner.store();
     let mut out: HashMap<Id, u32> = HashMap::new();
     for w in store.workers().unwrap_or_default() {
