@@ -4,6 +4,7 @@
     "arch": "x86_64",
     "cap": 4,
     "caps": [],
+    "caps_missing": [],
     "created_at": 1,
     "disk_free": 0,
     "disks": [],

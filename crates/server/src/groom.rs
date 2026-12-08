@@ -221,6 +221,8 @@ impl Autopilot {
             })
             .collect();
         let text = message(&entries, idle_minutes(store), now);
+        let open = crate::replies::open_count(store);
+        let text = if open > 0 { format!("{text}\n\nThe user also has {open} open messages in the supervisor chat: reply_to each.") } else { text };
         let names: Vec<String> = entries.iter().map(|e| e.project.name.clone()).collect();
         match self.runner.tell(&sup, &text, Origin::named(SOURCE.into(), None)) {
             Ok(()) => {

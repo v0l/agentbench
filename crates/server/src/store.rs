@@ -693,6 +693,13 @@ pub struct OpenItem {
     pub log_id: Option<Id>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct OldAsk {
+    pub question: String,
+    pub arrived_at: i64,
+    pub issue_id: Option<Id>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewLogItem<'a> {
     pub supervisor: Option<SessionId>,
@@ -1206,6 +1213,7 @@ impl Store {
                 Err(e) => tracing::warn!("issue work backfill failed: {}", e.0),
             }
         }
+        crate::replies::migrate(&store);
         Ok(store)
     }
 
@@ -3398,6 +3406,30 @@ impl Store {
             params![serde_json::to_string(reply).unwrap_or_default(), id],
         )?;
         Store::changed(&db, "message", session_id)
+    }
+
+    pub fn set_reply_if_none(&self, id: Id, reply: &agentbench_core::Reply) -> Result<bool> {
+        let db = self.db();
+        let n = db.execute(
+            "UPDATE messages SET reply = ?1 WHERE id = ?2 AND reply IS NULL",
+            params![serde_json::to_string(reply).unwrap_or_default(), id],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn newest_message_id(&self) -> Result<Id> {
+        Ok(self.db().query_row("SELECT COALESCE(MAX(id), 0) FROM messages", [], |r| r.get(0))?)
+    }
+
+    pub fn answered_user_log(&self) -> Result<Vec<OldAsk>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT question, arrived_at, issue_id FROM supervisor_log WHERE kind = 'user' AND closed_at IS NOT NULL ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(OldAsk { question: r.get(0)?, arrived_at: r.get(1)?, issue_id: r.get(2)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn add_reply(

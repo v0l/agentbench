@@ -76,23 +76,24 @@
     "stuck_no_commit_minutes": 45,
     "untrusted_turns_per_day": 50,
     "untrusted_turns_today": 0,
+    "waiting_for_host": [],
     "workers": 0
   },
   "cursor": 9,
   "host": {
     "cores": 48,
-    "disk_free": 744686354432,
+    "disk_free": 744778035200,
     "disk_total": 3935812239360,
-    "load": 23.04,
+    "load": 5.6,
     "mem_total": 66741596160,
-    "mem_used": 55497842688,
+    "mem_used": 58641952768,
     "nodes": []
   },
   "issues": [
     {
       "blocks": [],
       "body": "details",
-      "created_at": 1796706417638,
+      "created_at": 1796707522960,
       "depends_on": [],
       "external_author": null,
       "external_number": null,
@@ -113,7 +114,7 @@
       "state": "doing",
       "title": "Fix it",
       "trust": "trusted",
-      "updated_at": 1796706417638,
+      "updated_at": 1796707522960,
       "waiting_on": []
     }
   ],
@@ -123,7 +124,7 @@
       "automation": null,
       "automerge": "off",
       "branch": "main",
-      "created_at": 1796706417636,
+      "created_at": 1796707522958,
       "deploy": null,
       "folder": false,
       "home": false,
@@ -137,7 +138,7 @@
         "med": ""
       },
       "name": "demo",
-      "path": "/tmp/.tmpwCbNKa/demo",
+      "path": "/tmp/.tmpGa7fxB/demo",
       "paused": null,
       "pinned": false,
       "post_mode": "draft",
@@ -155,10 +156,10 @@
     {
       "agent": "echo",
       "agent_session": null,
-      "created_at": 1796706417639,
-      "cwd": "/tmp/.tmpwCbNKa/demo",
+      "created_at": 1796707522961,
+      "cwd": "/tmp/.tmpGa7fxB/demo",
       "effort": null,
-      "id": "8c202ae9-d470-42ad-a42d-35763e415f5b",
+      "id": "e56d0a37-2d08-4d5f-9710-3052b15f4b2c",
       "issue_id": null,
       "model": null,
       "node": "",
@@ -166,7 +167,7 @@
       "project_id": 1,
       "status": "idle",
       "title": "hello",
-      "updated_at": 1796706417641,
+      "updated_at": 1796707522963,
       "usage": {
         "bash_edits": 0,
         "bash_sleeps": 0,
@@ -211,15 +212,15 @@
   "worktrees": [
     {
       "branch": "main",
-      "created_at": 1796706417638,
-      "head": "44d564d922aeb4f2268f09554718804df2731af6",
+      "created_at": 1796707522960,
+      "head": "ad790def38a1214ec95fb1eaeeec1777b802dc39",
       "id": 1,
       "main": true,
       "missing": false,
       "node": 0,
       "node_name": "",
       "owned": false,
-      "path": "/tmp/.tmpwCbNKa/demo",
+      "path": "/tmp/.tmpGa7fxB/demo",
       "project_id": 1
     }
   ]

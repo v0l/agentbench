@@ -1,20 +1,32 @@
 [
   {
-    "created_at": 1796706417639,
+    "created_at": 1796707522961,
     "entry": {
       "kind": "user",
       "text": "hello"
     },
     "id": 1,
-    "session_id": "8c202ae9-d470-42ad-a42d-35763e415f5b"
+    "reply": {
+      "due": 1,
+      "issue": 7,
+      "status": "logged",
+      "to": 1
+    },
+    "session_id": "e56d0a37-2d08-4d5f-9710-3052b15f4b2c"
   },
   {
-    "created_at": 1796706417640,
+    "created_at": 1796707522963,
     "entry": {
       "kind": "assistant",
       "text": "echo: hello in demo"
     },
     "id": 2,
-    "session_id": "8c202ae9-d470-42ad-a42d-35763e415f5b"
+    "reply": {
+      "due": 1,
+      "issue": 7,
+      "status": "logged",
+      "to": 2
+    },
+    "session_id": "e56d0a37-2d08-4d5f-9710-3052b15f4b2c"
   }
 ]

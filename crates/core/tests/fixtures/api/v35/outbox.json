@@ -4,7 +4,7 @@
       "approved_by": "",
       "asked_by": "supervisor",
       "attempts": 0,
-      "created_at": 1796706417664,
+      "created_at": 1796707522987,
       "error": null,
       "external_id": null,
       "id": 1,
@@ -16,7 +16,7 @@
       "status": "proposed",
       "text": "",
       "trusted": true,
-      "updated_at": 1796706417664,
+      "updated_at": 1796707522987,
       "url": null
     }
   ],

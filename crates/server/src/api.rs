@@ -269,6 +269,8 @@ pub fn router(api: Api) -> Router {
         .route("/api/settings/supervisor-log", get(get_supervisor_log_settings).put(put_supervisor_log_settings))
         .route("/api/sessions/{id}", get(session).patch(rename_session).delete(delete_session))
         .route("/api/sessions/{id}/messages", get(messages).post(send))
+        .route("/api/sessions/{id}/open-messages", get(open_messages))
+        .route("/api/sessions/{id}/messages/{mid}/close", post(close_message))
         .route("/api/search", get(search))
         .route("/api/sessions/{id}/interrupt", post(interrupt))
         .route("/api/sessions/{id}/rewind", post(rewind))
@@ -2122,6 +2124,26 @@ struct Rewind {
     text: Option<String>,
     #[serde(default)]
     attachments: Vec<agentbench_core::Upload>,
+}
+
+async fn open_messages(
+    State(api): State<Api>,
+    Path(id): Path<SessionId>,
+) -> Reply<Vec<agentbench_core::OpenMessage>> {
+    api.runner.store().session(id)?;
+    Ok(Json(crate::replies::open_list(api.runner.store(), id)))
+}
+
+async fn close_message(
+    State(api): State<Api>,
+    Path((id, mid)): Path<(SessionId, Id)>,
+) -> Reply<serde_json::Value> {
+    let store = api.runner.store();
+    let row = store.message_row(id, mid).map_err(|e| Failure(StatusCode::NOT_FOUND, e.0))?;
+    let reply = agentbench_core::Reply { to: mid, status: agentbench_core::ReplyStatus::Answered, issue: None, due: None };
+    store.set_reply_if_none(row.id, &reply)?;
+    changed(&api);
+    Ok(Json(json!({ "closed": mid })))
 }
 
 async fn rewind(
@@ -4011,7 +4033,7 @@ mod tests {
         assert_eq!(s, StatusCode::OK, "{session}");
         let id = sid(&session);
         settle(&f.api, id).await;
-        let send = json!({"text": "again"});
+        let send = json!({"text": "again", "reply_to": 1});
         keep("request_send_message", &send);
         let (_, overview) = call(&f.app, "GET", "/api/overview", None, T).await;
         keep("overview", &overview);
@@ -4020,6 +4042,12 @@ mod tests {
         let (_, issues) = call(&f.app, "GET", "/api/issues", None, T).await;
         keep("issues", &issues);
         let (_, messages) = call(&f.app, "GET", &format!("/api/sessions/{id}/messages"), None, T).await;
+        let ids: Vec<i64> = messages.as_array().unwrap().iter().map(|m| m["id"].as_i64().unwrap()).collect();
+        for row in ids {
+            f.api.runner.store().set_reply(row, &agentbench_core::Reply { to: row, status: agentbench_core::ReplyStatus::Logged, issue: Some(7), due: Some(1) }).unwrap();
+        }
+        let (_, messages) = call(&f.app, "GET", &format!("/api/sessions/{id}/messages"), None, T).await;
+        assert!(messages.to_string().contains("\"reply\""), "{messages}");
         keep("messages", &messages);
         let (_, found) = call(&f.app, "GET", "/api/search?q=hello", None, T).await;
         keep("search", &found);

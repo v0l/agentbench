@@ -61,8 +61,35 @@ impl Reply {
     }
 }
 
+const ACKNOWLEDGEMENTS: &[&str] = &[
+    "ok", "okay", "k", "kk", "thanks", "thank you", "thx", "ty", "cheers", "great", "nice", "cool", "good",
+    "perfect", "yes", "yep", "yeah", "no", "nope", "got it", "lgtm", "done", "sounds good", "will do",
+];
+
+pub fn is_acknowledgement(text: &str) -> bool {
+    let plain: String = text
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect();
+    let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    plain.is_empty() || ACKNOWLEDGEMENTS.contains(&plain.as_str())
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenMessage {
+    pub id: Id,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub at: i64,
+    #[serde(default)]
+    pub later: bool,
+}
+
 pub fn asks_something(entry: &Entry) -> bool {
-    matches!(entry, Entry::User { from, .. } if from.is_empty())
+    matches!(entry, Entry::User { text, attachments, from } if from.is_empty() && (!attachments.is_empty() || !is_acknowledgement(text)))
 }
 
 pub fn replies_to(rows: &[Message], id: Id) -> Vec<&Message> {
@@ -76,9 +103,18 @@ pub fn latest_status(rows: &[Message], id: Id) -> Option<Reply> {
 pub fn open_messages(rows: &[Message]) -> Vec<Id> {
     rows.iter()
         .filter(|m| m.rewound.is_none() && m.reply.is_none() && asks_something(&m.entry))
-        .filter(|m| latest_status(rows, m.id).is_none_or(|r| !r.status.closes()))
+        .filter(|m| match latest_status(rows, m.id) {
+            Some(r) => !r.status.closes(),
+            None => !said_after(rows, m.id),
+        })
         .map(|m| m.id)
         .collect()
+}
+
+fn said_after(rows: &[Message], id: Id) -> bool {
+    rows.iter().any(|m| {
+        m.id > id && m.reply.is_none() && matches!(&m.entry, Entry::Assistant { text } if !text.trim().is_empty())
+    })
 }
 
 #[cfg(test)]
@@ -116,6 +152,33 @@ mod tests {
         assert_eq!(open_messages(&rows), vec![1]);
         rows.push(row(4, Entry::Assistant { text: "done".into() }, reply(1, ReplyStatus::Logged)));
         assert!(open_messages(&rows).is_empty());
+    }
+
+    #[test]
+    fn a_bare_thanks_or_ok_is_not_open_but_a_real_question_is() {
+        for said in ["ok", "Thanks!", "  thank you. ", "got it", "👍", ""] {
+            assert!(!asks_something(&Entry::user(said)), "{said}");
+        }
+        for said in ["ok but why is it red", "is it shipped?", "file an issue"] {
+            assert!(asks_something(&Entry::user(said)), "{said}");
+        }
+        let rows = vec![row(1, Entry::user("ok"), None), row(2, Entry::user("ship it?"), None)];
+        assert_eq!(open_messages(&rows), vec![2]);
+    }
+
+    #[test]
+    fn a_plain_assistant_text_after_a_message_closes_it_unless_it_was_put_off() {
+        let rows = vec![
+            row(1, Entry::user("is it shipped?"), None),
+            row(2, Entry::Assistant { text: "yes".into() }, None),
+            row(3, Entry::user("and the app?"), None),
+            row(4, Entry::Tool { call_id: String::new(), name: "x".into(), input: serde_json::Value::Null, output: None, error: false }, None),
+        ];
+        assert_eq!(open_messages(&rows), vec![3]);
+        let mut later = rows.clone();
+        later.push(row(5, Entry::Assistant { text: "checking".into() }, reply(3, ReplyStatus::Later)));
+        later.push(row(6, Entry::Assistant { text: "more words".into() }, None));
+        assert_eq!(open_messages(&later), vec![3], "later keeps it open whatever follows");
     }
 
     #[test]

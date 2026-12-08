@@ -115,6 +115,12 @@
         "text": "string"
       },
       "id": "number",
+      "reply": {
+        "due": "number",
+        "issue": "number",
+        "status": "string",
+        "to": "number"
+      },
       "session_id": "string"
     }
   ],
@@ -137,6 +143,7 @@
       "arch": "string",
       "cap": "number",
       "caps": [],
+      "caps_missing": [],
       "created_at": "number",
       "disk_free": "number",
       "disks": [],
@@ -254,6 +261,7 @@
       "stuck_no_commit_minutes": "number",
       "untrusted_turns_per_day": "number",
       "untrusted_turns_today": "number",
+      "waiting_for_host": [],
       "workers": "number"
     },
     "cursor": "number",

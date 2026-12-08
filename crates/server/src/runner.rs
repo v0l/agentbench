@@ -819,7 +819,19 @@ impl Runner {
             return false;
         }
         match crate::ledger::at_turn_end(&self.store, session.id, crate::store::now()) {
-            crate::ledger::Hold::Clear => false,
+            crate::ledger::Hold::Clear => match crate::replies::nudge(&self.store, session.id) {
+                Some(text) => {
+                    inbox.lock().unwrap_or_else(|e| e.into_inner()).push(Message {
+                        text,
+                        attachments: Vec::new(),
+                        from: vec!["ledger".into()],
+                        voice: false,
+                        reply_to: None,
+                    });
+                    true
+                }
+                None => false,
+            },
             crate::ledger::Hold::Nudge(text) => {
                 inbox
                     .lock()
