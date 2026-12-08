@@ -4275,6 +4275,26 @@ mod tests {
     const PAUSED: &str = r#"echo '{"text":"BLOCKED #1 paused as asked"}'"#;
 
     #[tokio::test]
+    async fn asking_for_a_judged_head_sends_nothing_logs_once_and_a_new_head_is_sent() {
+        let (r, _a, sid) = finished_worker(DONE).await;
+        let session = r.store.session(sid).unwrap();
+        let w = r.store.workers().unwrap().into_iter().find(|w| w.session == sid).unwrap();
+        let head = head_of(&r.store, &session);
+        r.store.add_verdict(sid, None, head.as_deref(), "concluded_pass", "ok", None, "done", r.boss.unwrap()).unwrap();
+        for _ in 0..3 {
+            r.ap.ask(&w, &session, 5);
+        }
+        idle(&r, r.boss.unwrap()).await;
+        assert!(said_to_boss(&r).is_empty(), "{:?}", said_to_boss(&r));
+        let lines = feed(&r).iter().filter(|l| l.contains("head already judged")).count();
+        assert_eq!(lines, 1, "{:?}", feed(&r));
+        let tree = r.store.worktree(session.worktree_id).unwrap();
+        commit_in(&tree.path, "more.txt");
+        r.ap.ask(&w, &session, 6);
+        assert_eq!(boss_told(&r).await.len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_turn_that_ended_paused_for_pressure_is_resumed_not_judged() {
         let r = rig(PAUSED);
         let a = todo(&r, "a", 0, &[]);
