@@ -21,6 +21,7 @@ mod testing_stub;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
+mod env_guard;
 mod raw_rows_guard;
 #[cfg(test)]
 mod liveness;
