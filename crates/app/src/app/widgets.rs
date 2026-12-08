@@ -209,7 +209,13 @@ pub(super) fn usage_badges(
         if c.stale {
             ui.painter().circle_filled(r.rect.right_top() + Vec2::new(-4.0, 4.0), 2.5, tint);
         }
-        let r = ui.interact(r.rect, ui.scope_id().with(("usage chip", i)), Sense::click());
+        let phone = narrow || ui.ctx().content_rect().width() < 720.0 || ui.ctx().content_rect().height() < 480.0;
+        let tap = if phone {
+            r.rect.expand2(Vec2::new(0.0, ((agent_ui::key::TAP - r.rect.height()) / 2.0).max(0.0)))
+        } else {
+            r.rect
+        };
+        let r = ui.interact(tap, ui.scope_id().with(("usage chip", i)), Sense::click());
         let label = if c.stale { format!("{text} (stale)") } else { text.clone() };
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
         tapped |= r.clicked();

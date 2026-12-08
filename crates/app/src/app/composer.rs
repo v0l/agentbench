@@ -499,7 +499,8 @@ pub(super) fn status_line(ui: &mut Ui, s: &Session, lean: bool, short: bool) {
     if let Some(line) = line.into_option() {
         let r = ui.scope(|ui| line.elided(ui)).inner;
         if short {
-            let r = r.interact(Sense::click());
+            let tap = r.rect.expand2(Vec2::new(0.0, ((agent_ui::key::TAP - r.rect.height()) / 2.0).max(0.0)));
+            let r = ui.interact(tap, ui.scope_id().with("full status"), Sense::click());
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "full status"));
             egui::Popup::from_toggle_button_response(&r).show(|ui| {
                 ui.set_max_width(ui.ctx().content_rect().width() - 40.0);
