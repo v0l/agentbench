@@ -3,6 +3,7 @@ use egui_bench::key::{KEY_H, Key as Inner};
 
 pub const PHONE_WIDTH: f32 = 720.0;
 pub const TAP: f32 = 44.0;
+pub const SLOP: f32 = 8.0;
 
 pub fn phone(ctx: &egui::Context) -> bool {
     ctx.content_rect().width() < PHONE_WIDTH || ctx.content_rect().height() < 480.0
@@ -11,16 +12,17 @@ pub fn phone(ctx: &egui::Context) -> bool {
 pub struct Key {
     inner: Inner,
     label_empty: bool,
+    enabled: bool,
 }
 
 impl Key {
     pub fn new(label: impl Into<String>) -> Key {
         let label = label.into();
-        Key { label_empty: label.is_empty(), inner: Inner::new(label) }
+        Key { label_empty: label.is_empty(), enabled: true, inner: Inner::new(label) }
     }
 
     pub fn more() -> Key {
-        Key { inner: Inner::more(), label_empty: true }
+        Key { inner: Inner::more(), label_empty: true, enabled: true }
     }
 
     pub fn solid(mut self, tint: Color32) -> Key {
@@ -34,6 +36,7 @@ impl Key {
     }
 
     pub fn enabled(mut self, enabled: bool) -> Key {
+        self.enabled = enabled;
         self.inner = self.inner.enabled(enabled);
         self
     }
@@ -67,6 +70,114 @@ impl Widget for Key {
             w = w.max(TAP);
         }
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, TAP.max(KEY_H)), egui::Sense::hover());
-        self.inner.paint(ui, rect)
+        let slop = self.enabled.then(|| {
+            let id = ui.next_auto_id().with("slop");
+            ui.interact(slop_rect(ui, rect), id, egui::Sense::click())
+        });
+        let resp = self.inner.paint(ui, rect);
+        match slop {
+            Some(slop) => {
+                let rect = resp.rect;
+                resp.union(slop).with_new_rect(rect)
+            }
+            None => resp,
+        }
+    }
+}
+
+fn slop_rect(ui: &Ui, rect: egui::Rect) -> egui::Rect {
+    let key = ui.scope_id().with("key slop");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let previous: Option<(u64, egui::Rect)> = ui.ctx().data(|d| d.get_temp(key));
+    ui.ctx().data_mut(|d| d.insert_temp(key, (pass, rect)));
+    let mut hit = rect.expand(SLOP);
+    if let Some((_, other)) = previous.filter(|(p, _)| *p == pass) {
+        let rows = other.y_range().intersects(rect.y_range());
+        let columns = other.x_range().intersects(rect.x_range());
+        if rows && other.max.x <= rect.min.x {
+            hit.min.x = hit.min.x.max((other.max.x + rect.min.x) / 2.0);
+        }
+        if rows && other.min.x >= rect.max.x {
+            hit.max.x = hit.max.x.min((other.min.x + rect.max.x) / 2.0);
+        }
+        if columns && other.max.y <= rect.min.y {
+            hit.min.y = hit.min.y.max((other.max.y + rect.min.y) / 2.0);
+        }
+        if columns && other.min.y >= rect.max.y {
+            hit.max.y = hit.max.y.min((other.min.y + rect.max.y) / 2.0);
+        }
+    }
+    hit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+
+    struct Count {
+        first: u32,
+        second: u32,
+        gap: f32,
+        drawn: Vec<egui::Rect>,
+    }
+
+    fn harness(width: f32, gap: f32) -> Harness<'static, Count> {
+        let state = Count { first: 0, second: 0, gap, drawn: Vec::new() };
+        Harness::builder().with_size([width, 600.0]).build_ui_state(
+            |ui, c: &mut Count| {
+                egui_bench::theme::install(ui.ctx());
+                ui.spacing_mut().item_spacing.x = c.gap;
+                c.drawn.clear();
+                ui.horizontal(|ui| {
+                    ui.add_space(30.0);
+                    let a = ui.add(Key::new("one"));
+                    let b = ui.add(Key::new("two"));
+                    c.drawn.push(a.rect);
+                    c.drawn.push(b.rect);
+                    c.first += a.clicked() as u32;
+                    c.second += b.clicked() as u32;
+                });
+            },
+            state,
+        )
+    }
+
+    fn tap(h: &mut Harness<'_, Count>, at: egui::Pos2) {
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(1);
+        }
+    }
+
+    #[test]
+    fn a_tap_8dp_outside_hits_on_phone_and_misses_on_desktop() {
+        for (width, expect) in [(400.0, 1), (900.0, 0)] {
+            let mut h = harness(width, 40.0);
+            h.run_steps(2);
+            let r = h.state().drawn[0];
+            tap(&mut h, egui::pos2(r.min.x - 8.0, r.center().y));
+            assert_eq!(h.state().first, expect, "width {width}");
+        }
+    }
+
+    #[test]
+    fn two_keys_4dp_apart_never_share_a_press() {
+        let mut h = harness(400.0, 4.0);
+        h.run_steps(2);
+        let (a, b) = (h.state().drawn[0], h.state().drawn[1]);
+        for x in [a.max.x + 0.5, a.max.x + 1.5, a.max.x + 2.5, a.max.x + 3.5, b.min.x + 1.0] {
+            let before = h.state().first + h.state().second;
+            tap(&mut h, egui::pos2(x, a.center().y));
+            assert!(h.state().first + h.state().second - before <= 1, "x {x}");
+        }
+        assert!(h.state().first >= 1 && h.state().second >= 1);
     }
 }
