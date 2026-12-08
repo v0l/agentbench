@@ -54,7 +54,7 @@ struct SliceNow {
     memory: u64,
     swap: u64,
     peak: u64,
-    io_bytes: u64,
+    io_bytes: Option<u64>,
     cpu_usec: u64,
     memory_psi: Option<f32>,
     io_psi: Option<f32>,
@@ -70,6 +70,7 @@ struct ProcNow {
     swap: u64,
     io_bytes: u64,
     ticks: u64,
+    session: Option<SessionId>,
 }
 
 pub struct Attribution {
@@ -83,6 +84,12 @@ pub struct Attribution {
     prev_slices: HashMap<SessionId, (i64, u64, u64)>,
     prev_procs: HashMap<u32, (i64, u64, u64)>,
     prev_stat: Option<(i64, f64)>,
+}
+
+fn session_of(cgroup: &str, ours: &str) -> Option<SessionId> {
+    let at = cgroup.find(ours)? + ours.len();
+    let id: String = cgroup[at..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    uuid::Uuid::parse_str(&id).ok().map(SessionId)
 }
 
 fn psi_some10(text: &str) -> Option<f32> {
@@ -217,7 +224,7 @@ impl Attribution {
                     memory,
                     swap: num("memory.swap.current").unwrap_or(0),
                     peak: num("memory.peak").unwrap_or(0),
-                    io_bytes: text("io.stat").map(|t| io_stat_bytes(&t)).unwrap_or(0),
+                    io_bytes: text("io.stat").map(|t| io_stat_bytes(&t)),
                     cpu_usec: text("cpu.stat").and_then(|t| cpu_stat_usec(&t)).unwrap_or(0),
                     memory_psi: text("memory.pressure").and_then(|t| psi_some10(&t)),
                     io_psi: text("io.pressure").and_then(|t| psi_some10(&t)),
@@ -236,9 +243,8 @@ impl Attribution {
             let Some(pid) = e.file_name().to_string_lossy().parse::<u32>().ok() else { continue };
             let dir = e.path();
             let text = |f: &str| std::fs::read_to_string(dir.join(f)).ok();
-            if text("cgroup").is_some_and(|c| c.contains(&ours)) {
-                continue;
-            }
+            let cgroup = text("cgroup").unwrap_or_default();
+            let session = cgroup.contains(&ours).then(|| session_of(&cgroup, &ours)).flatten();
             let Some(status) = text("status") else { continue };
             let Some(name) = text("comm").map(|c| c.trim().to_string()).filter(|c| !c.is_empty())
             else {
@@ -265,6 +271,7 @@ impl Attribution {
                 swap: status_kb(&status, "VmSwap"),
                 io_bytes,
                 ticks: text("stat").and_then(|t| stat_ticks(&t)).unwrap_or(0),
+                session,
             });
         }
         out
@@ -317,11 +324,11 @@ impl Attribution {
                 self.prev_slices.get(&id).filter(|(at, _, _)| now > *at).map(|(at, io, cpu)| {
                     let secs = (now - at) as f64 / 1000.0;
                     (
-                        s.io_bytes.saturating_sub(*io) as f64 / secs,
+                        s.io_bytes.unwrap_or(0).saturating_sub(*io) as f64 / secs,
                         (s.cpu_usec.saturating_sub(*cpu) as f64 / 1e6) / secs,
                     )
                 });
-            next_slices.insert(id, (now, s.io_bytes, s.cpu_usec));
+            next_slices.insert(id, (now, s.io_bytes.unwrap_or(0), s.cpu_usec));
             sessions.push((id, s, rates));
         }
         self.prev_slices = next_slices;
@@ -344,6 +351,19 @@ impl Attribution {
             next_procs.insert(p.pid, (now, p.io_bytes, p.ticks));
         }
         self.prev_procs = next_procs;
+        for (id, s, rates) in sessions.iter_mut() {
+            if s.io_bytes.is_none()
+                && let Some(r) = rates.as_mut()
+            {
+                r.0 = procs
+                    .iter()
+                    .filter(|p| p.session == Some(*id))
+                    .filter_map(|p| proc_rates.get(&p.pid))
+                    .map(|x| x.0)
+                    .sum();
+            }
+        }
+        let procs: Vec<ProcNow> = procs.into_iter().filter(|p| p.session.is_none()).collect();
 
         let session_contributor = |id: SessionId, s: &SliceNow, share: f32, value: String| {
             let who = who(id);
@@ -778,5 +798,27 @@ mod tests {
         let first = a.sample(0, 0.0, &who);
         assert!(first.get(PressureArea::Io).is_none());
         assert!(first.get(PressureArea::Memory).is_some());
+    }
+
+    #[test]
+    fn a_slice_without_the_io_controller_takes_the_io_of_its_own_processes() {
+        let rig = Rig::new();
+        let cgroup = format!("/u/{}-{}.slice/run.scope", agent_core::cap::root_slice(), IDS[1]);
+        let c = two_samples(&rig, |r, n| {
+            host(&r.proc(), 0);
+            slice(&r.cg(), 0, GIB, 0, 0, 0);
+            slice(&r.cg(), 1, GIB, 0, 0, 0);
+            for i in [0, 1] {
+                let name = format!("{}-{}.slice", agent_core::cap::root_slice(), IDS[i]);
+                std::fs::remove_file(r.cg().join(name).join("io.stat")).unwrap();
+            }
+            proc(&r.proc(), 50, "dd", 1000, 100, 0, 80 * 1_048_576 * 10 * n, 0, &cgroup);
+            proc(&r.proc(), 51, "rsync", 1000, 100, 0, 20 * 1_048_576 * 10 * n, 0, "/x");
+        });
+        let io = c.get(PressureArea::Io).unwrap();
+        assert_eq!(io.top[0].issue, Some(2001));
+        assert_eq!(io.top[0].value_text, "80MB/s");
+        assert!(io.top.iter().any(|t| t.name == "rsync" && !t.is_session()));
+        assert!(io.top.iter().all(|t| t.name != "dd"));
     }
 }
