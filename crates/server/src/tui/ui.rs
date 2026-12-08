@@ -13,6 +13,61 @@ const COMPOSER_MAX: usize = 8;
 const ACCENT: Color = Color::Cyan;
 const DIM: Color = Color::DarkGray;
 
+pub fn bar_cells(level: f32, cells: usize) -> String {
+    let on = ((level.clamp(0.0, 1.0) * cells as f32).round() as usize).min(cells);
+    format!("{}{}", "▇".repeat(on), "▁".repeat(cells - on))
+}
+
+fn state_color(state: agentbench_core::PressureState) -> Color {
+    match state {
+        agentbench_core::PressureState::Critical => Color::Red,
+        agentbench_core::PressureState::Pressure => Color::Yellow,
+        _ => ACCENT,
+    }
+}
+
+pub fn pressure_rows(app: &App, width: usize) -> Vec<Line<'static>> {
+    let Some(p) = app.pressure.as_ref().filter(|p| !p.areas.is_empty()) else { return Vec::new() };
+    let names: usize = p.areas.iter().map(|a| cols(&a.area.short().to_lowercase()) + 1).sum();
+    let gaps = p.areas.len().saturating_sub(1) * 2;
+    let room = width.saturating_sub(names + gaps);
+    let cells = (room / p.areas.len().max(1)).clamp(0, 4);
+    let mut spans: Vec<Piece> = Vec::new();
+    for (i, a) in p.areas.iter().enumerate() {
+        if i > 0 {
+            spans.push(("  ".into(), Style::default()));
+        }
+        spans.push((format!("{} ", a.area.short().to_lowercase()), dim()));
+        spans.push((bar_cells(a.level, cells), Style::default().fg(state_color(a.state))));
+    }
+    let mut rows = vec![line(spans)];
+    let worst = p
+        .areas
+        .iter()
+        .filter(|a| a.state != agentbench_core::PressureState::Ok && !a.top.is_empty())
+        .max_by(|a, b| a.level.total_cmp(&b.level));
+    if let Some(a) = worst {
+        let text = format!("{}: {}", a.area.as_str(), a.top[0].long_label());
+        let text = format!("{text} {}", a.top[0].value_text);
+        rows.push(line(piece(&truncate(&text, width), Style::default().fg(state_color(a.state)))));
+    }
+    rows
+}
+
+fn pressure_overlay(app: &App, width: usize) -> Vec<Line<'static>> {
+    let mut rows = vec![line(piece("host pressure, top contributors", Style::default().add_modifier(Modifier::BOLD)))];
+    let Some(p) = &app.pressure else { return rows };
+    for a in &p.areas {
+        let head = format!("{} {:.0}% {}", a.area.as_str(), a.level * 100.0, a.of);
+        rows.push(line(piece(&truncate(head.trim(), width), Style::default().fg(state_color(a.state)))));
+        for t in &a.top {
+            let text = format!("  {:.0}% {} {}", t.share * 100.0, t.long_label(), t.value_text);
+            rows.push(line(piece(&truncate(&text, width), dim())));
+        }
+    }
+    rows
+}
+
 #[derive(Default)]
 pub struct View {
     width: usize,
@@ -623,6 +678,7 @@ fn menu_rows(app: &App, width: usize) -> Vec<Line<'static>> {
 fn overlay_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     match &app.overlay {
         Overlay::None => Vec::new(),
+        Overlay::Pressure => pressure_overlay(app, width),
         Overlay::Help => {
             let mut rows = vec![line(piece("keys", Style::default().add_modifier(Modifier::BOLD)))];
             for (k, about) in [
@@ -634,6 +690,7 @@ fn overlay_lines(app: &App, width: usize) -> Vec<Line<'static>> {
                 ("pgup / pgdn, wheel", "scroll"),
                 ("ctrl+end", "back to the bottom"),
                 ("ctrl+o", "show tool output and thinking"),
+                ("ctrl+p", "top contributors to host pressure"),
                 ("t (when scrolled up), ctrl+t", "cycle the view: everything, text and tools, text only"),
                 ("/, ctrl+f", "search this chat; enter next, shift+tab back, esc close"),
             ] {
@@ -732,7 +789,10 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &mut View) {
     let composer_h = (composer_rows.len() - shown_from) as u16;
 
     let choosing = app.choosing();
-    let side: Vec<Line<'static>> = if app.overlay != Overlay::None {
+    let pressure = pressure_rows(app, width);
+    let side: Vec<Line<'static>> = if app.overlay == Overlay::Pressure {
+        pressure_overlay(app, width)
+    } else if app.overlay != Overlay::None {
         overlay_lines(app, width)
     } else if let Some((pending, pick)) = &choosing {
         option_rows(pending, pick, width)
@@ -741,8 +801,11 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &mut View) {
     };
     let side_h = (side.len() as u16).min(area.height.saturating_sub(composer_h + 4));
 
-    let [title, body, side_area, rule, input, status] = Layout::vertical([
+    let pressure_h = (pressure.len() as u16).min(area.height.saturating_sub(composer_h + side_h + 4));
+
+    let [title, pressure_area, body, side_area, rule, input, status] = Layout::vertical([
         Constraint::Length(1),
+        Constraint::Length(pressure_h),
         Constraint::Min(1),
         Constraint::Length(side_h),
         Constraint::Length(1),
@@ -778,6 +841,9 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &mut View) {
         }
     };
     f.render_widget(Paragraph::new(title_text), title);
+    if pressure_h > 0 {
+        f.render_widget(Paragraph::new(pressure), pressure_area);
+    }
     if app.lines_stale || view.width != width || view.expanded != app.expanded {
         let queued = app.session.as_ref().map(|s| s.queued.as_slice()).unwrap_or_default();
         let (lines, starts) = transcript_marked(
@@ -1198,6 +1264,33 @@ mod tests {
         let text = joined(&render(&mut a, 40, 24));
         assert!(!text.contains("row 0"));
         assert!(text.contains("row 11"));
+    }
+
+    #[test]
+    fn the_pressure_line_shows_a_block_bar_per_area_and_the_worst_culprit() {
+        use agentbench_core::{AreaReading, Contributor, ContributorKind, HostPressure, PressureArea, PressureState};
+        let mut a = app();
+        a.open(session(SessionStatus::Idle), vec![]);
+        let top = Contributor { kind: ContributorKind::Session, issue: Some(2043), title: "Basalt comparison".into(), share: 0.34, value_text: "14G".into(), ..Default::default() };
+        let area = |area, level, state, top| AreaReading { area, level, state, of: "41G used".into(), top, ..Default::default() };
+        a.pressure = Some(HostPressure {
+            enabled: true,
+            areas: vec![
+                area(PressureArea::Cpu, 0.5, PressureState::Ok, vec![]),
+                area(PressureArea::Memory, 1.0, PressureState::Pressure, vec![top]),
+                area(PressureArea::Io, 0.0, PressureState::Ok, vec![]),
+                area(PressureArea::Swap, 0.25, PressureState::Ok, vec![]),
+            ],
+            ..Default::default()
+        });
+        let out = render(&mut a, 60, 12);
+        assert_eq!(out[1], "cpu ▇▇▁▁  mem ▇▇▇▇  io ▁▁▁▁  swap ▇▁▁▁", "{out:?}");
+        assert_eq!(out[2], "memory: session #2043 Basalt comparison 14G");
+        let narrow = render(&mut a, 30, 12);
+        assert!(narrow[1].chars().count() <= 30 && narrow[1].starts_with("cpu "), "{narrow:?}");
+        a.key(with(crossterm::event::KeyCode::Char('p'), crossterm::event::KeyModifiers::CONTROL), 10);
+        let list = joined(&render(&mut a, 60, 14));
+        assert!(list.contains("top contributors") && list.contains("34% session #2043 Basalt comparison 14G"), "{list}");
     }
 
     #[test]

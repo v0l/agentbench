@@ -72,6 +72,7 @@ pub enum Reply {
     Sessions(Vec<Session>),
     Changed(Result<Id, String>),
     Usage(agentbench_core::UsageReport),
+    Pressure(Option<agentbench_core::HostPressure>),
     Failed(String),
 }
 
@@ -82,6 +83,7 @@ pub enum Overlay {
     Rewind { rows: Vec<(Id, String)>, at: usize, edit: Option<String> },
     Reply { rows: Vec<(Id, String, bool)>, at: usize },
     Help,
+    Pressure,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -125,6 +127,7 @@ pub struct App {
     pub rewind_at: Option<Id>,
     pub reply_to: Option<(Id, String)>,
     pub report: Option<agentbench_core::UsageReport>,
+    pub pressure: Option<agentbench_core::HostPressure>,
     pub standalone: bool,
     pub filter: ChatFilter,
     pub open_runs: std::collections::HashSet<Id>,
@@ -183,6 +186,7 @@ impl App {
             rewind_at: None,
             reply_to: None,
             report: None,
+            pressure: None,
             prompts: std::cell::RefCell::new(None),
             standalone: false,
             filter: ChatFilter::Everything,
@@ -316,6 +320,10 @@ impl App {
                 if matches!(self.overlay, Overlay::Sessions { .. }) {
                     self.overlay = Overlay::Sessions { items, at: 0 };
                 }
+            }
+            Reply::Pressure(p) => {
+                self.pressure = p;
+                self.dirty = true;
             }
             Reply::Usage(report) => {
                 self.report = Some(report);
@@ -532,6 +540,10 @@ impl App {
             }
             (KeyCode::Char('c'), true) => return self.interrupt_or_quit(),
             (KeyCode::Char('d'), true) if self.editor.is_empty() => return Some(Cmd::Quit),
+            (KeyCode::Char('p'), true) if self.pressure.as_ref().is_some_and(|p| !p.areas.is_empty()) => {
+                self.overlay = Overlay::Pressure;
+                return None;
+            }
             (KeyCode::Char('o'), true) => {
                 self.expanded = !self.expanded;
                 self.lines_stale = true;
@@ -715,7 +727,7 @@ impl App {
 
     fn overlay_key(&mut self, k: KeyEvent) -> Option<Cmd> {
         match &mut self.overlay {
-            Overlay::Help => {
+            Overlay::Help | Overlay::Pressure => {
                 self.overlay = Overlay::None;
                 None
             }

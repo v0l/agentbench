@@ -127,6 +127,11 @@ impl Net {
         self.get("/api/usage").await
     }
 
+    pub async fn pressure(&self) -> Result<Option<agentbench_core::HostPressure>, String> {
+        let state: agentbench_core::AutopilotState = self.get("/api/autopilot").await?;
+        Ok(state.pressure.filter(|p| p.enabled))
+    }
+
     pub async fn overview(&self) -> Result<Overview, String> {
         self.get("/api/overview").await
     }
