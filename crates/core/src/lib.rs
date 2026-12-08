@@ -4,11 +4,13 @@ pub mod pairing;
 pub mod pin;
 pub mod prompts;
 pub mod supervisor_log;
+pub mod view;
 pub mod work;
 pub use approval::{
     API_APPROVALS, Approval, ApprovalChoice, ApprovalDecision, ApprovalKind, ChoiceKind, Decide, Fact, FactList,
     OpenApproval, Risk,
 };
+pub use view::{API_SEARCH, ChatFilter, SearchHit, SearchResults};
 pub use supervisor_log::{LogItem, LogQuery, LogSettings, SupervisorLog};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -3100,7 +3102,7 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 33;
+pub const API_VERSION: u32 = 34;
 pub const API_NODE_SPREAD: u32 = nodes::API_NODE_SPREAD;
 pub const API_NODE_DISKS: u32 = nodes::API_NODE_DISKS;
 pub const API_WORKER_CAP: u32 = 30;

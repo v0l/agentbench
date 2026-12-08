@@ -1,6 +1,7 @@
 use super::editor::Editor;
 use agentbench_core::{
-    AgentInfo, Entry, Id, Message, Project, Question, SLASH, Session, SessionId, SessionStatus,
+    AgentInfo, ChatFilter, Entry, Id, Message, Project, Question, SLASH, Session, SessionId,
+    SessionStatus, view,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use std::time::{Duration, Instant};
@@ -31,6 +32,14 @@ pub fn commands() -> Vec<Command> {
     let mut all: Vec<Command> = SLASH.iter().map(|s| command(s.name, s.args, s.about)).collect();
     all.extend(CLIENT.iter().map(|(n, a, b)| command(n, a, b)));
     all
+}
+
+#[derive(Default)]
+pub struct Find {
+    pub text: String,
+    pub at: usize,
+    pub matches: Vec<Id>,
+    pub go: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -114,6 +123,10 @@ pub struct App {
     pub rewind_at: Option<Id>,
     pub report: Option<agentbench_core::UsageReport>,
     pub standalone: bool,
+    pub filter: ChatFilter,
+    pub open_runs: std::collections::HashSet<Id>,
+    pub find: Option<Find>,
+    pub starts: Vec<(Id, usize)>,
     prompts: std::cell::RefCell<Option<(Instant, Vec<agentbench_core::prompts::Template>)>>,
 }
 
@@ -168,6 +181,10 @@ impl App {
             report: None,
             prompts: std::cell::RefCell::new(None),
             standalone: false,
+            filter: ChatFilter::Everything,
+            open_runs: Default::default(),
+            find: None,
+            starts: Vec::new(),
         }
     }
 
@@ -381,6 +398,71 @@ impl App {
         }
     }
 
+    fn can_filter(&self, alt: bool) -> bool {
+        !alt && self.editor.is_empty() && self.scroll > 0 && self.choosing().is_none()
+    }
+
+    pub fn refind(&mut self) {
+        let filter = self.filter;
+        let shown = agentbench_core::shown(&self.messages);
+        if let Some(f) = &mut self.find {
+            f.matches = view::find(&shown, filter, &f.text);
+            if f.at >= f.matches.len() {
+                f.at = 0;
+            }
+        }
+    }
+
+    fn find_key(&mut self, k: KeyEvent, ctrl: bool, alt: bool, shift: bool) -> bool {
+        if self.find.is_none() {
+            return match (k.code, ctrl) {
+                (KeyCode::Char('f'), true) => {
+                    self.find = Some(Find::default());
+                    true
+                }
+                (KeyCode::Char('t'), true) => {
+                    self.filter = self.filter.next();
+                    self.lines_stale = true;
+                    self.say(Tone::Info, format!("showing {}", self.filter.label()));
+                    true
+                }
+                _ => false,
+            };
+        }
+        if ctrl || alt {
+            return false;
+        }
+        match k.code {
+            KeyCode::Esc => self.find = None,
+            KeyCode::Enter | KeyCode::BackTab => {
+                let forward = !(shift || k.code == KeyCode::BackTab);
+                if let Some(f) = &mut self.find {
+                    f.at = view::step(f.at, f.matches.len(), forward);
+                    f.go = true;
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(f) = &mut self.find {
+                    f.text.pop();
+                    f.at = 0;
+                    f.go = true;
+                }
+                self.refind();
+            }
+            KeyCode::Char(c) => {
+                if let Some(f) = &mut self.find {
+                    f.text.push(c);
+                    f.at = 0;
+                    f.go = true;
+                }
+                self.refind();
+            }
+            _ => return false,
+        }
+        self.lines_stale = true;
+        true
+    }
+
     pub fn scroll_by(&mut self, by: isize) {
         self.scroll = self.scroll.saturating_add_signed(by);
         self.dirty = true;
@@ -425,6 +507,18 @@ impl App {
             return self.overlay_key(k);
         }
         match (k.code, ctrl) {
+            _ if self.find_key(k, ctrl, alt, shift) => return None,
+            (KeyCode::Char('t'), false) if self.can_filter(alt) => {
+                self.filter = self.filter.next();
+                self.refind();
+                self.lines_stale = true;
+                self.say(Tone::Info, format!("showing {}", self.filter.label()));
+                return None;
+            }
+            (KeyCode::Char('/'), false) if self.can_filter(alt) => {
+                self.find = Some(Find::default());
+                return None;
+            }
             (KeyCode::Char(c @ ('y' | 'n')), false) if self.editor.is_empty() && !alt && self.open_approval().is_some() => {
                 return self.approval_key(c);
             }

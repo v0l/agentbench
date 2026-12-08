@@ -17,6 +17,14 @@ impl Anchor {
         self.top
     }
 
+    pub fn holding(&self) -> bool {
+        self.hold.is_some()
+    }
+
+    pub fn keep_on(&mut self, id: i64, offset: f32) {
+        self.hold = Some((id, offset, 0));
+    }
+
     pub fn width_changed(&mut self, width: f32) -> bool {
         let changed = self.width != 0.0 && (self.width - width).abs() > 0.01;
         self.width = width;

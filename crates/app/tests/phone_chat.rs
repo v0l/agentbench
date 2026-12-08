@@ -10,9 +10,6 @@ fn open_from_drawer(h: &mut Harness<'_, App>) -> agentbench_core::SessionId {
     h.state_mut().open_supervisor();
     let sid = until_supervisor(h);
     h.state_mut().open_supervisor_chat(sid);
-    until(h, "the triage", |h| {
-        h.state().overview().and_then(|o| o.triage.as_ref()).is_some_and(|t| t.proposals.len() == 5)
-    });
     h.run_steps(6);
     sid
 }

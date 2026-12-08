@@ -88,6 +88,7 @@ pub enum Reply {
     WebhookSecret(Id, agentbench_core::WebhookSecret),
     SupervisorLog(agentbench_core::LogQuery, agentbench_core::SupervisorLog),
     Approvals(Vec<agentbench_core::OpenApproval>),
+    Search(agentbench_core::SearchResults),
     Done(String),
     Failed(String),
     Offline(String),
@@ -457,6 +458,11 @@ impl Client {
     pub fn github_sync(&mut self, project: Id) {
         let req = self.request(Method::POST, &format!("/api/projects/{project}/github/sync"), None).timeout(Duration::from_secs(120));
         self.send(req, move |s| Reply::GithubStatus(project, s));
+    }
+
+    pub fn search(&mut self, query: &str, project: Option<Id>) {
+        let req = self.request(Method::GET, &agentbench_core::view::search_path(query, project), None);
+        self.send(req, Reply::Search);
     }
 
     pub fn approvals(&mut self) {

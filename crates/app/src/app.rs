@@ -19,6 +19,7 @@ use web_time::{Duration, Instant};
 mod bar;
 mod chat;
 mod composer;
+mod find;
 mod github;
 mod header;
 mod modals;
@@ -868,6 +869,8 @@ pub struct App {
     title_sent: String,
     thinking: bool,
     frame_stats: bool,
+    views: HashMap<SessionId, find::View>,
+    found: Option<agentbench_core::SearchResults>,
     /// How many times the fonts were swapped, so measured transcript heights are dropped.
     fonts_loaded: u32,
     /// Whether a phone tells you in the background when a chat needs you or finishes.
@@ -1134,6 +1137,8 @@ impl App {
             fonts_loaded: 0,
             thinking: storage.and_then(|s| s.get_string("thinking")).as_deref() != Some("false"),
             frame_stats: storage.and_then(|s| s.get_string("frame_stats")).as_deref() == Some("true"),
+            views: find::load_filters(storage.and_then(|s| s.get_string("chat_filters"))),
+            found: None,
             alerts: storage.and_then(|s| s.get_string("alerts")).as_deref() != Some("false"),
             alerts_managed: storage.and_then(|s| s.get_string("alerts_managed")).as_deref()
                 == Some("true"),
@@ -1176,6 +1181,7 @@ impl App {
         storage.set_string("home_supervisor", self.home_supervisor.to_string());
         storage.set_string("thinking", self.thinking.to_string());
         storage.set_string("frame_stats", self.frame_stats.to_string());
+        storage.set_string("chat_filters", find::save_filters(&self.views));
         storage.set_string("alerts", self.alerts.to_string());
         storage.set_string("alerts_managed", self.alerts_managed.to_string());
         storage.set_string("issues_first", self.issues_first.to_string());
@@ -3199,6 +3205,7 @@ impl App {
             }
             Reply::SupervisorLog(q, log) => self.questions.arrived(q, log),
             Reply::Approvals(list) => self.questions.approvals = list,
+            Reply::Search(found) => self.found = Some(found),
             r @ (Reply::GithubStatus(..) | Reply::Outbox(..) | Reply::Pulls(..) | Reply::GithubSettings(..) | Reply::WebhookSecret(..)) => {
                 self.github_replied(r);
             }

@@ -517,6 +517,14 @@ impl Hub {
         self.link(slot).client.supervisor_log(&q);
     }
 
+    pub fn search_supported(&self, session: SessionId) -> bool {
+        self.server_has(self.session_slot(session), agentbench_core::API_SEARCH)
+    }
+
+    pub fn search(&mut self, session: SessionId, query: &str, project: Option<Id>) {
+        self.by_session(session).search(query, project.map(untag));
+    }
+
     pub fn approvals_supported(&self) -> bool {
         self.server_has(self.supervisor_slot(), agentbench_core::API_APPROVALS)
     }

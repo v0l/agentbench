@@ -541,6 +541,10 @@ fn s_supervisor(r: &Rich, cfg: Cfg) -> Built {
 
 fn s_supervisor_expanded(r: &Rich, cfg: Cfg) -> Built {
     let mut h = supervisor(r, cfg);
+    if h.query_by_label("expand supervisor panels").is_none() {
+        h.get_by_label("status").click();
+        h.run_steps(5);
+    }
     h.get_by_label("expand supervisor panels").click();
     h.run_steps(5);
     built(h)
