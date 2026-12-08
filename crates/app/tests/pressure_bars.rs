@@ -76,6 +76,10 @@ fn the_bars_fit_at_eight_widths_without_overlap_or_overflow() {
         shot(&mut h, &format!("pressure-bars-{}", width as u32));
         let toggle = h.get_by_label("autopilot toggle").rect();
         assert!(toggle.max.x <= width + 0.5, "pause key on screen at {width}: {toggle:?}");
+        assert!(
+            toggle.height() < 60.0,
+            "pause key is not squeezed into a column at {width}: {toggle:?}"
+        );
         let found: Vec<_> = ["cpu ok", "memory pressure", "io ok", "swap ok"]
             .iter()
             .filter_map(|l| h.query_by_label_contains(l).map(|n| (l.to_string(), n)))
@@ -144,6 +148,19 @@ fn clicking_a_bar_lists_the_top_contributors_and_opens_the_session() {
         "00000000-0000-4000-8000-0000000000a1".parse().unwrap();
     assert_eq!(h.state().open(), Some(worker));
     let _ = sid;
+}
+
+#[test]
+fn clicking_a_bar_at_phone_width_lists_the_contributors() {
+    for width in [390.0, 412.0] {
+        let (o, sid) = overview("pressure", false);
+        let mut h = open([width, 844.0], o, sid);
+        h.get_by_label_contains("memory pressure").click();
+        h.run_steps(4);
+        shot(&mut h, &format!("pressure-bars-expanded-{}", width as u32));
+        h.get_by_label_contains("glm-server");
+        h.get_by_label_contains("open session");
+    }
 }
 
 #[test]

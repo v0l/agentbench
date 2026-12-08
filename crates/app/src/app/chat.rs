@@ -469,7 +469,8 @@ impl App {
                 if narrow {
                     status_line(ui);
                 } else {
-                    status_line(ui);
+                    let room = (ui.available_width() - 110.0).max(60.0);
+                    ui.allocate_ui(Vec2::new(room, 24.0), |ui| status_line(ui));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         keys(ui);
