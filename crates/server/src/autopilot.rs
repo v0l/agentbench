@@ -216,6 +216,7 @@ pub fn state(store: &Store) -> AutopilotState {
         pressure: None,
         kept_worktrees: crate::worktree_sweep::load_kept(store),
         nodes: Vec::new(),
+        waiting_for_host: Vec::new(),
     }
 }
 
@@ -226,6 +227,7 @@ pub fn state_for(runner: &Runner) -> AutopilotState {
     let monitor = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
     let lsp = runner.lsp.total();
     st.nodes = crate::placing::node_hosts(runner);
+    st.waiting_for_host = crate::placing::waiting_for_host(runner);
     st.pressure = Some(monitor.current(st.cap, &limits)).map(|mut p| {
         p.enabled &= crate::pressure::enabled(store);
         p.lsp_servers = lsp.servers as u32;
@@ -1996,7 +1998,7 @@ impl Autopilot {
                 None
             }
             crate::placement::Outcome::Nowhere(why) => {
-                self.log_once(Some(issue.project_id), Some(issue.id), &format!("{}", if why.starts_with("needs ") { format!("issue {} {why}", issue.id) } else { format!("skipped #{}: {why}", issue.id) }));
+                self.log_once(Some(issue.project_id), Some(issue.id), &if why.starts_with("needs ") { format!("issue {} {why}", issue.id) } else { format!("skipped #{}: {why}", issue.id) });
                 None
             }
         }

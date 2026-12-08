@@ -17,6 +17,12 @@ pub fn caps() -> Vec<String> {
     vec![CAP_PROXY.to_string(), CAP_UPDATE.to_string()]
 }
 
+pub const HOST_CAPS: [&str; 11] = ["gpu", "gpu_run", "cuda_tools", "android", "mac_ssh", "win_ssh", "data_disk", "core_disk", "fonts", "display_tools", "gh_auth"];
+
+pub fn host_cap(cap: &str) -> bool {
+    HOST_CAPS.contains(&cap) || cap.starts_with("ram_gb:")
+}
+
 pub fn outdated_line(name: &str, version: &str, caps: &[String]) -> String {
     if caps.iter().any(|c| c == CAP_PROXY) {
         return String::new();

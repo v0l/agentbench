@@ -2755,6 +2755,16 @@ pub struct AutopilotState {
     pub kept_worktrees: Vec<KeptWorktree>,
     #[serde(default)]
     pub nodes: Vec<nodes::NodeHost>,
+    #[serde(default)]
+    pub waiting_for_host: Vec<WaitingIssue>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WaitingIssue {
+    #[serde(default)]
+    pub issue_id: Id,
+    #[serde(default)]
+    pub caps: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

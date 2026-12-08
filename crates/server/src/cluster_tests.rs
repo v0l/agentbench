@@ -140,7 +140,8 @@ async fn the_nodes_command_lists_drains_links_and_revokes_against_a_primary() {
     let run = |action| crate::cli::nodes_command(home.path(), Some(target.clone()), None, action);
 
     let listed = run(None).await.unwrap();
-    let lines: Vec<&str> = listed.lines().collect();
+    let lines: Vec<&str> = listed.split("\n\n").next().unwrap().lines().collect();
+    assert!(listed.contains("alpha caps: ") && listed.contains("beta caps: "), "{listed}");
     assert_eq!(lines.len(), 3, "{listed}");
     for col in ["NODE", "STATE", "LOAD", "SESSIONS", "DISK FREE", "VERSION"] {
         assert!(lines[0].contains(col), "{listed}");
@@ -173,7 +174,7 @@ async fn the_nodes_command_lists_drains_links_and_revokes_against_a_primary() {
     let said = run(Some(crate::cli::NodesAction::Forget { node: "beta".into() })).await.unwrap();
     assert!(said.contains("beta forgotten") && said.contains("1 worktree placements (1 orphans"), "{said}");
     let listed = run(None).await.unwrap();
-    assert_eq!(listed.lines().count(), 2, "{listed}");
+    assert_eq!(listed.split("\n\n").next().unwrap().lines().count(), 2, "{listed}");
     assert!(!listed.contains("beta"), "{listed}");
     for r in runs {
         r.abort();

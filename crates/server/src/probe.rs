@@ -21,7 +21,7 @@ pub const ALL: [&str; 11] = [GPU, GPU_RUN, CUDA_TOOLS, ANDROID, MAC_SSH, WIN_SSH
 pub const SSH_CACHE: Duration = Duration::from_secs(600);
 
 pub fn is_host_cap(cap: &str) -> bool {
-    ALL.contains(&cap) || cap.starts_with("ram_gb:")
+    agentbench_core::nodes::host_cap(cap)
 }
 
 #[derive(Clone, Debug)]
@@ -151,6 +151,14 @@ pub struct SshCache {
 }
 
 impl SshCache {
+    pub fn peek(&self, alias: &str) -> Option<bool> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).get(alias).map(|(_, ok)| *ok)
+    }
+
+    pub fn stale(&self, alias: &str, now: Instant) -> bool {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).get(alias).is_none_or(|(at, _)| now.duration_since(*at) >= SSH_CACHE)
+    }
+
     pub fn reach(&self, alias: &str, now: Instant, probe: &dyn Fn(&str) -> bool) -> bool {
         let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, ok)) = seen.get(alias)
@@ -164,45 +172,84 @@ impl SshCache {
     }
 }
 
+pub fn guarded(f: impl FnOnce() -> bool) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(false)
+}
+
 pub fn host_caps(r: &Root, cache: &SshCache, now: Instant, ssh: &dyn Fn(&str) -> bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let checks: [(&str, bool); 9] = [
-        (GPU, gpu(r)),
-        (GPU_RUN, gpu_run(r)),
-        (CUDA_TOOLS, cuda_tools(r)),
-        (ANDROID, android(r)),
-        (DATA_DISK, data_disk(r)),
-        (CORE_DISK, core_disk(r)),
-        (FONTS, fonts(r)),
-        (DISPLAY_TOOLS, display_tools(r)),
-        (GH_AUTH, gh_auth(r)),
+        (GPU, guarded(|| gpu(r))),
+        (GPU_RUN, guarded(|| gpu_run(r))),
+        (CUDA_TOOLS, guarded(|| cuda_tools(r))),
+        (ANDROID, guarded(|| android(r))),
+        (DATA_DISK, guarded(|| data_disk(r))),
+        (CORE_DISK, guarded(|| core_disk(r))),
+        (FONTS, guarded(|| fonts(r))),
+        (DISPLAY_TOOLS, guarded(|| display_tools(r))),
+        (GH_AUTH, guarded(|| gh_auth(r))),
     ];
     out.extend(checks.into_iter().filter(|(_, ok)| *ok).map(|(n, _)| n.to_string()));
     for (cap, alias) in [(MAC_SSH, "mac"), (WIN_SSH, "win")] {
-        if ssh_alias(r, alias) && cache.reach(alias, now, ssh) {
+        if guarded(|| ssh_alias(r, alias) && cache.reach(alias, now, ssh)) {
             out.push(cap.to_string());
         }
     }
-    if let Some(gb) = ram_gb(r) {
+    if let Some(gb) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ram_gb(r))).ok().flatten() {
         out.push(format!("{RAM_GB}:{gb}"));
     }
     out
 }
 
-static CACHE: std::sync::OnceLock<SshCache> = std::sync::OnceLock::new();
-static LAST: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+pub const PROBE_DEADLINE: Duration = Duration::from_secs(2);
+
+pub fn within<T: Send + 'static>(deadline: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(deadline).ok()
+}
+
+static CACHE: std::sync::OnceLock<std::sync::Arc<SshCache>> = std::sync::OnceLock::new();
+static LAST: Mutex<Option<Vec<String>>> = Mutex::new(None);
+static REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn ssh_cache() -> std::sync::Arc<SshCache> {
+    CACHE.get_or_init(Default::default).clone()
+}
+
+fn refresh_ssh_in_background(r: &Root) {
+    use std::sync::atomic::Ordering;
+    let cache = ssh_cache();
+    let now = Instant::now();
+    let due: Vec<&str> = ["mac", "win"].into_iter().filter(|a| ssh_alias(r, a) && cache.stale(a, now)).collect();
+    if due.is_empty() || REFRESHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let due: Vec<String> = due.into_iter().map(String::from).collect();
+    std::thread::spawn(move || {
+        for alias in due {
+            cache.reach(&alias, Instant::now(), &ssh_connects);
+        }
+        REFRESHING.store(false, Ordering::SeqCst);
+    });
+}
+
+pub fn caps_with(root: Root, cache: std::sync::Arc<SshCache>, deadline: Duration) -> Vec<String> {
+    let fallback = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    let found = within(deadline, move || host_caps(&root, &SshCache::default(), Instant::now(), &|a| cache.peek(a).unwrap_or(false)));
+    found.unwrap_or(fallback)
+}
 
 pub fn system_caps() -> Vec<String> {
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, caps)) = last.as_ref()
-        && at.elapsed() < Duration::from_secs(60)
-    {
-        return caps.clone();
-    }
-    let caps = host_caps(&Root::system(), CACHE.get_or_init(SshCache::default), Instant::now(), &ssh_connects);
-    *last = Some((Instant::now(), caps.clone()));
+    let root = Root::system();
+    refresh_ssh_in_background(&root);
+    let caps = caps_with(root, ssh_cache(), PROBE_DEADLINE);
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(caps.clone());
     caps
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -317,6 +364,34 @@ mod tests {
         touch(&dir.path().join("proc/meminfo"));
         std::fs::write(dir.path().join("proc/meminfo"), "MemTotal:       16777216 kB\nMemFree: 1 kB\n").unwrap();
         assert_eq!(ram_gb(&r), Some(16));
+    }
+
+    #[test]
+    fn a_probe_that_panics_reports_the_cap_missing() {
+        assert!(!guarded(|| panic!("probe broke")));
+        assert!(guarded(|| true));
+    }
+
+    #[test]
+    fn a_probe_that_runs_past_its_deadline_falls_back_without_blocking() {
+        let started = Instant::now();
+        let got = within(Duration::from_millis(100), || {
+            std::thread::sleep(Duration::from_secs(3));
+            1
+        });
+        assert_eq!(got, None);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn the_system_probe_never_runs_ssh_itself_and_only_reads_the_cache() {
+        let (_d, r) = fake();
+        touch(&r.home.join(".ssh/config"));
+        std::fs::write(r.home.join(".ssh/config"), "Host mac\n").unwrap();
+        let cache = std::sync::Arc::new(SshCache::default());
+        assert!(!caps_with(r.clone(), cache.clone(), Duration::from_secs(2)).contains(&MAC_SSH.to_string()));
+        cache.reach("mac", Instant::now(), &|_| true);
+        assert!(caps_with(r, cache, Duration::from_secs(2)).contains(&MAC_SSH.to_string()));
     }
 
     #[test]

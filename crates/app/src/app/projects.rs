@@ -46,6 +46,14 @@ pub fn label_chips(issue: &Issue) -> Vec<LabelChip> {
     out
 }
 
+pub fn host_wait_chip(waiting: &[agentbench_core::WaitingIssue], issue: &Issue) -> Option<String> {
+    if issue.state == IssueState::Done {
+        return None;
+    }
+    let w = waiting.iter().find(|w| w.issue_id == crate::hub::untag(issue.id) && !w.caps.is_empty())?;
+    Some(format!("waiting for a host with {}", w.caps.join(", ")))
+}
+
 pub fn last_activity(project: &Project, issues: &[Issue], sessions: &[Session]) -> i64 {
     let issue = issues.iter().filter(|i| i.project_id == project.id).map(|i| i.updated_at).max();
     let session = sessions.iter().filter(|s| s.project_id == project.id).map(|s| s.updated_at).max();

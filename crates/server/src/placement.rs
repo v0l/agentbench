@@ -223,6 +223,16 @@ mod tests {
     }
 
     #[test]
+    fn a_node_that_reports_no_caps_gets_only_jobs_that_need_nothing() {
+        let old = host("i9", Some(1), 60, 4);
+        let all = [old.clone(), with_caps(host("primary", None, 30, 4), &["fonts"])];
+        assert_eq!(place(&all, &[cap("fonts")], None), Outcome::Primary);
+        assert_eq!(place(&all, &[cap("fonts")], Some(0)), Outcome::Primary);
+        assert_eq!(place(&[old.clone(), host("primary", None, 30, 4)], &[], Some(0)), Outcome::Node(1));
+        assert!(matches!(place(&[old], &[cap("gpu")], None), Outcome::Nowhere(_)));
+    }
+
+    #[test]
     fn a_cap_need_lands_only_on_a_host_that_reports_it() {
         let primary = with_caps(host("primary", None, 30, 4), &["gpu", "fonts"]);
         let i9 = with_caps(host("i9", Some(1), 60, 4), &["fonts"]);

@@ -381,6 +381,15 @@ fn node_card(
             if !n.gpus.is_empty() {
                 meter_row(ui, who, "gpu", None, &n.gpus.join(", "));
             }
+            if n.online && !n.lost {
+                let host: Vec<&str> = n.caps.iter().map(String::as_str).filter(|c| agentbench_core::nodes::host_cap(c)).collect();
+                let text = if host.is_empty() { "none reported, an older build".to_string() } else { host.join(", ") };
+                meter_row(ui, who, "caps", None, &text);
+            }
+            for m in &n.caps_missing {
+                let r = ui.add(egui::Label::new(Line::new().note(format!("lacks {m}")).size(11.0).tint(WARN).job()).wrap());
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{who} lacks {m}")));
+            }
             ui.add_space(2.0);
             Line::new().legend("sessions").measured(sessions.len().to_string()).gap(8.0).size(10.0).show(ui);
             for s in sessions.iter().take(SHOWN_SESSIONS) {

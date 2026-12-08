@@ -224,6 +224,10 @@ The needs of an issue come from `crates/server/src/needs.rs`: a table of plain k
 
 A host is eligible only when it has every needed cap and the other placement rules pass; otherwise the primary takes the job, and when no host has a cap the issue stays in todo with one feed line, `issue N needs gpu: no host has it`. `start_session` with a `node` goes through the same check and is refused with the reason unless `force` is true.
 
+A node that reports no caps at all (an older binary, like the i9 before its update) is treated as lacking every cap, so it only gets jobs that need nothing. A probe that errors or panics reports its cap as missing, the whole probe has a two second deadline and falls back to the last good answer, and the ssh probes never run on the ping or hello path: a background thread refreshes them every 10 minutes and the probe only reads the cached result.
+
+Keyword rules have two kinds of entry. A command (`gpu-run`, `ncu`, `adb`, `ssh mac`, `hf download`, `headless sway`) counts anywhere in the title and body. A plain word (`CUDA`, `emulator`, `kittest`, `/core`, `/mnt/data`) counts only in the title, the labels or a backtick span in the body, so a prose sentence that mentions the GPU does not pin an issue. Over the last 60 issues this took the pinned count from 47 to 15.
+
 Safety net: when a node session ends with a reply that says `no GPU`, `not installed`, `command not found` or similar for a tool the issue names, the autopilot skips the judge, stops the session, records the cap in the node's `caps_missing` (shown by `list_nodes` and the Nodes view), marks that issue and node as unplaceable and puts the issue back in todo, where it lands on another host.
 
 To add a cap, add a probe and its name to `ALL` in `probe.rs` with a test. To add a keyword, add it to a rule in `RULES` in `needs.rs` with a test. To pin a whole project: `agentbench-server projects set-needs <project> gpu,fonts` (an empty list clears the default pin; `inference-bench`, `tvbench`, `hwmedia` and `diagbench` are pinned to `gpu` unless the issue is docs only).

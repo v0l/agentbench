@@ -931,7 +931,18 @@ pub fn nodes_text(nodes: &[agentbench_core::nodes::Node]) -> String {
         let cells: Vec<String> = row.iter().zip(widths).map(|(c, w)| format!("{c:<w$}")).collect();
         cells.join("  ").trim_end().to_string()
     };
-    std::iter::once(&head).chain(rows.iter()).map(line).collect::<Vec<_>>().join("\n")
+    let table = std::iter::once(&head).chain(rows.iter()).map(line).collect::<Vec<_>>().join("\n");
+    let extra: Vec<String> = nodes.iter().filter(|n| n.online && !n.revoked).map(caps_line).collect();
+    if extra.is_empty() { table } else { format!("{table}\n\n{}", extra.join("\n")) }
+}
+
+pub fn caps_line(n: &agentbench_core::nodes::Node) -> String {
+    let host: Vec<&str> = n.caps.iter().map(String::as_str).filter(|c| agentbench_core::nodes::host_cap(c)).collect();
+    let mut out = format!("{} caps: {}", n.name, if host.is_empty() { "none reported, an older build".to_string() } else { host.join(", ") });
+    for m in &n.caps_missing {
+        out.push_str(&format!("; lacks {m}"));
+    }
+    out
 }
 
 pub fn forgotten_text(done: &agentbench_core::nodes::NodeForgotten) -> String {
@@ -1101,6 +1112,11 @@ pub fn autopilot_text(a: &agentbench_core::AutopilotState) -> String {
             if let Some(m) = n.mem_available {
                 out.push_str(&format!(", available {:.1} GB", m as f64 / 1073741824.0));
             }
+        }
+    }
+    if !a.waiting_for_host.is_empty() {
+        for w in &a.waiting_for_host {
+            out.push_str(&format!("\nissue {} needs {}: no host has it", w.issue_id, w.caps.join(", ")));
         }
     }
     if !a.kept_worktrees.is_empty() {

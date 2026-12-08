@@ -3,19 +3,20 @@ use crate::store::Store;
 use agentbench_core::{Id, Issue};
 
 pub struct Rule {
-    pub keywords: &'static [&'static str],
+    pub commands: &'static [&'static str],
+    pub words: &'static [&'static str],
     pub needs: &'static [&'static str],
 }
 
 pub const RULES: &[Rule] = &[
-    Rule { keywords: &["gpu-run", "nvidia-smi", "cuda", "gpu0", "gpu1", "waiting-gpu", "needs-gpu"], needs: &[GPU, GPU_RUN] },
-    Rule { keywords: &["ncu", "nsys", "nvcc"], needs: &[GPU, GPU_RUN, CUDA_TOOLS] },
-    Rule { keywords: &["android emulator", "emulator", "adb", "-gpu guest", "apk"], needs: &[ANDROID] },
-    Rule { keywords: &["ssh mac", "mac test", "the macbook", "aarch64-apple", "metal"], needs: &[MAC_SSH] },
-    Rule { keywords: &["ssh win", "windows box", "windows test box"], needs: &[WIN_SSH] },
-    Rule { keywords: &["/core", "hf_hub_cache", "hf download", "model weights"], needs: &[CORE_DISK] },
-    Rule { keywords: &["/mnt/data", "cargo-target"], needs: &[DATA_DISK] },
-    Rule { keywords: &["screenshot", "screenshots", "kittest", "headless sway", "lavapipe", "egui test", "egui tests"], needs: &[FONTS, DISPLAY_TOOLS] },
+    Rule { commands: &["gpu-run", "nvidia-smi", "waiting-gpu"], words: &["cuda", "gpu0", "gpu1"], needs: &[GPU, GPU_RUN] },
+    Rule { commands: &["ncu", "nsys", "nvcc"], words: &[], needs: &[GPU, GPU_RUN, CUDA_TOOLS] },
+    Rule { commands: &["adb", "-gpu guest", "android emulator"], words: &["emulator", "apk"], needs: &[ANDROID] },
+    Rule { commands: &["ssh mac", "aarch64-apple"], words: &["mac test", "the macbook", "metal"], needs: &[MAC_SSH] },
+    Rule { commands: &["ssh win"], words: &["windows box", "windows test box"], needs: &[WIN_SSH] },
+    Rule { commands: &["hf download"], words: &["/core", "hf_hub_cache", "model weights"], needs: &[CORE_DISK] },
+    Rule { commands: &[], words: &["/mnt/data", "cargo-target"], needs: &[DATA_DISK] },
+    Rule { commands: &["headless sway"], words: &["screenshot", "screenshots", "kittest", "lavapipe", "egui test", "egui tests"], needs: &[FONTS, DISPLAY_TOOLS] },
 ];
 
 pub const PINNED_PROJECTS: &[(&str, &[&str])] = &[
@@ -53,7 +54,12 @@ pub fn docs_only(title: &str, labels: &[String]) -> bool {
     t.starts_with("docs") || t.starts_with("doc:") || labels.iter().any(|l| l.eq_ignore_ascii_case("docs") || l.eq_ignore_ascii_case("documentation"))
 }
 
+pub fn code_spans(body: &str) -> String {
+    body.split('`').enumerate().filter(|(i, _)| i % 2 == 1).map(|(_, s)| s).collect::<Vec<_>>().join("\n")
+}
+
 pub fn derive(title: &str, body: &str, labels: &[String], project: &str, project_needs: Option<&[String]>) -> Vec<String> {
+    let focus = format!("{title}\n{}\n{}", code_spans(body), labels.join("\n")).to_ascii_lowercase();
     let text = format!("{title}\n{body}\n{}", labels.join("\n")).to_ascii_lowercase();
     let mut out: Vec<String> = Vec::new();
     let mut add = |n: &str| {
@@ -62,11 +68,11 @@ pub fn derive(title: &str, body: &str, labels: &[String], project: &str, project
         }
     };
     for rule in RULES {
-        if rule.keywords.iter().any(|k| mentions(&text, k)) {
+        if rule.commands.iter().any(|k| mentions(&text, k)) || rule.words.iter().any(|k| mentions(&focus, k)) {
             rule.needs.iter().for_each(|n| add(n));
         }
     }
-    if project.eq_ignore_ascii_case("inference-bench") && mentions(&text, "perf") {
+    if project.eq_ignore_ascii_case("inference-bench") && mentions(&focus, "perf") {
         add(GPU);
         add(GPU_RUN);
     }
@@ -168,7 +174,9 @@ mod tests {
     #[test]
     fn gpu_keywords_need_gpu_and_the_lock_helper() {
         assert_eq!(d("profile the kernel", "run it with gpu-run any"), [GPU, GPU_RUN]);
-        assert_eq!(d("x", "needs CUDA"), [GPU, GPU_RUN]);
+        assert_eq!(d("needs CUDA", ""), [GPU, GPU_RUN]);
+        assert!(d("x", "the GPU and CUDA are described in a plain sentence").is_empty());
+        assert_eq!(d("x", "run `CUDA` on"), [GPU, GPU_RUN]);
         let with_label = derive("x", "", &["waiting-gpu".to_string()], "agentbench", None);
         assert_eq!(with_label, [GPU, GPU_RUN]);
     }
@@ -197,7 +205,9 @@ mod tests {
     #[test]
     fn disks_and_display() {
         assert_eq!(d("download with hf download", ""), [CORE_DISK]);
-        assert_eq!(d("put it under /core/models", ""), [CORE_DISK]);
+        assert_eq!(d("put it under `/core/models`", ""), [CORE_DISK]);
+        assert!(d("x", "an io stall from /core halves the cap").is_empty());
+        assert_eq!(d("x", "CARGO_TARGET_DIR=`/mnt/data/cargo-target/x`"), [DATA_DISK]);
         assert_eq!(d("CARGO_TARGET_DIR=/mnt/data/cargo-target/x", ""), [DATA_DISK]);
         assert_eq!(d("add a kittest", ""), [FONTS, DISPLAY_TOOLS]);
         assert_eq!(d("take screenshots headless", ""), [FONTS, DISPLAY_TOOLS]);
@@ -238,6 +248,79 @@ mod tests {
         assert!(set_project_needs(&store, 5, "gpu,wings").is_err());
         assert_eq!(set_project_needs(&store, 6, "").unwrap(), Vec::<String>::new());
         assert_eq!(project_needs(&store, 6), Some(Vec::new()));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_report_on_this_host_and_a_copy_of_the_store() {
+        println!("REAL PROBE: {:?}", crate::probe::system_caps());
+        let path = std::env::var("AB_COPY").unwrap();
+        let store = Store::open(std::path::Path::new(&path)).unwrap();
+        let names: std::collections::HashMap<Id, String> = store.projects().unwrap().into_iter().map(|p| (p.id, p.name)).collect();
+        let mut issues = store.issues().unwrap();
+        issues.sort_by_key(|i| std::cmp::Reverse(i.id));
+        let last: Vec<_> = issues.into_iter().take(60).collect();
+        let mut pinned = 0;
+        let mut shown = 0;
+        for i in &last {
+            let project = names.get(&i.project_id).cloned().unwrap_or_default();
+            let got = derive(&i.title, &i.body, &i.labels, &project, Some(&[]));
+            let with_pins = derive(&i.title, &i.body, &i.labels, &project, None);
+            if got.is_empty() && !with_pins.is_empty() {
+                println!("PROJECT PIN #{} [{project}] {:?}", i.id, i.title);
+            }
+            if !got.is_empty() {
+                pinned += 1;
+                if shown < 10 {
+                    shown += 1;
+                    let text = format!("{} {}", i.title, i.body).to_ascii_lowercase();
+                    let hit: Vec<&str> = RULES.iter().flat_map(|r| r.commands.iter().chain(r.words.iter()).copied()).filter(|k| mentions(&text, k)).collect();
+                    println!("PINNED #{} [{project}] {:?} -> {got:?} via {hit:?}", i.id, i.title);
+                }
+            }
+        }
+        println!("CORPUS: {pinned} of {} pinned", last.len());
+    }
+
+    #[test]
+    fn three_real_shaped_issues_are_placed_on_the_capable_node_or_the_primary_never_the_i9() {
+        use crate::placement::{Candidate, Need, Outcome, place};
+        let host = |name: &str, node: Option<Id>, caps: &[&str]| Candidate {
+            node,
+            name: name.into(),
+            os: "linux".into(),
+            gpu: false,
+            online: true,
+            barred: false,
+            state: agentbench_core::PressureState::Ok,
+            reason: String::new(),
+            mem_available: Some(40 << 30),
+            largest_worker: Some(4 << 30),
+            running: 0,
+            cap: 4,
+            has_clone: true,
+            outdated: String::new(),
+            caps: caps.iter().map(|c| c.to_string()).collect(),
+        };
+        let all = crate::probe::ALL;
+        let capable = host("capable", Some(1), &all);
+        let i9 = host("i9", Some(2), &["gh_auth"]);
+        let hosts = [capable, i9];
+        let cases = [
+            ("inference-bench", "Decode attention perf", "Profile with `gpu-run any -- ncu` and compare to the baseline", Outcome::Node(1)),
+            ("agentbench", "Quota timer on mobile", "Check it in the `Android emulator` with `adb`", Outcome::Node(1)),
+            ("agentbench", "docs: describe the node caps", "Explain the GPU and CUDA caps in plain words", Outcome::Node(1)),
+        ];
+        for (project, title, body, _) in &cases {
+            let needs: Vec<Need> = derive(title, body, &[], project, None).into_iter().map(Need::Cap).collect();
+            let got = place(&hosts, &needs, Some(1));
+            println!("PLACE [{project}] {title:?} needs {needs:?} -> {got:?}");
+            if needs.is_empty() {
+                assert_eq!(got, Outcome::Node(2), "a job that needs nothing may take the i9");
+            } else {
+                assert_eq!(got, Outcome::Node(1), "{title}");
+            }
+        }
     }
 
     #[test]
