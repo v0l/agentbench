@@ -3,6 +3,7 @@ pub mod nodes;
 pub mod pairing;
 pub mod pin;
 pub mod prompts;
+pub mod reply;
 pub mod supervisor_log;
 pub mod view;
 pub mod work;
@@ -10,6 +11,7 @@ pub use approval::{
     API_APPROVALS, Approval, ApprovalChoice, ApprovalDecision, ApprovalKind, ChoiceKind, Decide, Fact, FactList,
     OpenApproval, Risk,
 };
+pub use reply::{API_REPLY, Reply, ReplyStatus};
 pub use view::{API_SEARCH, ChatFilter, SearchHit, SearchResults};
 pub use supervisor_log::{LogItem, LogQuery, LogSettings, SupervisorLog};
 use serde::{Deserialize, Serialize};
@@ -1768,6 +1770,8 @@ pub struct Message {
     pub created_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewound: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<Reply>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2313,6 +2317,8 @@ pub struct SendMessage {
     pub attachments: Vec<Upload>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub voice: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<Id>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -3092,7 +3098,7 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 34;
+pub const API_VERSION: u32 = 35;
 pub const API_NODE_SPREAD: u32 = nodes::API_NODE_SPREAD;
 pub const API_NODE_DISKS: u32 = nodes::API_NODE_DISKS;
 pub const API_WORKER_CAP: u32 = 30;

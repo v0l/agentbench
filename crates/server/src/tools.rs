@@ -1148,6 +1148,26 @@ impl Api for StoreApi {
                     .map_err(|e| e.0)?;
                 json!({ "commented": issue })
             }
+            "reply_to" => {
+                let to = args
+                    .get("message_id")
+                    .and_then(Value::as_i64)
+                    .ok_or("missing `message_id`")?;
+                let said = text(args, "text").map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).ok_or("missing `text`")?;
+                let raw = text(args, "status").unwrap_or_default();
+                let status = agentbench_core::ReplyStatus::parse(&raw)
+                    .ok_or_else(|| format!("{raw} is not a status: answered, logged, declined or later"))?;
+                let issue = args.get("issue").and_then(Value::as_i64);
+                if status == agentbench_core::ReplyStatus::Logged && issue.is_none() {
+                    return Err("logged needs the `issue` number you filed".into());
+                }
+                s.message_row(session, to).map_err(|_| format!("message {to} is not in this chat"))?;
+                let reply = agentbench_core::Reply { to, status, issue, due: None };
+                let row = s
+                    .add_reply(session, &Entry::Assistant { text: said }, &reply)
+                    .map_err(|e| e.0)?;
+                json!({ "replied": to, "message": row.id, "status": status.label() })
+            }
             "list_sessions" => {
                 let trees =
                     s.worktrees(if everywhere { None } else { Some(project) }).map_err(|e| e.0)?;
@@ -2532,6 +2552,24 @@ mod tests {
         assert!(proposed(&b.api.call("file_issue", &file, b.boss)));
         at(&b, Automation::Assist);
         assert!(b.api.call("file_issue", &file, b.boss).is_ok(), "the project's own level wins");
+    }
+
+    #[test]
+    fn reply_to_validates_the_message_and_status_and_a_reply_to_a_reply_works() {
+        let b = boss();
+        let asked = b.s.add_message(b.boss, &agentbench_core::Entry::user("is it shipped")).unwrap();
+        let other = b.s.add_message(b.worker, &agentbench_core::Entry::user("elsewhere")).unwrap();
+        let call = |args: Value| b.api.call("reply_to", &args, b.boss);
+        assert!(call(json!({"message_id": other.id, "text": "x", "status": "answered"})).is_err(), "another chat");
+        assert!(call(json!({"message_id": asked.id, "text": "x", "status": "maybe"})).is_err());
+        assert!(call(json!({"message_id": asked.id, "text": "x", "status": "logged"})).is_err(), "logged needs an issue");
+        let out = call(json!({"message_id": asked.id, "text": "filed", "status": "logged", "issue": 7})).unwrap();
+        let first = out["message"].as_i64().unwrap();
+        call(json!({"message_id": first, "text": "thanks", "status": "answered"})).unwrap();
+        let rows = b.s.messages(b.boss, 0).unwrap();
+        let stored = rows.iter().find(|m| m.id == first).unwrap();
+        assert_eq!(stored.reply.as_ref().unwrap().marker(), "logged #7");
+        assert!(agentbench_core::reply::open_messages(&rows).is_empty());
     }
 
     fn say(b: &Boss, text: &str) {

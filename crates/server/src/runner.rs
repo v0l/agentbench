@@ -62,6 +62,7 @@ struct Message {
     attachments: Vec<Attachment>,
     from: Vec<String>,
     voice: bool,
+    reply_to: Option<Id>,
 }
 
 pub const VOICE_STYLE: &str = "The user is talking to you and hears your reply read aloud. Speak in short plain sentences. No tables, no code blocks, no lists, no issue numbers or ids read out. Say what changed in plain words. When you start workers, say so in one sentence and stay free to talk. Never read results out as a wall of text.";
@@ -753,6 +754,7 @@ impl Runner {
                 attachments: Vec::new(),
                 from: vec![origin.source.to_string()],
                 voice: false,
+                reply_to: None,
             };
             return self.send_text(session, msg, Mode::Chat);
         }
@@ -822,7 +824,7 @@ impl Runner {
                 inbox
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .push(Message { text, attachments: Vec::new(), from: vec!["ledger".into()], voice: false });
+                    .push(Message { text, attachments: Vec::new(), from: vec!["ledger".into()], voice: false, reply_to: None });
                 true
             }
             crate::ledger::Hold::GiveUp(lines) => {
@@ -1110,7 +1112,21 @@ impl Runner {
         uploads: &[Upload],
         voice: bool,
     ) -> Result<(), StoreError> {
-        self.send_inner(session, text, uploads, voice)
+        self.send_inner(session, text, uploads, voice, None)
+    }
+
+    pub fn send_reply(
+        &self,
+        session: &Session,
+        text: &str,
+        uploads: &[Upload],
+        voice: bool,
+        reply_to: Option<Id>,
+    ) -> Result<(), StoreError> {
+        if let Some(to) = reply_to {
+            self.store.message_row(session.id, to)?;
+        }
+        self.send_inner(session, text, uploads, voice, reply_to)
     }
 
     /// Send a message with files attached. The files are kept with the session.
@@ -1120,7 +1136,7 @@ impl Runner {
         text: &str,
         uploads: &[Upload],
     ) -> Result<(), StoreError> {
-        self.send_inner(session, text, uploads, false)
+        self.send_inner(session, text, uploads, false, None)
     }
 
     fn send_inner(
@@ -1129,6 +1145,7 @@ impl Runner {
         text: &str,
         uploads: &[Upload],
         voice: bool,
+        reply_to: Option<Id>,
     ) -> Result<(), StoreError> {
         let text = text.trim();
         if uploads.is_empty()
@@ -1194,7 +1211,7 @@ impl Runner {
         }
         self.send_text(
             session,
-            Message { text: text.to_string(), attachments, from: Vec::new(), voice },
+            Message { text: text.to_string(), attachments, from: Vec::new(), voice, reply_to },
             Mode::Chat,
         )
     }
@@ -1339,7 +1356,7 @@ impl Runner {
                 Some(report) => format!("{note} The restart you asked for {report}."),
                 None => note.clone(),
             };
-            let msg = Message { text: note, attachments: Vec::new(), from: vec!["server".into()], voice: false };
+            let msg = Message { text: note, attachments: Vec::new(), from: vec!["server".into()], voice: false, reply_to: None };
             if let Err(e) = self.send_text(&session, msg, Mode::Chat) {
                 tracing::warn!("could not resume session {id}: {}", e.0);
             }
@@ -1350,7 +1367,7 @@ impl Runner {
         };
         for h in held {
             let Ok(session) = self.store.session(h.session) else { continue };
-            let msg = Message { text: h.text, attachments: h.attachments, from: h.from, voice: false };
+            let msg = Message { text: h.text, attachments: h.attachments, from: h.from, voice: false, reply_to: None };
             if let Err(e) = self.send_text(&session, msg, Mode::Chat) {
                 tracing::warn!("could not send the held message to {}: {}", h.session, e.0);
             }
@@ -1620,6 +1637,7 @@ impl Runner {
         } else {
             Some(Message {
                 voice: queued.iter().any(|m| m.voice),
+                reply_to: queued.iter().find_map(|m| m.reply_to),
                 text: queued.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n"),
                 attachments: queued.into_iter().flat_map(|m| m.attachments).collect(),
                 from: Vec::new(),
@@ -1907,6 +1925,12 @@ impl Runner {
         let Ok(prompt_row) = self.store.add_message(session.id, &entry) else {
             return SessionStatus::Failed;
         };
+        if let Some(to) = msg.reply_to.filter(|_| mode == Mode::Chat) {
+            let _ = self.store.set_reply(
+                prompt_row.id,
+                &agentbench_core::Reply { to, status: agentbench_core::ReplyStatus::Answered, issue: None, due: None },
+            );
+        }
         if mode == Mode::Chat {
             crate::autopilot::clear_final_message(&self.store, session.id);
         }
@@ -2104,7 +2128,7 @@ fn digest_of(all: Vec<Deferred>) -> Message {
         let at = if numbered { format!("{}. ", n + 1) } else { String::new() };
         lines.push(format!("{at}[{} UTC] {}: {}", clock(d.created_at), label(d), d.text));
     }
-    Message { text: lines.join("\n\n"), attachments: Vec::new(), from, voice: false }
+    Message { text: lines.join("\n\n"), attachments: Vec::new(), from, voice: false, reply_to: None }
 }
 
 /// A name safe to write to disk and show: the last part of what was sent, never empty.
@@ -2677,6 +2701,12 @@ impl Io for Sink {
         drop(inbox);
         let msg = waiting.or_else(|| self.urgent())?;
         let id = self.entry(msg.entry());
+        if let (Some(row), Some(to)) = (id, msg.reply_to) {
+            let _ = self.store.set_reply(
+                row,
+                &agentbench_core::Reply { to, status: agentbench_core::ReplyStatus::Answered, issue: None, due: None },
+            );
+        }
         let mut st = self.lock();
         st.prompt = msg.attachments.clone();
         st.from = msg.from.clone();

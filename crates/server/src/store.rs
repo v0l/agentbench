@@ -427,6 +427,7 @@ const LATE_COLUMNS: &[(&str, &str, &str)] = &[
     ("pull_requests", "ci_reworks", "INTEGER NOT NULL DEFAULT 0"),
     ("pull_requests", "ci_sent_sha", "TEXT"),
     ("open_items", "log_id", "INTEGER"),
+    ("messages", "reply", "TEXT"),
 ];
 
 const AFTER_COLUMNS: &str = r#"
@@ -1022,6 +1023,9 @@ fn message_row(row: &Row) -> rusqlite::Result<Message> {
             .unwrap_or(Entry::Error { text: format!("unreadable entry: {entry}") }),
         created_at: row.get("created_at")?,
         rewound: row.get("rewound")?,
+        reply: row
+            .get::<_, Option<String>>("reply")?
+            .and_then(|r| serde_json::from_str(&r).ok()),
     })
 }
 
@@ -3382,7 +3386,31 @@ impl Store {
         let id = db.last_insert_rowid();
         db.execute("UPDATE sessions SET updated_at = ?1 WHERE id = ?2", params![t, session_id])?;
         Store::changed(&db, "message", session_id)?;
-        Ok(Message { id, session_id, entry: entry.clone(), created_at: t, rewound: None })
+        Ok(Message { id, session_id, entry: entry.clone(), created_at: t, rewound: None, reply: None })
+    }
+
+    pub fn set_reply(&self, id: Id, reply: &agentbench_core::Reply) -> Result<()> {
+        let db = self.db();
+        let session_id: SessionId =
+            db.query_row("SELECT session_id FROM messages WHERE id = ?1", [id], |r| r.get(0))?;
+        db.execute(
+            "UPDATE messages SET reply = ?1 WHERE id = ?2",
+            params![serde_json::to_string(reply).unwrap_or_default(), id],
+        )?;
+        Store::changed(&db, "message", session_id)
+    }
+
+    pub fn add_reply(
+        &self,
+        session_id: SessionId,
+        entry: &Entry,
+        reply: &agentbench_core::Reply,
+    ) -> Result<Message> {
+        self.message_row(session_id, reply.to)?;
+        let mut message = self.add_message(session_id, entry)?;
+        self.set_reply(message.id, reply)?;
+        message.reply = Some(reply.clone());
+        Ok(message)
     }
 
     pub fn message_row(&self, session_id: SessionId, id: Id) -> Result<Message> {

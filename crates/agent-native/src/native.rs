@@ -409,7 +409,8 @@ impl Native {
 }
 
 /// The tools the tracker answers, through `Api`.
-pub const AGENTBENCH_TOOLS: [&str; 47] = [
+pub const AGENTBENCH_TOOLS: [&str; 48] = [
+    "reply_to",
     "github_post",
     "github_outbox",
     "list_issues",
@@ -477,6 +478,20 @@ fn agentbench_specs() -> Vec<Spec> {
             object(
                 json!({ "state": string("Only issues in this state"), "goal": string("Only issues linked to this goal id"), "project": string("Supervisor chat only: the project by name or id. Without it, list tools cover every project"), "limit": id("Most rows, default 50, max 200"), "offset": id("Rows to skip, to read the next page"), }),
                 &[],
+            ),
+        ),
+        Spec::new(
+            "reply_to",
+            "Reply to an existing message in this chat, and close it. status is answered, logged (pass issue with the number you filed), declined or later (keeps it open). \
+             Use it for each open user message, even when the reply is only that the issue is logged.",
+            object(
+                json!({
+                    "message_id": id("The id of the message in this chat you reply to"),
+                    "text": string("The reply, one or two sentences"),
+                    "status": string("answered, logged, declined or later"),
+                    "issue": id("For logged: the issue number"),
+                }),
+                &["message_id", "text", "status"],
             ),
         ),
         Spec::new(
@@ -5804,7 +5819,7 @@ for line in sys.stdin:
                     session_id: context().session,
                     entry: e.clone(),
                     created_at: 0,
-                    rewound: None,
+                    rewound: None, reply: None,
                 })
                 .collect::<Vec<_>>(),
         );

@@ -162,7 +162,7 @@ impl Net {
     }
 
     pub async fn send(&self, id: SessionId, text: &str) -> Result<(), String> {
-        let body = SendMessage { text: text.to_string(), attachments: Vec::new(), voice: false };
+        let body = SendMessage { text: text.to_string(), attachments: Vec::new(), voice: false, reply_to: None };
         done(self.post(&format!("/api/sessions/{id}/messages"), Some(&body)).await?).await
     }
 

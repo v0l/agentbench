@@ -1998,8 +1998,8 @@ async fn send(
     api.runner.check_session_dir(&session).map_err(|e| bad(e.0))?;
     crate::autopilot::mark_human(api.runner.store(), &session);
     api.runner
-        .send_spoken(&session, &msg.text, &msg.attachments, msg.voice)
-        .map_err(|e| Failure(StatusCode::CONFLICT, e.0))?;
+        .send_reply(&session, &msg.text, &msg.attachments, msg.voice, msg.reply_to)
+        .map_err(|e| if e.is_missing() { bad(e.0) } else { Failure(StatusCode::CONFLICT, e.0) })?;
     crate::process::correction(api.runner.store(), &session, &msg.text);
     Ok(StatusCode::ACCEPTED)
 }
@@ -2539,6 +2539,34 @@ mod tests {
         let text = msgs.to_string();
         assert!(text.contains("Hello big team and now"), "{text}");
         assert!(!text.contains("/zz-greet \\\"big"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_reply_to_round_trips_through_the_messages_api_and_refuses_a_stranger() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let (_, session) = call(
+            &f.app,
+            "POST",
+            "/api/sessions",
+            Some(json!({"project_id": pid, "agent": "echo", "place": {"kind": "main"}, "prompt": "first"})),
+            T,
+        )
+        .await;
+        let id = sid(&session);
+        settle(&f.api, id).await;
+        let path = format!("/api/sessions/{id}/messages");
+        let (_, msgs) = call(&f.app, "GET", &path, None, T).await;
+        let first = msgs.as_array().unwrap().iter().find(|m| m["entry"]["kind"] == "user" || m["entry"]["kind"] == "wire").unwrap()["id"].as_i64().unwrap();
+        let (s, e) = call(&f.app, "POST", &path, Some(json!({"text": "and this", "reply_to": first})), T).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{e}");
+        settle(&f.api, id).await;
+        let (_, msgs) = call(&f.app, "GET", &path, None, T).await;
+        let replied: Vec<_> = msgs.as_array().unwrap().iter().filter(|m| m["reply"]["to"] == first).collect();
+        assert_eq!(replied.len(), 1, "{msgs}");
+        assert_eq!(replied[0]["reply"]["status"], "answered");
+        let (s, _) = call(&f.app, "POST", &path, Some(json!({"text": "x", "reply_to": 999_999})), T).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

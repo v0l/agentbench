@@ -631,12 +631,12 @@ impl Client {
         attachments: Vec<agentbench_core::Upload>,
         voice: bool,
     ) {
-        let body = SendMessage { text: text.to_string(), attachments, voice };
+        let body = SendMessage { text: text.to_string(), attachments, voice, reply_to: None };
         self.act(Method::POST, &format!("/api/sessions/{session}/messages"), Some(&body), "");
     }
 
     pub fn send_spoken(&mut self, session: SessionId, text: &str) {
-        let body = SendMessage { text: text.to_string(), attachments: Vec::new(), voice: true };
+        let body = SendMessage { text: text.to_string(), attachments: Vec::new(), voice: true, reply_to: None };
         self.act(Method::POST, &format!("/api/sessions/{session}/messages"), Some(&body), "");
     }
 
