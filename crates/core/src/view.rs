@@ -108,7 +108,7 @@ pub fn plan(messages: &[Message], filter: ChatFilter, open: &HashSet<Id>) -> Vec
         let thinking = run.len() - tools;
         let open = open.contains(&first);
         for (n, _) in run.iter().enumerate() {
-            let head = (n == 0).then(|| Run { first, tools, thinking, open });
+            let head = (n == 0).then_some(Run { first, tools, thinking, open });
             out.push(Plan { head, show: open });
         }
         i = end;

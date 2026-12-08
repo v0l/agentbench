@@ -782,7 +782,9 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &mut View) {
     if let Some(id) = wanted {
         if view::reveal(&agentbench_core::shown(&app.messages), app.filter, &mut app.open_runs, id) {
             app.lines_stale = true;
-            app.find.as_mut().map(|f| f.go = true);
+            if let Some(f) = app.find.as_mut() {
+                f.go = true;
+            }
         } else if let Some((_, row)) = app.starts.iter().find(|(i, _)| *i == id) {
             app.scroll = total.saturating_sub(row + height / 2).min(max_scroll);
         }
