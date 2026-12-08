@@ -353,36 +353,13 @@ impl App {
                         tokens(s.usage.input_tokens + s.usage.cache_read_tokens),
                         tokens(s.usage.output_tokens)
                     );
-                    let talk = if supervisor { self.talk_state() } else { None };
+                    let talk = supervisor && self.talk_state().is_some();
                     let narrow = ui.ctx().content_rect().width() < 600.0;
-                    if !(narrow && talk.is_some()) {
+                    if !(narrow && talk) {
                         chip(ui, &project, if supervisor { TRACE } else { READOUT }, true).on_hover_text(&about);
                     }
-                    if let Some(word) = talk {
-                        let tint = match word {
-                            "supervisor thinking" | "connecting" | "reconnecting" | "loading" | crate::voice::IGNORED => TRACE,
-                            "model speaking" => VALUE,
-                            "record your voice clip first" => FAULT,
-                            _ => OK,
-                        };
-                        let progress = (word == "loading").then(|| self.voice_progress()).flatten();
-                        let shown: String = match word {
-                            "supervisor thinking" if narrow => "thinking".into(),
-                            "model speaking" if narrow => "speaking".into(),
-                            "record your voice clip first" if narrow => "record voice clip".into(),
-                            crate::voice::IGNORED if narrow => "ignored noise".into(),
-                            "loading" if narrow => progress.as_deref().map_or("loading".into(), |p| p.replace("loading the voice model, ", "loading ")),
-                            "loading" => progress.unwrap_or_else(|| "loading the voice model".into()),
-                            w => w.into(),
-                        };
-                        let shown = shown.as_str();
-                        let c = chip(ui, shown, tint, true).on_hover_text(
-                            "hands free: the microphone is open while this chat is. Speak to talk over the reply; press the talk key to stop.",
-                        );
-                        c.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Label, true, "hands free listening")
-                        });
-                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                    if supervisor {
+                        self.talk_chip(ui);
                     }
                     if let Some(left) = self.voice.closing_in(&self.speech_now()) {
                         chip(ui, &format!("closing in {:.0}...", left.ceil()), FAULT, true)
@@ -675,6 +652,32 @@ impl App {
         self.session_body(ui, s, tree);
     }
 
+    fn talk_chip(&mut self, ui: &mut Ui) {
+        let Some(word) = self.talk_state() else { return };
+        let narrow = ui.ctx().content_rect().width() < 600.0;
+        let tint = match word {
+            "supervisor thinking" | "connecting" | "reconnecting" | "loading" | crate::voice::IGNORED => TRACE,
+            "model speaking" => VALUE,
+            "record your voice clip first" => FAULT,
+            _ => OK,
+        };
+        let progress = (word == "loading").then(|| self.voice_progress()).flatten();
+        let shown: String = match word {
+            "supervisor thinking" if narrow => "thinking".into(),
+            "model speaking" if narrow => "speaking".into(),
+            "record your voice clip first" if narrow => "record voice clip".into(),
+            crate::voice::IGNORED if narrow => "ignored noise".into(),
+            "loading" if narrow => progress.as_deref().map_or("loading".into(), |p| p.replace("loading the voice model, ", "loading ")),
+            "loading" => progress.unwrap_or_else(|| "loading the voice model".into()),
+            w => w.into(),
+        };
+        let c = chip(ui, &shown, tint, true).on_hover_text(
+            "hands free: the microphone is open while this chat is. Speak to talk over the reply; press the talk key to stop.",
+        );
+        c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "hands free listening"));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
     fn phone_status_row(&mut self, ui: &mut Ui, s: &Session) -> bool {
         let open_id = egui::Id::unique(("phone_status_open", s.id));
         let open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
@@ -692,6 +695,9 @@ impl App {
             toggle = key.clicked();
             let (_, word) = status_look(s.status);
             lamp(ui, word, s.status != SessionStatus::Stopped, s.status == SessionStatus::Failed);
+            if supervisor {
+                self.talk_chip(ui);
+            }
             self.find_keys(ui, s.id);
             let tint = if attention { WARN } else { VALUE };
             Line::new().value(&words).size(12.0).tint(tint).elided(ui);

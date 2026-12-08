@@ -451,7 +451,7 @@ pub fn you(
             let hovering = ui.ctx().data(|d| d.get_temp::<bool>(hover_id)).unwrap_or(false);
             let head = ui
                 .allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), row_tools::ROW_H),
+                    Vec2::new(ui.available_width(), if phone && foldable { crate::key::TAP } else { row_tools::ROW_H }),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         if foldable {
@@ -504,8 +504,8 @@ pub fn you(
                         }
                     },
                 )
-                .response
-                .interact(Sense::click());
+                .response;
+            let head = if foldable { head.interact(Sense::click()) } else { head };
             if foldable {
                 head.widget_info(|| {
                     egui::WidgetInfo::selected(egui::Role::Button, true, open, who.clone())
