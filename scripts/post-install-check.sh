@@ -13,6 +13,7 @@ if [ -z "${AGENTBENCH_TOKEN:-}" ]; then
 fi
 
 failed=0
+first_failed=
 for path in $ENDPOINTS; do
   out=$(curl -s -o /dev/null -m "$LIMIT" -w '%{http_code} %{time_total}' -H "Authorization: Bearer $AGENTBENCH_TOKEN" "$URL$path")
   code=${out%% *}
@@ -20,13 +21,14 @@ for path in $ENDPOINTS; do
   if [ "$code" != "200" ]; then
     echo "FAIL GET $path answered $code after ${took}s"
     failed=1
+    [ -n "$first_failed" ] || first_failed="GET $path answered $code"
   else
     echo "ok   GET $path ${took}s"
   fi
 done
 
 if [ "$failed" -eq 0 ]; then
-  "$(dirname "$0")/gate-check.sh" || failed=1
+  "$(dirname "$0")/gate-check.sh" || { failed=1; first_failed="gate-check.sh"; }
 fi
 
 if [ "$failed" -eq 0 ]; then
@@ -35,9 +37,10 @@ if [ "$failed" -eq 0 ]; then
 fi
 
 cat <<EOF
-FAILED: roll back at once.
+FAILED first at: $first_failed
+Roll back at once.
   cp $BIN.bak-pre-$TAG $BIN
-  then call the restart_server tool (or: systemctl --user restart agentbench)
+  then restart with agentbench-server restart (an agent calls the restart_server tool)
   then run scripts/post-install-check.sh again
 EOF
 exit 1

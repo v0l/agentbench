@@ -1857,6 +1857,15 @@ impl Autopilot {
             );
             return;
         }
+        if already_judged(store, session) {
+            let _ = store.set_worker_asked(w.session, now.max(1));
+            self.log_once(
+                Some(w.project),
+                Some(w.issue),
+                &format!("#{}: head already judged, so it is not sent for judging again", w.issue),
+            );
+            return;
+        }
         let _ = store.settle_verdicts(w.session);
         let Some(sup) = self.runner.supervisor_session() else {
             let _ = store.set_worker_asked(w.session, 0);
@@ -2639,6 +2648,18 @@ pub fn spawn(runner: Runner) {
     let watcher = ap.clone();
     tokio::spawn(async move {
         let mut reader = Some((crate::host::Reader::system(), crate::attribution::Attribution::system()));
+        if let Some((r, _)) = reader.as_mut() {
+            let store = watcher.store().clone();
+            let mut primed = std::mem::replace(r, crate::host::Reader::system());
+            let primed = tokio::task::spawn_blocking(move || {
+                primed.warm_up(&crate::pressure::devices(&store), crate::pressure::WARM_UP);
+                primed
+            })
+            .await;
+            if let Ok(p) = primed {
+                *r = p;
+            }
+        }
         loop {
             let this = watcher.clone();
             let Some((mut r, mut attribution)) = reader.take() else { break };
@@ -4264,6 +4285,26 @@ mod tests {
     }
 
     const PAUSED: &str = r#"echo '{"text":"BLOCKED #1 paused as asked"}'"#;
+
+    #[tokio::test]
+    async fn asking_for_a_judged_head_sends_nothing_logs_once_and_a_new_head_is_sent() {
+        let (r, _a, sid) = finished_worker(DONE).await;
+        let session = r.store.session(sid).unwrap();
+        let w = r.store.workers().unwrap().into_iter().find(|w| w.session == sid).unwrap();
+        let head = head_of(&r.store, &session);
+        r.store.add_verdict(sid, None, head.as_deref(), "concluded_pass", "ok", None, "done", r.boss.unwrap()).unwrap();
+        for _ in 0..3 {
+            r.ap.ask(&w, &session, 5);
+        }
+        idle(&r, r.boss.unwrap()).await;
+        assert!(said_to_boss(&r).is_empty(), "{:?}", said_to_boss(&r));
+        let lines = feed(&r).iter().filter(|l| l.contains("head already judged")).count();
+        assert_eq!(lines, 1, "{:?}", feed(&r));
+        let tree = r.store.worktree(session.worktree_id).unwrap();
+        commit_in(&tree.path, "more.txt");
+        r.ap.ask(&w, &session, 6);
+        assert_eq!(boss_told(&r).await.len(), 1);
+    }
 
     #[tokio::test]
     async fn a_turn_that_ended_paused_for_pressure_is_resumed_not_judged() {

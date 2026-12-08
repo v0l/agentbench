@@ -76,14 +76,22 @@ fn codex_login_on_disk(dir: &Path) -> Option<&'static str> {
 }
 
 fn cli_status(program: &Path, args: &[&str]) -> Option<(bool, String)> {
-    let mut child = std::process::Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
     let start = Instant::now();
+    let mut child = loop {
+        match std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => break child,
+            Err(e) if e.raw_os_error() == Some(26) && start.elapsed() < CLI_STATUS => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    };
     loop {
         match child.try_wait().ok()? {
             Some(status) => {

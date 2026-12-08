@@ -102,6 +102,11 @@ impl Reader {
         self.sample_at(devices, now_ms())
     }
 
+    pub fn warm_up(&mut self, devices: &[String], gap: std::time::Duration) {
+        self.sample(devices);
+        std::thread::sleep(gap);
+    }
+
     fn swap_rates(&mut self, text: &str, now: i64) -> (Option<f32>, Option<f32>) {
         let Some((pin, pout)) = vmstat_swap(text) else { return (None, None) };
         while self.vm.front().is_some_and(|(at, _, _)| now - at > SWAP_WINDOW_MS) {

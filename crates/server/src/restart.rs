@@ -235,7 +235,7 @@ mod tests {
     #[tokio::test]
     async fn the_restart_command_waits_for_a_turn_that_finishes_and_counts_it() {
         let s = served(1).await;
-        let done = crate::cli::ask_restart(&s.server, Some(10)).await.unwrap();
+        let done = crate::cli::ask_restart(&s.server, Some(10), None).await.unwrap();
         assert_eq!(done, Restarted { waited: 1, finished: 1, interrupted: 0, restarting: true, ..Default::default() });
         assert_eq!(
             done.summary(),
@@ -251,7 +251,7 @@ mod tests {
     async fn the_restart_command_interrupts_a_turn_that_outlives_the_drain() {
         let s = served(30).await;
         let started = std::time::Instant::now();
-        let done = crate::cli::ask_restart(&s.server, Some(1)).await.unwrap();
+        let done = crate::cli::ask_restart(&s.server, Some(1), None).await.unwrap();
         assert_eq!(
             done,
             Restarted { waited: 1, finished: 0, interrupted: 1, restarting: true, parked: vec![], cut: vec![s.session] }
@@ -376,7 +376,7 @@ mod tests {
         let begun = std::time::Instant::now();
         let restart = tokio::spawn({
             let server = server.clone();
-            async move { crate::cli::ask_restart(&server, Some(60)).await.unwrap() }
+            async move { crate::cli::ask_restart(&server, Some(60), None).await.unwrap() }
         });
         until("the drain starts", || n.store.setting("restart_draining").unwrap().is_some()).await;
         say(&server, n.other, "later").await;
@@ -424,7 +424,7 @@ mod tests {
         say(&server, n.worker, "build it").await;
         until("the tool call starts", || in_call(&n.store, n.worker)).await;
         let begun = std::time::Instant::now();
-        let done = crate::cli::ask_restart(&server, Some(1)).await.unwrap();
+        let done = crate::cli::ask_restart(&server, Some(1), None).await.unwrap();
         assert!(begun.elapsed() < Duration::from_secs(15), "{:?}", begun.elapsed());
         assert_eq!(
             done,

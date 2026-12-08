@@ -129,6 +129,7 @@ impl Worker {
         let mut reader = crate::host::Reader::system();
         let area_home = PathBuf::from(agent_native::remote::node_home());
         let devices = crate::host::default_devices();
+        reader.sample(&devices);
         let mut tick = tokio::time::interval(self.every);
         let (mine, theirs) = agent_native::remote::loopback();
         let agent_native::remote::Way { tx: to_node, rx: mut from_node } = mine;
