@@ -66,6 +66,19 @@ fn the_phone_composer_row_fits_and_keeps_every_key() {
 }
 
 #[test]
+fn the_phone_layout_survives_412x900_pixels_at_any_scale_and_huge_top_insets() {
+    for ppp in [1.0, 0.5] {
+        for top in [0.0, 28.0, 120.0, 127.0, 128.0, 300.0] {
+            let rig = rig();
+            let cfg = Cfg { size: [412.0, 900.0], ppp, insets: [0.0, top, 0.0, 20.0], ..Cfg::default() };
+            let mut h = harness_cfg(vec![("url".into(), rig.url.clone())], cfg);
+            until(&mut h, "the overview", |h| h.state().overview().is_some());
+            h.run_steps(4);
+        }
+    }
+}
+
+#[test]
 fn the_desktop_supervisor_chat_keeps_its_look() {
     let rig = rig();
     crowd_the_supervisor(&rig);

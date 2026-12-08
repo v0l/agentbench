@@ -167,6 +167,11 @@ fn list_key(s: &Session) -> (bool, std::cmp::Reverse<(i64, String)>) {
 pub const INSTALL_COMMAND: &str = "cargo install --git https://github.com/v0l/agentbench agentbench";
 pub const RELEASES_URL: &str = "https://github.com/v0l/agentbench/releases/latest";
 
+fn header_top_margin(above: f32) -> i8 {
+    let extra = above.max(0.0).min(i8::MAX as f32) as i32;
+    (8 + extra).min(i8::MAX as i32) as i8
+}
+
 pub fn waiting_on_you(sessions: &[Session]) -> usize {
     sessions.iter().filter(|s| s.status == SessionStatus::Waiting).count()
 }
@@ -4835,7 +4840,7 @@ impl App {
             .frame(egui::Frame::NONE.fill(CHASSIS).inner_margin(Margin {
                 left: 12,
                 right: 12,
-                top: 8 + above as i8,
+                top: header_top_margin(above),
                 bottom: 6,
             }))
             .show(ui, |ui| {
@@ -4955,6 +4960,17 @@ impl eframe::App for App {
 mod tests {
     use agent_ui::transcript::{tool_body, tool_summary};
     use super::*;
+
+    #[test]
+    fn the_header_top_margin_saturates_instead_of_overflowing() {
+        for above in [0.0, 120.0, 127.0, 128.0, 300.0, 1.0e9, f32::INFINITY, f32::NAN, -5.0] {
+            let m = header_top_margin(above);
+            assert!((8..=i8::MAX).contains(&m), "{above} gave {m}");
+        }
+        assert_eq!(header_top_margin(0.0), 8);
+        assert_eq!(header_top_margin(20.0), 28);
+        assert_eq!(header_top_margin(300.0), i8::MAX);
+    }
 
     fn issue(id: Id, title: &str, labels: &[&str], priority: i64) -> Issue {
         Issue {
