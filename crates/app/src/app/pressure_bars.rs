@@ -55,8 +55,12 @@ pub(super) fn short_status(a: &agentbench_core::AutopilotState) -> String {
     let base = format!("running {} of {}", a.workers, a.cap);
     match a.pressure.as_ref().filter(|p| p.enabled) {
         Some(p) if p.state == PressureState::Critical => format!("{base}, starts paused"),
-        Some(p) if p.state == PressureState::Pressure => format!("{base}, scaled to {}", p.effective_cap),
-        Some(p) if p.effective_cap < p.configured_cap => format!("{base}, recovering to {}", p.configured_cap),
+        Some(p) if p.state == PressureState::Pressure => {
+            format!("{base}, scaled to {}", p.effective_cap)
+        }
+        Some(p) if p.effective_cap < p.configured_cap => {
+            format!("{base}, recovering to {}", p.configured_cap)
+        }
         _ => base,
     }
 }
@@ -70,7 +74,13 @@ fn culprit_label(a: &AreaReading) -> Option<String> {
     Some(top.short_label())
 }
 
-fn fitted(ui: &Ui, text: &str, font: egui::FontId, color: egui::Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+fn fitted(
+    ui: &Ui,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
     let mut job = LayoutJob::default();
     job.append(text, 0.0, TextFormat { font_id: font, color, ..Default::default() });
     job.wrap.max_width = width.max(1.0);
@@ -83,7 +93,13 @@ fn cell_height(with_culprit: bool) -> f32 {
     LABEL_H + 2.0 + BAR_H + if with_culprit { 2.0 + CULPRIT_H } else { 0.0 }
 }
 
-fn paint_cell(ui: &mut Ui, rect: Rect, a: &AreaReading, with_culprit: bool, open: bool) -> egui::Response {
+fn paint_cell(
+    ui: &mut Ui,
+    rect: Rect,
+    a: &AreaReading,
+    with_culprit: bool,
+    open: bool,
+) -> egui::Response {
     let id = egui::Id::unique(("pressure_cell", a.area.as_str()));
     let resp = ui.interact(rect, id, Sense::click());
     let color = tint(a.state);
@@ -91,20 +107,37 @@ fn paint_cell(ui: &mut Ui, rect: Rect, a: &AreaReading, with_culprit: bool, open
         egui::WidgetInfo::labeled(
             egui::Role::Button,
             true,
-            format!("{} {}, {:.0} percent, {}, {}", a.area.as_str(), a.state.as_str(), a.level * 100.0, a.text, culprit_label(a).unwrap_or_default()),
+            format!(
+                "{} {}, {:.0} percent, {}, {}",
+                a.area.as_str(),
+                a.state.as_str(),
+                a.level * 100.0,
+                a.text,
+                culprit_label(a).unwrap_or_default()
+            ),
         )
     });
     let p = ui.painter_at(rect);
-    let label = fitted(ui, &a.area.short().to_uppercase(), legend_font(10.0), if open { READOUT } else { LEGEND }, rect.width());
+    let label = fitted(
+        ui,
+        &a.area.short().to_uppercase(),
+        legend_font(10.0),
+        if open { READOUT } else { LEGEND },
+        rect.width(),
+    );
     let label_w = label.size().x;
     p.galley(pos2(rect.left(), rect.top()), label.clone(), LEGEND);
     let room = (rect.width() - label_w - 6.0).max(0.0);
     if room > 8.0 && !a.text.is_empty() {
         let text = fitted(ui, &a.text, figure(10.0), VALUE, room);
-        let at = pos2(rect.right() - text.size().x, rect.top() + (label.size().y - text.size().y) / 2.0);
+        let at =
+            pos2(rect.right() - text.size().x, rect.top() + (label.size().y - text.size().y) / 2.0);
         p.galley(at, text, VALUE);
     }
-    let bar_rect = Rect::from_min_size(pos2(rect.left(), rect.top() + LABEL_H + 2.0), egui::vec2(rect.width(), BAR_H));
+    let bar_rect = Rect::from_min_size(
+        pos2(rect.left(), rect.top() + LABEL_H + 2.0),
+        egui::vec2(rect.width(), BAR_H),
+    );
     bar(&p, bar_rect, a.level.max(0.02), color);
     if with_culprit && a.state != PressureState::Ok {
         if let Some(who) = culprit_label(a) {
@@ -113,7 +146,12 @@ fn paint_cell(ui: &mut Ui, rect: Rect, a: &AreaReading, with_culprit: bool, open
         }
     }
     if open {
-        p.rect_stroke(rect.expand(2.0), 2.0, Stroke::new(1.0, READOUT.gamma_multiply(0.5)), egui::StrokeKind::Outside);
+        p.rect_stroke(
+            rect.expand(2.0),
+            2.0,
+            Stroke::new(1.0, READOUT.gamma_multiply(0.5)),
+            egui::StrokeKind::Outside,
+        );
     }
     resp
 }
@@ -142,9 +180,24 @@ fn paint_dots(ui: &mut Ui, areas: &[AreaReading]) {
 }
 
 fn contributor_rows(ui: &mut Ui, a: &AreaReading, open: &mut Option<agentbench_core::SessionId>) {
-    let of = if a.of.is_empty() { a.area.as_str().to_string() } else { format!("{}, {}", a.area.as_str(), a.of) };
-    let ours = if a.top.iter().any(|t| !t.is_session()) { format!(", our sessions {:.0}%", a.ours * 100.0) } else { String::new() };
-    Line::new().legend("top").size(10.0).tint(LEGEND).gap(8.0).note(&format!("{of}{ours}")).size(10.5).elided(ui);
+    let of = if a.of.is_empty() {
+        a.area.as_str().to_string()
+    } else {
+        format!("{}, {}", a.area.as_str(), a.of)
+    };
+    let ours = if a.top.iter().any(|t| !t.is_session()) {
+        format!(", our sessions {:.0}%", a.ours * 100.0)
+    } else {
+        String::new()
+    };
+    Line::new()
+        .legend("top")
+        .size(10.0)
+        .tint(LEGEND)
+        .gap(8.0)
+        .note(&format!("{of}{ours}"))
+        .size(10.5)
+        .elided(ui);
     if a.top.is_empty() {
         Line::new().note("no one named: the readings are too new").size(10.5).elided(ui);
     }
@@ -153,12 +206,19 @@ fn contributor_rows(ui: &mut Ui, a: &AreaReading, open: &mut Option<agentbench_c
             ui.spacing_mut().item_spacing.x = 6.0;
             if let Some(sid) = t.session_id.filter(|_| t.is_session()) {
                 let key = ui.add(Key::new("open").outline(VALUE));
-                key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("open session {}", t.long_label())));
+                key.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        format!("open session {}", t.long_label()),
+                    )
+                });
                 if key.clicked() {
                     *open = Some(sid);
                 }
             }
-            let place = if t.project.is_empty() { String::new() } else { format!(" {}", t.project) };
+            let place =
+                if t.project.is_empty() { String::new() } else { format!(" {}", t.project) };
             let row = Line::new()
                 .measured(&format!("{:.0}%", t.share * 100.0))
                 .size(11.0)
@@ -171,7 +231,13 @@ fn contributor_rows(ui: &mut Ui, a: &AreaReading, open: &mut Option<agentbench_c
                 .note(&t.value_text)
                 .size(10.5)
                 .elided(ui);
-            row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{:.0}% {}{place} {}", t.share * 100.0, t.long_label(), t.value_text)));
+            row.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Label,
+                    true,
+                    format!("{:.0}% {}{place} {}", t.share * 100.0, t.long_label(), t.value_text),
+                )
+            });
         });
         if !t.detail.is_empty() {
             Line::new().note(&t.detail).size(10.0).elided(ui);
@@ -196,15 +262,22 @@ pub(super) fn show(ui: &mut Ui, p: &HostPressure) -> Option<agentbench_core::Ses
         }
         Mode::Row | Mode::Pairs => {
             let per_row = if mode == Mode::Row { areas.len() } else { 2 };
-            let with_culprit = areas.iter().any(|a| a.state != PressureState::Ok && !a.top.is_empty());
+            let with_culprit =
+                areas.iter().any(|a| a.state != PressureState::Ok && !a.top.is_empty());
             let h = cell_height(with_culprit);
             let rows = areas.len().div_ceil(per_row);
             let cell_w = (width - GAP * (per_row as f32 - 1.0)) / per_row as f32;
             let row_gap = 6.0;
-            let (block, _) = ui.allocate_exact_size(egui::vec2(width, rows as f32 * h + (rows as f32 - 1.0) * row_gap), Sense::hover());
+            let (block, _) = ui.allocate_exact_size(
+                egui::vec2(width, rows as f32 * h + (rows as f32 - 1.0) * row_gap),
+                Sense::hover(),
+            );
             for (i, a) in areas.iter().enumerate() {
                 let (row, col) = (i / per_row, i % per_row);
-                let min = pos2(block.left() + col as f32 * (cell_w + GAP), block.top() + row as f32 * (h + row_gap));
+                let min = pos2(
+                    block.left() + col as f32 * (cell_w + GAP),
+                    block.top() + row as f32 * (h + row_gap),
+                );
                 let rect = Rect::from_min_size(min, egui::vec2(cell_w, h));
                 let open = expanded.as_deref() == Some(a.area.as_str());
                 let resp = paint_cell(ui, rect, a, with_culprit, open);
@@ -225,7 +298,15 @@ pub(super) fn show(ui: &mut Ui, p: &HostPressure) -> Option<agentbench_core::Ses
     }
     if !p.ignored.is_empty() {
         ui.add_space(2.0);
-        Line::new().legend("ignored").size(10.0).tint(LEGEND).gap(8.0).note(&p.ignored).size(10.5).elided(ui).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, p.ignored.clone()));
+        Line::new()
+            .legend("ignored")
+            .size(10.0)
+            .tint(LEGEND)
+            .gap(8.0)
+            .note(&p.ignored)
+            .size(10.5)
+            .elided(ui)
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, p.ignored.clone()));
     }
     if let Some(t) = toggled {
         let next = if expanded.as_deref() == Some(t.as_str()) { None } else { Some(t) };
