@@ -90,7 +90,7 @@ fn fitted(
 }
 
 fn cell_height(with_culprit: bool) -> f32 {
-    LABEL_H + 2.0 + BAR_H + if with_culprit { 2.0 + CULPRIT_H } else { 0.0 }
+    (LABEL_H + 2.0 + BAR_H + if with_culprit { 2.0 + CULPRIT_H } else { 0.0 }).max(30.0)
 }
 
 fn paint_cell(
