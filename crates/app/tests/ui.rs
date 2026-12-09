@@ -4454,14 +4454,6 @@ fn icon_file(dir: &Path, name: &str, format: image::ImageFormat, side: u32) -> S
     path.to_string_lossy().to_string()
 }
 
-fn save_workspace_icon(h: &mut Harness<'static, App>, icon: &str) {
-    h.state_mut().open_settings_page("general");
-    h.run_steps(3);
-    h.state_mut().settings_set_server_icon(1, icon);
-    h.state_mut().settings_save();
-    h.run_steps(4);
-}
-
 fn save_workspace_icon_when_open(h: &mut Harness<'static, App>, icon: &str) {
     let before = h.state().stored_server_icon(1).unwrap();
     let start = Instant::now();

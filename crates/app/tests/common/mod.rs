@@ -587,7 +587,7 @@ pub fn slow_overview(upstream: &str) -> SlowOverview {
                     }
                     if buf[..n].starts_with(b"POST /api/sessions ") {
                         while permits
-                            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |p| (p > 0).then(|| p - 1))
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |p| (p > 0).then(|| p - 1))
                             .is_err()
                         {
                             std::thread::yield_now();
