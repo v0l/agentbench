@@ -73,3 +73,28 @@ The open messages read of a session now starts after `reply_cutoff` instead of r
 ## Load gate fixtures
 
 The worker gate is decided by one pure function, `admission::admission`, and nothing else. Its cases live in `crates/server/tests/admission_table.rs`. Whenever a real reading blocks work, save it as JSON under `crates/server/tests/fixtures/pressure/` and add it to `crates/server/tests/platform_readers.rs`, so that reading can never block work again.
+
+## Turn states and the turn lease
+
+One session has at most one turn. The states of a turn, in `crates/server/src/runner.rs`:
+
+| State | Meaning |
+|---|---|
+| running | `Runner::live` holds the session and a `drive` task runs the agent. The session status is running. |
+| parked at a tool boundary | The agent returned with `Event::Parked` while the server drains (or the node was lost). The session id is in `parked` (or `node_parked`) and the status stays running. `drain` saves the ids under `restart_parked`. |
+| interrupted | The turn outlived the drain limit. `drain` cancels it, writes a notice and saves the id under `restart_interrupted`. |
+| resumed | After the restart `lib.rs` calls `reset_running` (status becomes stopped) and then `Runner::resume`: a parked turn carries on with an empty message, an interrupted or cut one gets the restart note. |
+
+Findings that caused a second copy of a turn:
+
+- `resume` could run twice for the same session, once with the sessions that `reset_running` returned and once through `restart_interrupted`, and a second call steered the restart note into the running turn as another message.
+- `tell` (the autopilot nudge, the judge follow up and the rest) starts a turn when none is live. Between `resume` and the resumed turn being registered, a nudge started its own turn first.
+- Nothing recorded who owned a turn, so a second server process on the same store (the old one still draining while the new one starts) could start the same session again.
+
+What holds now:
+
+- `turn_leases` table (session, epoch, holder, taken_at). `dispatch` and `fold_idle` take the lease through `Runner::begin_turn` before they register the turn. The holder is `<pid>:<random>` of this server. A lease held by another live process refuses the start, writes a warning on the session and an autopilot log line `refused a second turn`. A lease of a dead process or of this server is taken over with epoch plus one. `drive` releases its epoch when the turn ends.
+- `Runner::resume` claims each session once per server run (`claim_resume`) and skips a session that already has a live turn.
+- While a resume is pending, a message from the system (`from` is not `server`) goes to the deferred queue and is delivered after the resume ends, so a nudge or judge follow up waits behind the resumed turn.
+
+Tests are in `crates/server/src/runner/lease.rs`: resume twice, resume with the old turn still running, a lease held by another process, takeover of a dead lease, and a nudge during a pending resume.
