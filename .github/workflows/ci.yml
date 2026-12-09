@@ -71,6 +71,9 @@ jobs:
         run: cargo test --locked -p agentbench-server --test server_smoke
       - name: All server tests
         timeout-minutes: 30
+        env:
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_SYSTEM: /dev/null
         run: cargo test --locked -p agentbench-server
 
   windows:

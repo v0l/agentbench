@@ -586,7 +586,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pip_install_that_the_host_blocks_does_not_stop_a_green_pull_request_from_being_approved() {
-        const PY: &str = "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pip install pytest\n      - run: python -m pytest\n";
+        const PY: &str = "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: PATH=/nonexistent pip install pytest\n      - run: PATH=/nonexistent python -m pytest\n";
         let r = Rig::new(PostMode::Draft, PY);
         r.pr(9, "kieran", Trust::Trusted, &r.head);
         r.checks(9, &r.head, &["success", "success"]);

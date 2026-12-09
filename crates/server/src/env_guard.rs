@@ -38,7 +38,7 @@ fn only_the_allowed_files_read_agentbench_variables_from_the_environment() {
 
 #[test]
 fn the_restart_request_takes_its_session_from_the_caller() {
-    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli.rs")).unwrap();
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli.rs")).unwrap().replace("\r\n", "\n");
     let start = text.find("pub async fn ask_restart").unwrap();
     let body = &text[start..start + text[start..].find("\n}\n").unwrap()];
     assert!(!body.contains("std::env"), "{body}");

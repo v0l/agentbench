@@ -1049,6 +1049,8 @@ pub mod testing {
         for args in [
             vec!["init", "-q", "-b", "main"],
             vec!["config", "commit.gpgsign", "false"],
+            vec!["config", "user.name", "t"],
+            vec!["config", "user.email", "t@t"],
             vec![
                 "-c",
                 "user.name=t",
