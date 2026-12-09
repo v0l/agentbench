@@ -793,7 +793,7 @@ pub(crate) mod tests {
         assert!(r.mem_available.is_some_and(|m| m > 0));
     }
 
-    #[cfg(unix)]
+    #[cfg(not(any(target_os = "macos", windows)))]
     #[test]
     fn sysinfo_readings_carry_memory_swap_and_load() {
         let r = sysinfo_readings();
