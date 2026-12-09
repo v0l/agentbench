@@ -228,6 +228,84 @@ class MainActivity : NativeActivity() {
 
     fun networkGeneration(): Long = network
 
+    private val headset = java.util.concurrent.atomic.AtomicInteger(0)
+    private var session: android.media.session.MediaSession? = null
+    private var focus: android.media.AudioFocusRequest? = null
+
+    /** Presses of the headset button since the last call. */
+    fun takeHeadset(): Int = headset.getAndSet(0)
+
+    private fun headsetKey(code: Int) = code == KeyEvent.KEYCODE_HEADSETHOOK ||
+        code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_MEDIA_PLAY ||
+        code == KeyEvent.KEYCODE_MEDIA_PAUSE
+
+    private fun pressed() {
+        headset.incrementAndGet()
+        try {
+            imeWake()
+        } catch (e: UnsatisfiedLinkError) {
+        }
+    }
+
+    private fun watchHeadset() {
+        try {
+            val s = android.media.session.MediaSession(this, "agentbench")
+            s.setCallback(object : android.media.session.MediaSession.Callback() {
+                override fun onMediaButtonEvent(intent: Intent): Boolean {
+                    val e = if (Build.VERSION.SDK_INT >= 33) {
+                        intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                    } else {
+                        @Suppress("DEPRECATION") intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+                    }
+                    if (e != null && e.action == KeyEvent.ACTION_DOWN && headsetKey(e.keyCode)) {
+                        pressed()
+                        return true
+                    }
+                    return super.onMediaButtonEvent(intent)
+                }
+            })
+            s.setPlaybackState(
+                android.media.session.PlaybackState.Builder()
+                    .setActions(android.media.session.PlaybackState.ACTION_PLAY_PAUSE)
+                    .setState(android.media.session.PlaybackState.STATE_PAUSED, 0, 0f)
+                    .build()
+            )
+            s.isActive = true
+            session = s
+        } catch (e: Exception) {
+            android.util.Log.w("agentbench", "no media session", e)
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (headsetKey(keyCode)) {
+            pressed()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    /** Takes the audio focus for a take or a reading, which pauses music, and gives it back. */
+    fun audioFocus(on: Boolean) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        if (on) {
+            if (focus != null) return
+            val request = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener { }
+                .build()
+            if (am.requestAudioFocus(request) == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED) focus = request
+        } else {
+            focus?.let { am.abandonAudioFocusRequest(it) }
+            focus = null
+        }
+    }
+
     private fun watchNetwork() {
         val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return
         val cb = object : android.net.ConnectivityManager.NetworkCallback() {
@@ -258,6 +336,7 @@ class MainActivity : NativeActivity() {
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         watchNetwork()
+        watchHeadset()
         val view = ImeView(this) {
             try {
                 imeWake()

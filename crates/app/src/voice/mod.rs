@@ -58,6 +58,24 @@ pub use reader::{Reader, Source};
 #[cfg(target_os = "android")]
 pub(crate) mod android;
 
+pub fn headset_presses() -> u32 {
+    #[cfg(target_os = "android")]
+    return android::take_headset_presses();
+    #[cfg(not(target_os = "android"))]
+    0
+}
+
+pub fn audio_focus(on: bool) {
+    #[cfg(target_os = "android")]
+    android::audio_focus(on);
+    #[cfg(not(target_os = "android"))]
+    let _ = on;
+}
+
+pub fn talk_key_is_button() -> bool {
+    cfg!(target_os = "android")
+}
+
 #[cfg(target_arch = "wasm32")]
 mod stub;
 #[cfg(target_arch = "wasm32")]

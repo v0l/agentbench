@@ -113,6 +113,21 @@ pub fn open_voice_stream(
     Ok(VoiceStream { _stream: stream, rate })
 }
 
+pub fn take_headset_presses() -> u32 {
+    with_activity(|env, activity| {
+        env.call_method(activity, jni_str!("takeHeadset"), jni_sig!("()I"), &[])?.i()
+    })
+    .unwrap_or(0)
+    .max(0) as u32
+}
+
+pub fn audio_focus(on: bool) {
+    let _ = with_activity(|env, activity| {
+        env.call_method(activity, jni_str!("audioFocus"), jni_sig!("(Z)V"), &[on.into()])?;
+        Ok(())
+    });
+}
+
 pub fn open_file_picker() -> Result<(), String> {
     with_activity(|env, activity| {
         env.call_method(activity, jni_str!("pickFiles"), jni_sig!("()V"), &[])?;

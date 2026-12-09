@@ -864,6 +864,7 @@ pub struct App {
     last_talk: Option<crate::voice::Talk>,
     conversing: Option<SessionId>,
     talk_turn: bool,
+    focus_held: bool,
     ignored_at: Option<Instant>,
     ignored_count: usize,
     hands_free: HandsFree,
@@ -1123,6 +1124,7 @@ impl App {
             last_talk: None,
             conversing: None,
             talk_turn: false,
+            focus_held: false,
             ignored_at: None,
             ignored_count: 0,
             hands_free: Default::default(),
@@ -2014,6 +2016,34 @@ impl App {
     #[doc(hidden)]
     pub fn voice_test_send(&mut self, said: &str) {
         self.say_to_supervisor(said);
+    }
+
+    pub(super) fn talk_toggle(&mut self, ctx: &egui::Context) {
+        let hold = self.speech.hold_to_talk;
+        self.speech.hold_to_talk = false;
+        self.talk_key.release(false, false);
+        self.talk(ctx, true);
+        self.speech.hold_to_talk = hold;
+    }
+
+    fn phone_audio_tick(&mut self, ctx: &egui::Context) {
+        for _ in 0..crate::voice::headset_presses() {
+            if !(self.speech.converse && self.conversing.is_some() && self.conversing == self.session) {
+                continue;
+            }
+            if self.reader.busy() && !self.voice.listening() {
+                self.barge_in();
+            } else {
+                self.talk_toggle(ctx);
+            }
+        }
+        let want = self.speech.converse
+            && self.conversing.is_some()
+            && (self.voice.listening() || self.reader.busy());
+        if want != self.focus_held {
+            self.focus_held = want;
+            crate::voice::audio_focus(want);
+        }
     }
 
     fn talk(&mut self, ctx: &egui::Context, down: bool) {
@@ -3602,6 +3632,7 @@ impl App {
             self.reading = None;
         }
         self.converse_tick(ctx);
+        self.phone_audio_tick(ctx);
         self.hands_free_tick(ctx);
         self.engine_tick(ctx);
         let speech = self.speech_now();
