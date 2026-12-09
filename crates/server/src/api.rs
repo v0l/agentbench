@@ -4020,6 +4020,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_question_and_a_judge_request_reach_the_supervisor_log_only_for_its_own_sessions() {
+        let f = fixture();
+        let store = f.api.runner.store();
+        let sup = crate::projects::ensure_supervisor(store, &f._dir.path().join("sup")).unwrap();
+        let boss = store.add_session(store.main_worktree(sup.id).unwrap().id, "echo", "boss", None, None).unwrap();
+        let project = store.project(project(&f).await).unwrap();
+        let tree = store.main_worktree(project.id).unwrap();
+        let child = store.add_session(tree.id, "echo", "child", None, None).unwrap();
+        store.set_parent(child.id, Some(boss.id)).unwrap();
+        let driven = store.add_session(tree.id, "echo", "driven", None, None).unwrap();
+        let typed = store.add_session(tree.id, "echo", "typed", None, None).unwrap();
+        store.set_parent(typed.id, Some(boss.id)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        crate::test_support::wire_user(store, typed.id, "also do this");
+        crate::autopilot::mark_human(store, &store.session(typed.id).unwrap());
+        crate::ledger::delivered(store, boss.id, "question", Some(driven.id), "user driven question");
+        crate::ledger::delivered(store, boss.id, "question", Some(child.id), "child question");
+        crate::ledger::delivered(store, boss.id, "judge", Some(typed.id), "judge the typed one");
+        let (s, open) = call(&f.app, "GET", "/api/supervisor/log?state=open", None, T).await;
+        assert_eq!(s, StatusCode::OK, "{open}");
+        let rows: Vec<String> = open["items"].as_array().unwrap().iter().map(|i| format!("{} {}", i["kind"], i["question"])).collect();
+        println!("open items: {rows:?}");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].contains("child question"), "{rows:?}");
+    }
+
+    #[tokio::test]
     async fn the_supervisor_log_lists_filters_pages_reads_one_and_exports_markdown() {
         let f = fixture();
         let store = f.api.runner.store();

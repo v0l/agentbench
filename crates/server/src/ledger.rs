@@ -460,7 +460,15 @@ fn settled_why(store: &Store, target: SessionId) -> &'static str {
     }
 }
 
-pub fn refused(store: &Store, supervisor: SessionId, target: SessionId) {
+pub fn refusal_is_structural(why: &str) -> bool {
+    const STRUCTURAL: [&str; 4] = ["not one of yours", "they are driving it", "not found", "is not a session id"];
+    STRUCTURAL.iter().any(|s| why.contains(s))
+}
+
+pub fn refused(store: &Store, supervisor: SessionId, target: SessionId, why: &str) {
+    if !refusal_is_structural(why) {
+        return;
+    }
     let id = target.to_string();
     close_where(
         store,

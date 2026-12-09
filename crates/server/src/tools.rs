@@ -115,6 +115,8 @@ fn id(args: &Value) -> Result<Id, String> {
     args.get("id").and_then(Value::as_i64).ok_or_else(|| "missing `id`".to_string())
 }
 
+const NOT_YOURS: &str = "that session is not one of yours, so the user or its owner answers it; this item is closed";
+
 fn session_id(args: &Value) -> Result<SessionId, String> {
     let raw = args.get("id").and_then(Value::as_str).ok_or("missing `id`")?;
     raw.parse().map_err(|_| format!("{raw} is not a session id; list_sessions gives them"))
@@ -1531,11 +1533,12 @@ impl Api for StoreApi {
                     && !body.to_lowercase().contains("answering")
                     && crate::autopilot::human_ahead_of_supervisor(s, &other)
                 {
-                    crate::ledger::refused(s, session, other.id);
-                    return Err(format!(
+                    let why = format!(
                         "refused: the user wrote to session {} after your last involvement, so they are driving it. Do not steer it. If you are answering that user message, say so in the text, for example start with \"Answering the user:\".",
                         other.id
-                    ));
+                    );
+                    crate::ledger::refused(s, session, other.id, &why);
+                    return Err(why);
                 }
                 runner.check_session_dir(&other).map_err(|e| e.0)?;
                 if me.parent == Some(other.id) && body.trim_start().starts_with("DONE") {
@@ -1612,8 +1615,8 @@ impl Api for StoreApi {
                 }
                 let worker = s.session(session_id(args)?).map_err(|e| e.0)?;
                 if worker.parent != Some(session) {
-                    crate::ledger::refused(s, session, worker.id);
-                    return Err("that session is not one of yours, so the user or its owner answers it; this item is closed".into());
+                    crate::ledger::refused(s, session, worker.id, NOT_YOURS);
+                    return Err(NOT_YOURS.into());
                 }
                 let runner = self.runner.get()?;
                 if tool == "answer_session" {
@@ -1633,8 +1636,8 @@ impl Api for StoreApi {
                 }
                 let worker = s.session(session_id(args)?).map_err(|e| e.0)?;
                 if worker.parent != Some(session) {
-                    crate::ledger::refused(s, session, worker.id);
-                    return Err("that session is not one of yours, so the user or its owner answers it; this item is closed".into());
+                    crate::ledger::refused(s, session, worker.id, NOT_YOURS);
+                    return Err(NOT_YOURS.into());
                 }
                 let raw = text(args, "verdict").unwrap_or_default();
                 let verdict = crate::autopilot::Verdict::parse(&raw).ok_or(
@@ -1700,8 +1703,8 @@ impl Api for StoreApi {
                 }
                 let worker = s.session(session_id(args)?).map_err(|e| e.0)?;
                 if worker.parent != Some(session) {
-                    crate::ledger::refused(s, session, worker.id);
-                    return Err("that session is not one of yours, so the user or its owner answers it; this item is closed".into());
+                    crate::ledger::refused(s, session, worker.id, NOT_YOURS);
+                    return Err(NOT_YOURS.into());
                 }
                 let runner = self.runner.get()?;
                 let action = text(args, "action").unwrap_or_default().trim().to_lowercase();
@@ -2792,6 +2795,18 @@ mod tests {
         assert_eq!((v.verdict.as_str(), v.reason.as_str(), v.judge), ("concluded_fail", "read the diff", b.boss));
         assert!(b.s.latest_verdict(other.id).unwrap().is_none());
         assert!(b.s.autopilot_log(10).unwrap().iter().any(|l| l.text.contains("judged concluded_fail")));
+    }
+
+    #[test]
+    fn a_judge_refused_because_the_worker_is_still_working_keeps_its_item() {
+        let b = boss();
+        b.s.set_parent(b.worker, Some(b.boss)).unwrap();
+        b.s.set_status(b.worker, agentbench_core::SessionStatus::Running).unwrap();
+        crate::ledger::delivered(&b.s, b.boss, "judge", Some(b.worker), "judge it");
+        let go = json!({"id": b.worker.to_string(), "verdict": "concluded_pass", "reason": "ok"});
+        let err = b.api.call("judge_session", &go, b.boss).unwrap_err();
+        assert!(err.contains("still working"), "{err}");
+        assert_eq!(b.s.open_items(b.boss).unwrap().len(), 1, "kept for the turn end");
     }
 
     #[test]

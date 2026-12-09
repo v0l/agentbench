@@ -586,11 +586,32 @@ fn a_judge_request_for_a_session_the_user_typed_into_is_not_delivered() {
 }
 
 #[test]
+fn only_structural_refusals_close_an_item_and_the_still_working_one_keeps_it() {
+    let table = [
+        ("that session is not one of yours, so the user or its owner answers it; this item is closed", true),
+        ("refused: the user wrote to session x after your last involvement, so they are driving it. Do not steer it.", true),
+        ("session abc not found", true),
+        ("abc is not a session id; list_sessions gives them", true),
+        ("that session is still working; judge it when its turn ends", false),
+        ("that session has no question waiting on you", false),
+        ("missing `answer`", false),
+        ("only the supervisor chat can use judge_session", false),
+        ("needs_followup needs `followup`, the message the worker gets", false),
+    ];
+    for (why, closes) in table {
+        let w = world();
+        delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
+        refused(&w.store, w.boss.id, w.worker.id, why);
+        assert_eq!(w.store.open_items(w.boss.id).unwrap().is_empty(), closes, "{why}");
+    }
+}
+
+#[test]
 fn a_refused_closing_call_does_not_leave_the_item_pending() {
     let w = world();
     delivered(&w.store, w.boss.id, "question", Some(w.worker.id), "which database");
     delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
-    refused(&w.store, w.boss.id, w.worker.id);
+    refused(&w.store, w.boss.id, w.worker.id, "that session is not one of yours, so the user or its owner answers it; this item is closed");
     assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
     let log = w.store.log_items(&Default::default()).unwrap().items;
     assert!(log.iter().all(|l| l.action == "refused"), "{log:?}");
