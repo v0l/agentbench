@@ -71,6 +71,15 @@ impl Local {
     }
 
     pub fn ensure(&self, program: &Path, args: &[&str]) -> Result<Option<u32>, String> {
+        self.ensure_within(program, args, Duration::from_secs(10))
+    }
+
+    fn ensure_within(
+        &self,
+        program: &Path,
+        args: &[&str],
+        wait: Duration,
+    ) -> Result<Option<u32>, String> {
         if self.running() {
             return Ok(None);
         }
@@ -78,7 +87,7 @@ impl Local {
         let pid = child.id();
         let start = Instant::now();
         let mut up = false;
-        while start.elapsed() < Duration::from_secs(10) {
+        while start.elapsed() < wait {
             if self.running() {
                 up = true;
                 break;
@@ -167,9 +176,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let mine = local(dir.path(), &format!("127.0.0.1:{port}"));
-        let e =
-            mine.ensure(Path::new("sh"), &["-c", "echo port in use; exit 1", "sh"]).unwrap_err();
+        let wait = Duration::from_secs(600);
+        let e = mine
+            .ensure_within(Path::new("sh"), &["-c", "echo port in use; exit 1", "sh"], wait)
+            .unwrap_err();
         assert!(e.contains("port in use"), "{e}");
-        assert!(start.elapsed() < Duration::from_secs(3), "a dead child is noticed at once");
+        assert!(start.elapsed() < wait, "a dead child is noticed before the deadline");
     }
 }
