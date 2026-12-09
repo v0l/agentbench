@@ -107,6 +107,7 @@ impl Voice {
 pub struct Source {
     pub url: String,
     pub token: String,
+    pub pin: String,
     pub voice: String,
 }
 

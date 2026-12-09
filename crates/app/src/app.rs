@@ -864,8 +864,8 @@ pub struct App {
     last_talk: Option<crate::voice::Talk>,
     conversing: Option<SessionId>,
     talk_turn: bool,
-    focus_held: bool,
-    ignored_at: Option<Instant>,
+    focus: crate::voice::Focus,
+    phone_keys: bool,    ignored_at: Option<Instant>,
     ignored_count: usize,
     hands_free: HandsFree,
     bridge: crate::voice::Bridge,
@@ -1124,7 +1124,8 @@ impl App {
             last_talk: None,
             conversing: None,
             talk_turn: false,
-            focus_held: false,
+            focus: Default::default(),
+            phone_keys: crate::voice::talk_key_is_button(),
             ignored_at: None,
             ignored_count: 0,
             hands_free: Default::default(),
@@ -1777,7 +1778,13 @@ impl App {
     fn speech_now(&self) -> crate::voice::Settings {
         let server = self.client.as_ref().map(|c| (c.server.url.as_str(), c.server.token.as_str()));
         let own = self.own.as_ref().or_else(|| self.client.as_ref().filter(|_| !self.remote).map(|c| &c.server));
-        self.speech.resolved_with(server, own.map(|s| (s.url.as_str(), s.token.as_str())))
+        let mut now = self.speech.resolved_with(server, own.map(|s| (s.url.as_str(), s.token.as_str())));
+        if self.speech.mode == crate::voice::Mode::Agentbench {
+            now.pin = self.client.as_ref().map(|c| c.server.pin.clone()).unwrap_or_default();
+        } else if self.speech.mode == crate::voice::Mode::Local {
+            now.pin = own.map(|s| s.pin.clone()).unwrap_or_default();
+        }
+        now
     }
 
     fn own_server(&mut self) {
@@ -1863,6 +1870,7 @@ impl App {
             return Some(crate::voice::Source {
                 url: url.trim_end_matches('/').to_string(),
                 token: self.speech.key.clone(),
+                pin: String::new(),
                 voice: self.speech.reply_voice.clone(),
             });
         }
@@ -1870,6 +1878,7 @@ impl App {
         Some(crate::voice::Source {
             url: c.server.base(),
             token: c.server.token.clone(),
+            pin: c.server.pin.clone(),
             voice: self.speech.reply_voice.clone(),
         })
     }
@@ -2028,22 +2037,72 @@ impl App {
 
     fn phone_audio_tick(&mut self, ctx: &egui::Context) {
         for _ in 0..crate::voice::headset_presses() {
-            if !(self.speech.converse && self.conversing.is_some() && self.conversing == self.session) {
-                continue;
-            }
-            if self.reader.busy() && !self.voice.listening() {
-                self.barge_in();
-            } else {
-                self.talk_toggle(ctx);
-            }
+            self.headset_press(ctx);
         }
         let want = self.speech.converse
             && self.conversing.is_some()
             && (self.voice.listening() || self.reader.busy());
-        if want != self.focus_held {
-            self.focus_held = want;
-            crate::voice::audio_focus(want);
+        self.focus.set(want);
+        if self.speech.converse
+            && self.conversing.is_some()
+            && self.conversing == self.session
+            && let Some(wav) = crate::voice::injected_take()
+        {
+            self.talk_turn = true;
+            self.voice.cancel();
+            let ctx = ctx.clone();
+            if let Err(e) = self.voice.read_take(&wav, &self.speech_now(), move || ctx.request_repaint()) {
+                self.notice = Some((false, e));
+            }
         }
+    }
+
+    pub fn headset_press(&mut self, ctx: &egui::Context) {
+        let here = self.speech.converse && self.conversing.is_some() && self.conversing == self.session;
+        match crate::voice::headset_action(here, self.reader.busy(), self.voice.listening()) {
+            crate::voice::HeadsetAction::CutReading => self.barge_in(),
+            crate::voice::HeadsetAction::Toggle => self.talk_toggle(ctx),
+            crate::voice::HeadsetAction::Ignore => {}
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn voice_test_phone_keys(&mut self, on: bool) {
+        self.phone_keys = on;
+    }
+
+    #[doc(hidden)]
+    pub fn voice_test_headset(&mut self, wav: &[u8], ctx: &egui::Context) {
+        self.test_take = Some(wav.to_vec());
+        self.headset_press(ctx);
+        self.test_take = None;
+    }
+
+    #[doc(hidden)]
+    pub fn voice_test_focus(&mut self, handle: std::sync::Arc<dyn crate::voice::FocusHandle>) {
+        self.focus = crate::voice::Focus::with(handle);
+    }
+
+    #[doc(hidden)]
+    pub fn voice_test_focus_held(&self) -> bool {
+        self.focus.held()
+    }
+
+    #[doc(hidden)]
+    pub fn voice_test_listening(&self) -> bool {
+        self.voice.listening() || self.voice.staged()
+    }
+
+    #[doc(hidden)]
+    pub fn voice_test_tick_audio(&mut self, ctx: &egui::Context) {
+        self.phone_audio_tick(ctx);
+    }
+
+    #[doc(hidden)]
+    pub fn voice_test_talk_button(&mut self, wav: &[u8], ctx: &egui::Context) {
+        self.test_take = Some(wav.to_vec());
+        self.talk_toggle(ctx);
+        self.test_take = None;
     }
 
     fn talk(&mut self, ctx: &egui::Context, down: bool) {

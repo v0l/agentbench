@@ -754,6 +754,7 @@ fn read_on_server(settings: &Settings, pcm: &[f32]) -> Result<(String, Option<Sc
         settings.server_model.trim().to_string()
     };
     let key = settings.key.trim().to_string();
+    let pin = settings.pin.clone();
     let language = settings.language.trim().to_string();
     crate::runtime().block_on(async {
         let file = reqwest::multipart::Part::bytes(wav)
@@ -768,7 +769,7 @@ fn read_on_server(settings: &Settings, pcm: &[f32]) -> Result<(String, Option<Sc
         if !language.is_empty() {
             form = form.text("language", language);
         }
-        let mut req = crate::client::http("").post(&url).multipart(form);
+        let mut req = crate::client::http(&pin).post(&url).multipart(form);
         if !key.is_empty() {
             req = req.bearer_auth(key);
         }

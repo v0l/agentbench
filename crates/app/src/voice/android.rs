@@ -121,6 +121,14 @@ pub fn take_headset_presses() -> u32 {
     .max(0) as u32
 }
 
+#[cfg(debug_assertions)]
+pub fn injected_take() -> Option<Vec<u8>> {
+    let path = std::path::Path::new("/data/data/io.v0l.agentbench/files/take.wav");
+    let bytes = std::fs::read(path).ok()?;
+    std::fs::remove_file(path).ok()?;
+    Some(bytes)
+}
+
 pub fn audio_focus(on: bool) {
     let _ = with_activity(|env, activity| {
         env.call_method(activity, jni_str!("audioFocus"), jni_sig!("(Z)V"), &[on.into()])?;

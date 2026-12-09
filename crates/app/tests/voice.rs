@@ -293,6 +293,114 @@ fn hands_free_ignores_noise_and_still_sends_a_short_word() {
     }
 }
 
+#[derive(Default)]
+struct FakeFocus {
+    taken: std::sync::atomic::AtomicU32,
+    given: std::sync::atomic::AtomicU32,
+}
+
+impl agentbench::voice::FocusHandle for FakeFocus {
+    fn request(&self) {
+        self.taken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn abandon(&self) {
+        self.given.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn phone_chat(converse: bool, size: [f32; 2]) -> (Harness<'static, agentbench::App>, Rig) {
+    let rig = rig_with(vec![six_sentence_agent("glib")]);
+    six_sentence_supervisor(&rig);
+    let mut h = harness_cfg(
+        vec![
+            ("url".into(), rig.url.clone()),
+            ("voice_converse".into(), if converse { "1" } else { "0" }.into()),
+            ("voice_mode".into(), "agentbench".into()),
+            ("voice_model".into(), "whisper-base.en".into()),
+        ],
+        Cfg { size, ..Cfg::default() },
+    );
+    h.state_mut().voice_test_silent();
+    h.state_mut().voice_test_phone_keys(true);
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    h.state_mut().open_supervisor();
+    until(&mut h, "the supervisor chat", |h| h.state().supervisor_chat().is_some());
+    if converse {
+        until(&mut h, "the conversation", |h| h.state().voice_test_conversing());
+    }
+    h.run_steps(4);
+    (h, rig)
+}
+
+#[test]
+fn the_phone_shows_talk_only_with_voice_mode_on() {
+    for size in [[412.0, 900.0], [390.0, 844.0]] {
+        let (h, _rig) = phone_chat(false, size);
+        assert!(h.query_by_label("talk").is_none(), "voice mode off keeps the plain speak key");
+        assert!(h.query_by_label("speak").is_some(), "the speak key is unchanged when off");
+        let (mut h2, _rig2) = phone_chat(true, size);
+        let talk = h2.get_by_label("talk");
+        assert!(talk.rect().right() <= size[0], "the talk key runs off the screen");
+        assert!(h2.query_by_label("speak").is_none());
+        let ctx = h2.ctx.clone();
+        h2.state_mut().voice_test_talk_button(ASK, &ctx);
+        h2.run_steps(4);
+        assert!(h2.state().voice_test_listening(), "tapping talk opens the take");
+        let stop = h2.get_by_label("stop");
+        assert!(stop.rect().right() <= size[0], "the stop key runs off the screen");
+        shot(&mut h2, &format!("phone-stop-{}", size[0] as u32));
+        drop(h);
+    }
+}
+
+#[test]
+fn a_headset_key_starts_and_stops_a_take_and_holds_audio_focus() {
+    let (mut h, _rig) = phone_chat(true, [412.0, 900.0]);
+    let fake = std::sync::Arc::new(FakeFocus::default());
+    h.state_mut().voice_test_focus(fake.clone());
+    let ctx = h.ctx.clone();
+    h.state_mut().voice_test_talk_button(ASK, &ctx);
+    h.state_mut().voice_test_tick_audio(&ctx);
+    assert!(h.state().voice_test_listening(), "the first press opens a take");
+    assert!(h.state().voice_test_focus_held(), "focus is taken while the take is open");
+    assert_eq!(fake.taken.load(std::sync::atomic::Ordering::SeqCst), 1);
+    h.state_mut().voice_test_headset(ASK, &ctx);
+    h.state_mut().voice_test_tick_audio(&ctx);
+    until(&mut h, "the words", |h| h.state().voice_test_notice().is_some() || !h.state().voice_test_listening());
+    h.state_mut().voice_test_tick_audio(&ctx);
+    assert!(!h.state().voice_test_listening(), "the second press ends the take");
+    assert_eq!(fake.given.load(std::sync::atomic::Ordering::SeqCst), 1, "focus is given back");
+}
+
+#[test]
+fn a_headset_key_cuts_a_reading_and_gives_focus_back() {
+    let (mut h, _rig) = phone_chat(true, [412.0, 900.0]);
+    let fake = std::sync::Arc::new(FakeFocus::default());
+    h.state_mut().voice_test_focus(fake.clone());
+    let ctx = h.ctx.clone();
+    h.state_mut().voice_test_send("tell me about the workers");
+    until(&mut h, "a sentence queued", |h| h.state().voice_test_pending() > 0 || h.state().voice_test_reading());
+    h.state_mut().voice_test_headset(ASK, &ctx);
+    assert_eq!(h.state().voice_test_waiting(), 0, "the queue is cleared");
+    assert!(!h.state().voice_test_reading(), "the reading is stopped");
+    assert!(!h.state().voice_test_listening(), "a press that cuts a reading does not open a take");
+    h.state_mut().voice_test_tick_audio(&ctx);
+    assert!(!h.state().voice_test_focus_held());
+}
+
+#[test]
+fn the_headset_key_outside_the_supervisor_chat_does_nothing() {
+    let rig = rig_with(vec![six_sentence_agent("glib")]);
+    let mut h = harness_cfg(
+        vec![("url".into(), rig.url.clone()), ("voice_converse".into(), "1".into())],
+        Cfg::default(),
+    );
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    let ctx = h.ctx.clone();
+    h.state_mut().voice_test_headset(ASK, &ctx);
+    assert!(!h.state().voice_test_listening());
+}
+
 #[test]
 fn the_ignored_noise_chip_fits_a_phone() {
     let rig = rig_with(vec![six_sentence_agent("glib")]);

@@ -65,11 +65,21 @@ pub fn headset_presses() -> u32 {
     0
 }
 
-pub fn audio_focus(on: bool) {
+pub mod focus;
+pub use focus::{Focus, FocusHandle, HeadsetAction, headset_action};
+
+pub(crate) fn audio_focus_system(on: bool) {
     #[cfg(target_os = "android")]
     android::audio_focus(on);
     #[cfg(not(target_os = "android"))]
     let _ = on;
+}
+
+pub fn injected_take() -> Option<Vec<u8>> {
+    #[cfg(all(target_os = "android", debug_assertions))]
+    return android::injected_take();
+    #[cfg(not(all(target_os = "android", debug_assertions)))]
+    None
 }
 
 pub fn talk_key_is_button() -> bool {

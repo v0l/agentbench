@@ -396,7 +396,7 @@ impl App {
         };
         let (listening, reading) = (self.voice.listening(), self.voice.reading());
         let narrow = self.narrow;
-        if crate::voice::talk_key_is_button()
+        if self.phone_keys
             && self.speech.converse
             && self.conversing.is_some()
             && self.conversing == self.session
@@ -405,12 +405,13 @@ impl App {
             let heard = self.voice.listening();
             let label = if heard { "stop" } else { "talk" };
             let key = ui.add(if heard { Key::new(label).solid(FAULT) } else { Key::new(label).outline(VALUE) });
-            key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "talk"));
+            key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
             if key.clicked() {
                 self.talk_toggle(&ctx);
             }
             return;
-        }        if self.voice.open() {
+        }
+        if self.voice.open() {
             let key = ui.add(Key::new("stop listening").solid(OK));
             key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "speak"));
             if key.on_hover_text("hands free: the microphone is open while this chat is").clicked() {

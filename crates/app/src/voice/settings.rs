@@ -24,6 +24,7 @@ pub struct Settings {
     /// The server's base URL, ending in `/v1` for most.
     pub url: String,
     pub key: String,
+    pub pin: String,
     /// Sent as `model`. Servers that serve one model ignore it, OpenAI wants `whisper-1`.
     pub server_model: String,
     pub language: String,
@@ -115,6 +116,7 @@ impl Default for Settings {
             model: DEFAULT_MODEL.into(),
             url: String::new(),
             key: String::new(),
+            pin: String::new(),
             server_model: String::new(),
             language: DEFAULT_LANGUAGE.into(),
             reply_voice: agent_voice::voice::DEFAULT_SPOKEN_VOICE.into(),

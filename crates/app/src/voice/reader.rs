@@ -34,6 +34,7 @@ pub(crate) struct Shared {
 pub struct Source {
     pub url: String,
     pub token: String,
+    pub pin: String,
     /// A voice id, or empty for the server's default.
     pub voice: String,
 }
@@ -288,7 +289,7 @@ async fn request(from: &Source, text: &str) -> Result<reqwest::Response, String>
     if !from.voice.trim().is_empty() {
         body["voice"] = from.voice.trim().into();
     }
-    let mut req = crate::client::http("")
+    let mut req = crate::client::http(&from.pin)
         .post(&url)
         .header(reqwest::header::ACCEPT_ENCODING, "identity")
         .json(&body);
@@ -523,7 +524,7 @@ mod tests {
     #[test]
     fn the_text_is_posted_for_a_stream_with_the_token_and_voice() {
         let (url, sent) = serve("200 OK", "x-sample-rate: 24000\r\n", vec![le(&[0, 100])]);
-        let from = Source { url, token: "secret".into(), voice: "af_bella".into() };
+        let from = Source { url, token: "secret".into(), voice: "af_bella".into(), ..Default::default() };
         let s = shared();
         assert!(run(&from, &s, 24_000).is_empty());
         let sent = sent.join().unwrap();
