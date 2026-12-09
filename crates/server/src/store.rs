@@ -800,6 +800,24 @@ pub struct Store {
     memory: Arc<Memory>,
 }
 
+#[derive(Clone)]
+pub struct WeakStore {
+    conn: std::sync::Weak<Mutex<Connection>>,
+    memory: std::sync::Weak<Memory>,
+}
+
+impl WeakStore {
+    pub fn upgrade(&self) -> Option<Store> {
+        Some(Store { conn: self.conn.upgrade()?, memory: self.memory.upgrade()? })
+    }
+}
+
+impl Store {
+    pub fn downgrade(&self) -> WeakStore {
+        WeakStore { conn: Arc::downgrade(&self.conn), memory: Arc::downgrade(&self.memory) }
+    }
+}
+
 pub use crate::memory::hash_note;
 
 const MS_PER_DAY: i64 = 86_400_000;

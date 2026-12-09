@@ -21,6 +21,10 @@ impl Handle {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(runner);
     }
 
+    pub fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
     fn get(&self) -> Result<Runner, String> {
         self.0
             .lock()

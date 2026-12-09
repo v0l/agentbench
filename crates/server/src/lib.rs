@@ -452,6 +452,7 @@ async fn serve_inner(
     api::watch_worktrees(api.clone(), std::time::Duration::from_secs(15));
     tracing::info!("listening on {}://{}", if secure.is_some() { "https" } else { "http" }, listener.local_addr().map_err(|e| e.to_string())?);
     let runner = api.runner.clone();
+    let _release = ReleaseTools(runner.clone());
     let mut app = api::router(api);
     if let Some(dir) = web.filter(|d| d.join("index.html").is_file()) {
         tracing::info!("serving the web app from {}", dir.display());
@@ -482,6 +483,14 @@ async fn serve_inner(
     })
     .await?;
     Ok(restart::relaunching(&runner))
+}
+
+struct ReleaseTools(runner::Runner);
+
+impl Drop for ReleaseTools {
+    fn drop(&mut self) {
+        self.0.release_tools();
+    }
 }
 
 fn fold_watch(runner: runner::Runner) {
