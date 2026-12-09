@@ -1,5 +1,5 @@
 use egui::{Color32, Response, Ui, Vec2, Widget};
-use egui_bench::key::{KEY_H, Key as Inner};
+use egui_bench::key::{Key as Inner, KEY_H};
 
 pub const PHONE_WIDTH: f32 = 720.0;
 pub const TAP: f32 = 44.0;
@@ -86,18 +86,26 @@ impl Widget for Key {
 }
 
 fn slop_rect(ui: &Ui, rect: egui::Rect) -> egui::Rect {
-    let key = ui.scope_id().with("key slop");
+    let key = egui::Id::NULL.with("key slop");
     let pass = ui.ctx().cumulative_pass_nr();
-    let previous: Option<(u64, egui::Rect)> = ui.ctx().data(|d| d.get_temp(key));
-    ui.ctx().data_mut(|d| d.insert_temp(key, (pass, rect)));
+    let (last, mut now, mut before): (u64, Vec<egui::Rect>, Vec<egui::Rect>) =
+        ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
+    if last != pass {
+        before = std::mem::take(&mut now);
+    }
+    let neighbours: Vec<egui::Rect> =
+        now.iter().chain(before.iter()).copied().filter(|o| *o != rect).collect();
+    now.push(rect);
+    ui.ctx().data_mut(|d| d.insert_temp(key, (pass, now, before)));
     let mut hit = rect.expand(SLOP);
-    if let Some((_, other)) = previous.filter(|(p, _)| *p == pass) {
+    for other in neighbours {
         let rows = other.y_range().intersects(rect.y_range());
         let columns = other.x_range().intersects(rect.x_range());
-        if rows && other.max.x <= rect.min.x {
+        let diagonal = !rows && !columns;
+        if (rows || diagonal) && other.max.x <= rect.min.x {
             hit.min.x = hit.min.x.max((other.max.x + rect.min.x) / 2.0);
         }
-        if rows && other.min.x >= rect.max.x {
+        if (rows || diagonal) && other.min.x >= rect.max.x {
             hit.max.x = hit.max.x.min((other.min.x + rect.max.x) / 2.0);
         }
         if columns && other.max.y <= rect.min.y {
@@ -165,6 +173,47 @@ mod tests {
             let r = h.state().drawn[0];
             tap(&mut h, egui::pos2(r.min.x - 8.0, r.center().y));
             assert_eq!(h.state().first, expect, "width {width}");
+        }
+    }
+
+    #[test]
+    fn hit_areas_of_neighbours_never_overlap_and_the_gap_goes_to_the_nearer_key() {
+        for gap in [4.0, 12.0, 16.0, 20.0] {
+            let mut h = harness(400.0, gap);
+            h.run_steps(3);
+            let (a, b) = (h.state().drawn[0], h.state().drawn[1]);
+            let hits: Vec<egui::Rect> = h
+                .ctx
+                .interactive_rects_last_pass()
+                .into_iter()
+                .filter(|r| r.width() < 390.0)
+                .collect();
+            for (i, p) in hits.iter().enumerate() {
+                for q in &hits[i + 1..] {
+                    let x = p.intersect(*q);
+                    if p.contains_rect(*q) || q.contains_rect(*p) {
+                        continue;
+                    }
+                    assert!(
+                        !(x.width() > 0.01 && x.height() > 0.01),
+                        "gap {gap}: {p:?} overlaps {q:?}"
+                    );
+                }
+            }
+            let mid = (a.max.x + b.min.x) / 2.0;
+            let y = a.center().y;
+            for (x, first, second) in [(mid - 1.0, 1, 0), (mid + 1.0, 0, 1)] {
+                if (x - a.max.x).abs() > 8.0 || (x - b.min.x).abs() > 8.0 {
+                    continue;
+                }
+                let (f0, s0) = (h.state().first, h.state().second);
+                tap(&mut h, egui::pos2(x, y));
+                assert_eq!(
+                    (h.state().first - f0, h.state().second - s0),
+                    (first, second),
+                    "gap {gap} x {x}"
+                );
+            }
         }
     }
 
