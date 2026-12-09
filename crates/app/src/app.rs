@@ -2824,6 +2824,27 @@ impl App {
         self.prompts.get(&project).map_or_else(Vec::new, |p| p.iter().map(|t| t.name.clone()).collect())
     }
 
+    pub fn refresh_chat_for_test(&mut self, session: SessionId) {
+        self.refresh_chat(session);
+    }
+
+    pub fn send_states(&self, session: SessionId) -> Vec<(String, String)> {
+        self.outbox
+            .pending(session)
+            .map(|o| (o.text.clone(), o.state.label().to_string()))
+            .collect()
+    }
+
+    pub fn delivered_count(&self, session: SessionId) -> usize {
+        self.transcripts.get(&session).map_or(0, |t| t.rows.iter().filter(|m| self.delivered_row(m)).count())
+    }
+
+    pub fn load_state(&self, session: SessionId) -> (Option<String>, i64, usize) {
+        self.transcripts
+            .get(&session)
+            .map_or((None, 0, 0), |t| (t.load_error.clone(), t.loaded_at, t.rows.len()))
+    }
+
     pub fn transcript_len(&self, session: SessionId) -> usize {
         self.transcripts.get(&session).map_or(0, |t| t.messages.len())
     }
