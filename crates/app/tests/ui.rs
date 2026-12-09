@@ -5660,8 +5660,24 @@ fn starting_an_issue_session_opens_it() {
 }
 
 #[test]
-fn two_starts_in_a_row_each_open_their_own_session_in_order() {
+fn a_stale_overview_does_not_close_the_chat_a_start_just_opened() {
     let (_rig, slow) = started_rig();
+    let mut h = harness(slow.url.clone());
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    h.run_steps(3);
+    let stale = h.state().overview().unwrap().clone();
+    slow.hold.store(1500, std::sync::atomic::Ordering::SeqCst);
+    start_from_the_modal(&mut h, "fresh words");
+    until(&mut h, "a chat", |h| h.state().open().is_some());
+    let id = h.state().open().unwrap();
+    h.state_mut().inject_reply(agentbench::client::Reply::Overview(stale));
+    h.run_steps(2);
+    assert_eq!(h.state().open(), Some(id), "an overview fetched before the start must not close its chat");
+}
+
+#[test]
+fn two_starts_in_a_row_each_open_their_own_session_in_order() {
+    let (rig, slow) = started_rig();
     let mut h = harness(slow.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.run_steps(3);
@@ -5671,15 +5687,29 @@ fn two_starts_in_a_row_each_open_their_own_session_in_order() {
     let seen = std::cell::RefCell::new(Vec::<agentbench_core::SessionId>::new());
     for released in 1..=2 {
         slow.start_permits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        until(&mut h, "the released start to open a session", |h| {
-            let mut seen = seen.borrow_mut();
-            if let Some(id) = h.state().open()
-                && seen.last() != Some(&id)
-            {
-                seen.push(id);
-            }
-            seen.len() >= released
-        });
+        let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            until(&mut h, "the released start to open a session", |h| {
+                let mut seen = seen.borrow_mut();
+                if let Some(id) = h.state().open()
+                    && seen.last() != Some(&id)
+                {
+                    seen.push(id);
+                }
+                seen.len() >= released
+            });
+        }));
+        if waited.is_err() {
+            let at = std::sync::atomic::Ordering::SeqCst;
+            let made: Vec<String> = rig.store.sessions().unwrap().into_iter().map(|s| s.title).collect();
+            panic!(
+                "waiting for released={released}; seen={:?}; posts received={} forwarded={}; starting={}; open={:?}; sessions on the server={made:?}",
+                seen.borrow(),
+                slow.posts_seen.load(at),
+                slow.posts_forwarded.load(at),
+                h.state().starting(),
+                h.state().open(),
+            );
+        }
     }
     let seen = seen.into_inner();
     assert_eq!(seen.len(), 2, "each start opened a session: {seen:?}");

@@ -554,6 +554,8 @@ pub struct SlowOverview {
     pub hold: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub hold_start: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub start_permits: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    pub posts_seen: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub posts_forwarded: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 pub fn slow_overview(upstream: &str) -> SlowOverview {
@@ -568,6 +570,9 @@ pub fn slow_overview(upstream: &str) -> SlowOverview {
     let held_start = hold_start.clone();
     let start_permits = Arc::new(std::sync::atomic::AtomicI64::new(i64::MAX));
     let permits = start_permits.clone();
+    let posts_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let posts_forwarded = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (seen_count, forwarded_count) = (posts_seen.clone(), posts_forwarded.clone());
     let upstream = upstream.to_string();
     std::thread::spawn(move || {
         for down in listener.incoming().flatten() {
@@ -575,6 +580,7 @@ pub fn slow_overview(upstream: &str) -> SlowOverview {
             let held = held.clone();
             let held_start = held_start.clone();
             let permits = permits.clone();
+            let (seen_count, forwarded_count) = (seen_count.clone(), forwarded_count.clone());
             let (mut from, mut to) = (down.try_clone().unwrap(), up.try_clone().unwrap());
             std::thread::spawn(move || {
                 let mut buf = [0u8; 65536];
@@ -586,6 +592,7 @@ pub fn slow_overview(upstream: &str) -> SlowOverview {
                         std::thread::sleep(Duration::from_millis(held.load(Ordering::SeqCst)));
                     }
                     if buf[..n].starts_with(b"POST /api/sessions ") {
+                        seen_count.fetch_add(1, Ordering::SeqCst);
                         while permits
                             .try_update(Ordering::SeqCst, Ordering::SeqCst, |p| (p > 0).then(|| p - 1))
                             .is_err()
@@ -595,6 +602,7 @@ pub fn slow_overview(upstream: &str) -> SlowOverview {
                         std::thread::sleep(Duration::from_millis(
                             held_start.load(Ordering::SeqCst),
                         ));
+                        forwarded_count.fetch_add(1, Ordering::SeqCst);
                     }
                     if to.write_all(&buf[..n]).is_err() {
                         break;
@@ -612,7 +620,7 @@ pub fn slow_overview(upstream: &str) -> SlowOverview {
             });
         }
     });
-    SlowOverview { url, hold, hold_start, start_permits }
+    SlowOverview { url, hold, hold_start, start_permits, posts_seen, posts_forwarded }
 }
 
 pub fn png(w: u32, h: u32) -> Vec<u8> {

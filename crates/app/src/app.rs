@@ -880,6 +880,7 @@ pub struct App {
     follow: bool,
     jump: Option<Tile>,
     awaiting: Vec<(Id, Option<Id>, Instant)>,
+    unconfirmed: Vec<Session>,
     title_sent: String,
     thinking: bool,
     frame_stats: bool,
@@ -1143,6 +1144,7 @@ impl App {
             follow: true,
             jump: None,
             awaiting: Vec::new(),
+            unconfirmed: Vec::new(),
             title_sent: String::new(),
             refocus: None,
             rewind_to: None,
@@ -3232,6 +3234,7 @@ impl App {
 
     /// A chat is gone: drop what is kept for it. Its tile is left empty.
     fn forget(&mut self, sid: SessionId) {
+        self.unconfirmed.retain(|s| s.id != sid);
         for x in self.slots.iter_mut().filter(|x| **x == Some(sid)) {
             *x = None;
         }
@@ -3248,7 +3251,9 @@ impl App {
 
     fn handle(&mut self, reply: Reply) {
         match reply {
-            Reply::Overview(o) => {
+            Reply::Overview(mut o) => {
+                self.unconfirmed.retain(|s| !o.sessions.iter().any(|x| x.id == s.id));
+                o.sessions.extend(self.unconfirmed.iter().cloned());
                 if self.failures > 0 {
                     log::info!("agentbench reconnected");
                 }
@@ -3539,6 +3544,7 @@ impl App {
                         && !o.sessions.iter().any(|s| s.id == session.id)
                     {
                         o.sessions.push(session.clone());
+                        self.unconfirmed.push(session.clone());
                     }
                     self.open_session(session.id, session.project_id);
                 }
