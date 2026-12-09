@@ -553,6 +553,7 @@ pub struct SlowOverview {
     pub url: String,
     pub hold: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub hold_start: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub start_permits: std::sync::Arc<std::sync::atomic::AtomicI64>,
 }
 
 pub fn slow_overview(upstream: &str) -> SlowOverview {
@@ -565,12 +566,15 @@ pub fn slow_overview(upstream: &str) -> SlowOverview {
     let held = hold.clone();
     let hold_start = Arc::new(AtomicU64::new(0));
     let held_start = hold_start.clone();
+    let start_permits = Arc::new(std::sync::atomic::AtomicI64::new(i64::MAX));
+    let permits = start_permits.clone();
     let upstream = upstream.to_string();
     std::thread::spawn(move || {
         for down in listener.incoming().flatten() {
             let up = std::net::TcpStream::connect(&upstream).unwrap();
             let held = held.clone();
             let held_start = held_start.clone();
+            let permits = permits.clone();
             let (mut from, mut to) = (down.try_clone().unwrap(), up.try_clone().unwrap());
             std::thread::spawn(move || {
                 let mut buf = [0u8; 65536];
@@ -582,6 +586,12 @@ pub fn slow_overview(upstream: &str) -> SlowOverview {
                         std::thread::sleep(Duration::from_millis(held.load(Ordering::SeqCst)));
                     }
                     if buf[..n].starts_with(b"POST /api/sessions ") {
+                        while permits
+                            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |p| (p > 0).then(|| p - 1))
+                            .is_err()
+                        {
+                            std::thread::yield_now();
+                        }
                         std::thread::sleep(Duration::from_millis(
                             held_start.load(Ordering::SeqCst),
                         ));
@@ -602,7 +612,7 @@ pub fn slow_overview(upstream: &str) -> SlowOverview {
             });
         }
     });
-    SlowOverview { url, hold, hold_start }
+    SlowOverview { url, hold, hold_start, start_permits }
 }
 
 pub fn png(w: u32, h: u32) -> Vec<u8> {

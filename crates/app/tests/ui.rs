@@ -4483,6 +4483,14 @@ fn save_workspace_icon_when_open(h: &mut Harness<'static, App>, icon: &str) {
     h.run_steps(3);
 }
 
+fn save_workspace_icon_expecting(h: &mut Harness<'static, App>, icon: &str, message: &str) {
+    h.state_mut().open_settings_page("general");
+    until(h, "the settings to load", |h| h.state().settings_loaded() == Some(true));
+    h.state_mut().settings_set_server_icon(1, icon);
+    h.state_mut().settings_save();
+    until(h, "the icon problem to be shown", |h| h.state().notice().is_some_and(|(_, n)| n.contains(message)));
+}
+
 fn icon_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("ws-icons-{}-{tag}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -4557,7 +4565,7 @@ fn an_icon_that_cannot_load_is_kept_in_the_field_with_a_message() {
         (big.to_string_lossy().to_string(), "256 KB"),
         ("~/definitely/not/here.png".to_string(), "file not found"),
     ] {
-        save_workspace_icon(&mut h, &bad);
+        save_workspace_icon_expecting(&mut h, &bad, message);
         assert_eq!(h.state().stored_server_icon(1).as_deref(), Some(""), "nothing stored for {bad}");
         assert!(h.state().notice().is_some_and(|(_, n)| n.contains(message)), "{bad}: {:?}", h.state().notice());
     }
@@ -5665,21 +5673,23 @@ fn two_starts_in_a_row_each_open_their_own_session_in_order() {
     let mut h = harness(slow.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.run_steps(3);
-    slow.hold.store(1500, std::sync::atomic::Ordering::SeqCst);
-    slow.hold_start.store(300, std::sync::atomic::Ordering::SeqCst);
+    slow.start_permits.store(0, std::sync::atomic::Ordering::SeqCst);
     start_from_the_modal(&mut h, "first words");
     start_from_the_modal(&mut h, "second words");
-    let mut seen: Vec<agentbench_core::SessionId> = Vec::new();
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(5) && seen.len() < 2 {
-        h.step();
-        if let Some(id) = h.state().open()
-            && seen.last() != Some(&id)
-        {
-            seen.push(id);
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    let seen = std::cell::RefCell::new(Vec::<agentbench_core::SessionId>::new());
+    for released in 1..=2 {
+        slow.start_permits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        until(&mut h, "the released start to open a session", |h| {
+            let mut seen = seen.borrow_mut();
+            if let Some(id) = h.state().open()
+                && seen.last() != Some(&id)
+            {
+                seen.push(id);
+            }
+            seen.len() >= released
+        });
     }
+    let seen = seen.into_inner();
     assert_eq!(seen.len(), 2, "each start opened a session: {seen:?}");
     until(&mut h, "the second transcript", |h| h.state().transcript_len(seen[1]) >= 1);
     assert!(h.query_all_by_label_contains("second words").count() >= 1);
