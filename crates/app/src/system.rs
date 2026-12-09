@@ -145,20 +145,20 @@ pub fn keyboard_height(_ctx: &egui::Context) -> f32 {
     0.0
 }
 
-static STAND_IN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+thread_local! {
+    static STAND_IN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
 fn pending_paste() -> egui::Id {
     egui::Id::unique("pending-paste")
 }
 
 #[doc(hidden)]
 pub fn stand_in_clipboard(text: Option<&str>) {
-    if let Ok(mut held) = STAND_IN.lock() {
-        *held = text.map(str::to_string);
-    }
+    STAND_IN.with(|held| *held.borrow_mut() = text.map(str::to_string));
 }
 
 fn stand_in() -> Option<String> {
-    STAND_IN.lock().ok()?.clone()
+    STAND_IN.with(|held| held.borrow().clone())
 }
 
 pub fn owns_clipboard() -> bool {

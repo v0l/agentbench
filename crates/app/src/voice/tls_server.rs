@@ -32,7 +32,9 @@ fn read_request(s: &mut impl Read) {
             let want = head
                 .lines()
                 .find_map(|l| {
-                    l.to_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())
+                    l.to_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|v| v.trim().parse::<usize>().ok())
                 })
                 .unwrap_or(0);
             if rest.len() >= want {

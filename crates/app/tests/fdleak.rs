@@ -14,5 +14,9 @@ fn a_dropped_rig_closes_its_database() {
         drop(rig());
     }
     let after = open_fds();
-    assert!(after <= before + 2, "five dropped rigs left {} more descriptors", after.saturating_sub(before));
+    assert!(
+        after <= before + 2,
+        "five dropped rigs left {} more descriptors",
+        after.saturating_sub(before)
+    );
 }

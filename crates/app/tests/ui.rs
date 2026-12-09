@@ -4462,6 +4462,27 @@ fn save_workspace_icon(h: &mut Harness<'static, App>, icon: &str) {
     h.run_steps(4);
 }
 
+fn save_workspace_icon_when_open(h: &mut Harness<'static, App>, icon: &str) {
+    let before = h.state().stored_server_icon(1).unwrap();
+    let start = Instant::now();
+    while h.state().stored_server_icon(1).unwrap() == before {
+        assert!(start.elapsed() < Duration::from_secs(60), "timed out waiting for the icon to be stored");
+        match h.state().settings_loaded() {
+            None => {
+                h.state_mut().open_settings_page("general");
+            }
+            Some(true) => {
+                h.state_mut().settings_set_server_icon(1, icon);
+                h.state_mut().settings_save();
+            }
+            Some(false) => {}
+        }
+        h.step();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    h.run_steps(3);
+}
+
 fn icon_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("ws-icons-{}-{tag}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -4478,13 +4499,13 @@ fn a_saved_workspace_icon_is_stored_encoded_and_drawn_in_the_bar_at_both_sizes()
         shot(&mut h, &format!("workspace-icon-before-{tag}"));
         let dir = icon_dir(tag);
         let path = icon_file(&dir, "my logo.png", image::ImageFormat::Png, 64);
-        save_workspace_icon(&mut h, &path);
+        save_workspace_icon_when_open(&mut h, &path);
         let stored = h.state().stored_server_icon(1).unwrap();
         assert_ne!(stored, path, "the path is replaced by the image");
         assert!(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &stored).is_ok());
         h.run_steps(3);
         assert!(h.state().bar_icon_loaded(1), "the bar holds a texture for the icon");
-        h.get_by_label("cancel").click();
+        until(&mut h, "the settings closed", |h| h.state().settings_loaded().is_none());
         h.run_steps(3);
         shot(&mut h, &format!("workspace-icon-after-{tag}"));
         let mut saved = Mem::default();
@@ -4511,7 +4532,7 @@ fn jpeg_webp_and_ico_icons_save_and_a_changed_icon_replaces_the_texture() {
     .enumerate()
     {
         let path = icon_file(&dir, name, format, 32 + n as u32);
-        save_workspace_icon(&mut h, &path);
+        save_workspace_icon_when_open(&mut h, &path);
         h.run_steps(3);
         let stored = h.state().stored_server_icon(1).unwrap();
         assert_ne!(stored, path, "{name} was encoded");
