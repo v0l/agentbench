@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, oneshot};
 
+mod lease;
 mod node_loss;
 
 const TEXT_FLUSH: Duration = Duration::from_millis(250);
@@ -147,6 +148,8 @@ pub struct Runner {
     drained: Arc<tokio::sync::Mutex<Option<agentbench_core::Restarted>>>,
     parked: Arc<Mutex<Vec<SessionId>>>,
     node_parked: Arc<Mutex<Vec<SessionId>>>,
+    resumed: Arc<Mutex<HashMap<SessionId, bool>>>,
+    instance: Arc<str>,
     pub(crate) relaunch: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) restart: Arc<Notify>,
 }
@@ -243,6 +246,8 @@ impl Runner {
             drained: Default::default(),
             parked: Default::default(),
             node_parked: Default::default(),
+            resumed: Default::default(),
+            instance: format!("{}:{}", std::process::id(), uuid::Uuid::new_v4().simple()).into(),
             relaunch: Default::default(),
             restart: Default::default(),
         };
@@ -858,7 +863,7 @@ impl Runner {
     }
 
     fn deliver_deferred(&self, id: SessionId) -> Result<(), StoreError> {
-        if self.draining() {
+        if self.draining() || self.resume_pending(id) {
             return Ok(());
         }
         let session = self.store.session(id)?;
@@ -1344,6 +1349,8 @@ impl Runner {
 
     pub fn resume(&self, sessions: &[SessionId]) {
         let _ = self.store.delete_setting(DRAINING_SETTING);
+        let sessions = self.claim_resume(sessions.to_vec());
+        let sessions = sessions.as_slice();
         let interrupted = self.take_setting::<SessionId>(INTERRUPTED_SETTING);
         let parked: Vec<SessionId> = self
             .take_setting::<SessionId>(PARKED_SETTING)
@@ -1358,6 +1365,9 @@ impl Runner {
         }
         for id in &parked {
             let Ok(session) = self.store.session(*id) else { continue };
+            if self.is_running(*id) {
+                continue;
+            }
             if let Err(e) = self.carry_on(&session) {
                 tracing::warn!("could not carry on the parked turn of {id}: {}", e.0);
             }
@@ -1366,7 +1376,7 @@ impl Runner {
         let note = restart_note(crate::store::now());
         for id in &all {
             let Ok(session) = self.store.session(*id) else { continue };
-            if self.superseded(&session) {
+            if self.superseded(&session) || self.is_running(*id) {
                 continue;
             }
             let note = match crate::restart::report_for(&self.store, *id) {
@@ -1388,6 +1398,12 @@ impl Runner {
             if let Err(e) = self.send_text(&session, msg, Mode::Chat) {
                 tracing::warn!("could not send the held message to {}: {}", h.session, e.0);
             }
+        }
+        let mut done: Vec<SessionId> = all.clone();
+        done.extend(parked.iter().copied());
+        for id in done {
+            self.resume_done(id);
+            let _ = self.deliver_deferred(id);
         }
     }
 
@@ -1526,6 +1542,15 @@ impl Runner {
             return Ok(());
         }
         let Some(first) = make(false) else { return Ok(()) };
+        if mode == Mode::Chat
+            && self.resume_pending(session.id)
+            && let Some(source) = first.from.first().filter(|s| s.as_str() != "server")
+        {
+            drop(all);
+            self.store.defer(session.id, source, None, false, &first.text)?;
+            self.changed.notify_waiters();
+            return Ok(());
+        }
         if !self.draining() {
             self.refresh_node_main(session);
         }
@@ -1537,6 +1562,7 @@ impl Runner {
             self.hold(session.id, first);
             return Ok(());
         }
+        let epoch = self.begin_turn(session.id)?;
         let live = Live {
             stop: CancellationToken::new(),
             inbox: Arc::new(Mutex::new(Vec::new())),
@@ -1546,7 +1572,7 @@ impl Runner {
         drop(all);
         let runner = self.clone();
         let session_id = session.id;
-        tokio::spawn(runner.drive(agent, session_id, live, Some(first), mode));
+        tokio::spawn(runner.drive(agent, session_id, live, epoch, Some(first), mode));
         Ok(())
     }
 
@@ -1555,6 +1581,7 @@ impl Runner {
         agent: Arc<dyn Agent>,
         session_id: SessionId,
         live: Live,
+        epoch: i64,
         first: Option<Message>,
         mode: Mode,
     ) {
@@ -1618,6 +1645,7 @@ impl Runner {
         if !gone {
             runner.live().remove(&session_id);
         }
+        runner.end_turn(session_id, epoch);
         if runner.draining() {
             for msg in left {
                 runner.hold(session_id, msg);
@@ -1689,6 +1717,7 @@ impl Runner {
             if all.contains_key(&session.id) {
                 continue;
             }
+            let Ok(epoch) = self.begin_turn(session.id) else { continue };
             let live = Live {
                 stop: CancellationToken::new(),
                 inbox: Arc::new(Mutex::new(Vec::new())),
@@ -1701,7 +1730,7 @@ impl Runner {
             let runner = self.clone();
             let id = session.id;
             tokio::spawn(async move {
-                runner.clone().drive(agent, id, live, None, Mode::Chat).await;
+                runner.clone().drive(agent, id, live, epoch, None, Mode::Chat).await;
                 if let Ok(after) = runner.store.session(id) {
                     runner.folded_at().insert(id, after.updated_at);
                 }
