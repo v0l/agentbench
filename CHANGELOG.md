@@ -6,6 +6,33 @@ All notable changes to Agentbench are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-11
+
+### Added
+- Android and phone: a spoken conversation mode with a talk button, so you can speak to an agent and hear it answer on the phone.
+- Android and phone: the headset button starts and stops talking, and the app takes and gives back audio focus so music and calls are not trampled.
+- Android and phone: speech requests use the pinned server certificate, so voice works over the https pairing.
+- Phone: buttons and keys have touch slop, so a tap that lands a little off a small key still hits it, while a tap between two neighbours goes to the nearer one.
+- Load readers for macOS and Windows, so the host load numbers work on every platform, not only Linux.
+- The autopilot admits work by sustained load lines for disk, cpu and memory. Below the lines it runs at the full cap, and the lines are settings in the app, the terminal and the command line.
+- Scripts that check an install before and after it replaces the server (`scripts/install-check.sh`, `scripts/post-install-check.sh`) and a gate check script for each platform.
+- Turn states and a lease on each turn, documented in docs/development.md.
+
+### Changed
+- A server restart no longer lets a second copy of a worker start for the same session.
+- The server runs far fewer git commands: status and ancestry results are cached, and the number of spawned processes is counted and bounded.
+- The server no longer writes temporary pages on every poll.
+- Judge requests are dropped for sessions that are closed or already judged, and the supervisor's open items close when the user owns the question.
+- A just started session stays in the list through a stale overview.
+- The rollback text in the install check names `agentbench-server restart`.
+
+### Fixed
+- A deadlock in the pressure state lookup.
+- The live Linux reader never filled the disk busy reading, so disk pressure was blind.
+- The open row, reply and done line under a chat message is drawn correctly.
+- The header top margin no longer overflows on narrow screens.
+- The server frees its store when it stops, and server tests no longer depend on the machine's git settings or on the session environment.
+
 ## [0.12.0] - 2026-12-09
 
 ### Added
