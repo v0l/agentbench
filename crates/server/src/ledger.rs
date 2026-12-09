@@ -48,7 +48,9 @@ pub fn delivered(store: &Store, supervisor: SessionId, source: &str, worker: Opt
         return;
     }
     if kind == "judge"
-        && worker.and_then(|w| store.session(w).ok()).is_some_and(|s| crate::autopilot::human_ahead_of_supervisor(store, &s))
+        && worker
+            .and_then(|w| store.session(w).ok())
+            .is_some_and(|s| crate::autopilot::human_ahead_of_supervisor(store, &s))
     {
         return;
     }

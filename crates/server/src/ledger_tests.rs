@@ -545,7 +545,8 @@ fn a_question_from_a_session_of_the_supervisor_is_shown_and_closable() {
     let w = world();
     delivered(&w.store, w.boss.id, "question", Some(w.worker.id), "which database");
     assert_eq!(w.store.open_items(w.boss.id).unwrap().len(), 1);
-    closed_by(&w.store, "answer_session", &serde_json::json!({"id": w.worker.id.to_string(), "answer": "sqlite"}), w.boss.id, &serde_json::Value::Null);
+    let args = serde_json::json!({"id": w.worker.id.to_string(), "answer": "sqlite"});
+    closed_by(&w.store, "answer_session", &args, w.boss.id, &serde_json::Value::Null);
     assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
 }
 
@@ -589,7 +590,7 @@ fn a_judge_request_for_a_session_the_user_typed_into_is_not_delivered() {
 fn only_structural_refusals_close_an_item_and_the_still_working_one_keeps_it() {
     let table = [
         ("that session is not one of yours, so the user or its owner answers it; this item is closed", true),
-        ("refused: the user wrote to session x after your last involvement, so they are driving it. Do not steer it.", true),
+        ("refused: the user wrote to session x, so they are driving it. Do not steer it.", true),
         ("session abc not found", true),
         ("abc is not a session id; list_sessions gives them", true),
         ("that session is still working; judge it when its turn ends", false),
@@ -611,7 +612,8 @@ fn a_refused_closing_call_does_not_leave_the_item_pending() {
     let w = world();
     delivered(&w.store, w.boss.id, "question", Some(w.worker.id), "which database");
     delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
-    refused(&w.store, w.boss.id, w.worker.id, "that session is not one of yours, so the user or its owner answers it; this item is closed");
+    let why = "that session is not one of yours, so the user or its owner answers it; this item is closed";
+    refused(&w.store, w.boss.id, w.worker.id, why);
     assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
     let log = w.store.log_items(&Default::default()).unwrap().items;
     assert!(log.iter().all(|l| l.action == "refused"), "{log:?}");

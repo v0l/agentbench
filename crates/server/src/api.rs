@@ -4040,7 +4040,12 @@ mod tests {
         crate::ledger::delivered(store, boss.id, "judge", Some(typed.id), "judge the typed one");
         let (s, open) = call(&f.app, "GET", "/api/supervisor/log?state=open", None, T).await;
         assert_eq!(s, StatusCode::OK, "{open}");
-        let rows: Vec<String> = open["items"].as_array().unwrap().iter().map(|i| format!("{} {}", i["kind"], i["question"])).collect();
+        let rows: Vec<String> = open["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| format!("{} {}", i["kind"], i["question"]))
+            .collect();
         println!("open items: {rows:?}");
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert!(rows[0].contains("child question"), "{rows:?}");
