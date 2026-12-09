@@ -456,6 +456,7 @@ fn text_paragraphs(body: &[Piece]) -> Vec<Vec<Piece>> {
     paras
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn transcript_marked(
     messages: &[Message],
     queued: &[String],

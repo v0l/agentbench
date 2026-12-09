@@ -181,11 +181,6 @@ impl Net {
         done(r).await.map_err(|e| (e, false))
     }
 
-    pub async fn send_reply(&self, id: SessionId, text: &str, to: agentbench_core::Id) -> Result<(), String> {
-        let body = SendMessage { text: text.to_string(), attachments: Vec::new(), voice: false, reply_to: Some(to), client_id: None };
-        done(self.post(&format!("/api/sessions/{id}/messages"), Some(&body)).await?).await
-    }
-
     pub async fn answer(
         &self,
         id: SessionId,
