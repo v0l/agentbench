@@ -61,6 +61,10 @@ pub struct Ran {
 
 static MISSING_INTERPRETER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^sh: (?:\d+: )?(python3?|pip3?): not found$").unwrap());
 
+static MISSING_COMMAND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\w*sh: (?:line )?\d+: )?(?:\w*sh: )?(python3?|pip3?): command not found$").unwrap());
+
+static MISSING_MODULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\S*python3?: )?No module named \S+$").unwrap());
+
 fn is_install_segment(segment: &str) -> bool {
     let words: Vec<&str> = segment.split_whitespace().collect();
     matches!(
@@ -88,13 +92,13 @@ impl Ran {
         }
         let lines: Vec<&str> = self.tail.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
         let Some(last) = lines.last() else { return false };
-        if MISSING_INTERPRETER.is_match(last) {
+        if MISSING_INTERPRETER.is_match(last) || MISSING_COMMAND.is_match(last) || MISSING_MODULE.is_match(last) {
             return true;
         }
         if !is_install_command(&self.command) {
             return false;
         }
-        lines.iter().any(|l| l.starts_with("ERROR: ") || l.starts_with("error: ") || l.starts_with("E: "))
+        lines.iter().any(|l| l.starts_with("ERROR: ") || l.starts_with("error: ") || l.starts_with("E: ") || l.starts_with("npm error ") || l.starts_with("npm ERR! "))
     }
 }
 
@@ -642,7 +646,14 @@ mod tests {
 
     #[test]
     fn only_a_step_that_could_not_start_or_install_is_an_environment_failure() {
-        let rows: [(&str, bool, &str, bool); 14] = [
+        let rows: [(&str, bool, &str, bool); 21] = [
+            ("python -m pytest", false, "sh: line 1: python: command not found", true),
+            ("pip install pytest", false, "bash: pip: command not found", true),
+            ("python -m pytest", false, "/usr/bin/python3: No module named pytest", true),
+            ("pip install pytest", false, "WARNING: Retrying (Retry(total=4)) after connection broken by 'NewConnectionError'\nERROR: Could not find a version that satisfies the requirement pytest", true),
+            ("pip install pytest", false, "ERROR: Cannot connect to proxy.", true),
+            ("npm install", false, "npm error code ENOTFOUND\nnpm error network request failed", true),
+            ("python -m pytest", false, "FAILED test_a.py::test_a - assert 1 == 2\nModuleNotFoundError is not the problem here", false),
             ("pip install pytest", false, "error: externally-managed-environment\n\n× This environment is externally managed", true),
             ("python -m pytest", false, "sh: 1: python: not found", true),
             ("pip install -r requirements.txt", false, "ERROR: Could not find a version that satisfies the requirement x==9.9\nERROR: No matching distribution found for x==9.9", true),
