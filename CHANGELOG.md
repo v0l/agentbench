@@ -6,6 +6,18 @@ All notable changes to Agentbench are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
+### Added
+- Android and phone: every message you send shows Sending, Sent, Delivered, Failed or Waiting for network, with Retry, and a retry never sends the message twice.
+- Android and phone: the chat opens on the latest page (about 40 messages, not the whole history) with a cached copy, and shows a Reconnecting state while the server is out of reach.
+- Android and phone: the delivery marks are drawn as shapes, so no phone font can turn them into boxes.
+- Terminal app: sent messages say (sending), (sent), (delivered), (failed) and (waiting for network).
+
+### Changed
+- Server: a copy of the store runs no agents. A restored backup or the install check can no longer resume turns or run tools. Only the server that owns the store runs agents; `AGENTBENCH_NO_RESUME` keeps a copy from resuming and `AGENTBENCH_ADOPT_STORE` lets a moved store take ownership.
+- The API is v39 and the change is additive: client message ids, a `{duplicate}` answer for a repeated send, and `agents_disabled` in the server info. Older apps keep working (`MIN_CLIENT_API` stays 1).
+
 ## [0.13.0] - 2026-12-11
 
 ### Added
