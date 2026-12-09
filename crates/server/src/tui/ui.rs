@@ -356,6 +356,9 @@ fn entry_lines(m: &Message, expanded: bool, width: usize) -> Vec<Line<'static>> 
             if !attachments.is_empty() {
                 body.push((format!("  [{} files]", attachments.len()), dim()));
             }
+            if !m.client_ids.is_empty() {
+                body.push(("  ✓✓".into(), Style::default().fg(Color::Green)));
+            }
             let mut rows = Vec::new();
             if !from.is_empty() {
                 rows.push(line(piece(&format!("from {}", from.join(", ")), dim())));
@@ -456,6 +459,7 @@ fn text_paragraphs(body: &[Piece]) -> Vec<Vec<Piece>> {
 pub fn transcript_marked(
     messages: &[Message],
     queued: &[String],
+    pending: &[(String, String)],
     expanded: bool,
     width: usize,
     filter: ChatFilter,
@@ -501,6 +505,19 @@ pub fn transcript_marked(
         starts.push((m.id, rows.len()));
         rows.extend(body);
         prev = Some(&m.entry);
+    }
+    for (text, state) in pending {
+        if !rows.is_empty() {
+            rows.push(Line::default());
+        }
+        let failed = state.starts_with("failed");
+        let lead = piece("› ", dim());
+        let mut body = piece(text, dim());
+        let tint = if failed { Style::default().fg(Color::Red) } else { dim() };
+        body.push((format!("  ({state})"), tint));
+        for para in text_paragraphs(&body) {
+            rows.extend(wrap(&para, width, &lead, &piece("  ", dim())));
+        }
     }
     for text in queued {
         if !rows.is_empty() {
@@ -861,9 +878,11 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &mut View) {
     }
     if app.lines_stale || view.width != width || view.expanded != app.expanded {
         let queued = app.session.as_ref().map(|s| s.queued.as_slice()).unwrap_or_default();
+        let pending = app.session.as_ref().map(|s| app.outbox.labels(s.id)).unwrap_or_default();
         let (lines, starts) = transcript_marked(
             &app.messages,
             queued,
+            &pending,
             app.expanded,
             width,
             app.filter,
@@ -1481,6 +1500,38 @@ mod tests {
         assert_eq!(a.find.as_ref().unwrap().at, 1);
         a.key(with(KeyCode::BackTab, KeyModifiers::SHIFT), 10);
         assert_eq!(a.find.as_ref().unwrap().at, 0);
+    }
+
+    #[test]
+    fn each_send_state_shows_in_the_transcript() {
+        let mut a = app();
+        let s = session(SessionStatus::Idle);
+        let sid = s.id;
+        a.open(s, vec![msg(1, Entry::user("go"))]);
+        let body = a.outbox.queue(sid, "squash lumina", Vec::new(), false, None, 1);
+        let id = body.client_id.clone().unwrap();
+        a.lines_stale = true;
+        let shown = joined(&render(&mut a, 60, 12));
+        assert!(shown.contains("squash lumina  (sending)"), "{shown}");
+        a.reply(crate::tui::app::Reply::SendFailed(id.clone(), "no route".into(), true));
+        a.lines_stale = true;
+        let shown = joined(&render(&mut a, 60, 12));
+        assert!(shown.contains("(waiting for network)"), "{shown}");
+        a.reply(crate::tui::app::Reply::SendFailed(id.clone(), "the server said no".into(), false));
+        a.lines_stale = true;
+        let shown = joined(&render(&mut a, 80, 12));
+        assert!(shown.contains("(failed: the server said no)"), "{shown}");
+        a.outbox.retry(&id);
+        a.reply(crate::tui::app::Reply::Sent(id.clone()));
+        a.lines_stale = true;
+        let shown = joined(&render(&mut a, 60, 12));
+        assert!(shown.contains("(sent)"), "{shown}");
+        let mut row = msg(2, Entry::user("squash lumina"));
+        row.client_ids = vec![id];
+        a.reply(crate::tui::app::Reply::Refreshed(session(SessionStatus::Idle), vec![row]));
+        let shown = joined(&render(&mut a, 60, 12));
+        assert!(!shown.contains("(sent)"), "delivered leaves the pending list: {shown}");
+        assert!(shown.contains("squash lumina  ✓✓"), "{shown}");
     }
 
     #[test]

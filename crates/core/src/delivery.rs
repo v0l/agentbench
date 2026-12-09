@@ -183,6 +183,26 @@ impl Outbox {
         ready.iter().filter_map(|id| self.retry(id)).collect()
     }
 
+    pub fn retry_all(&mut self) {
+        for o in self.items.iter_mut().filter(|o| matches!(o.state, SendState::Failed(_))) {
+            o.state = SendState::Waiting;
+            o.retry_at = Some(0);
+        }
+        self.wake();
+    }
+
+    pub fn labels(&self, session: SessionId) -> Vec<(String, String)> {
+        self.pending(session)
+            .map(|o| {
+                let label = match &o.state {
+                    SendState::Failed(why) => format!("failed: {why}"),
+                    s => s.label().to_string(),
+                };
+                (o.text.clone(), label)
+            })
+            .collect()
+    }
+
     pub fn wake(&mut self) {
         for o in self.items.iter_mut().filter(|o| o.state == SendState::Waiting) {
             o.retry_at = Some(0);
@@ -404,6 +424,24 @@ mod tests {
         assert!(o.due(2_001).is_empty());
         o.wake();
         assert_eq!(o.due(2_001).len(), 1);
+    }
+
+    #[test]
+    fn retry_all_puts_failed_and_waiting_messages_back_in_flight() {
+        let (mut o, id) = queued();
+        o.failed(&id, "no", false, 1);
+        o.retry_all();
+        let due = o.due(0);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].1.client_id.as_deref(), Some(id.as_str()));
+    }
+
+    #[test]
+    fn labels_name_each_pending_state() {
+        let (mut o, id) = queued();
+        assert_eq!(o.labels(session()), [("squash lumina".to_string(), "sending".to_string())]);
+        o.failed(&id, "boom", false, 1);
+        assert_eq!(o.labels(session())[0].1, "failed: boom");
     }
 
     #[test]

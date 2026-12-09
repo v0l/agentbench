@@ -143,6 +143,25 @@ impl Loop {
         });
     }
 
+    fn submit(&self, id: SessionId, body: agentbench_core::SendMessage) {
+        let net = self.net.clone();
+        let tx = self.tx.clone();
+        let client_id = body.client_id.clone().unwrap_or_default();
+        tokio::spawn(async move {
+            let reply = match net.submit(id, &body).await {
+                Ok(()) => Reply::Sent(client_id),
+                Err((e, offline)) => Reply::SendFailed(client_id, e, offline),
+            };
+            let _ = tx.send(reply);
+        });
+    }
+
+    fn resend(&mut self, app: &mut App) {
+        for (id, body) in app.outbox.due(agentbench_core::now_ms()) {
+            self.submit(id, body);
+        }
+    }
+
     fn refresh(&mut self, app: &App) {
         let Some(session) = app.session.as_ref().map(|s| s.id) else {
             return;
@@ -166,19 +185,26 @@ impl Backend for Loop {
         let net = self.net.clone();
         match cmd {
             Cmd::Quit => return true,
+            Cmd::Retry => {
+                app.outbox.retry_all();
+                self.resend(app);
+            }
+            Cmd::Resend => self.resend(app),
             Cmd::SendReply(text, to) => {
                 if let Some(id) = app.session.as_ref().map(|s| s.id) {
-                    self.spawn(async move {
-                        net.send_reply(id, &text, to).await?;
-                        Ok(None)
-                    });
+                    let body = app.outbox.queue(id, &text, Vec::new(), false, Some(to), agentbench_core::now_ms());
+                    self.submit(id, body);
                 }
             }
             Cmd::Send(text) => match app.session.as_ref().map(|s| s.id) {
-                Some(id) => self.spawn(async move {
+                Some(id) if agentbench_core::parse_slash(&text).is_some() => self.spawn(async move {
                     net.send(id, &text).await?;
                     Ok(None)
                 }),
+                Some(id) => {
+                    let body = app.outbox.queue(id, &text, Vec::new(), false, None, agentbench_core::now_ms());
+                    self.submit(id, body);
+                }
                 None => {
                     let new = NewSession {
                         project_id: self.project.id,
@@ -247,6 +273,8 @@ impl Backend for Loop {
                 let moved = *c != self.seen;
                 self.seen = *c;
                 if moved || !app.online {
+                    app.outbox.wake();
+                    self.resend(app);
                     self.refresh(app);
                     let net = self.net.clone();
                     self.spawn(async move { Ok(Some(Reply::Usage(net.usage().await?))) });
@@ -337,7 +365,10 @@ async fn events(
                 _ => None,
             },
             Some(reply) = rx.recv() => { lp.handle(app, reply); None }
-            _ = tick.tick() => { app.tick(Instant::now()); None }
+            _ = tick.tick() => {
+                app.tick(Instant::now());
+                (app.outbox.next_retry().is_some_and(|t| t <= agentbench_core::now_ms())).then_some(app::Cmd::Resend)
+            }
         };
         if let Some(cmd) = cmd
             && lp.command(app, cmd)

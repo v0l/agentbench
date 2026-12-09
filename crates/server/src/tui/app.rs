@@ -17,7 +17,8 @@ pub struct Command {
     pub about: String,
 }
 
-const CLIENT: [(&str, &str, &str); 4] = [
+const CLIENT: [(&str, &str, &str); 5] = [
+    ("retry", "", "send the messages that failed or are waiting for the network again"),
     ("resume", "", "pick an earlier chat to carry on"),
     ("agent", "<name>", "use another agent for the next new chat"),
     ("help", "", "keys and commands"),
@@ -53,6 +54,8 @@ pub enum Cmd {
     Quit,
     Send(String),
     SendReply(String, Id),
+    Retry,
+    Resend,
     Answer { question: String, answers: Vec<String> },
     Decide { id: String, choice: usize },
     Interrupt,
@@ -74,6 +77,8 @@ pub enum Reply {
     Changed(Result<Id, String>),
     Usage(agentbench_core::UsageReport),
     Pressure(Option<agentbench_core::HostPressure>),
+    Sent(String),
+    SendFailed(String, String, bool),
     Failed(String),
 }
 
@@ -135,6 +140,7 @@ pub struct App {
     pub open_runs: std::collections::HashSet<Id>,
     pub find: Option<Find>,
     pub starts: Vec<(Id, usize)>,
+    pub outbox: agentbench_core::Outbox,
     prompts: std::cell::RefCell<Option<(Instant, Vec<agentbench_core::prompts::Template>)>>,
 }
 
@@ -196,6 +202,7 @@ impl App {
             open_runs: Default::default(),
             find: None,
             starts: Vec::new(),
+            outbox: agentbench_core::Outbox::default(),
         }
     }
 
@@ -215,6 +222,9 @@ impl App {
         }
         if self.flash.as_ref().is_some_and(|(_, _, at)| now.duration_since(*at) > FLASH_FOR) {
             self.flash = None;
+            self.dirty = true;
+        }
+        if self.outbox.has_unsettled() && self.outbox.next_retry().is_some_and(|t| t <= agentbench_core::now_ms()) {
             self.dirty = true;
         }
         if self.quit_armed.is_some_and(|at| now.duration_since(at) > QUIT_WITHIN) {
@@ -255,6 +265,7 @@ impl App {
             return;
         }
         self.session = Some(session);
+        self.outbox.seen(&incoming);
         for m in incoming {
             match self.messages.iter_mut().rev().find(|x| x.id == m.id) {
                 Some(x) => *x = m,
@@ -331,6 +342,10 @@ impl App {
             Reply::Usage(report) => {
                 self.report = Some(report);
                 self.dirty = true;
+            }
+            Reply::Sent(client_id) => self.outbox.accepted(&client_id),
+            Reply::SendFailed(client_id, error, offline) => {
+                self.outbox.failed(&client_id, &error, offline, agentbench_core::now_ms());
             }
             Reply::Changed(Ok(_)) => self.online = true,
             Reply::Changed(Err(_)) => self.online = false,
@@ -994,6 +1009,7 @@ impl App {
         }
         Some(match name {
             "quit" => Some(Cmd::Quit),
+            "retry" => Some(Cmd::Retry),
             "help" => {
                 self.overlay = Overlay::Help;
                 None
