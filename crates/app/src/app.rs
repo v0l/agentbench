@@ -19,6 +19,7 @@ use web_time::{Duration, Instant};
 mod bar;
 mod chat;
 mod composer;
+mod delivery;
 mod find;
 mod github;
 mod header;
@@ -668,6 +669,12 @@ struct Transcript {
     last: Id,
     loading: bool,
     older_loading: bool,
+    loaded_at: i64,
+    load_error: Option<String>,
+    load_failures: u32,
+    retry_at: Option<Instant>,
+    cached: bool,
+    pulled: f32,
     complete: bool,
     rebuilds: u32,
     anchor: Option<f32>,
@@ -737,7 +744,8 @@ impl Heights {
 /// How far past the visible part of the transcript entries are still laid out, so a scroll
 /// of a few lines never shows a gap.
 const OVERSCAN: f32 = 300.0;
-const FIRST_PAGE: usize = 150;
+const FIRST_PAGE: usize = if cfg!(target_os = "android") { 40 } else { 150 };
+const CACHED_ROWS: usize = 40;
 const OLDER_PAGE: usize = 150;
 
 pub struct App {
@@ -881,6 +889,8 @@ pub struct App {
     jump: Option<Tile>,
     awaiting: Vec<(Id, Option<Id>, Instant)>,
     unconfirmed: Vec<Session>,
+    outbox: agentbench_core::Outbox,
+    cache_boot: Option<String>,
     title_sent: String,
     thinking: bool,
     frame_stats: bool,
@@ -1145,6 +1155,11 @@ impl App {
             jump: None,
             awaiting: Vec::new(),
             unconfirmed: Vec::new(),
+            outbox: storage
+                .and_then(|s| s.get_string("outbox"))
+                .map(|j| agentbench_core::Outbox::load(&j))
+                .unwrap_or_default(),
+            cache_boot: storage.and_then(|s| s.get_string("rows_cache")),
             title_sent: String::new(),
             refocus: None,
             rewind_to: None,
@@ -1206,6 +1221,8 @@ impl App {
         storage.set_string("alerts_managed", self.alerts_managed.to_string());
         storage.set_string("issues_first", self.issues_first.to_string());
         storage.set_string("questions_open", self.questions.open.to_string());
+        storage.set_string("outbox", self.outbox.save());
+        storage.set_string("rows_cache", self.rows_cache());
         self.speech.save(storage);
         storage.set_string("grid", self.grid.key());
         let tiles: Vec<String> =
@@ -2307,9 +2324,7 @@ impl App {
             Some(heard) => crate::voice::heard_note(&heard, text.trim()),
             None => text.trim().to_string(),
         };
-        if let Some(c) = &mut self.client {
-            c.send_spoken(sid, &text);
-        }
+        self.send_from_composer(sid, &text, Vec::new(), true, None);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3323,6 +3338,7 @@ impl App {
                 self.github_replied(r);
             }
             Reply::Older(sid, msgs, limit) => {
+                self.rows_arrived(sid, &msgs);
                 let t = self.transcripts.entry(sid).or_default();
                 t.older_loading = false;
                 t.complete = msgs.len() < limit;
@@ -3333,7 +3349,22 @@ impl App {
                 t.rows = older;
                 t.messages = agentbench_core::shown(&t.rows);
             }
+            Reply::Sent(sid, client_id) => self.sent_reply(sid, &client_id),
+            Reply::SendFailed(_, client_id, e, offline) => {
+                self.send_failed(&client_id, &e, offline);
+                if offline {
+                    self.handle(Reply::Offline(e));
+                }
+            }
+            Reply::LoadFailed(sid, older, e, offline) => {
+                self.load_failed(sid, older, e.clone());
+                if offline {
+                    self.handle(Reply::Offline(e));
+                }
+            }
             Reply::Messages(sid, msgs) => {
+                self.drop_gap(sid, &msgs);
+                self.rows_arrived(sid, &msgs);
                 let t = self.transcripts.entry(sid).or_default();
                 t.loading = false;
                 if t.rows.is_empty() && msgs.len() < FIRST_PAGE {
@@ -3585,12 +3616,13 @@ impl App {
     }
 
     fn fetch_messages(&mut self, sid: SessionId) {
+        self.seed_from_cache(sid);
         let t = self.transcripts.entry(sid).or_default();
         if t.loading {
             return;
         }
         t.loading = true;
-        let first = t.rows.is_empty();
+        let first = t.rows.is_empty() || t.cached;
         let tail = t.rows.iter().rev().take(3).map(|m| m.id).min().unwrap_or(0);
         let after = if first { 0 } else { tail.saturating_sub(1) };
         if let Some(c) = &mut self.client {
@@ -3792,6 +3824,7 @@ impl App {
         for r in replies {
             self.handle(r);
         }
+        self.send_due(ctx);
         let network = crate::system::network_generation();
         let network_changed = network != self.network;
         self.network = network;

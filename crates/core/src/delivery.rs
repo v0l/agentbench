@@ -183,6 +183,12 @@ impl Outbox {
         ready.iter().filter_map(|id| self.retry(id)).collect()
     }
 
+    pub fn wake(&mut self) {
+        for o in self.items.iter_mut().filter(|o| o.state == SendState::Waiting) {
+            o.retry_at = Some(0);
+        }
+    }
+
     pub fn next_retry(&self) -> Option<i64> {
         self.items.iter().filter(|o| o.state == SendState::Waiting).filter_map(|o| o.retry_at).min()
     }
@@ -220,6 +226,59 @@ impl Outbox {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
+
+    pub fn save(&self) -> String {
+        let kept: Vec<Stored> = self
+            .items
+            .iter()
+            .filter(|o| o.state != SendState::Delivered)
+            .map(|o| Stored {
+                client_id: o.client_id.clone(),
+                session: o.session,
+                text: o.text.clone(),
+                files: o.files.clone(),
+                voice: o.voice,
+                reply_to: o.reply_to,
+                created_at: o.created_at,
+            })
+            .collect();
+        serde_json::to_string(&kept).unwrap_or_default()
+    }
+
+    pub fn load(json: &str) -> Outbox {
+        let kept: Vec<Stored> = serde_json::from_str(json).unwrap_or_default();
+        let items = kept
+            .into_iter()
+            .map(|s| Outgoing {
+                client_id: s.client_id,
+                session: s.session,
+                text: s.text,
+                files: s.files,
+                voice: s.voice,
+                reply_to: s.reply_to,
+                state: SendState::Waiting,
+                tries: 0,
+                created_at: s.created_at,
+                retry_at: Some(0),
+            })
+            .collect();
+        Outbox { items }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    client_id: String,
+    session: SessionId,
+    text: String,
+    #[serde(default)]
+    files: Vec<Upload>,
+    #[serde(default)]
+    voice: bool,
+    #[serde(default)]
+    reply_to: Option<Id>,
+    #[serde(default)]
+    created_at: i64,
 }
 
 #[cfg(test)]
@@ -321,6 +380,30 @@ mod tests {
         assert_eq!(body.client_id.as_deref(), Some(id.as_str()));
         assert_eq!(o.state_of(&id), Some(&SendState::Sending));
         assert!(o.retry(&id).is_none(), "only a failed or waiting message retries");
+    }
+
+    #[test]
+    fn what_was_not_delivered_survives_a_restart_and_goes_again_with_its_id() {
+        let (mut o, id) = queued();
+        let delivered = o.queue(session(), "old", Vec::new(), false, None, 5).client_id.unwrap();
+        o.seen(&[row(Some(&delivered))]);
+        o.failed(&id, "no", false, 9);
+        let back = Outbox::load(&o.save());
+        assert_eq!(back.pending(session()).count(), 1, "the delivered one is not kept");
+        let mut back = back;
+        let due = back.due(0);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].1.client_id.as_deref(), Some(id.as_str()));
+        assert_eq!(due[0].1.text, "squash lumina");
+    }
+
+    #[test]
+    fn waking_makes_every_waiting_message_due_at_once() {
+        let (mut o, id) = queued();
+        o.failed(&id, "no route", true, 2_000);
+        assert!(o.due(2_001).is_empty());
+        o.wake();
+        assert_eq!(o.due(2_001).len(), 1);
     }
 
     #[test]

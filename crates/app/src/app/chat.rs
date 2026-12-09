@@ -793,6 +793,7 @@ impl App {
         let following = self.follow;
         let scroll = area.show(&mut inner, |ui| {
             ui.set_max_width(ui.available_width());
+            self.load_banner(ui, s.id);
             if messages.is_empty() {
                 hint(ui, "no messages yet");
             }
@@ -918,7 +919,9 @@ impl App {
                 );
                 ui.add_space(6.0);
             }
-            for (i, text) in s.queued.iter().enumerate() {
+            let mut waiting = s.queued.clone();
+            self.outgoing_lines(ui, s.id, &mut waiting);
+            for (i, text) in waiting.iter().enumerate() {
                 self.queued(ui, s.id, -1 - i as Id, text);
             }
             if s.deferred > 0 {
@@ -963,6 +966,7 @@ impl App {
         }
         let near_top =
             scroll.state.clamped_offset().y < 200.0 && scroll.content_size.y > rect.height();
+        self.pull_to_refresh(ui, s.id, rect, scroll.state.clamped_offset().y <= 1.0);
         if near_top && !self.follow {
             self.fetch_older(s.id);
         }
@@ -1029,12 +1033,7 @@ impl App {
                     } else {
                         let voice = talking || self.take_was_sent(s.id, &text);
                         let target = self.reply_target.remove(&s.id).map(|(id, _)| id);
-                        if let Some(c) = &mut self.client {
-                            match target {
-                                Some(to) => c.send_reply(s.id, &text, files, voice, to),
-                                None => c.send_composed(s.id, &text, files, voice),
-                            }
-                        }
+                        self.send_from_composer(s.id, &text, files, voice, target);
                     }
                 }
             }

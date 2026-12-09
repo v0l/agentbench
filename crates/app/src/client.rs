@@ -67,6 +67,9 @@ pub enum Reply {
     Changed(Id),
     Messages(SessionId, Vec<Message>),
     Older(SessionId, Vec<Message>, usize),
+    Sent(SessionId, String),
+    SendFailed(SessionId, String, String, bool),
+    LoadFailed(SessionId, bool, String, bool),
     Interrupted(SessionId, Vec<String>),
     Rewound(SessionId, usize),
     Jobs(SessionId, Vec<agentbench_core::Job>),
@@ -205,7 +208,9 @@ impl Client {
     pub fn poll(&mut self) -> Vec<Reply> {
         let replies: Vec<Reply> = self.rx.try_iter().collect();
         self.pending = self.pending.saturating_sub(replies.len());
-        if replies.iter().any(|r| matches!(r, Reply::Offline(_))) {
+        if replies.iter().any(|r| {
+            matches!(r, Reply::Offline(_) | Reply::SendFailed(_, _, _, true) | Reply::LoadFailed(_, _, _, true))
+        }) {
             self.reset();
         }
         replies
@@ -326,7 +331,7 @@ impl Client {
             &format!("/api/sessions/{session}/messages?after={after}&limit={limit}"),
             None,
         );
-        self.send(req, move |m| Reply::Messages(session, m));
+        self.load(req, session, false, move |m| Reply::Messages(session, m));
     }
 
     pub fn older_messages(&mut self, session: SessionId, before: Id, limit: usize) {
@@ -335,7 +340,37 @@ impl Client {
             &format!("/api/sessions/{session}/messages?before={before}&limit={limit}"),
             None,
         );
-        self.send(req, move |m| Reply::Older(session, m, limit));
+        self.load(req, session, true, move |m| Reply::Older(session, m, limit));
+    }
+
+    fn load(
+        &mut self,
+        req: reqwest::RequestBuilder,
+        session: SessionId,
+        older: bool,
+        done: impl FnOnce(Vec<Message>) -> Reply + Send + 'static,
+    ) {
+        self.dispatch(req, move |res| match res {
+            Err(Reply::Offline(e)) => Reply::LoadFailed(session, older, e, true),
+            Err(Reply::Failed(e)) => Reply::LoadFailed(session, older, e, false),
+            Err(Reply::Done(_)) => done(Vec::new()),
+            Err(other) => other,
+            Ok(bytes) => match serde_json::from_slice::<Vec<Message>>(&bytes) {
+                Ok(rows) => done(rows),
+                Err(e) => Reply::LoadFailed(session, older, format!("unexpected reply: {e}"), false),
+            },
+        });
+    }
+
+    pub fn submit(&mut self, session: SessionId, body: &SendMessage) {
+        let client_id = body.client_id.clone().unwrap_or_default();
+        let req = self.request(Method::POST, &format!("/api/sessions/{session}/messages"), Self::json(body));
+        self.dispatch(req, move |res| match res {
+            Ok(_) => Reply::Sent(session, client_id),
+            Err(Reply::Offline(e)) => Reply::SendFailed(session, client_id, e, true),
+            Err(Reply::Failed(e)) => Reply::SendFailed(session, client_id, e, false),
+            Err(other) => other,
+        });
     }
 
     pub fn comments(&mut self, issue: Id) {
@@ -633,7 +668,7 @@ impl Client {
         attachments: Vec<agentbench_core::Upload>,
         voice: bool,
     ) {
-        let body = SendMessage { text: text.to_string(), attachments, voice, reply_to: None };
+        let body = SendMessage { text: text.to_string(), attachments, voice, reply_to: None, client_id: None };
         self.act(Method::POST, &format!("/api/sessions/{session}/messages"), Some(&body), "");
     }
 
@@ -645,7 +680,7 @@ impl Client {
         voice: bool,
         reply_to: Id,
     ) {
-        let body = SendMessage { text: text.to_string(), attachments, voice, reply_to: Some(reply_to) };
+        let body = SendMessage { text: text.to_string(), attachments, voice, reply_to: Some(reply_to), client_id: None };
         self.act(Method::POST, &format!("/api/sessions/{session}/messages"), Some(&body), "");
     }
 
@@ -659,7 +694,7 @@ impl Client {
     }
 
     pub fn send_spoken(&mut self, session: SessionId, text: &str) {
-        let body = SendMessage { text: text.to_string(), attachments: Vec::new(), voice: true, reply_to: None };
+        let body = SendMessage { text: text.to_string(), attachments: Vec::new(), voice: true, reply_to: None, client_id: None };
         self.act(Method::POST, &format!("/api/sessions/{session}/messages"), Some(&body), "");
     }
 

@@ -398,6 +398,14 @@ impl Hub {
                             out.push(Reply::Changed(merged));
                         }
                     }
+                    Reply::SendFailed(_, _, ref e, true) | Reply::LoadFailed(_, _, ref e, true) => {
+                        let l = &mut self.links[i];
+                        l.watching = false;
+                        l.offline = Some((e.clone(), Instant::now()));
+                        offline.push(e.clone());
+                        self.dirty = true;
+                        out.push(r);
+                    }
                     Reply::Offline(e) => {
                         let l = &mut self.links[i];
                         l.watching = false;
@@ -501,6 +509,14 @@ impl Hub {
 
     pub fn older_messages(&mut self, session: SessionId, before: Id, limit: usize) {
         self.by_session(session).older_messages(session, before, limit);
+    }
+
+    pub fn submit(&mut self, session: SessionId, body: &agentbench_core::SendMessage) {
+        self.by_session(session).submit(session, body);
+    }
+
+    pub fn session_has(&self, session: SessionId, needs: u32) -> bool {
+        self.server_has(self.session_slot(session), needs)
     }
 
     pub fn autopilot(&mut self, patch: &agentbench_core::AutopilotPatch) {

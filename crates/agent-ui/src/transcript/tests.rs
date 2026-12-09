@@ -82,6 +82,8 @@ enum Owned {
     Warning(String),
     File { caption: String, file: (i64, String, String, u64) },
     Summary(String, String),
+    Outgoing(String, u8, String),
+    Delivered(String),
 }
 
 fn draw(ui: &mut Ui, rig: &mut Rig) {
@@ -97,6 +99,7 @@ fn draw(ui: &mut Ui, rig: &mut Rig) {
         save: true,
         rewind: rewind.as_ref().map(|r| r.as_deref()),
         last_you: *last_you,
+        delivered: false,
         mark: mark.clone(),
     };
     for (n, o) in items.iter().enumerate() {
@@ -144,6 +147,21 @@ fn draw(ui: &mut Ui, rig: &mut Rig) {
                 )
             }
             Owned::Summary(title, text) => entry(ui, &mut show, id, &Item::Summary { title, text }),
+            Owned::Outgoing(text, state, why) => {
+                let state = match state {
+                    0 => Delivery::Sending,
+                    1 => Delivery::Waiting,
+                    2 => Delivery::Sent,
+                    _ => Delivery::Failed(why),
+                };
+                entry(ui, &mut show, id, &Item::Outgoing { text, state })
+            }
+            Owned::Delivered(text) => {
+                show.delivered = true;
+                let out = entry(ui, &mut show, id, &Item::You { text, files: &[], from: &[], at: Some(0), queued: false, spoken: false });
+                show.delivered = false;
+                out
+            }
         };
         if let Some(a) = done {
             actions.push((n, a));
@@ -604,4 +622,52 @@ fn the_row_tools_show_on_older_messages_only_while_hovered() {
     h.hover_at(egui::pos2(100.0, 30.0));
     h.run_steps(4);
     assert!(h.query_by_label("rewind to here").is_some(), "shown on hover");
+}
+
+fn outgoing_at(width: f32, state: u8, why: &str) -> Harness<'static, Rig> {
+    let mut h = harness_at(width, vec![Owned::Outgoing("squash lumina".into(), state, why.into())]);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn a_sending_bubble_says_sending_and_has_no_retry() {
+    let h = outgoing_at(390.0, 0, "");
+    assert!(has(&h, "sending") && has(&h, "squash lumina"));
+    assert!(h.query_by_label("retry").is_none());
+}
+
+#[test]
+fn a_waiting_bubble_says_waiting_for_network_and_offers_retry() {
+    let h = outgoing_at(390.0, 1, "");
+    assert!(has(&h, "waiting for network"));
+    assert!(h.query_by_label("retry").is_some());
+}
+
+#[test]
+fn a_sent_bubble_shows_one_tick() {
+    let h = outgoing_at(390.0, 2, "");
+    assert!(has(&h, "✓ sent"));
+    assert!(!has(&h, "✓✓"));
+}
+
+#[test]
+fn a_delivered_message_shows_two_ticks() {
+    let mut h = harness_at(390.0, vec![Owned::Delivered("squash lumina".into())]);
+    h.run_steps(3);
+    assert!(has(&h, "✓✓ delivered"));
+}
+
+#[test]
+fn a_failed_bubble_is_red_with_the_error_and_a_retry_that_acts() {
+    for width in [1280.0, 390.0] {
+        let mut h = outgoing_at(width, 3, "the server said no");
+        assert!(has(&h, "failed: the server said no"), "{width}");
+        assert!(!has(&h, "✓ sent"), "a failure never reads as sent");
+        let r = h.get_by_label("retry").rect();
+        assert!(r.min.x >= 0.0 && r.max.x <= width, "retry on screen at {width}: {r:?}");
+        h.get_by_label("retry").click();
+        h.run_steps(3);
+        assert_eq!(h.state().actions, vec![(0, Action::Retry)]);
+    }
 }

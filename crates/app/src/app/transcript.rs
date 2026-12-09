@@ -3,10 +3,10 @@
 use super::*;
 use agent_ui::transcript::{self as shared, Action, Check, File, Item};
 
-struct Fetch<'a> {
-    tray: &'a mut crate::attach::Tray,
-    client: Option<&'a crate::hub::Hub>,
-    session: SessionId,
+pub(super) struct Fetch<'a> {
+    pub(super) tray: &'a mut crate::attach::Tray,
+    pub(super) client: Option<&'a crate::hub::Hub>,
+    pub(super) session: SessionId,
 }
 
 fn attachment(f: &File) -> agentbench_core::Attachment {
@@ -153,7 +153,7 @@ impl App {
         t.rows.iter().rev().find(|m| matches!(&m.entry, Entry::Approval { decision: None, .. })).cloned()
     }
 
-    fn show_item(&mut self, ui: &mut Ui, session: SessionId, id: Id, item: &Item, mark: Option<shared::Mark>) -> Option<Action> {
+    fn show_item(&mut self, ui: &mut Ui, session: SessionId, id: Id, item: &Item, mark: Option<shared::Mark>, delivered: bool) -> Option<Action> {
         let rewind = self.rewindable(session);
         let last_you = self.transcripts.get(&session).and_then(|t| t.last_you) == Some(id);
         let mut fetch = Fetch { tray: &mut self.tray, client: self.client.as_ref(), session };
@@ -169,6 +169,7 @@ impl App {
             rewind,
             last_you,
             mark,
+            delivered,
         };
         shared::entry(ui, &mut show, id, item)
     }
@@ -276,7 +277,8 @@ impl App {
             }
         };
         let mark = self.reply_mark(session, m);
-        let Some(action) = self.show_item(ui, session, m.id, &item, mark) else { return };
+        let delivered = self.delivered_row(m);
+        let Some(action) = self.show_item(ui, session, m.id, &item, mark, delivered) else { return };
         match (action, &m.entry) {
             (Action::Reply, _) => self.start_reply(session, m.id),
             (Action::Close, _) => {
@@ -372,6 +374,7 @@ impl App {
         rewind: None,
         last_you: false,
         mark: None,
+        delivered: false,
         };
         shared::entry(ui, &mut show, id, &item);
     }

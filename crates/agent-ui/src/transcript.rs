@@ -95,6 +95,7 @@ pub enum Check {
 
 pub enum Item<'a> {
     You { text: &'a str, files: &'a [File<'a>], from: &'a [String], at: Option<i64>, queued: bool, spoken: bool },
+    Outgoing { text: &'a str, state: Delivery<'a> },
     Said { text: &'a str },
     Speed { text: &'a str },
     Thinking { text: &'a str },
@@ -111,6 +112,14 @@ pub enum Item<'a> {
     Warning { text: &'a str },
     File { caption: &'a str, file: File<'a> },
     Summary { title: &'a str, text: &'a str },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery<'a> {
+    Sending,
+    Waiting,
+    Sent,
+    Failed(&'a str),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -133,6 +142,7 @@ pub enum Action {
     Reply,
     Close,
     Jump(i64),
+    Retry,
 }
 
 pub enum Thumb {
@@ -176,6 +186,7 @@ pub struct Show<'a> {
     pub rewind: Option<Option<&'a str>>,
     pub last_you: bool,
     pub mark: Option<Mark>,
+    pub delivered: bool,
 }
 
 pub fn entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Action> {
@@ -319,6 +330,7 @@ fn item_entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Acti
         Item::You { text, files, from, at, queued, spoken } => {
             you(ui, show, id, text, files, from, *at, *queued, *spoken)
         }
+        Item::Outgoing { text, state } => outgoing(ui, show, id, text, *state),
         Item::Said { text } => {
             let mut read = false;
             egui::Frame::NONE
@@ -466,6 +478,9 @@ pub fn you(
                             ui.label(egui::RichText::new(mark).font(mono(11.0)).color(LEGEND));
                         }
                         let mut line = Line::new().legend(&who).size(10.0).gap(8.0).note(when.clone()).size(10.0);
+                        if show.delivered {
+                            line = line.gap(6.0).legend("✓✓ delivered").size(10.0).tint(OK);
+                        }
                         if spoken {
                             line = line.gap(8.0).legend("spoken").size(10.0).tint(LEGEND);
                         }
@@ -542,6 +557,39 @@ pub fn you(
             if inside != was {
                 ui.ctx().data_mut(|d| d.insert_temp(hover_id, inside));
                 ui.ctx().request_repaint();
+            }
+        }
+    });
+    ui.add_space(4.0);
+    action
+}
+
+fn outgoing(ui: &mut Ui, show: &mut Show, id: i64, text: &str, state: Delivery) -> Option<Action> {
+    let (label, tint) = match state {
+        Delivery::Sending => ("sending".to_string(), LEGEND),
+        Delivery::Waiting => ("waiting for network".to_string(), WARN),
+        Delivery::Sent => ("✓ sent".to_string(), OK),
+        Delivery::Failed(why) => (format!("failed: {why}"), FAULT),
+    };
+    let failed = matches!(state, Delivery::Failed(_));
+    let mut action = None;
+    ui.add_space(6.0);
+    let rail = if failed { FAULT } else { LEGEND };
+    rail_block(ui, rail, egui::Color32::TRANSPARENT, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if matches!(state, Delivery::Sending) {
+                ui.add(egui::Spinner::new().size(10.0));
+            }
+            Line::new().legend("you").size(10.0).gap(8.0).legend(&label).size(10.0).tint(tint).wrapped(ui);
+        });
+        ui.add_space(2.0);
+        if !text.is_empty() {
+            markdown::show(ui, show.markdown, text, id as usize);
+        }
+        if failed || matches!(state, Delivery::Waiting) {
+            ui.add_space(4.0);
+            if press(ui, "retry", true, Key::new("retry").outline(VALUE)) {
+                action = Some(Action::Retry);
             }
         }
     });
