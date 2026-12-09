@@ -495,6 +495,12 @@ CREATE TABLE IF NOT EXISTS target_dirs (
     session TEXT,
     created_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS turn_leases (
+    session TEXT PRIMARY KEY,
+    epoch INTEGER NOT NULL,
+    holder TEXT NOT NULL,
+    taken_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS disk_sizes (
     path TEXT PRIMARY KEY,
     bytes INTEGER NOT NULL,
@@ -3440,6 +3446,42 @@ impl Store {
             [],
         )?;
         Ok(ids)
+    }
+
+    pub fn take_turn_lease(
+        &self,
+        session: SessionId,
+        holder: &str,
+        other_alive: impl Fn(&str) -> bool,
+    ) -> Result<i64> {
+        let db = self.db();
+        let held: Option<(i64, String)> = db
+            .query_row("SELECT epoch, holder FROM turn_leases WHERE session = ?1", [session], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if let Some((epoch, other)) = &held
+            && other != holder
+            && other_alive(other)
+        {
+            return Err(StoreError(format!("turn lease {epoch} of session {session} is held by {other}")));
+        }
+        let epoch = held.map_or(1, |(e, _)| e + 1);
+        db.execute(
+            "INSERT INTO turn_leases (session, epoch, holder, taken_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(session) DO UPDATE SET epoch = excluded.epoch, holder = excluded.holder, taken_at = excluded.taken_at",
+            params![session, epoch, holder, now()],
+        )?;
+        Ok(epoch)
+    }
+
+    pub fn release_turn_lease(&self, session: SessionId, epoch: i64) -> Result<bool> {
+        Ok(self.db().execute("DELETE FROM turn_leases WHERE session = ?1 AND epoch = ?2", params![session, epoch])? > 0)
+    }
+
+    pub fn turn_lease(&self, session: SessionId) -> Result<Option<(i64, String)>> {
+        Ok(self
+            .db()
+            .query_row("SELECT epoch, holder FROM turn_leases WHERE session = ?1", [session], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?)
     }
 
     pub fn add_message(&self, session_id: SessionId, entry: &Entry) -> Result<Message> {
