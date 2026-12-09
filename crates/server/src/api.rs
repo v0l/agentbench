@@ -1996,7 +1996,12 @@ async fn messages(
             limit.unwrap_or(usize::MAX >> 1),
         )?,
     };
+    let ids: Vec<Id> = rows.iter().map(|m| m.id).collect();
+    let linked = api.runner.store().client_ids_of(id, &ids)?;
     for row in &mut rows {
+        if let Some(c) = linked.get(&row.id) {
+            row.client_ids = c.clone();
+        }
         if let agentbench_core::Entry::Wire { messages } = &mut row.entry {
             for sent in messages {
                 strip_inline_images(&mut sent.message);
@@ -2040,15 +2045,22 @@ async fn send(
     State(api): State<Api>,
     Path(id): Path<SessionId>,
     Json(msg): Json<SendMessage>,
-) -> Result<StatusCode, Failure> {
+) -> Result<(StatusCode, Json<agentbench_core::SendAck>), Failure> {
     let session = api.runner.store().session(id)?;
     api.runner.check_session_dir(&session).map_err(|e| bad(e.0))?;
+    let duplicate = match msg.client_id.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => api.runner.store().client_send_seen(id, c)?,
+        None => false,
+    };
+    if duplicate {
+        return Ok((StatusCode::ACCEPTED, Json(agentbench_core::SendAck { duplicate: true })));
+    }
     crate::autopilot::mark_human(api.runner.store(), &session);
     api.runner
-        .send_reply(&session, &msg.text, &msg.attachments, msg.voice, msg.reply_to)
+        .send_reply(&session, &msg.text, &msg.attachments, msg.voice, msg.reply_to, msg.client_id.as_deref())
         .map_err(|e| if e.is_missing() { bad(e.0) } else { Failure(StatusCode::CONFLICT, e.0) })?;
     crate::process::correction(api.runner.store(), &session, &msg.text);
-    Ok(StatusCode::ACCEPTED)
+    Ok((StatusCode::ACCEPTED, Json(agentbench_core::SendAck::default())))
 }
 
 async fn get_approvals(State(api): State<Api>) -> Json<Vec<agentbench_core::OpenApproval>> {
@@ -4102,6 +4114,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_same_client_id_sent_twice_gives_one_message_and_the_row_carries_it() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let (_, session) = call(
+            &f.app,
+            "POST",
+            "/api/sessions",
+            Some(json!({"project_id": pid, "agent": "echo", "place": {"kind": "main"}, "prompt": "hello"})),
+            T,
+        )
+        .await;
+        let id = sid(&session);
+        settle(&f.api, id).await;
+        let count = |rows: &serde_json::Value| {
+            rows.as_array().unwrap().iter().filter(|m| m["entry"]["kind"] == "user" && m["entry"].to_string().contains("squash lumina")).count()
+        };
+        let path = format!("/api/sessions/{id}/messages");
+        let body = json!({"text": "squash lumina", "client_id": "abc-1"});
+        let (s, first) = call(&f.app, "POST", &path, Some(body.clone()), T).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{first}");
+        assert_eq!(first, json!({"duplicate": false}));
+        settle(&f.api, id).await;
+        let (s, again) = call(&f.app, "POST", &path, Some(body), T).await;
+        assert_eq!(s, StatusCode::ACCEPTED);
+        assert_eq!(again, json!({"duplicate": true}));
+        settle(&f.api, id).await;
+        let (_, rows) = call(&f.app, "GET", &path, None, T).await;
+        assert_eq!(count(&rows), 1, "{rows}");
+        let carried: Vec<&serde_json::Value> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["client_ids"] == json!(["abc-1"]))
+            .collect();
+        assert_eq!(carried.len(), 1, "the stored row names the client id: {rows}");
+        let (_, other) = call(&f.app, "POST", &path, Some(json!({"text": "squash lumina", "client_id": "abc-2"})), T).await;
+        assert_eq!(other, json!({"duplicate": false}));
+        settle(&f.api, id).await;
+        let (_, rows) = call(&f.app, "GET", &path, None, T).await;
+        assert_eq!(count(&rows), 2, "a new client id is a new message");
+    }
+
+    #[tokio::test]
+    async fn a_send_that_fails_can_be_retried_with_the_same_client_id() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let (_, session) = call(
+            &f.app,
+            "POST",
+            "/api/sessions",
+            Some(json!({"project_id": pid, "agent": "echo", "place": {"kind": "main"}, "prompt": "hello"})),
+            T,
+        )
+        .await;
+        let id = sid(&session);
+        settle(&f.api, id).await;
+        let path = format!("/api/sessions/{id}/messages");
+        let (s, _) = call(&f.app, "POST", &path, Some(json!({"text": "  ", "client_id": "retry-1"})), T).await;
+        assert_ne!(s, StatusCode::ACCEPTED);
+        let (s, ack) = call(&f.app, "POST", &path, Some(json!({"text": "now with words", "client_id": "retry-1"})), T).await;
+        assert_eq!(s, StatusCode::ACCEPTED);
+        assert_eq!(ack, json!({"duplicate": false}), "the failed try did not use up the id");
+    }
+
+    #[tokio::test]
+    async fn the_messages_page_by_limit_and_before() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let (_, session) = call(
+            &f.app,
+            "POST",
+            "/api/sessions",
+            Some(json!({"project_id": pid, "agent": "echo", "place": {"kind": "main"}, "prompt": "hello"})),
+            T,
+        )
+        .await;
+        let id = sid(&session);
+        settle(&f.api, id).await;
+        for i in 0..30 {
+            f.api.runner.store().add_message(id, &agentbench_core::Entry::user(format!("row {i}"))).unwrap();
+        }
+        let path = format!("/api/sessions/{id}/messages");
+        let (_, last) = call(&f.app, "GET", &format!("{path}?limit=10"), None, T).await;
+        let last = last.as_array().unwrap();
+        assert_eq!(last.len(), 10);
+        assert!(last[9]["entry"].to_string().contains("row 29"), "the page is the latest rows");
+        let before = last[0]["id"].as_i64().unwrap();
+        let (_, older) = call(&f.app, "GET", &format!("{path}?limit=10&before={before}"), None, T).await;
+        let older = older.as_array().unwrap();
+        assert_eq!(older.len(), 10);
+        assert!(older[9]["id"].as_i64().unwrap() < before);
+    }
+
+    #[tokio::test]
     async fn the_recorded_api_fixtures_match_this_server() {
         let f = fixture();
         let pid = project(&f).await;
@@ -4132,7 +4238,7 @@ mod tests {
         assert_eq!(s, StatusCode::OK, "{session}");
         let id = sid(&session);
         settle(&f.api, id).await;
-        let send = json!({"text": "again", "reply_to": 1});
+        let send = json!({"text": "again", "reply_to": 1, "client_id": "1-a-1"});
         keep("request_send_message", &send);
         let (_, overview) = call(&f.app, "GET", "/api/overview", None, T).await;
         keep("overview", &overview);

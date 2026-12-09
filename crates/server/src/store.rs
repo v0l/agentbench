@@ -506,6 +506,14 @@ CREATE TABLE IF NOT EXISTS disk_sizes (
     bytes INTEGER NOT NULL,
     at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS client_sends (
+    session_id TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    message_id INTEGER,
+    PRIMARY KEY (session_id, client_id)
+);
+CREATE INDEX IF NOT EXISTS client_sends_message ON client_sends(message_id);
 CREATE TABLE IF NOT EXISTS disk_removals (
     id INTEGER PRIMARY KEY,
     at INTEGER NOT NULL,
@@ -1070,6 +1078,7 @@ fn message_row(row: &Row) -> rusqlite::Result<Message> {
         reply: row
             .get::<_, Option<String>>("reply")?
             .and_then(|r| serde_json::from_str(&r).ok()),
+        client_ids: Vec::new(),
     })
 }
 
@@ -3512,7 +3521,68 @@ impl Store {
         let id = db.last_insert_rowid();
         db.execute("UPDATE sessions SET updated_at = ?1 WHERE id = ?2", params![t, session_id])?;
         Store::changed(&db, "message", session_id)?;
-        Ok(Message { id, session_id, entry: entry.clone(), created_at: t, rewound: None, reply: None })
+        Ok(Message { id, session_id, entry: entry.clone(), created_at: t, rewound: None, reply: None, client_ids: Vec::new() })
+    }
+
+    pub fn client_send_seen(&self, session_id: SessionId, client_id: &str) -> Result<bool> {
+        Ok(self
+            .db()
+            .query_row(
+                "SELECT 1 FROM client_sends WHERE session_id = ?1 AND client_id = ?2",
+                params![session_id, client_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    pub fn claim_client_send(&self, session_id: SessionId, client_id: &str) -> Result<bool> {
+        let db = self.db();
+        let n = db.execute(
+            "INSERT OR IGNORE INTO client_sends (session_id, client_id, created_at) VALUES (?1, ?2, ?3)",
+            params![session_id, client_id, now()],
+        )?;
+        Ok(n == 1)
+    }
+
+    pub fn release_client_send(&self, session_id: SessionId, client_id: &str) -> Result<()> {
+        self.db().execute(
+            "DELETE FROM client_sends WHERE session_id = ?1 AND client_id = ?2 AND message_id IS NULL",
+            params![session_id, client_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn link_client_sends(&self, session_id: SessionId, message_id: Id, client_ids: &[String]) -> Result<()> {
+        if client_ids.is_empty() {
+            return Ok(());
+        }
+        let db = self.db();
+        for id in client_ids {
+            db.execute(
+                "UPDATE client_sends SET message_id = ?1 WHERE session_id = ?2 AND client_id = ?3",
+                params![message_id, session_id, id],
+            )?;
+        }
+        Store::changed(&db, "message", session_id)
+    }
+
+    pub fn client_ids_of(&self, session_id: SessionId, message_ids: &[Id]) -> Result<std::collections::HashMap<Id, Vec<String>>> {
+        let mut out: std::collections::HashMap<Id, Vec<String>> = Default::default();
+        if message_ids.is_empty() {
+            return Ok(out);
+        }
+        let db = self.db();
+        let (lo, hi) = (message_ids.iter().min().copied().unwrap_or(0), message_ids.iter().max().copied().unwrap_or(0));
+        let mut stmt = db.prepare(
+            "SELECT message_id, client_id FROM client_sends WHERE session_id = ?1 AND message_id BETWEEN ?2 AND ?3",
+        )?;
+        let rows = stmt.query_map(params![session_id, lo, hi], |r| Ok((r.get::<_, Id>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (m, c) = row?;
+            out.entry(m).or_default().push(c);
+        }
+        Ok(out)
     }
 
     pub fn set_reply(&self, id: Id, reply: &agentbench_core::Reply) -> Result<()> {

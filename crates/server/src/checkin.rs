@@ -408,7 +408,7 @@ mod tests {
             id,
             session_id: Default::default(),
             created_at: id * 1000,
-            rewound: None, reply: None,
+            rewound: None, reply: None, client_ids: Vec::new(),
             entry: Entry::Tool {
                 call_id: id.to_string(),
                 name: "bash".into(),
@@ -424,7 +424,7 @@ mod tests {
             id,
             session_id: Default::default(),
             created_at: id * 1000,
-            rewound: None, reply: None,
+            rewound: None, reply: None, client_ids: Vec::new(),
             entry: Entry::User { text: "go".into(), attachments: vec![], from: from.iter().map(|s| s.to_string()).collect() },
         }
     }

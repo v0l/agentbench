@@ -1,0 +1,330 @@
+use crate::{Id, Message, SendMessage, SessionId, Upload};
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub const API_SEND_STATE: u32 = 38;
+
+pub const RETRY_FIRST_MS: i64 = 1_000;
+pub const RETRY_MAX_MS: i64 = 30_000;
+pub const KEEP_DELIVERED: usize = 20;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendAck {
+    #[serde(default)]
+    pub duplicate: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendState {
+    Sending,
+    Waiting,
+    Sent,
+    Delivered,
+    Failed(String),
+}
+
+impl SendState {
+    pub fn label(&self) -> &'static str {
+        match self {
+            SendState::Sending => "sending",
+            SendState::Waiting => "waiting for network",
+            SendState::Sent => "sent",
+            SendState::Delivered => "delivered",
+            SendState::Failed(_) => "failed",
+        }
+    }
+
+    pub fn ticks(&self) -> &'static str {
+        match self {
+            SendState::Sending | SendState::Waiting => "",
+            SendState::Sent => "✓",
+            SendState::Delivered => "✓✓",
+            SendState::Failed(_) => "!",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Outgoing {
+    pub client_id: String,
+    pub session: SessionId,
+    pub text: String,
+    pub files: Vec<Upload>,
+    pub voice: bool,
+    pub reply_to: Option<Id>,
+    pub state: SendState,
+    pub tries: u32,
+    pub created_at: i64,
+    pub retry_at: Option<i64>,
+}
+
+impl Outgoing {
+    pub fn body(&self) -> SendMessage {
+        SendMessage {
+            text: self.text.clone(),
+            attachments: self.files.clone(),
+            voice: self.voice,
+            reply_to: self.reply_to,
+            client_id: Some(self.client_id.clone()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Outbox {
+    items: Vec<Outgoing>,
+}
+
+pub fn new_client_id() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let salt = &COUNTER as *const AtomicU64 as usize as u64;
+    format!("{:x}-{:x}-{:x}", crate::now_ms(), salt & 0xffff_ffff, n)
+}
+
+pub fn retry_delay_ms(tries: u32) -> i64 {
+    (RETRY_FIRST_MS << tries.min(5)).min(RETRY_MAX_MS)
+}
+
+impl Outbox {
+    pub fn add(&mut self, mut out: Outgoing) -> String {
+        if out.client_id.is_empty() {
+            out.client_id = new_client_id();
+        }
+        let id = out.client_id.clone();
+        self.items.push(out);
+        id
+    }
+
+    pub fn queue(
+        &mut self,
+        session: SessionId,
+        text: &str,
+        files: Vec<Upload>,
+        voice: bool,
+        reply_to: Option<Id>,
+        now: i64,
+    ) -> SendMessage {
+        let id = self.add(Outgoing {
+            client_id: String::new(),
+            session,
+            text: text.to_string(),
+            files,
+            voice,
+            reply_to,
+            state: SendState::Sending,
+            tries: 0,
+            created_at: now,
+            retry_at: None,
+        });
+        self.get(&id).map(Outgoing::body).unwrap_or_default()
+    }
+
+    pub fn get(&self, client_id: &str) -> Option<&Outgoing> {
+        self.items.iter().find(|o| o.client_id == client_id)
+    }
+
+    fn get_mut(&mut self, client_id: &str) -> Option<&mut Outgoing> {
+        self.items.iter_mut().find(|o| o.client_id == client_id)
+    }
+
+    pub fn state_of(&self, client_id: &str) -> Option<&SendState> {
+        self.get(client_id).map(|o| &o.state)
+    }
+
+    pub fn accepted(&mut self, client_id: &str) {
+        if let Some(o) = self.get_mut(client_id)
+            && matches!(o.state, SendState::Sending | SendState::Waiting)
+        {
+            o.state = SendState::Sent;
+            o.retry_at = None;
+        }
+    }
+
+    pub fn delivered(&mut self, client_id: &str) {
+        if let Some(o) = self.get_mut(client_id) {
+            o.state = SendState::Delivered;
+            o.retry_at = None;
+        }
+    }
+
+    pub fn failed(&mut self, client_id: &str, error: &str, offline: bool, now: i64) {
+        let Some(o) = self.get_mut(client_id) else { return };
+        if matches!(o.state, SendState::Sent | SendState::Delivered) {
+            return;
+        }
+        if offline {
+            o.state = SendState::Waiting;
+            o.retry_at = Some(now + retry_delay_ms(o.tries));
+            o.tries += 1;
+        } else {
+            o.state = SendState::Failed(error.to_string());
+            o.retry_at = None;
+        }
+    }
+
+    pub fn retry(&mut self, client_id: &str) -> Option<(SessionId, SendMessage)> {
+        let o = self.get_mut(client_id)?;
+        if !matches!(o.state, SendState::Failed(_) | SendState::Waiting) {
+            return None;
+        }
+        o.state = SendState::Sending;
+        o.retry_at = None;
+        Some((o.session, o.body()))
+    }
+
+    pub fn due(&mut self, now: i64) -> Vec<(SessionId, SendMessage)> {
+        let ready: Vec<String> = self
+            .items
+            .iter()
+            .filter(|o| o.state == SendState::Waiting && o.retry_at.is_some_and(|t| t <= now))
+            .map(|o| o.client_id.clone())
+            .collect();
+        ready.iter().filter_map(|id| self.retry(id)).collect()
+    }
+
+    pub fn next_retry(&self) -> Option<i64> {
+        self.items.iter().filter(|o| o.state == SendState::Waiting).filter_map(|o| o.retry_at).min()
+    }
+
+    pub fn seen(&mut self, rows: &[Message]) {
+        for row in rows {
+            for id in &row.client_ids {
+                if let Some(o) = self.get_mut(id) {
+                    o.state = SendState::Delivered;
+                    o.retry_at = None;
+                }
+            }
+        }
+        let delivered = self.items.iter().filter(|o| o.state == SendState::Delivered).count();
+        if delivered > KEEP_DELIVERED {
+            let mut drop = delivered - KEEP_DELIVERED;
+            self.items.retain(|o| {
+                if drop > 0 && o.state == SendState::Delivered {
+                    drop -= 1;
+                    return false;
+                }
+                true
+            });
+        }
+    }
+
+    pub fn pending(&self, session: SessionId) -> impl Iterator<Item = &Outgoing> {
+        self.items.iter().filter(move |o| o.session == session && o.state != SendState::Delivered)
+    }
+
+    pub fn has_unsettled(&self) -> bool {
+        self.items.iter().any(|o| matches!(o.state, SendState::Sending | SendState::Waiting))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Entry;
+
+    fn session() -> SessionId {
+        SessionId::default()
+    }
+
+    fn row(client_id: Option<&str>) -> Message {
+        Message {
+            id: 1,
+            session_id: session(),
+            entry: Entry::user("squash lumina"),
+            created_at: 0,
+            rewound: None,
+            reply: None,
+            client_ids: client_id.map(str::to_string).into_iter().collect(),
+        }
+    }
+
+    fn queued() -> (Outbox, String) {
+        let mut o = Outbox::default();
+        let body = o.queue(session(), "squash lumina", Vec::new(), false, None, 1_000);
+        (o, body.client_id.unwrap())
+    }
+
+    #[test]
+    fn a_new_message_is_sending_and_carries_its_client_id() {
+        let (o, id) = queued();
+        assert_eq!(o.state_of(&id), Some(&SendState::Sending));
+        assert_eq!(o.get(&id).unwrap().body().client_id.as_deref(), Some(id.as_str()));
+    }
+
+    #[test]
+    fn the_server_ack_makes_it_sent_with_one_tick() {
+        let (mut o, id) = queued();
+        o.accepted(&id);
+        assert_eq!(o.state_of(&id), Some(&SendState::Sent));
+        assert_eq!(SendState::Sent.ticks(), "✓");
+    }
+
+    #[test]
+    fn the_row_with_its_client_id_makes_it_delivered_with_two_ticks() {
+        let (mut o, id) = queued();
+        o.accepted(&id);
+        o.seen(&[row(Some("other")), row(Some(&id))]);
+        assert_eq!(o.state_of(&id), Some(&SendState::Delivered));
+        assert_eq!(SendState::Delivered.ticks(), "✓✓");
+        assert_eq!(o.pending(session()).count(), 0);
+    }
+
+    #[test]
+    fn a_row_can_deliver_a_message_whose_ack_was_lost() {
+        let (mut o, id) = queued();
+        o.failed(&id, "timed out", true, 2_000);
+        o.seen(&[row(Some(&id))]);
+        assert_eq!(o.state_of(&id), Some(&SendState::Delivered));
+    }
+
+    #[test]
+    fn a_failed_request_is_never_shown_as_sent() {
+        let (mut o, id) = queued();
+        o.failed(&id, "the server said no", false, 2_000);
+        assert_eq!(o.state_of(&id), Some(&SendState::Failed("the server said no".into())));
+        o.accepted(&id);
+        assert_eq!(o.state_of(&id), Some(&SendState::Failed("the server said no".into())), "a late ack does not rewrite a failure");
+        assert_eq!(o.pending(session()).count(), 1, "the failed message stays on screen");
+    }
+
+    #[test]
+    fn an_offline_send_waits_and_goes_again_with_the_same_client_id() {
+        let (mut o, id) = queued();
+        o.failed(&id, "no route", true, 2_000);
+        assert_eq!(o.state_of(&id), Some(&SendState::Waiting));
+        assert!(o.due(2_500).is_empty(), "not before the backoff");
+        let due = o.due(3_100);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].1.client_id.as_deref(), Some(id.as_str()));
+        assert_eq!(o.state_of(&id), Some(&SendState::Sending));
+        o.accepted(&id);
+        assert_eq!(o.state_of(&id), Some(&SendState::Sent));
+    }
+
+    #[test]
+    fn the_retry_delay_doubles_and_stops_at_the_cap() {
+        let ms: Vec<i64> = (0..8).map(retry_delay_ms).collect();
+        assert_eq!(ms, [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000]);
+    }
+
+    #[test]
+    fn retry_puts_a_failed_message_back_to_sending() {
+        let (mut o, id) = queued();
+        o.failed(&id, "boom", false, 2_000);
+        let (s, body) = o.retry(&id).unwrap();
+        assert_eq!(s, session());
+        assert_eq!(body.client_id.as_deref(), Some(id.as_str()));
+        assert_eq!(o.state_of(&id), Some(&SendState::Sending));
+        assert!(o.retry(&id).is_none(), "only a failed or waiting message retries");
+    }
+
+    #[test]
+    fn client_ids_differ() {
+        assert_ne!(new_client_id(), new_client_id());
+    }
+}

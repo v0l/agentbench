@@ -5268,7 +5268,7 @@ mod tests {
         let call = |id: i64, name: &str, input: serde_json::Value| Message {
             id,
             session_id: SessionId(Default::default()),
-            rewound: None, reply: None,
+            rewound: None, reply: None, client_ids: Vec::new(),
             entry: Entry::Tool {
                 call_id: format!("c{id}"),
                 name: name.into(),
@@ -5444,7 +5444,7 @@ mod tests {
         Message {
             id,
             session_id: SessionId::default(),
-            rewound: None, reply: None,
+            rewound: None, reply: None, client_ids: Vec::new(),
             entry: Entry::Assistant { text: text.into() },
             created_at: 0,
         }

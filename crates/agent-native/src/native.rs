@@ -5819,7 +5819,7 @@ for line in sys.stdin:
                     session_id: context().session,
                     entry: e.clone(),
                     created_at: 0,
-                    rewound: None, reply: None,
+                    rewound: None, reply: None, client_ids: Vec::new(),
                 })
                 .collect::<Vec<_>>(),
         );

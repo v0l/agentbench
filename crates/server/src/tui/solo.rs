@@ -67,7 +67,7 @@ impl Chat {
             session_id: self.session,
             entry,
             created_at: crate::store::now(),
-            rewound: None, reply: None,
+            rewound: None, reply: None, client_ids: Vec::new(),
         });
         self.dirty.insert(id);
         id

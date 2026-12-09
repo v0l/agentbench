@@ -128,7 +128,7 @@ mod tests {
     use crate::SessionId;
 
     fn row(id: Id, entry: Entry, reply: Option<Reply>) -> Message {
-        Message { id, session_id: SessionId::default(), entry, created_at: id, rewound: None, reply }
+        Message { id, session_id: SessionId::default(), entry, created_at: id, rewound: None, reply, client_ids: Vec::new() }
     }
 
     fn reply(to: Id, status: ReplyStatus) -> Option<Reply> {

@@ -260,7 +260,7 @@ mod tests {
     use super::*;
 
     fn msg(id: Id, entry: Entry) -> Message {
-        Message { id, session_id: SessionId::default(), entry, created_at: id, rewound: None, reply: None }
+        Message { id, session_id: SessionId::default(), entry, created_at: id, rewound: None, reply: None, client_ids: Vec::new() }
     }
 
     fn tool(name: &str, output: &str) -> Entry {

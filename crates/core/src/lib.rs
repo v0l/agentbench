@@ -1,5 +1,6 @@
 pub mod approval;
 pub mod areas;
+pub mod delivery;
 pub mod disk;
 pub mod nodes;
 pub mod pairing;
@@ -13,6 +14,7 @@ pub use approval::{
     API_APPROVALS, Approval, ApprovalChoice, ApprovalDecision, ApprovalKind, ChoiceKind, Decide, Fact, FactList,
     OpenApproval, Risk,
 };
+pub use delivery::{API_SEND_STATE, Outbox, Outgoing, SendAck, SendState, new_client_id};
 pub use areas::{API_PRESSURE_AREAS, AreaReading, Contributor, ContributorKind, PressureArea};
 pub use reply::{API_REPLY, MessageClosed, OpenMessage, Reply, ReplyStatus};
 pub use view::{API_SEARCH, ChatFilter, SearchHit, SearchResults};
@@ -1776,6 +1778,8 @@ pub struct Message {
     pub rewound: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<Reply>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub client_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2323,6 +2327,8 @@ pub struct SendMessage {
     pub voice: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -3202,7 +3208,7 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 37;
+pub const API_VERSION: u32 = 38;
 pub const API_DISK: u32 = disk::API_DISK;
 pub const API_NODE_SPREAD: u32 = nodes::API_NODE_SPREAD;
 pub const API_NODE_DISKS: u32 = nodes::API_NODE_DISKS;
