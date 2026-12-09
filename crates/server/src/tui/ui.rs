@@ -357,7 +357,7 @@ fn entry_lines(m: &Message, expanded: bool, width: usize) -> Vec<Line<'static>> 
                 body.push((format!("  [{} files]", attachments.len()), dim()));
             }
             if !m.client_ids.is_empty() {
-                body.push(("  ✓✓".into(), Style::default().fg(Color::Green)));
+                body.push(("  (delivered)".into(), Style::default().fg(Color::Green)));
             }
             let mut rows = Vec::new();
             if !from.is_empty() {
@@ -1532,7 +1532,8 @@ mod tests {
         a.reply(crate::tui::app::Reply::Refreshed(session(SessionStatus::Idle), vec![row]));
         let shown = joined(&render(&mut a, 60, 12));
         assert!(!shown.contains("(sent)"), "delivered leaves the pending list: {shown}");
-        assert!(shown.contains("squash lumina  ✓✓"), "{shown}");
+        assert!(shown.contains("squash lumina  (delivered)"), "{shown}");
+        assert!(!shown.contains('✓'), "the TUI marks delivery in words, not glyphs: {shown}");
     }
 
     #[test]

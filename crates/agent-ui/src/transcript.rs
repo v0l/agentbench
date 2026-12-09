@@ -478,9 +478,6 @@ pub fn you(
                             ui.label(egui::RichText::new(mark).font(mono(11.0)).color(LEGEND));
                         }
                         let mut line = Line::new().legend(&who).size(10.0).gap(8.0).note(when.clone()).size(10.0);
-                        if show.delivered {
-                            line = line.gap(6.0).legend("✓✓ delivered").size(10.0).tint(OK);
-                        }
                         if spoken {
                             line = line.gap(8.0).legend("spoken").size(10.0).tint(LEGEND);
                         }
@@ -488,6 +485,11 @@ pub fn you(
                             line = line.gap(8.0).value(first_line(text)).size(11.0).tint(VALUE);
                         }
                         line.elided(ui);
+                        if show.delivered {
+                            ui.add_space(6.0);
+                            paint_mark(ui, Badge::DoubleTick, OK);
+                            Line::new().legend("delivered").size(10.0).tint(OK).show(ui);
+                        }
                         if let Some(state) = rewind {
                             let shown = (hovering && !phone) || (show.last_you && state.is_none());
                             let tool = |glyph, label, tip, salt| row_tools::Tool {
@@ -564,12 +566,53 @@ pub fn you(
     action
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Badge {
+    Tick,
+    DoubleTick,
+    Cross,
+    Dots,
+}
+
+pub(crate) fn paint_mark(ui: &mut Ui, kind: Badge, color: egui::Color32) {
+    let h = 10.0;
+    let w = match kind {
+        Badge::Tick | Badge::Cross => 11.0,
+        Badge::DoubleTick => 17.0,
+        Badge::Dots => 14.0,
+    };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let p = ui.painter();
+    let stroke = Stroke::new(1.6, color);
+    let tick = |dx: f32| {
+        let o = rect.left_top() + Vec2::new(dx, 0.0);
+        p.line_segment([o + Vec2::new(0.5, 5.5), o + Vec2::new(3.6, 8.8)], stroke);
+        p.line_segment([o + Vec2::new(3.6, 8.8), o + Vec2::new(10.0, 1.2)], stroke);
+    };
+    match kind {
+        Badge::Tick => tick(0.0),
+        Badge::DoubleTick => {
+            tick(0.0);
+            tick(6.0);
+        }
+        Badge::Cross => {
+            p.line_segment([rect.left_top() + Vec2::new(1.5, 1.5), rect.left_top() + Vec2::new(9.0, 8.5)], stroke);
+            p.line_segment([rect.left_top() + Vec2::new(9.0, 1.5), rect.left_top() + Vec2::new(1.5, 8.5)], stroke);
+        }
+        Badge::Dots => {
+            for i in 0..3 {
+                p.circle_filled(rect.left_center() + Vec2::new(2.0 + 5.0 * i as f32, 3.0), 1.5, color);
+            }
+        }
+    }
+}
+
 fn outgoing(ui: &mut Ui, show: &mut Show, id: i64, text: &str, state: Delivery) -> Option<Action> {
-    let (label, tint) = match state {
-        Delivery::Sending => ("sending".to_string(), LEGEND),
-        Delivery::Waiting => ("waiting for network".to_string(), WARN),
-        Delivery::Sent => ("✓ sent".to_string(), OK),
-        Delivery::Failed(why) => (format!("failed: {why}"), FAULT),
+    let (label, tint, mark) = match state {
+        Delivery::Sending => ("sending".to_string(), LEGEND, None),
+        Delivery::Waiting => ("waiting for network".to_string(), WARN, Some(Badge::Dots)),
+        Delivery::Sent => ("sent".to_string(), OK, Some(Badge::Tick)),
+        Delivery::Failed(why) => (format!("failed: {why}"), FAULT, Some(Badge::Cross)),
     };
     let failed = matches!(state, Delivery::Failed(_));
     let mut action = None;
@@ -580,7 +623,11 @@ fn outgoing(ui: &mut Ui, show: &mut Show, id: i64, text: &str, state: Delivery) 
             if matches!(state, Delivery::Sending) {
                 ui.add(egui::Spinner::new().size(10.0));
             }
-            Line::new().legend("you").size(10.0).gap(8.0).legend(&label).size(10.0).tint(tint).wrapped(ui);
+            Line::new().legend("you").size(10.0).gap(8.0).show(ui);
+            if let Some(kind) = mark {
+                paint_mark(ui, kind, tint);
+            }
+            Line::new().legend(&label).size(10.0).tint(tint).wrapped(ui);
         });
         ui.add_space(2.0);
         if !text.is_empty() {

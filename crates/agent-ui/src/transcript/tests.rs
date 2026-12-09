@@ -647,15 +647,56 @@ fn a_waiting_bubble_says_waiting_for_network_and_offers_retry() {
 #[test]
 fn a_sent_bubble_shows_one_tick() {
     let h = outgoing_at(390.0, 2, "");
-    assert!(has(&h, "✓ sent"));
-    assert!(!has(&h, "✓✓"));
+    assert!(has(&h, "sent"));
+    assert!(!has(&h, "delivered"));
+}
+
+fn painted_shapes(h: &Harness<'_, Rig>) -> (usize, usize) {
+    fn walk(s: &egui::Shape, lines: &mut usize, dots: &mut usize) {
+        match s {
+            egui::Shape::LineSegment { .. } => *lines += 1,
+            egui::Shape::Circle(_) => *dots += 1,
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, lines, dots)),
+            _ => {}
+        }
+    }
+    let (mut lines, mut dots) = (0, 0);
+    for c in &h.output().shapes {
+        walk(&c.shape, &mut lines, &mut dots);
+    }
+    (lines, dots)
+}
+
+fn only_plain_text(h: &Harness<'_, Rig>) -> bool {
+    painted(h).chars().all(|c| c.is_ascii() || c == '\u{2022}')
+}
+
+#[test]
+fn the_delivery_marks_are_painted_shapes_and_never_font_glyphs() {
+    let base = {
+        let h = outgoing_at(390.0, 0, "");
+        painted_shapes(&h)
+    };
+    let sent = outgoing_at(390.0, 2, "");
+    assert!(only_plain_text(&sent), "no glyph a phone font could lack: {:?}", painted(&sent));
+    assert_eq!(painted_shapes(&sent).0, base.0 + 2, "one painted tick is two segments");
+    let mut delivered = harness_at(390.0, vec![Owned::Delivered("squash lumina".into())]);
+    delivered.run_steps(3);
+    assert!(only_plain_text(&delivered));
+    assert!(painted_shapes(&delivered).0 >= 4, "two painted ticks are four segments");
+    let failed = outgoing_at(390.0, 3, "no");
+    assert!(only_plain_text(&failed));
+    assert_eq!(painted_shapes(&failed).0, base.0 + 2, "a painted cross is two segments");
+    let waiting = outgoing_at(390.0, 1, "");
+    assert!(only_plain_text(&waiting));
+    assert_eq!(painted_shapes(&waiting).1, base.1 + 3, "three painted dots");
 }
 
 #[test]
 fn a_delivered_message_shows_two_ticks() {
     let mut h = harness_at(390.0, vec![Owned::Delivered("squash lumina".into())]);
     h.run_steps(3);
-    assert!(has(&h, "✓✓ delivered"));
+    assert!(has(&h, "delivered"));
 }
 
 #[test]
@@ -663,7 +704,7 @@ fn a_failed_bubble_is_red_with_the_error_and_a_retry_that_acts() {
     for width in [1280.0, 390.0] {
         let mut h = outgoing_at(width, 3, "the server said no");
         assert!(has(&h, "failed: the server said no"), "{width}");
-        assert!(!has(&h, "✓ sent"), "a failure never reads as sent");
+        assert!(!has(&h, "sent"), "a failure never reads as sent");
         let r = h.get_by_label("retry").rect();
         assert!(r.min.x >= 0.0 && r.max.x <= width, "retry on screen at {width}: {r:?}");
         h.get_by_label("retry").click();
