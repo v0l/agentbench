@@ -777,7 +777,7 @@ fn read_on_server(settings: &Settings, pcm: &[f32]) -> Result<(String, Option<Sc
             .timeout(std::time::Duration::from_secs(120))
             .send()
             .await
-            .map_err(|e| format!("{url}: {e}"))?;
+            .map_err(|e| format!("{url}: {}", crate::client::reason(&e)))?;
         let status = resp.status();
         let body = resp.text().await.map_err(|e| format!("{url}: {e}"))?;
         if !status.is_success() {
@@ -919,6 +919,25 @@ mod tests {
         let settings = Settings { mode: Mode::Server, url, ..Default::default() };
         let e = read_on_server(&settings, &vec![0.1f32; 16_000]).unwrap_err();
         assert!(e.contains("404") && e.contains("no such model"), "{e}");
+    }
+
+    #[test]
+    fn a_transcription_over_tls_needs_the_pinned_certificate() {
+        let server = super::super::tls_server::serve("content-type: application/json\r\n", br#"{"text":"secure words"}"#.to_vec());
+        let url = format!("{}/v1", server.url);
+        let pcm = vec![0.1f32; 16_000];
+
+        let pinned = Settings { mode: Mode::Server, url: url.clone(), pin: server.pin.clone(), ..Default::default() };
+        assert_eq!(read_on_server(&pinned, &pcm).unwrap().0, "secure words");
+
+        let wrong = Settings { pin: "AA:BB:CC".into(), ..pinned.clone() };
+        let e = read_on_server(&wrong, &pcm).unwrap_err();
+        let (want, got) = agentbench_core::pin::mismatch(&e).unwrap_or_else(|| panic!("{e}"));
+        assert_eq!((want.as_str(), got.as_str()), ("AA:BB:CC", server.pin.as_str()));
+
+        let empty = Settings { pin: String::new(), ..pinned };
+        let e = read_on_server(&empty, &pcm).unwrap_err();
+        assert!(e.starts_with(&url), "{e}");
     }
 
     fn take_with(pcm: Vec<f32>) -> Voice {

@@ -55,6 +55,9 @@ mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 pub use reader::{Reader, Source};
 
+#[cfg(all(test, not(any(target_arch = "wasm32", target_os = "android"))))]
+mod tls_server;
+
 #[cfg(target_os = "android")]
 pub(crate) mod android;
 

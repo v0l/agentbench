@@ -301,7 +301,7 @@ async fn request(from: &Source, text: &str) -> Result<reqwest::Response, String>
         .timeout(std::time::Duration::from_secs(900))
         .send()
         .await
-        .map_err(|e| format!("could not reach the server at {url}: {e}"))?;
+        .map_err(|e| format!("could not reach the server at {url}: {}", crate::client::reason(&e)))?;
     let status = resp.status();
     if status.is_success() {
         return Ok(resp);
@@ -519,6 +519,28 @@ mod tests {
 
     fn le(samples: &[i16]) -> Vec<u8> {
         samples.iter().flat_map(|s| s.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn speech_over_tls_needs_the_pinned_certificate() {
+        let server = super::super::tls_server::serve("x-sample-rate: 24000\r\n", le(&[0, 100, 200]));
+
+        let pinned = Source { url: server.url.clone(), pin: server.pin.clone(), ..Default::default() };
+        let s = shared();
+        assert!(run(&pinned, &s, 24_000).is_empty());
+        assert!(!s.queue.lock().unwrap().is_empty());
+
+        let wrong = Source { pin: "AA:BB:CC".into(), ..pinned.clone() };
+        let errors = run(&wrong, &shared(), 24_000);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].starts_with("could not reach the server at "), "{errors:?}");
+        let (want, got) = agentbench_core::pin::mismatch(&errors[0]).unwrap_or_else(|| panic!("{errors:?}"));
+        assert_eq!((want.as_str(), got.as_str()), ("AA:BB:CC", server.pin.as_str()));
+
+        let empty = Source { pin: String::new(), ..pinned };
+        let errors = run(&empty, &shared(), 24_000);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].starts_with("could not reach the server at "), "{errors:?}");
     }
 
     #[test]
