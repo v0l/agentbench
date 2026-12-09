@@ -49,6 +49,7 @@ pub mod scope;
 pub mod search;
 pub mod link;
 pub mod parking;
+pub mod ownership;
 pub mod placement;
 pub mod placing;
 pub mod probe;
@@ -264,6 +265,7 @@ pub async fn serve_config(
     config: &Config,
     listen: SocketAddr,
     web: Option<PathBuf>,
+    ownership: ownership::Ownership,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<bool, String> {
     if let Some(said) = seed::model_from(&store, &config.model, |n| std::env::var(n).ok()).map_err(|e| e.0)? {
@@ -298,6 +300,7 @@ pub async fn serve_config(
         bind(listen).await?,
         secure,
         web,
+        ownership,
         shutdown,
     )
     .await
@@ -334,7 +337,7 @@ pub async fn serve_with(
     web: Option<PathBuf>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
-    serve_inner(store, agents, None, None, None, bind(listen).await?, None, web, shutdown).await.map(|_| ())
+    serve_inner(store, agents, None, None, None, bind(listen).await?, None, web, Default::default(), shutdown).await.map(|_| ())
 }
 
 /// Serve with these agents, keeping downloaded models in `models` rather than the data folder:
@@ -372,7 +375,7 @@ pub async fn serve_agents_tls(
 ) -> Result<(), String> {
     let audio = Audio::new(engine::Settings::default(), models.clone(), &speech_model(&store), models.join("speech-engine"));
     let secure = Some((tls::acceptor(id)?, allow_plain));
-    serve_inner(store, agents, None, None, Some(audio), listener, secure, None, shutdown).await.map(|_| ())
+    serve_inner(store, agents, None, None, Some(audio), listener, secure, None, Default::default(), shutdown).await.map(|_| ())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -387,7 +390,7 @@ pub async fn serve_agents_with(
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
     let audio = Audio::new(speech, models, &speech_model(&store), engine_dir);
-    serve_inner(store, agents, model, None, Some(audio), listener, None, None, shutdown).await.map(|_| ())
+    serve_inner(store, agents, model, None, Some(audio), listener, None, None, Default::default(), shutdown).await.map(|_| ())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -400,11 +403,14 @@ async fn serve_inner(
     listener: tokio::net::TcpListener,
     secure: Option<(tokio_rustls::TlsAcceptor, bool)>,
     web: Option<PathBuf>,
+    ownership: ownership::Ownership,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<bool, String> {
     let listen = listener.local_addr().map_err(|e| e.to_string())?;
     let stale = store.reset_running().map_err(|e| e.0)?;
-    if !stale.is_empty() {
+    if let Some(why) = ownership.disabled() {
+        tracing::warn!("{why}: no turn is resumed and no agent, autopilot or judge runs");
+    } else if !stale.is_empty() {
         tracing::info!(
             "resuming {} sessions that were running when agentbench last stopped",
             stale.len()
@@ -422,6 +428,9 @@ async fn serve_inner(
         Audio::new(Default::default(), home().join("models"), &speech_model(&store), home().join("speech-engine"))
     });
     let mut runner = runner::Runner::new(store, agents);
+    if let Some(why) = ownership.disabled() {
+        runner.disable_agents(why);
+    }
     let titles = titles.or_else(|| {
         model
             .clone()
@@ -433,21 +442,24 @@ async fn serve_inner(
     *runner.base.lock().unwrap_or_else(|e| e.into_inner()) =
         runner::Base { url: local_url(listen), token: token.clone(), listen: Some(listen), tls: secure.is_some() };
     let api = api::Api { runner, token, model, engines };
+    let owner = ownership.disabled().is_none();
     web_search::spawn_alerts(api.runner.store().clone());
     api.runner.resume(&stale);
-    api.runner.deliver_backlog();
-    if let Err(e) = parking::migrate(&api.runner) {
-        tracing::warn!("could not strip the parking labels: {}", e.0);
+    if owner {
+        api.runner.deliver_backlog();
+        if let Err(e) = parking::migrate(&api.runner) {
+            tracing::warn!("could not strip the parking labels: {}", e.0);
+        }
+        autopilot::spawn(api.runner.clone());
+        api.runner.watch_nodes();
+        if let Some(m) = api.model.clone() {
+            quota::spawn_poll(api.runner.clone(), m);
+        }
+        github::spawn(api.runner.clone());
+        github::review::spawn(api.runner.clone());
+        process::spawn(api.runner.clone());
+        fold_watch(api.runner.clone());
     }
-    autopilot::spawn(api.runner.clone());
-    api.runner.watch_nodes();
-    if let Some(m) = api.model.clone() {
-        quota::spawn_poll(api.runner.clone(), m);
-    }
-    github::spawn(api.runner.clone());
-    github::review::spawn(api.runner.clone());
-    process::spawn(api.runner.clone());
-    fold_watch(api.runner.clone());
     heap::spawn_trim();
     api::watch_worktrees(api.clone(), std::time::Duration::from_secs(15));
     tracing::info!("listening on {}://{}", if secure.is_some() { "https" } else { "http" }, listener.local_addr().map_err(|e| e.to_string())?);

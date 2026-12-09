@@ -45,6 +45,8 @@ scripts/install-check.sh /path/to/new/agentbench-server
 
 It starts the new binary on a fresh store and then on a `sqlite3 .backup` copy of the live store, each on a spare port, asks the same endpoints the apps poll with a 3 second limit, and compares the API version with the running server when `AGENTBENCH_URL` and `AGENTBENCH_TOKEN` are set. It prints OK or the failing endpoint and exits non zero. It never touches the live store, the live port or the running server.
 
+A server records the path of its store the first time it starts. A server started on a store whose recorded path is somewhere else (a `sqlite3 .backup` copy, a copied folder) is a copy of the store: it resumes no turn, starts no agent, and runs no autopilot, judge, GitHub poller or worker, and the overview says `agents_disabled` so the apps show a banner. A store with sessions and no recorded path in a folder other than the default home is a copy too. The check also sets `AGENTBENCH_NO_RESUME=1` (or pass `--no-agents`) so even the fresh store runs no agent. To promote a copy on purpose, start it once with `AGENTBENCH_ADOPT_STORE=1`.
+
 After the restart:
 
 ```

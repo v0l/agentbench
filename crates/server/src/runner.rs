@@ -151,6 +151,7 @@ pub struct Runner {
     node_parked: Arc<Mutex<Vec<SessionId>>>,
     resumed: Arc<Mutex<HashMap<SessionId, bool>>>,
     instance: Arc<str>,
+    copy: Arc<Mutex<Option<String>>>,
     pub(crate) relaunch: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) restart: Arc<Notify>,
 }
@@ -249,12 +250,21 @@ impl Runner {
             node_parked: Default::default(),
             resumed: Default::default(),
             instance: format!("{}:{}", std::process::id(), uuid::Uuid::new_v4().simple()).into(),
+            copy: Default::default(),
             relaunch: Default::default(),
             restart: Default::default(),
         };
         runner.me.set(runner.clone());
         runner.install_router();
         runner
+    }
+
+    pub fn disable_agents(&self, why: &str) {
+        *self.copy.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
+    }
+
+    pub fn agents_disabled(&self) -> Option<String> {
+        self.copy.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn install_router(&self) {
@@ -415,6 +425,9 @@ impl Runner {
     /// is taken from the issue when none is given. Must run inside the tokio runtime, because the
     /// first turn is spawned.
     pub fn start_session(&self, new: NewSession) -> Result<Session, StoreError> {
+        if let Some(why) = self.agents_disabled() {
+            return Err(StoreError(format!("{why}: no agent runs here")));
+        }
         let bad = |t: String| StoreError(t);
         let store = &self.store;
         let agent =
@@ -1380,6 +1393,9 @@ impl Runner {
     }
 
     pub fn resume(&self, sessions: &[SessionId]) {
+        if self.agents_disabled().is_some() {
+            return;
+        }
         let _ = self.store.delete_setting(DRAINING_SETTING);
         let sessions = self.claim_resume(sessions.to_vec());
         let sessions = sessions.as_slice();
@@ -1560,6 +1576,9 @@ impl Runner {
         mode: Mode,
         make: impl FnOnce(bool) -> Option<Message>,
     ) -> Result<(), StoreError> {
+        if let Some(why) = self.agents_disabled() {
+            return Err(StoreError(format!("{why}: no agent runs here")));
+        }
         let agent = self
             .agent(&session.agent)
             .ok_or_else(|| StoreError(format!("no agent named {}", session.agent)))?;
@@ -1729,7 +1748,7 @@ impl Runner {
     }
 
     pub fn fold_idle(&self, now: i64) -> usize {
-        if self.draining() {
+        if self.draining() || self.agents_disabled().is_some() {
             return 0;
         }
         let Ok(sessions) = self.store.sessions() else { return 0 };
@@ -4194,6 +4213,27 @@ mod tests {
         assert!(runner.store().messages(old.id, 0).unwrap().is_empty());
         assert!(runner.store().messages(new.id, 0).unwrap().is_empty());
         assert_eq!(runner.store().session(old.id).unwrap().status, SessionStatus::Stopped);
+    }
+
+    #[tokio::test]
+    async fn a_copy_of_the_store_resumes_no_turn_and_spawns_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran");
+        let script = format!("read p; touch {}; echo \"{{\\\"text\\\":\\\"resumed\\\"}}\"", marker.display());
+        let store = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&store, "/tmp");
+        let busy = store.add_session(main.id, "echo", "busy", None, None).unwrap();
+        store.set_status(busy.id, SessionStatus::Running).unwrap();
+        let stale = store.reset_running().unwrap();
+        let runner = Runner::new(store, vec![script_agent("echo", &script)]);
+        runner.disable_agents("copy of the store, agents disabled");
+        runner.resume(&stale);
+        assert!(runner.send(&runner.store().session(busy.id).unwrap(), "hi").is_err());
+        assert_eq!(runner.fold_idle(i64::MAX), 0);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!marker.exists(), "an agent process was spawned");
+        assert!(runner.store().messages(busy.id, 0).unwrap().is_empty());
+        assert!(!runner.is_running(busy.id));
     }
 
     #[tokio::test]

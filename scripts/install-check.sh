@@ -41,7 +41,7 @@ free_port() {
 }
 
 clean_env() {
-  env -i PATH="$PATH" HOME="$1" XDG_DATA_HOME="$1/data" XDG_CONFIG_HOME="$1/config" AGENTBENCH_MEMORY="$1/memory" RUST_LOG=info "${@:2}"
+  env -i PATH="$PATH" HOME="$1" XDG_DATA_HOME="$1/data" XDG_CONFIG_HOME="$1/config" AGENTBENCH_MEMORY="$1/memory" AGENTBENCH_NO_RESUME=1 RUST_LOG=info "${@:2}"
 }
 
 start_server() {
@@ -129,6 +129,12 @@ else
     port=$(free_port) || { echo "FAIL: no free port"; exit 1; }
     if start_server "$copy" "$port" "$work/copy.log"; then
       tok=$(token_of "$copy")
+      if grep -q "no turn is resumed" "$work/copy.log"; then
+        echo "ok   [copy] agents disabled"
+      else
+        echo "FAIL [copy] the copy did not say agents disabled"
+        failed=1
+      fi
       check_endpoints copy "$port" "$tok" || failed=1
       new_api=$(api_version_of "$port" "$tok")
       if [ -n "${AGENTBENCH_URL:-}" ] && [ -n "${AGENTBENCH_TOKEN:-}" ]; then

@@ -18,6 +18,8 @@ The app and the server are installed separately, so an old app talks to a new se
 
 Run `scripts/install-check.sh <new agentbench-server>` before replacing a binary and `scripts/post-install-check.sh <tag>` after the restart. A failure means roll back at once. Details in `docs/development.md`.
 
+A server on a copy of the store (a backup in another folder) runs no agents by design; start test copies with `AGENTBENCH_NO_RESUME=1` as well.
+
 ## Answering a waiting_on_user question
 
 Answer with `comment_on_issue` only: the autopilot resumes the idle worker with the answer, or starts a new one only when no live session is left, so do not also `send_message` to it.

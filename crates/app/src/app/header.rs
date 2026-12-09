@@ -37,6 +37,14 @@ impl App {
                 });
             });
         }
+        self.copy_banner(ui);
+    }
+
+    fn copy_banner(&self, ui: &mut Ui) {
+        let Some(why) = self.overview.as_ref().and_then(|o| o.agents_disabled.clone()) else { return };
+        ui.horizontal_wrapped(|ui| {
+            chip(ui, "copy of the store, agents disabled", WARN, true).on_hover_text(why);
+        });
     }
 
     /// The project list on a narrow window: a drawer from the left edge, opened by the hamburger

@@ -2680,6 +2680,8 @@ pub struct Overview {
     pub usage: Option<UsageReport>,
     #[serde(default)]
     pub host: Option<Host>,
+    #[serde(default)]
+    pub agents_disabled: Option<String>,
     pub cursor: Id,
 }
 
@@ -3208,7 +3210,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 38;
+pub const API_VERSION: u32 = 39;
+pub const API_STORE_COPY: u32 = 39;
 pub const API_DISK: u32 = disk::API_DISK;
 pub const API_NODE_SPREAD: u32 = nodes::API_NODE_SPREAD;
 pub const API_NODE_DISKS: u32 = nodes::API_NODE_DISKS;

@@ -18,6 +18,10 @@ pub struct Cli {
     pub listen: Option<SocketAddr>,
     #[arg(long)]
     pub web: Option<PathBuf>,
+    #[arg(long, env = "AGENTBENCH_NO_RESUME", global = true, value_parser = clap::builder::BoolishValueParser::new(), default_value = "false", num_args = 0..=1, default_missing_value = "true")]
+    pub no_agents: bool,
+    #[arg(long, env = "AGENTBENCH_ADOPT_STORE", global = true, value_parser = clap::builder::BoolishValueParser::new(), default_value = "false", num_args = 0..=1, default_missing_value = "true")]
+    pub adopt_store: bool,
     #[arg(long, env = "AGENTBENCH_FINGERPRINT", global = true)]
     pub fingerprint: Option<String>,
     #[command(subcommand)]
@@ -1469,7 +1473,9 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                 .or(config.listen)
                 .unwrap_or_else(|| DEFAULT_LISTEN.parse().expect("default listen address"));
             let web = cli.web.or(config.web.clone());
-            let again = serve_config(store, &config, listen, web, crate::restart::terminated()).await?;
+            let db = home.join("agentbench.db");
+            let ownership = crate::ownership::claim(&store, &db, &crate::home().join("agentbench.db"), cli.adopt_store, cli.no_agents)?;
+            let again = serve_config(store, &config, listen, web, ownership, crate::restart::terminated()).await?;
             if again {
                 return Err(crate::restart::relaunch());
             }

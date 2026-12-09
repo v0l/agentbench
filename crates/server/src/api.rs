@@ -476,6 +476,7 @@ async fn overview(State(api): State<Api>) -> Reply<Overview> {
             h
         }),
         cursor,
+        agents_disabled: api.runner.agents_disabled(),
     }))
 }
 
@@ -2995,6 +2996,16 @@ mod tests {
         let (_, a) = call(&f.app, "PATCH", "/api/autopilot", Some(json!({"default_level": "ship"})), T).await;
         assert_eq!(a["default_level"], "ship");
         assert!(a["activity"].as_array().unwrap().iter().any(|x| x["text"].as_str().unwrap().contains("default automation level set to ship")));
+    }
+
+    #[tokio::test]
+    async fn a_copy_of_the_store_says_so_in_the_overview() {
+        let f = fixture();
+        let (_, o) = call(&f.app, "GET", "/api/overview", None, T).await;
+        assert!(o["agents_disabled"].is_null());
+        f.api.runner.disable_agents("copy of the store, agents disabled");
+        let (_, o) = call(&f.app, "GET", "/api/overview", None, T).await;
+        assert_eq!(o["agents_disabled"], "copy of the store, agents disabled");
     }
 
     #[tokio::test]
