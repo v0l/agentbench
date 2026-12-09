@@ -1531,6 +1531,7 @@ impl Api for StoreApi {
                     && !body.to_lowercase().contains("answering")
                     && crate::autopilot::human_ahead_of_supervisor(s, &other)
                 {
+                    crate::ledger::refused(s, session, other.id);
                     return Err(format!(
                         "refused: the user wrote to session {} after your last involvement, so they are driving it. Do not steer it. If you are answering that user message, say so in the text, for example start with \"Answering the user:\".",
                         other.id
@@ -1611,7 +1612,8 @@ impl Api for StoreApi {
                 }
                 let worker = s.session(session_id(args)?).map_err(|e| e.0)?;
                 if worker.parent != Some(session) {
-                    return Err("that session is not one of yours".into());
+                    crate::ledger::refused(s, session, worker.id);
+                    return Err("that session is not one of yours, so the user or its owner answers it; this item is closed".into());
                 }
                 let runner = self.runner.get()?;
                 if tool == "answer_session" {
@@ -1631,7 +1633,8 @@ impl Api for StoreApi {
                 }
                 let worker = s.session(session_id(args)?).map_err(|e| e.0)?;
                 if worker.parent != Some(session) {
-                    return Err("that session is not one of yours".into());
+                    crate::ledger::refused(s, session, worker.id);
+                    return Err("that session is not one of yours, so the user or its owner answers it; this item is closed".into());
                 }
                 let raw = text(args, "verdict").unwrap_or_default();
                 let verdict = crate::autopilot::Verdict::parse(&raw).ok_or(
@@ -1697,7 +1700,8 @@ impl Api for StoreApi {
                 }
                 let worker = s.session(session_id(args)?).map_err(|e| e.0)?;
                 if worker.parent != Some(session) {
-                    return Err("that session is not one of yours".into());
+                    crate::ledger::refused(s, session, worker.id);
+                    return Err("that session is not one of yours, so the user or its owner answers it; this item is closed".into());
                 }
                 let runner = self.runner.get()?;
                 let action = text(args, "action").unwrap_or_default().trim().to_lowercase();

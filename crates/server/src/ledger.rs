@@ -44,6 +44,14 @@ pub fn delivered(store: &Store, supervisor: SessionId, source: &str, worker: Opt
     if kind == crate::groom::SOURCE {
         return;
     }
+    if matches!(kind, "question" | "judge") && worker.is_some_and(|w| user_owns(store, supervisor, w, None)) {
+        return;
+    }
+    if kind == "judge"
+        && worker.and_then(|w| store.session(w).ok()).is_some_and(|s| crate::autopilot::human_ahead_of_supervisor(store, &s))
+    {
+        return;
+    }
     let tracked = is_tracked(kind);
     let target = worker.map(|w| w.to_string());
     let already = tracked
@@ -182,7 +190,7 @@ fn close_items(store: &Store, items: &[OpenItem], closing: &Closing) {
 
 pub fn duplicate_judge(store: &Store, worker: SessionId) -> bool {
     match store.session(worker) {
-        Ok(s) => crate::autopilot::already_judged(store, &s),
+        Ok(s) => crate::autopilot::already_judged(store, &s) || crate::autopilot::human_ahead_of_supervisor(store, &s),
         Err(e) if e.is_missing() => true,
         Err(e) => {
             let _ = store.log_autopilot(None, None, &format!("could not read session {worker} to check a judge request: {e}"));
@@ -452,7 +460,44 @@ fn settled_why(store: &Store, target: SessionId) -> &'static str {
     }
 }
 
+pub fn refused(store: &Store, supervisor: SessionId, target: SessionId) {
+    let id = target.to_string();
+    close_where(
+        store,
+        supervisor,
+        &Closing::new("refused").outcome("the tool refused: the session is not the supervisor's to steer"),
+        |i| matches!(i.kind.as_str(), "question" | "judge" | "check_in") && i.target.as_deref() == Some(id.as_str()),
+    );
+}
+
+fn user_owns(store: &Store, supervisor: SessionId, worker: SessionId, since: Option<i64>) -> bool {
+    let Ok(session) = store.session(worker) else { return false };
+    if session.parent != Some(supervisor) {
+        return true;
+    }
+    since.is_some_and(|at| crate::autopilot::human_wrote_after(store, &session, at))
+}
+
+fn sweep_user_owned(store: &Store, supervisor: SessionId) {
+    let owned: Vec<OpenItem> = store
+        .open_items(supervisor)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| matches!(i.kind.as_str(), "question" | "judge"))
+        .filter(|i| {
+            i.target
+                .as_deref()
+                .and_then(|t| t.parse::<SessionId>().ok())
+                .is_some_and(|w| user_owns(store, supervisor, w, Some(i.delivered_at)))
+        })
+        .collect();
+    close_items(store, &owned, &Closing::new("user_owned").outcome(USER_OWNED_OUTCOME));
+}
+
+const USER_OWNED_OUTCOME: &str = "the user drives that session, so it is theirs to answer";
+
 pub fn sweep(store: &Store, supervisor: SessionId) {
+    sweep_user_owned(store, supervisor);
     sweep_asks(store, supervisor);
     let settled: Vec<(OpenItem, SessionId)> = store
         .open_items(supervisor)

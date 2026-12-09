@@ -585,6 +585,10 @@ fn human_messages(store: &Store, session: &Session) -> Vec<i64> {
     at
 }
 
+pub fn human_wrote_after(store: &Store, session: &Session, at: i64) -> bool {
+    human_messages(store, session).iter().any(|m| *m > at)
+}
+
 fn is_human(entry: &Entry) -> bool {
     matches!(entry, Entry::User { from, .. } if from.is_empty())
 }

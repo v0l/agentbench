@@ -122,6 +122,7 @@ fn a_merged_branch_closes_its_judge_item() {
     let w = world();
     let tree = crate::projects::add_worktree(&w.store, w.project, "feat", None).unwrap();
     let session = w.store.add_session(tree.id, "worker", "feat", None, None).unwrap();
+    w.store.set_parent(session.id, Some(w.boss.id)).unwrap();
     std::fs::write(Path::new(&tree.path).join("a.txt"), "a").unwrap();
     git(Path::new(&tree.path), &["add", "."]);
     git(Path::new(&tree.path), &["commit", "-qm", "work"]);
@@ -528,4 +529,69 @@ fn a_rewind_of_the_supervisor_chat_rebuilds_the_open_items() {
     assert_eq!((judged.action.as_str(), judged.outcome.as_str()), ("rewound", "the chat was rewound past this item"));
     let asked = log.iter().find(|l| l.kind == "user").unwrap();
     assert!(asked.open(), "the ask from before the rewind point stays open");
+}
+
+fn stranger(w: &World) -> Session {
+    let tree = w.store.main_worktree(w.project).unwrap();
+    w.store.add_session(tree.id, "stranger", "stranger", None, None).unwrap()
+}
+
+fn tick() {
+    std::thread::sleep(std::time::Duration::from_millis(10));
+}
+
+#[test]
+fn a_question_from_a_session_of_the_supervisor_is_shown_and_closable() {
+    let w = world();
+    delivered(&w.store, w.boss.id, "question", Some(w.worker.id), "which database");
+    assert_eq!(w.store.open_items(w.boss.id).unwrap().len(), 1);
+    closed_by(&w.store, "answer_session", &serde_json::json!({"id": w.worker.id.to_string(), "answer": "sqlite"}), w.boss.id, &serde_json::Value::Null);
+    assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
+}
+
+#[test]
+fn a_question_from_a_session_the_user_drives_is_not_a_supervisor_item() {
+    let w = world();
+    let other = stranger(&w);
+    delivered(&w.store, w.boss.id, "question", Some(other.id), "which database");
+    delivered(&w.store, w.boss.id, "judge", Some(other.id), "judge it");
+    assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
+    w.store.set_parent(w.worker.id, None).unwrap();
+    delivered(&w.store, w.boss.id, "question", Some(w.worker.id), "released one");
+    assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
+}
+
+#[test]
+fn a_question_the_user_answered_in_the_session_closes() {
+    let w = world();
+    delivered(&w.store, w.boss.id, "question", Some(w.worker.id), "which database");
+    assert_eq!(w.store.open_items(w.boss.id).unwrap().len(), 1);
+    tick();
+    crate::test_support::wire_user(&w.store, w.worker.id, "use sqlite");
+    let block = pending_block(&w.store, w.boss.id, crate::store::now() + LATER);
+    assert_eq!(block, "");
+    assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
+    let log = w.store.log_items(&Default::default()).unwrap().items;
+    assert_eq!(log[0].action, "user_owned");
+}
+
+#[test]
+fn a_judge_request_for_a_session_the_user_typed_into_is_not_delivered() {
+    let w = world();
+    tick();
+    crate::test_support::wire_user(&w.store, w.worker.id, "also do this");
+    crate::autopilot::mark_human(&w.store, &w.store.session(w.worker.id).unwrap());
+    delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
+    assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
+}
+
+#[test]
+fn a_refused_closing_call_does_not_leave_the_item_pending() {
+    let w = world();
+    delivered(&w.store, w.boss.id, "question", Some(w.worker.id), "which database");
+    delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
+    refused(&w.store, w.boss.id, w.worker.id);
+    assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
+    let log = w.store.log_items(&Default::default()).unwrap().items;
+    assert!(log.iter().all(|l| l.action == "refused"), "{log:?}");
 }
