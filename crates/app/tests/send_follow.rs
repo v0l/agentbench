@@ -69,8 +69,12 @@ fn sending_a_three_line_draft(size: [f32; 2], inertia: f32) -> Vec<String> {
         h.step();
         table.push(row(&h, s.id, &format!("f{i}")));
     }
-    println!("{}", table.join("\n"));
     until(&mut h, "the message in the chat", |h| h.state().transcript_len(s.id) > 60);
+    for i in 0..30 {
+        h.step();
+        table.push(row(&h, s.id, &format!("g{i}")));
+    }
+    println!("{}", table.join("\n"));
     table
 }
 

@@ -1110,7 +1110,7 @@ impl App {
                     key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "latest"));
                     clicked = key.clicked();
                     let words = Line::new().legend("Autoscroll paused").size(10.0).tint(LEGEND).show(ui);
-                    words.response.widget_info(|| {
+                    words.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Label, true, "Autoscroll paused")
                     });
                 });
