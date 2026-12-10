@@ -439,6 +439,124 @@ fn a_steer_typed_in_the_box_is_one_entry_through_every_state() {
     }
 }
 
+struct Holder;
+
+#[agentbench_server::agent::async_trait]
+impl agentbench_server::agent::Agent for Holder {
+    fn name(&self) -> &str {
+        "holder"
+    }
+    fn label(&self) -> &str {
+        "Holder"
+    }
+    fn available(&self) -> bool {
+        true
+    }
+    fn about(&self) -> String {
+        "test".into()
+    }
+    fn resumable(&self) -> bool {
+        false
+    }
+    fn steerable(&self) -> bool {
+        true
+    }
+    async fn run(
+        &self,
+        _turn: &agentbench_server::agent::Turn<'_>,
+        io: &dyn agentbench_server::agent::Io,
+    ) -> Result<(), String> {
+        io.stop().cancelled().await;
+        Ok(())
+    }
+}
+
+fn two_windows(agent: &str, size: [f32; 2], rig: &Rig) -> (Harness<'static, App>, Harness<'static, App>, agentbench_core::Session) {
+    let project = rig.store.projects().unwrap().into_iter().find(|p| !p.builtin()).unwrap().id;
+    let mut a = harness_at(rig.url.clone(), size);
+    let mut b = harness_at(rig.url.clone(), size);
+    until(&mut a, "the overview", |h| h.state().overview().is_some());
+    until(&mut b, "the overview", |h| h.state().overview().is_some());
+    let mut c = agentbench::client::Client::new(agentbench::client::Server::new(rig.url.clone(), TOKEN), || {});
+    c.add_session(&agentbench_core::NewSession {
+        project_id: project,
+        agent: agent.into(),
+        prompt: Some("go".into()),
+        ..Default::default()
+    });
+    let agent = agent.to_string();
+    until(&mut a, "the running session", |h| {
+        h.state().overview().is_some_and(|o| o.sessions.iter().any(|s| s.agent == agent && s.status.busy()))
+    });
+    let s = a.state().overview().unwrap().sessions.iter().find(|s| s.agent == agent).unwrap().clone();
+    a.state_mut().open_session(s.id, s.project_id);
+    b.state_mut().open_session(s.id, s.project_id);
+    until(&mut b, "the second window to know it is busy", |h| {
+        h.state().overview().is_some_and(|o| o.sessions.iter().any(|x| x.id == s.id && x.status.busy()))
+    });
+    (a, b, s)
+}
+
+#[test]
+fn a_steer_sent_from_one_window_is_one_entry_in_both() {
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        let rig = rig_with(vec![Box::new(Steerer)]);
+        let (mut a, mut b, s) = two_windows("steerer", size, &rig);
+        let text = "that pve node is thermal throttling";
+        a.state_mut().send_from_composer(s.id, text, Vec::new(), false, None);
+        for frame in 0..300 {
+            a.run_steps(1);
+            b.run_steps(1);
+            std::thread::sleep(Duration::from_millis(10));
+            for (name, h) in [("sender", &a), ("other window", &b)] {
+                let painted = h.query_all_by_label_contains(text).count();
+                assert!(painted <= 1, "{name} at {size:?} draws the message {painted} times on frame {frame}");
+            }
+        }
+        assert_eq!(a.state().pending_sends(s.id), 0);
+        assert_eq!(b.state().pending_sends(s.id), 0);
+        let rows = agentbench_core::shown(&rig.store.messages(s.id, 0).unwrap());
+        let stored = rows.iter().filter(|m| matches!(&m.entry, Entry::User { text: t, .. } if t == text)).count();
+        assert_eq!(stored, 1);
+        assert_eq!(b.state().transcript_len(s.id), a.state().transcript_len(s.id));
+    }
+}
+
+#[test]
+fn stopping_a_queued_steer_leaves_no_sent_copy_in_either_window() {
+    for (tag, size) in [("desktop", [1280.0, 720.0]), ("phone", [390.0, 844.0])] {
+        let rig = rig_with(vec![Box::new(Holder)]);
+        let (mut a, mut b, s) = two_windows("holder", size, &rig);
+        let text = "that pve node is thermal throttling";
+        a.state_mut().send_from_composer(s.id, text, Vec::new(), false, None);
+        until(&mut a, "the send to be accepted", |h| {
+            h.state().send_states(s.id) == [(text.to_string(), "sent".to_string())]
+        });
+        a.run_steps(3);
+        shot(&mut a, &format!("stop-queued-before-{tag}"));
+        a.key_press(egui::Key::Escape);
+        until(&mut a, "the queued copy to leave the outbox", |h| h.state().pending_sends(s.id) == 0);
+        for _ in 0..40 {
+            a.run_steps(1);
+            b.run_steps(1);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(a.state().draft_of(s.id), text, "the text is back in the draft at {size:?}");
+        assert_eq!(a.state().pending_sends(s.id), 0);
+        assert_eq!(b.state().pending_sends(s.id), 0);
+        let stored = rig.store.messages(s.id, 0).unwrap();
+        let users = agentbench_core::shown(&stored)
+            .iter()
+            .filter(|m| matches!(&m.entry, Entry::User { text: t, .. } if t == text))
+            .count();
+        assert_eq!(users, 0, "the dropped message never became a user row");
+        let sent_copies = a.query_all_by_label_contains(text).count();
+        assert!(sent_copies <= 1, "{tag}: the text shows {sent_copies} times, once in the draft at most");
+        assert_eq!(b.query_all_by_label_contains(text).count(), 0);
+        shot(&mut a, &format!("stop-queued-after-{tag}"));
+    }
+}
+
 struct Waiter;
 
 #[agentbench_server::agent::async_trait]

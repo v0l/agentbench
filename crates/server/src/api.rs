@@ -2169,10 +2169,9 @@ async fn interrupt(
 ) -> Reply<agentbench_core::Interrupted> {
     api.runner.store().session(id)?;
     let queued = api.runner.interrupt_returning_queued(id);
-    Ok(Json(agentbench_core::Interrupted {
-        interrupted: queued.is_some(),
-        queued: queued.unwrap_or_default(),
-    }))
+    let interrupted = queued.is_some();
+    let (queued, queued_ids) = queued.unwrap_or_default();
+    Ok(Json(agentbench_core::Interrupted { interrupted, queued, queued_ids }))
 }
 
 #[derive(Deserialize)]

@@ -217,6 +217,12 @@ impl Outbox {
         for row in rows {
             for id in &row.client_ids {
                 if let Some(o) = self.get_mut(id) {
+                    log::info!(
+                        "row {} of session {} merged into outbox entry {id} ({})",
+                        row.id,
+                        row.session_id,
+                        o.state.label()
+                    );
                     o.state = SendState::Delivered;
                     o.retry_at = None;
                 }
@@ -237,6 +243,21 @@ impl Outbox {
 
     pub fn pending(&self, session: SessionId) -> impl Iterator<Item = &Outgoing> {
         self.items.iter().filter(move |o| o.session == session && o.state != SendState::Delivered)
+    }
+
+    pub fn withdraw(&mut self, session: SessionId, client_ids: &[String], texts: &[String]) {
+        self.items.retain(|o| {
+            if o.session != session || o.state == SendState::Delivered {
+                return true;
+            }
+            let by_id = client_ids.contains(&o.client_id);
+            let by_text = client_ids.is_empty() && o.state == SendState::Sent && texts.contains(&o.text);
+            if by_id || by_text {
+                let why = if by_id { "the server dropped it on stop" } else { "its text was dropped on stop" };
+                log::info!("outbox entry {} of session {session} withdrawn: {why}", o.client_id);
+            }
+            !(by_id || by_text)
+        });
     }
 
     pub fn has_unsettled(&self) -> bool {
@@ -326,6 +347,28 @@ mod tests {
         let mut o = Outbox::default();
         let body = o.queue(session(), "squash lumina", Vec::new(), false, None, 1_000);
         (o, body.client_id.unwrap())
+    }
+
+    #[test]
+    fn a_withdrawn_message_leaves_the_outbox_by_id() {
+        let (mut o, id) = queued();
+        o.accepted(&id);
+        o.withdraw(session(), std::slice::from_ref(&id), &["squash lumina".to_string()]);
+        assert!(o.is_empty());
+    }
+
+    #[test]
+    fn an_older_server_names_only_the_text_and_a_sent_copy_of_it_leaves() {
+        let (mut o, id) = queued();
+        o.accepted(&id);
+        let mut other = Outbox::default();
+        other.queue(session(), "something else", Vec::new(), false, None, 1);
+        o.withdraw(session(), &[], &["something else".to_string()]);
+        assert_eq!(o.pending(session()).count(), 1);
+        o.withdraw(session(), &[], &["squash lumina".to_string()]);
+        assert!(o.is_empty());
+        other.withdraw(session(), &[], &["something else".to_string()]);
+        assert_eq!(other.pending(session()).count(), 1, "a message still sending is kept");
     }
 
     #[test]

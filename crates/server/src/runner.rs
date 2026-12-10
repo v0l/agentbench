@@ -936,13 +936,18 @@ impl Runner {
         true
     }
 
-    pub fn interrupt_returning_queued(&self, session: SessionId) -> Option<Vec<String>> {
+    pub fn interrupt_returning_queued(&self, session: SessionId) -> Option<(Vec<String>, Vec<String>)> {
         let dropped = self.stop(session)?;
         let texts = dropped.iter().map(|m| m.text.clone()).collect();
+        let ids: Vec<String> = dropped.iter().flat_map(|m| m.client_ids.clone()).collect();
+        for m in dropped.iter().filter(|m| !m.client_ids.is_empty()) {
+            let notice = Entry::Notice { text: "a queued message was taken back when the agent stopped".into() };
+            let _ = self.store.add_message_linked(session, &notice, &m.client_ids);
+        }
         let files: Vec<Message> =
             dropped.into_iter().filter(|m| !m.attachments.is_empty()).collect();
         self.not_sent(session, "the agent was stopped first", files);
-        Some(texts)
+        Some((texts, ids))
     }
 
     fn stop(&self, session: SessionId) -> Option<Vec<Message>> {
@@ -3155,7 +3160,7 @@ mod tests {
         runner.send(&s, "then this").unwrap();
         runner.send(&s, "and that").unwrap();
         assert_eq!(
-            runner.interrupt_returning_queued(s.id),
+            runner.interrupt_returning_queued(s.id).map(|(texts, _)| texts),
             Some(vec!["then this".to_string(), "and that".to_string()])
         );
         wait_idle(&runner, s.id).await;
@@ -3171,6 +3176,26 @@ mod tests {
             .collect();
         assert!(notices.is_empty(), "{notices:?}");
         assert_eq!(runner.interrupt_returning_queued(s.id), None);
+    }
+
+    #[tokio::test]
+    async fn stopping_gives_back_the_client_ids_of_the_dropped_messages_and_links_them_to_a_row() {
+        let (runner, s) = setup(script_agent("slow", r#"echo '{"text":"working"}'; sleep 30"#));
+        runner.send(&s, "go").unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        runner.send_reply(&s, "that pve node is hot", &[], false, None, Some("c-1")).unwrap();
+        assert!(runner.store().client_send_seen(s.id, "c-1").unwrap());
+        let (texts, ids) = runner.interrupt_returning_queued(s.id).unwrap();
+        assert_eq!(texts, vec!["that pve node is hot".to_string()]);
+        assert_eq!(ids, vec!["c-1".to_string()]);
+        assert!(
+            runner.store().client_send_seen(s.id, "c-1").unwrap(),
+            "the id stays claimed and is linked to a row every client receives"
+        );
+        let rows = runner.store().messages(s.id, 0).unwrap();
+        let linked = runner.store().client_ids_of(s.id, &rows.iter().map(|m| m.id).collect::<Vec<_>>()).unwrap();
+        assert!(linked.values().any(|v| v == &vec!["c-1".to_string()]), "{linked:?}");
+        wait_idle(&runner, s.id).await;
     }
 
     struct Steerable;

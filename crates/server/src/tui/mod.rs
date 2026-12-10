@@ -234,8 +234,8 @@ impl Backend for Loop {
             Cmd::Interrupt => {
                 if let Some(id) = app.session.as_ref().map(|s| s.id) {
                     self.spawn(async move {
-                        let queued = net.interrupt(id).await?;
-                        Ok(Some(Reply::Interrupted(id, queued)))
+                        let (queued, ids) = net.interrupt(id).await?;
+                        Ok(Some(Reply::Interrupted(id, queued, ids)))
                     });
                 }
             }

@@ -200,9 +200,10 @@ impl Net {
         done(self.post(&format!("/api/approvals/{id}"), Some(&body)).await?).await
     }
 
-    pub async fn interrupt(&self, id: SessionId) -> Result<Vec<String>, String> {
+    pub async fn interrupt(&self, id: SessionId) -> Result<(Vec<String>, Vec<String>), String> {
         let r = self.post::<()>(&format!("/api/sessions/{id}/interrupt"), None).await?;
-        Ok(read::<agentbench_core::Interrupted>(r).await?.queued)
+        let r = read::<agentbench_core::Interrupted>(r).await?;
+        Ok((r.queued, r.queued_ids))
     }
 
     pub async fn rewind(&self, id: SessionId, message_id: Id, text: &str) -> Result<usize, String> {

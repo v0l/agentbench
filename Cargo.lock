@@ -261,6 +261,7 @@ dependencies = [
 name = "agentbench-core"
 version = "0.14.0"
 dependencies = [
+ "log",
  "rusqlite",
  "rustls",
  "serde",

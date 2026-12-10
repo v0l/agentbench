@@ -2348,6 +2348,8 @@ pub struct Interrupted {
     pub interrupted: bool,
     #[serde(default)]
     pub queued: Vec<String>,
+    #[serde(default)]
+    pub queued_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

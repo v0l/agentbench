@@ -693,7 +693,7 @@ impl Backend for Solo {
                     chat.stop.cancel();
                     (chat.session, std::mem::take(&mut chat.inbox))
                 };
-                let _ = self.inner.tx.send(Reply::Interrupted(id, queued));
+                let _ = self.inner.tx.send(Reply::Interrupted(id, queued, Vec::new()));
             }
             Cmd::Delete(_) => self.reset(),
             Cmd::SendReply(text, _) => return self.command(app, Cmd::Send(text)),
