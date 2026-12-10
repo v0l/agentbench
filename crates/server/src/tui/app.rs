@@ -1395,6 +1395,19 @@ pub mod tests {
     }
 
     #[test]
+    fn sending_while_following_stays_at_the_bottom() {
+        let mut a = app();
+        type_text(&mut a, "hello there");
+        assert_eq!(a.scroll, 0);
+        a.key(press(KeyCode::Enter), 10);
+        assert_eq!(a.scroll, 0);
+        type_text(&mut a, "again");
+        a.key(press(KeyCode::PageUp), 12);
+        a.key(press(KeyCode::Enter), 10);
+        assert_eq!(a.scroll, 0, "sending brings a scrolled chat back to the bottom");
+    }
+
+    #[test]
     fn paging_scrolls_and_end_returns_to_the_bottom() {
         let mut a = app();
         a.key(press(KeyCode::PageUp), 12);

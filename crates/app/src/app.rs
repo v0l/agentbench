@@ -680,6 +680,7 @@ struct Transcript {
     anchor: Option<f32>,
     content_h: f32,
     view_h: f32,
+    scroll_y: f32,
     shift: Option<f32>,
     place: agent_ui::anchor::Anchor,
     seek: Option<i64>,
@@ -2855,6 +2856,17 @@ impl App {
 
     pub fn transcript_view_height(&self, session: SessionId) -> f32 {
         self.transcripts.get(&session).map_or(0.0, |t| t.view_h)
+    }
+
+    pub fn scroll_frame(&self, session: SessionId) -> (f32, f32, f32, f32) {
+        let composer = self.composer_h.get(&Some(Tile::Chat(session))).copied().unwrap_or(0.0);
+        self.transcripts
+            .get(&session)
+            .map_or((0.0, 0.0, 0.0, composer), |t| (t.view_h, t.content_h, t.scroll_y, composer))
+    }
+
+    pub fn composer_draft(&mut self) -> &mut String {
+        &mut self.draft
     }
 
     pub fn server_label(&self, id: Id) -> Option<String> {

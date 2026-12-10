@@ -88,6 +88,15 @@ pub fn enabled() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
+pub fn trace_scroll(following: bool, view: f32, content: f32, offset: f32, busy: bool) {
+    if std::env::var_os("AGENTBENCH_TRACE_SCROLL").is_some_and(|v| !v.is_empty() && v != "0") {
+        eprintln!(
+            "scroll following={following} view={view:.1} content={content:.1} offset={offset:.1} gap={:.2} busy={busy}",
+            content - offset - view
+        );
+    }
+}
+
 pub fn reset() {
     REPAINTS.store(0, Ordering::Relaxed);
     UPLOAD_BYTES.store(0, Ordering::Relaxed);

@@ -791,6 +791,7 @@ impl App {
         }
         let mut place = self.transcripts.get_mut(&s.id).map(|t| std::mem::take(&mut t.place)).unwrap_or_default();
         let following = self.follow;
+        let was_following = self.follow;
         let scroll = area.show(&mut inner, |ui| {
             ui.set_max_width(ui.available_width());
             self.load_banner(ui, s.id);
@@ -970,12 +971,32 @@ impl App {
         if near_top && !self.follow {
             self.fetch_older(s.id);
         }
+        let (prev_view, prev_content, prev_offset) = self
+            .transcripts
+            .get(&s.id)
+            .map_or((0.0, 0.0, 0.0), |t| (t.view_h, t.content_h, t.scroll_y));
+        let offset_now = scroll.state.clamped_offset().y;
         if let Some(t) = self.transcripts.get_mut(&s.id) {
             t.content_h = scroll.content_size.y;
             t.view_h = scroll.inner_rect.height();
+            t.scroll_y = offset_now;
         }
-        let at_bottom =
-            scroll.state.clamped_offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 4.0;
+        let measured = offset_now + scroll.inner_rect.height() >= scroll.content_size.y - 4.0;
+        let grew_below = was_following
+            && prev_content > 0.0
+            && offset_now >= prev_offset - 0.5
+            && (scroll.content_size.y > prev_content + 0.5
+                || (scroll.inner_rect.height() - prev_view).abs() > 0.5);
+        let at_bottom = measured || grew_below;
+        if at_bottom != was_following {
+            crate::probe::trace_scroll(
+                at_bottom,
+                scroll.inner_rect.height(),
+                scroll.content_size.y,
+                offset_now,
+                s.status.busy(),
+            );
+        }
         self.follow = at_bottom && !holding;
         if !at_bottom {
             self.latest_key(ui, scroll.inner_rect);
@@ -1082,7 +1103,7 @@ impl App {
     }
 
     fn latest_key(&mut self, ui: &mut Ui, transcript: egui::Rect) {
-        let key = Key::new("latest").outline(VALUE).id_salt(("latest", self.drawing));
+        let key = Key::new("jump to latest").outline(VALUE).id_salt(("latest", self.drawing));
         let size = Vec2::new(key.width(ui), KEY_H);
         let at = transcript.right_bottom() - size - Vec2::new(18.0, 10.0);
         let r = key.paint(ui, egui::Rect::from_min_size(at, size));
