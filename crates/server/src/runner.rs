@@ -940,8 +940,9 @@ impl Runner {
         let dropped = self.stop(session)?;
         let texts = dropped.iter().map(|m| m.text.clone()).collect();
         let ids: Vec<String> = dropped.iter().flat_map(|m| m.client_ids.clone()).collect();
-        for id in &ids {
-            let _ = self.store.release_client_send(session, id);
+        for m in dropped.iter().filter(|m| !m.client_ids.is_empty()) {
+            let notice = Entry::Notice { text: "a queued message was taken back when the agent stopped".into() };
+            let _ = self.store.add_message_linked(session, &notice, &m.client_ids);
         }
         let files: Vec<Message> =
             dropped.into_iter().filter(|m| !m.attachments.is_empty()).collect();
@@ -3178,7 +3179,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stopping_gives_back_the_client_ids_of_the_dropped_messages_and_frees_them() {
+    async fn stopping_gives_back_the_client_ids_of_the_dropped_messages_and_links_them_to_a_row() {
         let (runner, s) = setup(script_agent("slow", r#"echo '{"text":"working"}'; sleep 30"#));
         runner.send(&s, "go").unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -3187,7 +3188,13 @@ mod tests {
         let (texts, ids) = runner.interrupt_returning_queued(s.id).unwrap();
         assert_eq!(texts, vec!["that pve node is hot".to_string()]);
         assert_eq!(ids, vec!["c-1".to_string()]);
-        assert!(!runner.store().client_send_seen(s.id, "c-1").unwrap(), "a resend must not be called a duplicate");
+        assert!(
+            runner.store().client_send_seen(s.id, "c-1").unwrap(),
+            "the id stays claimed and is linked to a row every client receives"
+        );
+        let rows = runner.store().messages(s.id, 0).unwrap();
+        let linked = runner.store().client_ids_of(s.id, &rows.iter().map(|m| m.id).collect::<Vec<_>>()).unwrap();
+        assert!(linked.values().any(|v| v == &vec!["c-1".to_string()]), "{linked:?}");
         wait_idle(&runner, s.id).await;
     }
 
