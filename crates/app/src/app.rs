@@ -2846,6 +2846,14 @@ impl App {
             .map_or((None, 0, 0), |t| (t.load_error.clone(), t.loaded_at, t.rows.len()))
     }
 
+    pub fn outbox_for_test(&mut self) -> &mut agentbench_core::Outbox {
+        &mut self.outbox
+    }
+
+    pub fn pending_sends(&self, session: SessionId) -> usize {
+        self.outbox.pending(session).count()
+    }
+
     pub fn transcript_len(&self, session: SessionId) -> usize {
         self.transcripts.get(&session).map_or(0, |t| t.messages.len())
     }

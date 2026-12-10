@@ -791,7 +791,6 @@ impl App {
         }
         let mut place = self.transcripts.get_mut(&s.id).map(|t| std::mem::take(&mut t.place)).unwrap_or_default();
         let following = self.follow;
-        let was_following = self.follow;
         let scroll = area.show(&mut inner, |ui| {
             ui.set_max_width(ui.available_width());
             self.load_banner(ui, s.id);
@@ -971,31 +970,20 @@ impl App {
         if near_top && !self.follow {
             self.fetch_older(s.id);
         }
-        let (prev_view, prev_content, prev_offset) = self
-            .transcripts
-            .get(&s.id)
-            .map_or((0.0, 0.0, 0.0), |t| (t.view_h, t.content_h, t.scroll_y));
         let offset_now = scroll.state.clamped_offset().y;
+        let view = scroll.inner_rect.height();
+        let was_following = self.follow;
+        let before = self.transcripts.get(&s.id).and_then(|t| t.place.last_size);
+        let at_bottom =
+            agent_ui::anchor::keeps_following(was_following, offset_now, view, scroll.content_size.y, before);
         if let Some(t) = self.transcripts.get_mut(&s.id) {
+            t.place.last_size = Some((scroll.content_size.y, view));
             t.content_h = scroll.content_size.y;
-            t.view_h = scroll.inner_rect.height();
+            t.view_h = view;
             t.scroll_y = offset_now;
         }
-        let measured = offset_now + scroll.inner_rect.height() >= scroll.content_size.y - 4.0;
-        let grew_below = was_following
-            && prev_content > 0.0
-            && offset_now >= prev_offset - 0.5
-            && (scroll.content_size.y > prev_content + 0.5
-                || (scroll.inner_rect.height() - prev_view).abs() > 0.5);
-        let at_bottom = measured || grew_below;
         if at_bottom != was_following {
-            crate::probe::trace_scroll(
-                at_bottom,
-                scroll.inner_rect.height(),
-                scroll.content_size.y,
-                offset_now,
-                s.status.busy(),
-            );
+            crate::probe::trace_scroll(at_bottom, view, scroll.content_size.y, offset_now, s.status.busy());
         }
         self.follow = at_bottom && !holding;
         if !at_bottom {
@@ -1103,12 +1091,31 @@ impl App {
     }
 
     fn latest_key(&mut self, ui: &mut Ui, transcript: egui::Rect) {
-        let key = Key::new("jump to latest").outline(VALUE).id_salt(("latest", self.drawing));
-        let size = Vec2::new(key.width(ui), KEY_H);
-        let at = transcript.right_bottom() - size - Vec2::new(18.0, 10.0);
-        let r = key.paint(ui, egui::Rect::from_min_size(at, size));
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "latest"));
-        if r.clicked() {
+        let strip = egui::Rect::from_min_max(
+            egui::pos2(transcript.left() + 8.0, transcript.bottom() - 52.0),
+            egui::pos2(transcript.right() - 14.0, transcript.bottom() - 8.0),
+        );
+        let mut chip =
+            ui.new_child(egui::UiBuilder::new().max_rect(strip).layout(Layout::right_to_left(Align::Max)));
+        let mut clicked = false;
+        egui::Frame::NONE
+            .fill(WELL)
+            .stroke(Stroke::new(1.0, ETCH))
+            .corner_radius(2)
+            .inner_margin(Margin::symmetric(8, 3))
+            .show(&mut chip, |ui| {
+                ui.horizontal(|ui| {
+                    let key = ui
+                        .add(Key::new("Jump to latest").outline(VALUE).id_salt(("latest", self.drawing)));
+                    key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "latest"));
+                    clicked = key.clicked();
+                    let words = Line::new().legend("Autoscroll paused").size(10.0).tint(LEGEND).show(ui);
+                    words.response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Label, true, "Autoscroll paused")
+                    });
+                });
+            });
+        if clicked {
             self.jump = self.drawing;
             ui.ctx().request_repaint();
         }

@@ -329,6 +329,39 @@ mod tests {
     }
 
     #[test]
+    fn a_row_seen_twice_by_overlapping_pages_stays_one_delivered_entry() {
+        let (mut o, id) = queued();
+        o.accepted(&id);
+        o.seen(&[row(Some(&id))]);
+        o.seen(&[row(Some(&id))]);
+        assert_eq!(o.state_of(&id), Some(&SendState::Delivered));
+        assert_eq!(o.pending(session()).count(), 0);
+        assert_eq!(o.labels(session()).len(), 0);
+    }
+
+    #[test]
+    fn a_resend_after_offline_keeps_one_entry_with_one_id() {
+        let (mut o, id) = queued();
+        o.failed(&id, "offline", true, 2_000);
+        let (_, again) = o.retry(&id).unwrap();
+        assert_eq!(again.client_id.as_deref(), Some(id.as_str()));
+        o.accepted(&id);
+        o.seen(&[row(Some(&id))]);
+        assert_eq!(o.pending(session()).count(), 0);
+        assert_eq!(o.state_of(&id), Some(&SendState::Delivered));
+    }
+
+    #[test]
+    fn a_resend_after_a_restart_reuses_the_stored_id_and_ends_delivered() {
+        let (o, id) = queued();
+        let mut back = Outbox::load(&o.save());
+        let (_, body) = back.due(0).pop().unwrap();
+        assert_eq!(body.client_id.as_deref(), Some(id.as_str()));
+        back.seen(&[row(Some(&id))]);
+        assert_eq!(back.pending(session()).count(), 0);
+    }
+
+    #[test]
     fn a_new_message_is_sending_and_carries_its_client_id() {
         let (o, id) = queued();
         assert_eq!(o.state_of(&id), Some(&SendState::Sending));

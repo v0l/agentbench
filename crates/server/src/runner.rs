@@ -171,6 +171,8 @@ struct Held {
     attachments: Vec<Attachment>,
     #[serde(default)]
     from: Vec<String>,
+    #[serde(default)]
+    client_ids: Vec<String>,
 }
 
 pub struct LevelChoice {
@@ -1442,7 +1444,7 @@ impl Runner {
         };
         for h in held {
             let Ok(session) = self.store.session(h.session) else { continue };
-            let msg = Message { text: h.text, attachments: h.attachments, from: h.from, voice: false, reply_to: None, client_ids: Vec::new() };
+            let msg = Message { text: h.text, attachments: h.attachments, from: h.from, voice: false, reply_to: None, client_ids: h.client_ids };
             if let Err(e) = self.send_text(&session, msg, Mode::Chat) {
                 tracing::warn!("could not send the held message to {}: {}", h.session, e.0);
             }
@@ -1487,7 +1489,7 @@ impl Runner {
                 .flatten()
                 .and_then(|v| serde_json::from_str(&v).ok())
                 .unwrap_or_default();
-            held.push(Held { session, text: msg.text, attachments: msg.attachments, from: msg.from });
+            held.push(Held { session, text: msg.text, attachments: msg.attachments, from: msg.from, client_ids: msg.client_ids });
             let _ = self.store.set_setting(HELD_SETTING, &serde_json::to_string(&held).unwrap_or_default());
         }
         let text = "the server is restarting: this message waits and starts after the server restarts".to_string();
@@ -2020,7 +2022,8 @@ impl Runner {
             Mode::Chat => msg.entry(),
             Mode::Compact => Entry::Notice { text: "compacting the conversation".into() },
         };
-        let Ok(prompt_row) = self.store.add_message(session.id, &entry) else {
+        let linked: &[String] = if mode == Mode::Chat && !carrying_on { &msg.client_ids } else { &[] };
+        let Ok(prompt_row) = self.store.add_message_linked(session.id, &entry, linked) else {
             return SessionStatus::Failed;
         };
         if let Some(to) = msg.reply_to.filter(|_| mode == Mode::Chat) {
@@ -2029,7 +2032,6 @@ impl Runner {
                 &agentbench_core::Reply { to, status: agentbench_core::ReplyStatus::Answered, issue: None, due: None },
             );
         }
-        let _ = self.store.link_client_sends(session.id, prompt_row.id, &msg.client_ids);
         if mode == Mode::Chat {
             crate::autopilot::clear_final_message(&self.store, session.id);
         }
@@ -2328,6 +2330,10 @@ impl Sink {
     }
 
     fn entry(&self, entry: Entry) -> Option<Id> {
+        self.entry_linked(entry, &[])
+    }
+
+    fn entry_linked(&self, entry: Entry, client_ids: &[String]) -> Option<Id> {
         self.flush();
         let mut st = self.lock();
         st.text = None;
@@ -2336,7 +2342,7 @@ impl Sink {
             st.errored = true;
         }
         drop(st);
-        let id = self.store.add_message(self.session, &entry).ok().map(|m| m.id);
+        let id = self.store.add_message_linked(self.session, &entry, client_ids).ok().map(|m| m.id);
         self.changed.notify_waiters();
         id
     }
@@ -2799,10 +2805,7 @@ impl Io for Sink {
         let waiting = (!inbox.is_empty()).then(|| inbox.remove(0));
         drop(inbox);
         let msg = waiting.or_else(|| self.urgent())?;
-        let id = self.entry(msg.entry());
-        if let Some(row) = id {
-            let _ = self.store.link_client_sends(self.session, row, &msg.client_ids);
-        }
+        let id = self.entry_linked(msg.entry(), &msg.client_ids);
         if let (Some(row), Some(to)) = (id, msg.reply_to) {
             let _ = self.store.set_reply(
                 row,
@@ -3204,6 +3207,92 @@ mod tests {
             }
             Err("never steered".into())
         }
+    }
+
+    struct LoggingSteerable;
+
+    #[async_trait]
+    impl Agent for LoggingSteerable {
+        fn name(&self) -> &str {
+            "logging-steerable"
+        }
+        fn label(&self) -> &str {
+            "LoggingSteerable"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            "test".into()
+        }
+        fn resumable(&self) -> bool {
+            false
+        }
+        fn steerable(&self) -> bool {
+            true
+        }
+        fn writes_log(&self) -> bool {
+            true
+        }
+        async fn run(&self, turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
+            io.emit(Event::Sent(vec![agentbench_core::Sent {
+                message: serde_json::json!({"role": "user", "content": turn.prompt}),
+                said: agentbench_core::Said::Typed { attachments: Vec::new(), from: Vec::new() },
+            }]));
+            for _ in 0..200 {
+                if let Some(steer) = io.steer() {
+                    io.emit(Event::Steered { text: steer.text.clone() });
+                    io.emit(Event::Sent(vec![agentbench_core::Sent {
+                        message: serde_json::json!({"role": "user", "content": steer.text}),
+                        said: agentbench_core::Said::Typed { attachments: Vec::new(), from: Vec::new() },
+                    }]));
+                    io.emit(Event::Done);
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err("never steered".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_steer_the_agent_logs_is_still_one_shown_row_with_its_client_id() {
+        let (runner, s) = setup(Box::new(LoggingSteerable));
+        runner.send_reply(&s, "go", &[], false, None, Some("c-0")).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        runner.send_reply(&s, "left instead", &[], false, None, Some("c-1")).unwrap();
+        wait_idle(&runner, s.id).await;
+        let rows = runner.store().messages(s.id, 0).unwrap();
+        let shown = agentbench_core::shown(&rows);
+        let mine: Vec<&agentbench_core::Message> = shown
+            .iter()
+            .filter(|m| matches!(&m.entry, Entry::User { text, .. } if text == "left instead"))
+            .collect();
+        assert_eq!(mine.len(), 1, "one shown row: {shown:?}");
+        let ids: Vec<Id> = rows.iter().map(|m| m.id).collect();
+        let linked = runner.store().client_ids_of(s.id, &ids).unwrap();
+        let row = mine[0].id / agentbench_core::SHOWN_PER_ROW;
+        assert_eq!(linked.get(&row), Some(&vec!["c-1".to_string()]));
+        assert!(!linked.values().any(|v| v.len() > 1), "{linked:?}");
+    }
+
+    #[tokio::test]
+    async fn a_steered_message_is_one_row_that_carries_its_client_id() {
+        let (runner, s) = setup(Box::new(Steerable));
+        runner.send(&s, "go").unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        runner.send_reply(&s, "left instead", &[], false, None, Some("c-1")).unwrap();
+        runner.send_reply(&s, "left instead", &[], false, None, Some("c-1")).unwrap();
+        wait_idle(&runner, s.id).await;
+        let rows = runner.store().messages(s.id, 0).unwrap();
+        let mine: Vec<Id> = rows
+            .iter()
+            .filter(|m| matches!(&m.entry, Entry::User { text, .. } if text == "left instead"))
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(mine.len(), 1, "one row for one message");
+        let linked = runner.store().client_ids_of(s.id, &mine).unwrap();
+        assert_eq!(linked.get(&mine[0]), Some(&vec!["c-1".to_string()]));
     }
 
     #[tokio::test]
@@ -6396,6 +6485,40 @@ mod deferred_tests {
         started(&r, &r.worker_log).await;
         idle(&r.runner, worker).await;
         assert_eq!(log(&r.worker_log), ["turn: later"]);
+    }
+
+    #[tokio::test]
+    async fn a_message_held_over_a_restart_keeps_its_client_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let worker = {
+            let r = rig_in(tempfile::tempdir_in(dir.path()).unwrap(), Store::open(&path).unwrap());
+            r.runner.send(&r.boss, "plan").unwrap();
+            started(&r, &r.boss_log).await;
+            let runner = r.runner.clone();
+            let draining = tokio::spawn(async move { runner.drain(Duration::from_secs(5), None).await });
+            for _ in 0..100 {
+                if r.runner.draining() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            r.runner.send_reply(&r.worker, "later", &[], false, None, Some("held-1")).unwrap();
+            draining.await.unwrap();
+            r.worker.id
+        };
+        let r = reopened(&path);
+        started(&r, &r.worker_log).await;
+        idle(&r.runner, worker).await;
+        let rows = r.store.messages(worker, 0).unwrap();
+        let mine: Vec<Id> = rows
+            .iter()
+            .filter(|m| matches!(&m.entry, Entry::User { text, .. } if text == "later"))
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(r.store.client_ids_of(worker, &mine).unwrap().get(&mine[0]), Some(&vec!["held-1".to_string()]));
+        assert!(r.store.client_send_seen(worker, "held-1").unwrap());
     }
 
     #[tokio::test]

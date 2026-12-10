@@ -224,6 +224,21 @@ fn has(h: &Harness<'_, Rig>, text: &str) -> bool {
 }
 
 #[test]
+fn a_message_keeps_its_height_from_sending_to_delivered() {
+    for width in [1280.0, 390.0] {
+        let text = "that pve node is thermal throttling";
+        let sending = harness_at(width, vec![Owned::Outgoing(text.into(), 0, String::new())]).state().used;
+        let sent = harness_at(width, vec![Owned::Outgoing(text.into(), 2, String::new())]).state().used;
+        let delivered = harness_at(width, vec![Owned::Delivered(text.into())]).state().used;
+        let stored = harness_at(width, vec![Owned::You { text: text.into(), from: vec![], files: vec![] }]).state().used;
+        eprintln!("{width}: sending {sending} sent {sent} delivered {delivered} stored {stored}");
+        assert!((sending - sent).abs() < 0.5, "sending to sent moved the end at {width}");
+        assert!((sent - delivered).abs() < 0.5, "sent to delivered moved the end at {width}: {sent} then {delivered}");
+        assert!((delivered - stored).abs() < 0.5, "delivered to stored moved the end at {width}: {delivered} then {stored}");
+    }
+}
+
+#[test]
 fn a_spoken_message_shows_a_chip_and_not_the_raw_tag_at_both_widths() {
     for width in [1280.0, 390.0] {
         let h = harness_at(width, vec![Owned::Spoken("fix the login".into())]);

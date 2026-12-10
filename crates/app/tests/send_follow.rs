@@ -26,7 +26,7 @@ fn press_enter(h: &mut Harness<'_, App>) {
     }
 }
 
-fn sending_a_three_line_draft(size: [f32; 2]) -> Vec<String> {
+fn sending_a_three_line_draft(size: [f32; 2], inertia: f32) -> Vec<String> {
     let rig = rig();
     let s = long_chat(&rig, 12);
     let mut h = harness_at(rig.url.clone(), size);
@@ -56,26 +56,43 @@ fn sending_a_three_line_draft(size: [f32; 2]) -> Vec<String> {
     let mut table = vec![row(&h, s.id, "typed")];
     press_enter(&mut h);
     table.push(row(&h, s.id, "enter"));
+    if inertia != 0.0 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Unknown,
+            delta: egui::vec2(0.0, inertia),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        });
+    }
     for i in 0..40 {
         h.step();
-        std::thread::sleep(std::time::Duration::from_millis(15));
         table.push(row(&h, s.id, &format!("f{i}")));
     }
     println!("{}", table.join("\n"));
-    assert!(h.state().transcript_len(s.id) > 60, "the message reached the chat");
+    until(&mut h, "the message in the chat", |h| h.state().transcript_len(s.id) > 60);
     table
+}
+
+fn lost(table: &[String]) -> Vec<&String> {
+    table.iter().filter(|r| r.contains("follow false")).collect()
 }
 
 #[test]
 fn sending_a_multi_line_draft_keeps_following_on_a_desktop() {
-    let table = sending_a_three_line_draft([1280.0, 800.0]);
-    let lost: Vec<&String> = table.iter().filter(|r| r.contains("follow false")).collect();
-    assert!(lost.is_empty(), "following was lost:\n{}", table.join("\n"));
+    let table = sending_a_three_line_draft([1280.0, 800.0], 0.0);
+    assert!(lost(&table).is_empty(), "following was lost:\n{}", table.join("\n"));
 }
 
 #[test]
 fn sending_a_multi_line_draft_keeps_following_on_a_phone() {
-    let table = sending_a_three_line_draft([390.0, 844.0]);
-    let lost: Vec<&String> = table.iter().filter(|r| r.contains("follow false")).collect();
-    assert!(lost.is_empty(), "following was lost:\n{}", table.join("\n"));
+    let table = sending_a_three_line_draft([390.0, 844.0], 0.0);
+    assert!(lost(&table).is_empty(), "following was lost:\n{}", table.join("\n"));
+}
+
+#[test]
+fn a_trackpad_inertia_tail_after_a_send_is_traced() {
+    let table = sending_a_three_line_draft([1280.0, 800.0], 2.0);
+    println!("inertia 2px:\n{}", table.join("\n"));
+    assert!(lost(&table).is_empty(), "a 2 px tail turned following off:\n{}", table.join("\n"));
 }
