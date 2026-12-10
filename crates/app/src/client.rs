@@ -70,7 +70,7 @@ pub enum Reply {
     Sent(SessionId, String),
     SendFailed(SessionId, String, String, bool),
     LoadFailed(SessionId, bool, String, bool),
-    Interrupted(SessionId, Vec<String>),
+    Interrupted(SessionId, Vec<String>, Vec<String>),
     Rewound(SessionId, usize),
     Jobs(SessionId, Vec<agentbench_core::Job>),
     Screen(SessionId, agentbench_core::Screen),
@@ -1037,7 +1037,7 @@ impl Client {
     pub fn interrupt(&mut self, session: SessionId) {
         let req = self.request(Method::POST, &format!("/api/sessions/{session}/interrupt"), None);
         self.send(req, move |r: agentbench_core::Interrupted| {
-            Reply::Interrupted(session, r.queued)
+            Reply::Interrupted(session, r.queued, r.queued_ids)
         });
     }
 

@@ -3436,8 +3436,9 @@ impl App {
             Reply::WorkSummary(pid, s) => {
                 self.work_summaries.insert(pid, s);
             }
-            Reply::Interrupted(sid, queued) => {
+            Reply::Interrupted(sid, queued, queued_ids) => {
                 self.notice = Some((true, "stopping".into()));
+                self.outbox.withdraw(sid, &queued_ids, &queued);
                 self.restore_queued(sid, &queued);
             }
             Reply::Rewound(sid, n) => {
@@ -5558,9 +5559,20 @@ mod tests {
         let mut app = App::new(&egui::Context::default(), None, None);
         let a = "00000000-0000-0000-0000-000000000001".parse::<SessionId>().unwrap();
         app.panes.entry(a).or_default().draft = "half typed".into();
-        app.handle(Reply::Interrupted(a, vec!["first".into(), "second".into()]));
+        app.handle(Reply::Interrupted(a, vec!["first".into(), "second".into()], Vec::new()));
         assert_eq!(app.draft_of(a), "first\nsecond\nhalf typed");
         assert_eq!(app.refocus, Some(Tile::Chat(a)));
+    }
+
+    #[test]
+    fn stopping_drops_the_sent_copy_of_a_queued_message_the_server_never_wrote() {
+        let mut app = App::new(&egui::Context::default(), None, None);
+        let a = "00000000-0000-0000-0000-000000000001".parse::<SessionId>().unwrap();
+        let id = app.outbox.queue(a, "that pve node is hot", Vec::new(), false, None, 1).client_id.unwrap();
+        app.outbox.accepted(&id);
+        app.handle(Reply::Interrupted(a, vec!["that pve node is hot".into()], vec![id]));
+        assert_eq!(app.outbox.pending(a).count(), 0);
+        assert_eq!(app.draft_of(a), "that pve node is hot");
     }
 
     #[test]

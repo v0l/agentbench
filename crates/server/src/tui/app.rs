@@ -71,7 +71,7 @@ pub enum Reply {
     Opened(Session, Vec<Message>),
     Refreshed(Session, Vec<Message>),
     Created(Session),
-    Interrupted(SessionId, Vec<String>),
+    Interrupted(SessionId, Vec<String>, Vec<String>),
     Rewound(SessionId, usize),
     Sessions(Vec<Session>),
     Changed(Result<Id, String>),
@@ -312,7 +312,8 @@ impl App {
                 self.lines_stale = true;
                 return Some(Cmd::Refresh);
             }
-            Reply::Interrupted(id, queued) => {
+            Reply::Interrupted(id, queued, queued_ids) => {
+                self.outbox.withdraw(id, &queued_ids, &queued);
                 if self.session.as_ref().is_some_and(|s| s.id == id) && !queued.is_empty() {
                     let text = agentbench_core::restore_queued(self.editor.text(), &queued);
                     self.editor.set(&text);
@@ -1292,9 +1293,9 @@ pub mod tests {
         let id = s.id;
         a.open(s, vec![]);
         type_text(&mut a, "half");
-        a.reply(Reply::Interrupted(id, vec!["first".into(), "second".into()]));
+        a.reply(Reply::Interrupted(id, vec!["first".into(), "second".into()], Vec::new()));
         assert_eq!(a.editor.text(), "first\nsecond\nhalf");
-        a.reply(Reply::Interrupted(SessionId(uuid::Uuid::from_u128(9)), vec!["other".into()]));
+        a.reply(Reply::Interrupted(SessionId(uuid::Uuid::from_u128(9)), vec!["other".into()], Vec::new()));
         assert_eq!(a.editor.text(), "first\nsecond\nhalf");
     }
 
