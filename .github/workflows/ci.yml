@@ -75,6 +75,14 @@ jobs:
           GIT_CONFIG_GLOBAL: /dev/null
           GIT_CONFIG_SYSTEM: /dev/null
         run: cargo test --locked -p agentbench-server
+      - name: App UI tests on a software renderer
+        timeout-minutes: 15
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+          __EGL_VENDOR_LIBRARY_FILENAMES: /nonexistent
+        run: |
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+          cargo test --locked -p agentbench --test ui
 
   windows:
     name: windows agent tests

@@ -2841,6 +2841,7 @@ fn tinted_chat(entry: Entry) -> (usize, usize) {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, main.project_id);
+    until(&mut h, "the entry", |h| h.state().transcript_len(s.id) == 1);
     h.run_steps(12);
     shot(&mut h, "tinted-notice");
     let img = h.render().expect("rendered");
