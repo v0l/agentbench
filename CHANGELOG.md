@@ -6,6 +6,14 @@ All notable changes to Agentbench are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-12
+
+### Fixed
+- A message sent to a running session no longer leaves a Sent copy behind after you press Stop. The stop reply names the dropped messages, and every window removes them. A notice row says a queued message was taken back.
+- Sending a message no longer switches off following at the bottom of the chat. An Autoscroll paused chip and a Jump to latest button show when following is off. Set AGENTBENCH_TRACE_SCROLL=1 to log when following changes.
+- A message held while the server restarts keeps its id, so it is not shown twice.
+- The delivery marks keep a constant row height.
+
 ## [0.14.0] - 2026-12-11
 
 ### Added

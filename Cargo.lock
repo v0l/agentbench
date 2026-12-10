@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "agent-native"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "agent-core",
  "agentbench-core",
@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "agentbench"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "agent-ui",
  "agent-voice",
@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "agentbench-core"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "log",
  "rusqlite",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "agentbench-server"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "agent-core",
  "agent-native",
