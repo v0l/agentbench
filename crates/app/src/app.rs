@@ -5578,6 +5578,7 @@ mod tests {
         let a = "00000000-0000-0000-0000-000000000001".parse::<SessionId>().unwrap();
         let id = app.outbox.queue(a, "that pve node is hot", Vec::new(), false, None, 1).client_id.unwrap();
         app.outbox.accepted(&id);
+        assert_eq!(app.outbox.pending(a).count(), 1);
         app.handle(Reply::Interrupted(a, vec!["that pve node is hot".into()], vec![id]));
         assert_eq!(app.outbox.pending(a).count(), 0);
         assert_eq!(app.draft_of(a), "that pve node is hot");
