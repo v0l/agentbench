@@ -118,7 +118,9 @@ pub fn show_with<H>(ui: &mut Ui, agent: &mut Agent<H>, extras: &mut Extras) {
             },
         );
         let offset = scroll.state.clamped_offset().y;
-        place.following = offset + scroll.inner_rect.height() >= scroll.content_size.y - 4.0;
+        let view = scroll.inner_rect.height();
+        place.following = crate::anchor::keeps_following(place.following, offset, view, scroll.content_size.y, place.last_size);
+        place.last_size = Some((scroll.content_size.y, view));
         let (to, repaint) = place.finish(offset, place.following);
         shift = shift.or(to);
         if repaint {

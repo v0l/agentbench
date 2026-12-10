@@ -1,8 +1,22 @@
 const HOLD_FRAMES: u8 = 30;
+const SUBPIXEL: f32 = 0.5;
+
+pub fn at_end(offset: f32, view: f32, content: f32) -> bool {
+    offset + view >= content - SUBPIXEL
+}
+
+pub fn keeps_following(was: bool, offset: f32, view: f32, content: f32, before: Option<(f32, f32)>) -> bool {
+    if at_end(offset, view, content) {
+        return true;
+    }
+    let Some((prev_content, prev_view)) = before else { return false };
+    was && content > prev_content && at_end(offset, prev_view, prev_content)
+}
 
 #[derive(Default)]
 pub struct Anchor {
     pub following: bool,
+    pub last_size: Option<(f32, f32)>,
     top: Option<(i64, f32)>,
     hold: Option<(i64, f32, u8)>,
     view_top: f32,
@@ -73,5 +87,36 @@ impl Anchor {
             self.top = self.found;
         }
         (shift, repaint)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_that_grows_below_a_following_view_keeps_it_following() {
+        let before = Some((1000.0, 400.0));
+        assert!(keeps_following(true, 600.0, 400.0, 1020.0, before));
+    }
+
+    #[test]
+    fn a_view_the_user_scrolled_up_does_not_snap_back_when_content_grows() {
+        let before = Some((1000.0, 400.0));
+        assert!(!keeps_following(false, 560.0, 400.0, 1020.0, before));
+        assert!(!keeps_following(true, 560.0, 400.0, 1020.0, before));
+    }
+
+    #[test]
+    fn content_that_did_not_grow_is_judged_by_the_end_alone() {
+        let before = Some((1000.0, 400.0));
+        assert!(!keeps_following(true, 590.0, 400.0, 1000.0, before));
+        assert!(keeps_following(false, 600.0, 400.0, 1000.0, before));
+    }
+
+    #[test]
+    fn the_first_frame_has_no_history_and_trusts_the_end_alone() {
+        assert!(!keeps_following(true, 0.0, 400.0, 1000.0, None));
+        assert!(at_end(600.0, 400.0, 1000.0));
     }
 }

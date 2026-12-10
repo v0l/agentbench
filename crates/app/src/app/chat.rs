@@ -974,8 +974,15 @@ impl App {
             t.content_h = scroll.content_size.y;
             t.view_h = scroll.inner_rect.height();
         }
-        let at_bottom =
-            scroll.state.clamped_offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 4.0;
+        let view = scroll.inner_rect.height();
+        let at_bottom = {
+            let was = self.follow;
+            let before = self.transcripts.get(&s.id).and_then(|t| t.place.last_size);
+            agent_ui::anchor::keeps_following(was, scroll.state.clamped_offset().y, view, scroll.content_size.y, before)
+        };
+        if let Some(t) = self.transcripts.get_mut(&s.id) {
+            t.place.last_size = Some((scroll.content_size.y, view));
+        }
         self.follow = at_bottom && !holding;
         if !at_bottom {
             self.latest_key(ui, scroll.inner_rect);

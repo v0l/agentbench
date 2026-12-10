@@ -217,6 +217,12 @@ impl Outbox {
         for row in rows {
             for id in &row.client_ids {
                 if let Some(o) = self.get_mut(id) {
+                    log::info!(
+                        "row {} of session {} merged into outbox entry {id} ({})",
+                        row.id,
+                        row.session_id,
+                        o.state.label()
+                    );
                     o.state = SendState::Delivered;
                     o.retry_at = None;
                 }
@@ -246,6 +252,10 @@ impl Outbox {
             }
             let by_id = client_ids.contains(&o.client_id);
             let by_text = client_ids.is_empty() && o.state == SendState::Sent && texts.contains(&o.text);
+            if by_id || by_text {
+                let why = if by_id { "the server dropped it on stop" } else { "its text was dropped on stop" };
+                log::info!("outbox entry {} of session {session} withdrawn: {why}", o.client_id);
+            }
             !(by_id || by_text)
         });
     }
@@ -359,6 +369,39 @@ mod tests {
         assert!(o.is_empty());
         other.withdraw(session(), &[], &["something else".to_string()]);
         assert_eq!(other.pending(session()).count(), 1, "a message still sending is kept");
+    }
+
+    #[test]
+    fn a_row_seen_twice_by_overlapping_pages_stays_one_delivered_entry() {
+        let (mut o, id) = queued();
+        o.accepted(&id);
+        o.seen(&[row(Some(&id))]);
+        o.seen(&[row(Some(&id))]);
+        assert_eq!(o.state_of(&id), Some(&SendState::Delivered));
+        assert_eq!(o.pending(session()).count(), 0);
+        assert_eq!(o.labels(session()).len(), 0);
+    }
+
+    #[test]
+    fn a_resend_after_offline_keeps_one_entry_with_one_id() {
+        let (mut o, id) = queued();
+        o.failed(&id, "offline", true, 2_000);
+        let (_, again) = o.retry(&id).unwrap();
+        assert_eq!(again.client_id.as_deref(), Some(id.as_str()));
+        o.accepted(&id);
+        o.seen(&[row(Some(&id))]);
+        assert_eq!(o.pending(session()).count(), 0);
+        assert_eq!(o.state_of(&id), Some(&SendState::Delivered));
+    }
+
+    #[test]
+    fn a_resend_after_a_restart_reuses_the_stored_id_and_ends_delivered() {
+        let (o, id) = queued();
+        let mut back = Outbox::load(&o.save());
+        let (_, body) = back.due(0).pop().unwrap();
+        assert_eq!(body.client_id.as_deref(), Some(id.as_str()));
+        back.seen(&[row(Some(&id))]);
+        assert_eq!(back.pending(session()).count(), 0);
     }
 
     #[test]
