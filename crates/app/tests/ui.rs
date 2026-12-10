@@ -5531,6 +5531,28 @@ fn a_text_size_change_keeps_the_reader_on_the_same_message() {
 }
 
 #[test]
+fn a_sent_message_keeps_the_chat_following_while_its_marks_arrive() {
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        let rig = rig();
+        let s = long_chat(&rig, 30);
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_session(s.id, s.project_id);
+        until(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 150);
+        h.run_steps(6);
+        assert!(h.state().follows(s.id));
+        h.state_mut().send_from_composer(s.id, "that pve node is thermal throttling", Vec::new(), false, None);
+        for _ in 0..60 {
+            h.run_steps(1);
+            assert!(h.state().follows(s.id), "at {size:?} the chat stopped following while the message settled");
+        }
+        until(&mut h, "the reply", |h| h.state().transcript_len(s.id) >= 152);
+        h.run_steps(20);
+        assert!(h.state().follows(s.id), "at {size:?} the chat left the bottom after delivery");
+    }
+}
+
+#[test]
 fn a_resize_keeps_following_the_bottom() {
     let rig = rig();
     let s = long_chat(&rig, 30);
