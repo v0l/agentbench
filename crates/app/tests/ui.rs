@@ -347,6 +347,98 @@ fn a_new_chat_offers_a_dropdown_for_any_agent_that_lists_models() {
     shot(&mut h, "agent-model-picker");
 }
 
+struct Steerer;
+
+#[agentbench_server::agent::async_trait]
+impl agentbench_server::agent::Agent for Steerer {
+    fn name(&self) -> &str {
+        "steerer"
+    }
+    fn label(&self) -> &str {
+        "Steerer"
+    }
+    fn available(&self) -> bool {
+        true
+    }
+    fn about(&self) -> String {
+        "test".into()
+    }
+    fn resumable(&self) -> bool {
+        false
+    }
+    fn steerable(&self) -> bool {
+        true
+    }
+    fn writes_log(&self) -> bool {
+        true
+    }
+    async fn run(
+        &self,
+        turn: &agentbench_server::agent::Turn<'_>,
+        io: &dyn agentbench_server::agent::Io,
+    ) -> Result<(), String> {
+        use agentbench_server::agent::Event;
+        let typed = |text: String| agentbench_core::Sent {
+            message: serde_json::json!({"role": "user", "content": text}),
+            said: agentbench_core::Said::Typed { attachments: Vec::new(), from: Vec::new() },
+        };
+        io.emit(Event::Sent(vec![typed(turn.prompt.to_string())]));
+        for _ in 0..300 {
+            if let Some(steer) = io.steer() {
+                io.emit(Event::Steered { text: steer.text.clone() });
+                io.emit(Event::Sent(vec![typed(steer.text)]));
+                io.emit(Event::Done);
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Err("never steered".into())
+    }
+}
+
+#[test]
+fn a_steer_typed_in_the_box_is_one_entry_through_every_state() {
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        let rig = rig_with(vec![Box::new(Steerer)]);
+        let project = rig.store.projects().unwrap().into_iter().find(|p| !p.builtin()).unwrap().id;
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        let mut c = agentbench::client::Client::new(agentbench::client::Server::new(rig.url.clone(), TOKEN), || {});
+        c.add_session(&agentbench_core::NewSession {
+            project_id: project,
+            agent: "steerer".into(),
+            prompt: Some("go".into()),
+            ..Default::default()
+        });
+        until(&mut h, "the running session", |h| {
+            h.state().overview().is_some_and(|o| o.sessions.iter().any(|s| s.agent == "steerer"))
+        });
+        let s = h.state().overview().unwrap().sessions.iter().find(|s| s.agent == "steerer").unwrap().clone();
+        h.state_mut().open_session(s.id, s.project_id);
+        let text = "that pve node is thermal throttling";
+        h.state_mut().send_from_composer(s.id, text, Vec::new(), false, None);
+        let count = |_h: &Harness<'_, App>| {
+            let rows = rig.store.messages(s.id, 0).unwrap();
+            agentbench_core::shown(&rows)
+                .iter()
+                .filter(|m| matches!(&m.entry, Entry::User { text: t, .. } if t == text))
+                .count()
+        };
+        let mut frames = 0;
+        while (h.state().pending_sends(s.id) > 0 || count(&h) == 0) && frames < 400 {
+            h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(10));
+            frames += 1;
+            let painted = h.query_all_by_label_contains(text).count();
+            assert!(painted <= 1, "at {size:?} the message is drawn {painted} times on frame {frames}");
+        }
+        h.run_steps(10);
+        assert_eq!(count(&h), 1, "one stored row at {size:?}");
+        assert_eq!(h.state().pending_sends(s.id), 0, "delivered at {size:?}");
+        assert!(h.query_all_by_label_contains(text).count() <= 1);
+    }
+}
+
 struct Waiter;
 
 #[agentbench_server::agent::async_trait]

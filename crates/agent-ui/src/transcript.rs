@@ -619,8 +619,8 @@ fn outgoing(ui: &mut Ui, show: &mut Show, id: i64, text: &str, state: Delivery) 
     ui.add_space(6.0);
     let rail = if failed { FAULT } else { LEGEND };
     rail_block(ui, rail, egui::Color32::TRANSPARENT, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.set_min_height(row_tools::ROW_H);
+        let head = Vec2::new(ui.available_width(), row_tools::ROW_H);
+        ui.allocate_ui_with_layout(head, egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
             if matches!(state, Delivery::Sending) {
                 ui.add(egui::Spinner::new().size(10.0));
             }

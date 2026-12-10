@@ -3209,6 +3209,73 @@ mod tests {
         }
     }
 
+    struct LoggingSteerable;
+
+    #[async_trait]
+    impl Agent for LoggingSteerable {
+        fn name(&self) -> &str {
+            "logging-steerable"
+        }
+        fn label(&self) -> &str {
+            "LoggingSteerable"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            "test".into()
+        }
+        fn resumable(&self) -> bool {
+            false
+        }
+        fn steerable(&self) -> bool {
+            true
+        }
+        fn writes_log(&self) -> bool {
+            true
+        }
+        async fn run(&self, turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
+            io.emit(Event::Sent(vec![agentbench_core::Sent {
+                message: serde_json::json!({"role": "user", "content": turn.prompt}),
+                said: agentbench_core::Said::Typed { attachments: Vec::new(), from: Vec::new() },
+            }]));
+            for _ in 0..200 {
+                if let Some(steer) = io.steer() {
+                    io.emit(Event::Steered { text: steer.text.clone() });
+                    io.emit(Event::Sent(vec![agentbench_core::Sent {
+                        message: serde_json::json!({"role": "user", "content": steer.text}),
+                        said: agentbench_core::Said::Typed { attachments: Vec::new(), from: Vec::new() },
+                    }]));
+                    io.emit(Event::Done);
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err("never steered".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_steer_the_agent_logs_is_still_one_shown_row_with_its_client_id() {
+        let (runner, s) = setup(Box::new(LoggingSteerable));
+        runner.send_reply(&s, "go", &[], false, None, Some("c-0")).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        runner.send_reply(&s, "left instead", &[], false, None, Some("c-1")).unwrap();
+        wait_idle(&runner, s.id).await;
+        let rows = runner.store().messages(s.id, 0).unwrap();
+        let shown = agentbench_core::shown(&rows);
+        let mine: Vec<&agentbench_core::Message> = shown
+            .iter()
+            .filter(|m| matches!(&m.entry, Entry::User { text, .. } if text == "left instead"))
+            .collect();
+        assert_eq!(mine.len(), 1, "one shown row: {shown:?}");
+        let ids: Vec<Id> = rows.iter().map(|m| m.id).collect();
+        let linked = runner.store().client_ids_of(s.id, &ids).unwrap();
+        let row = mine[0].id / agentbench_core::SHOWN_PER_ROW;
+        assert_eq!(linked.get(&row), Some(&vec!["c-1".to_string()]));
+        assert!(!linked.values().any(|v| v.len() > 1), "{linked:?}");
+    }
+
     #[tokio::test]
     async fn a_steered_message_is_one_row_that_carries_its_client_id() {
         let (runner, s) = setup(Box::new(Steerable));
