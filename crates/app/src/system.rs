@@ -175,6 +175,7 @@ pub fn read_clipboard() -> Option<String> {
 pub fn write_clipboard(text: &str) {
     if stand_in().is_some() {
         stand_in_clipboard(Some(text));
+        return;
     }
     if let Err(e) = set_system_clipboard_text(text) {
         log::warn!("copy: {e}");
@@ -184,6 +185,7 @@ pub fn write_clipboard(text: &str) {
 pub fn write_clipboard_checked(text: &str) -> Result<(), String> {
     if stand_in().is_some() {
         stand_in_clipboard(Some(text));
+        return Ok(());
     }
     set_system_clipboard_text(text)
 }

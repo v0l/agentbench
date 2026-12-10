@@ -1056,7 +1056,7 @@ impl App {
                 ui.add_space(13.0);
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(format!("▸ {label}"))
+                        egui::RichText::new(format!("› {label}"))
                             .font(egui_bench::theme::legend_font(10.0))
                             .color(LEGEND),
                     )

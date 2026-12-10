@@ -911,7 +911,9 @@ fn the_buttons_on_an_issue_card_work() {
     click(&mut h, 283.0, 20.0);
     h.run_steps(3);
     shot(&mut h, "issues-tab");
-    click(&mut h, 614.0, 293.0);
+    until_label(&mut h, "more");
+    let more = h.query_all_by_label("more").next().expect("a more key").rect().center();
+    click(&mut h, more.x, more.y);
     h.run_steps(3);
     shot(&mut h, "more");
     assert!(h.state().issue_open().is_some(), "more opens the issue");
@@ -3066,7 +3068,8 @@ fn the_layout_key_opens_a_board_that_sets_columns_and_rows() {
     h.run_steps(3);
     h.get_by_label("layout").click();
     h.run_steps(12);
-    click(&mut h, 1022.0, 78.0);
+    let key = h.get_by_label("layout").rect();
+    click(&mut h, key.left() + 2.0 * 23.0 - 10.0 + 8.0, key.bottom() + 8.0 + 2.0 * 23.0 - 10.0 + 4.0);
     h.run_steps(3);
     assert_eq!(h.state().grid().dims(), (2, 2));
 }
