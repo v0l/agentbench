@@ -2020,7 +2020,8 @@ impl Runner {
             Mode::Chat => msg.entry(),
             Mode::Compact => Entry::Notice { text: "compacting the conversation".into() },
         };
-        let Ok(prompt_row) = self.store.add_message(session.id, &entry) else {
+        let linked: &[String] = if mode == Mode::Chat && !carrying_on { &msg.client_ids } else { &[] };
+        let Ok(prompt_row) = self.store.add_message_linked(session.id, &entry, linked) else {
             return SessionStatus::Failed;
         };
         if let Some(to) = msg.reply_to.filter(|_| mode == Mode::Chat) {
@@ -2029,7 +2030,6 @@ impl Runner {
                 &agentbench_core::Reply { to, status: agentbench_core::ReplyStatus::Answered, issue: None, due: None },
             );
         }
-        let _ = self.store.link_client_sends(session.id, prompt_row.id, &msg.client_ids);
         if mode == Mode::Chat {
             crate::autopilot::clear_final_message(&self.store, session.id);
         }
@@ -2328,6 +2328,10 @@ impl Sink {
     }
 
     fn entry(&self, entry: Entry) -> Option<Id> {
+        self.entry_linked(entry, &[])
+    }
+
+    fn entry_linked(&self, entry: Entry, client_ids: &[String]) -> Option<Id> {
         self.flush();
         let mut st = self.lock();
         st.text = None;
@@ -2336,7 +2340,7 @@ impl Sink {
             st.errored = true;
         }
         drop(st);
-        let id = self.store.add_message(self.session, &entry).ok().map(|m| m.id);
+        let id = self.store.add_message_linked(self.session, &entry, client_ids).ok().map(|m| m.id);
         self.changed.notify_waiters();
         id
     }
@@ -2799,10 +2803,7 @@ impl Io for Sink {
         let waiting = (!inbox.is_empty()).then(|| inbox.remove(0));
         drop(inbox);
         let msg = waiting.or_else(|| self.urgent())?;
-        let id = self.entry(msg.entry());
-        if let Some(row) = id {
-            let _ = self.store.link_client_sends(self.session, row, &msg.client_ids);
-        }
+        let id = self.entry_linked(msg.entry(), &msg.client_ids);
         if let (Some(row), Some(to)) = (id, msg.reply_to) {
             let _ = self.store.set_reply(
                 row,
@@ -3204,6 +3205,25 @@ mod tests {
             }
             Err("never steered".into())
         }
+    }
+
+    #[tokio::test]
+    async fn a_steered_message_is_one_row_that_carries_its_client_id() {
+        let (runner, s) = setup(Box::new(Steerable));
+        runner.send(&s, "go").unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        runner.send_reply(&s, "left instead", &[], false, None, Some("c-1")).unwrap();
+        runner.send_reply(&s, "left instead", &[], false, None, Some("c-1")).unwrap();
+        wait_idle(&runner, s.id).await;
+        let rows = runner.store().messages(s.id, 0).unwrap();
+        let mine: Vec<Id> = rows
+            .iter()
+            .filter(|m| matches!(&m.entry, Entry::User { text, .. } if text == "left instead"))
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(mine.len(), 1, "one row for one message");
+        let linked = runner.store().client_ids_of(s.id, &mine).unwrap();
+        assert_eq!(linked.get(&mine[0]), Some(&vec!["c-1".to_string()]));
     }
 
     #[tokio::test]

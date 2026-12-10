@@ -3512,13 +3512,25 @@ impl Store {
     }
 
     pub fn add_message(&self, session_id: SessionId, entry: &Entry) -> Result<Message> {
+        self.add_message_linked(session_id, entry, &[])
+    }
+
+    pub fn add_message_linked(&self, session_id: SessionId, entry: &Entry, client_ids: &[String]) -> Result<Message> {
         let db = self.db();
         let t = now();
-        db.execute(
+        let tx = db.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO messages (session_id, entry, created_at) VALUES (?1, ?2, ?3)",
             params![session_id, serde_json::to_string(entry).unwrap_or_default(), t],
         )?;
-        let id = db.last_insert_rowid();
+        let id = tx.last_insert_rowid();
+        for c in client_ids {
+            tx.execute(
+                "UPDATE client_sends SET message_id = ?1 WHERE session_id = ?2 AND client_id = ?3",
+                params![id, session_id, c],
+            )?;
+        }
+        tx.commit()?;
         db.execute("UPDATE sessions SET updated_at = ?1 WHERE id = ?2", params![t, session_id])?;
         Store::changed(&db, "message", session_id)?;
         Ok(Message { id, session_id, entry: entry.clone(), created_at: t, rewound: None, reply: None, client_ids: Vec::new() })
