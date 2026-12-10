@@ -171,6 +171,8 @@ struct Held {
     attachments: Vec<Attachment>,
     #[serde(default)]
     from: Vec<String>,
+    #[serde(default)]
+    client_ids: Vec<String>,
 }
 
 pub struct LevelChoice {
@@ -1442,7 +1444,7 @@ impl Runner {
         };
         for h in held {
             let Ok(session) = self.store.session(h.session) else { continue };
-            let msg = Message { text: h.text, attachments: h.attachments, from: h.from, voice: false, reply_to: None, client_ids: Vec::new() };
+            let msg = Message { text: h.text, attachments: h.attachments, from: h.from, voice: false, reply_to: None, client_ids: h.client_ids };
             if let Err(e) = self.send_text(&session, msg, Mode::Chat) {
                 tracing::warn!("could not send the held message to {}: {}", h.session, e.0);
             }
@@ -1487,7 +1489,7 @@ impl Runner {
                 .flatten()
                 .and_then(|v| serde_json::from_str(&v).ok())
                 .unwrap_or_default();
-            held.push(Held { session, text: msg.text, attachments: msg.attachments, from: msg.from });
+            held.push(Held { session, text: msg.text, attachments: msg.attachments, from: msg.from, client_ids: msg.client_ids });
             let _ = self.store.set_setting(HELD_SETTING, &serde_json::to_string(&held).unwrap_or_default());
         }
         let text = "the server is restarting: this message waits and starts after the server restarts".to_string();
@@ -6416,6 +6418,40 @@ mod deferred_tests {
         started(&r, &r.worker_log).await;
         idle(&r.runner, worker).await;
         assert_eq!(log(&r.worker_log), ["turn: later"]);
+    }
+
+    #[tokio::test]
+    async fn a_message_held_over_a_restart_keeps_its_client_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let worker = {
+            let r = rig_in(tempfile::tempdir_in(dir.path()).unwrap(), Store::open(&path).unwrap());
+            r.runner.send(&r.boss, "plan").unwrap();
+            started(&r, &r.boss_log).await;
+            let runner = r.runner.clone();
+            let draining = tokio::spawn(async move { runner.drain(Duration::from_secs(5), None).await });
+            for _ in 0..100 {
+                if r.runner.draining() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            r.runner.send_reply(&r.worker, "later", &[], false, None, Some("held-1")).unwrap();
+            draining.await.unwrap();
+            r.worker.id
+        };
+        let r = reopened(&path);
+        started(&r, &r.worker_log).await;
+        idle(&r.runner, worker).await;
+        let rows = r.store.messages(worker, 0).unwrap();
+        let mine: Vec<Id> = rows
+            .iter()
+            .filter(|m| matches!(&m.entry, Entry::User { text, .. } if text == "later"))
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(r.store.client_ids_of(worker, &mine).unwrap().get(&mine[0]), Some(&vec!["held-1".to_string()]));
+        assert!(r.store.client_send_seen(worker, "held-1").unwrap());
     }
 
     #[tokio::test]
