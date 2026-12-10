@@ -5645,6 +5645,33 @@ fn a_sent_message_keeps_the_chat_following_while_its_marks_arrive() {
 }
 
 #[test]
+fn each_send_state_is_drawn_once_at_the_bottom_of_a_following_chat() {
+    for (name, size) in [("desktop", [1280.0, 720.0]), ("phone", [390.0, 844.0])] {
+        let rig = rig();
+        let s = long_chat(&rig, 30);
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_session(s.id, s.project_id);
+        until(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 150);
+        h.run_steps(6);
+        let ob = h.state_mut().outbox_for_test();
+        let ids: Vec<String> = ["one sending", "two sent", "three waiting", "four failed"]
+            .iter()
+            .map(|t| ob.queue(s.id, t, Vec::new(), false, None, 1).client_id.unwrap())
+            .collect();
+        ob.accepted(&ids[1]);
+        ob.failed(&ids[2], "offline", true, i64::MAX / 2);
+        ob.failed(&ids[3], "the server said no", false, 1);
+        h.run_steps(8);
+        assert!(h.state().follows(s.id), "{name}: not following with five pending states");
+        for t in ["one sending", "two sent", "three waiting", "four failed"] {
+            assert_eq!(h.query_all_by_label_contains(t).count(), 1, "{name}: {t} drawn once");
+        }
+        shot(&mut h, &format!("send-states-{name}"));
+    }
+}
+
+#[test]
 fn a_resize_keeps_following_the_bottom() {
     let rig = rig();
     let s = long_chat(&rig, 30);
