@@ -8,7 +8,20 @@ All notable changes to Agentbench are listed here. The format follows
 
 ## [0.14.1] - 2026-12-12
 
+### Added
+- Every issue records its time per phase: planning, working (split into model, edits, reads, build and test, shell and other tools), waiting for review, waiting on the model provider and waiting on the harness. The issue view and the terminal app show the phase line, and active time leaves the provider and harness waits out. `agentbench issue work --recompute` rebuilds the times from stored messages.
+- When sessions wait on the model route, the autopilot says so once, with the time it expects the route back, and the supervisor's check in on a worker mentions the wait and slow planning.
+- An intentional load list for the pressure watch: process names whose load is on purpose, such as a miner at idle priority. Their share is taken off the readings, so they never shrink the worker cap or message workers. Set it with `agentbench autopilot set --intentional`, in the API as `pressure_intentional`, or in the supervisor's autopilot tool. See docs/pressure.md.
+
+### Changed
+- Under load the autopilot no longer asks workers to wait. It tells them what it measured and to run heavy builds under `nice` and a memory limit.
+- The stuck check leaves provider and harness waits out of a session's quiet time, so a session waiting on the model is not called stuck.
+- Slash commands (`/model`, `/thinking`, `/title`, `/clear`, `/compact`) are stored as messages you sent, so they end Delivered like any other message. A refused command shows Failed with the server's reason and can be retried.
+- The API is v40 and the change is additive: phase times in each issue's work record and the intentional load list on the autopilot settings. Older apps keep working.
+- The desktop UI tests no longer depend on the fonts, clipboard or display of the machine running them, and they run in CI.
+
 ### Fixed
+- A message is painted once in the chat. The stored row wins over the outbox copy and the server's queued line, so a sent message no longer shows twice.
 - A message sent to a running session no longer leaves a Sent copy behind after you press Stop. The stop reply names the dropped messages, and every window removes them. A notice row says a queued message was taken back.
 - Sending a message no longer switches off following at the bottom of the chat. An Autoscroll paused chip and a Jump to latest button show when following is off. Set AGENTBENCH_TRACE_SCROLL=1 to log when following changes.
 - A message held while the server restarts keeps its id, so it is not shown twice.

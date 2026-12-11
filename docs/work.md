@@ -12,6 +12,8 @@ Each gap between two rows is charged to the row before it, the tool or model ste
 
 Active time leaves out provider wait and harness wait. The old figure stays visible as elapsed.
 
+The phase times come as `phases` in the work record of `GET /api/issues/ID/work`, from API 40 (`API_WORK_PHASES`). Older servers send no phases and the app shows no phase line.
+
 Totals are written when a session's status changes, so a turn end and a restart both refresh them. The columns stay in `issue_work` when a session is deleted, so the totals outlive the messages.
 
 `agentbench issue work --recompute [--all]` rebuilds the columns for rows that still have messages (`--all` also rows already filled). Rows whose session was deleted are counted and left as recorded.
