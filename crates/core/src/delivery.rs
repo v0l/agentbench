@@ -236,7 +236,9 @@ impl Outbox {
 
     pub fn seen(&mut self, rows: &[Message]) {
         for row in rows.iter().filter(|r| matches!(r.entry, crate::Entry::Notice { .. })) {
-            self.items.retain(|o| o.state == SendState::Delivered || !row.client_ids.contains(&o.client_id));
+            self.items.retain(|o| {
+                o.state == SendState::Delivered || !row.client_ids.contains(&o.client_id)
+            });
         }
         for row in rows.iter().filter(|r| !matches!(r.entry, crate::Entry::Notice { .. })) {
             for id in &row.client_ids {
@@ -391,7 +393,8 @@ mod tests {
         let (mut o, id) = queued();
         o.accepted(&id);
         let mut notice = row(Some(&id));
-        notice.entry = Entry::Notice { text: "a queued message was taken back when the agent stopped".into() };
+        notice.entry =
+            Entry::Notice { text: "a queued message was taken back when the agent stopped".into() };
         o.seen(&[notice]);
         o.withdraw(session(), std::slice::from_ref(&id), &["squash lumina".to_string()]);
         assert!(o.is_empty(), "{:?}", o.state_of(&id));

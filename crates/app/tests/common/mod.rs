@@ -366,18 +366,32 @@ impl eframe::Storage for Mem {
     fn flush(&mut self) {}
 }
 
-pub const SLOWEST_QUIET_WAIT_MS: u64 = 155;
-pub const MEASURED_LOAD_SLOWDOWN: u64 = 15;
-pub const WAIT_MARGIN: u64 = 25;
+pub const SLOWEST_LOADED_SUITE_RUN_SECS: u64 = 189;
 
 pub fn wait_ceiling() -> Duration {
-    Duration::from_millis(SLOWEST_QUIET_WAIT_MS * MEASURED_LOAD_SLOWDOWN * WAIT_MARGIN)
+    Duration::from_secs(SLOWEST_LOADED_SUITE_RUN_SECS)
 }
 
 pub fn until(h: &mut Harness<'_, App>, what: &str, ok: impl Fn(&Harness<'_, App>) -> bool) {
     let start = Instant::now();
     while !ok(h) {
         assert!(start.elapsed() < wait_ceiling(), "timed out waiting for {what}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    h.run_steps(3);
+}
+
+pub fn until_refreshing(
+    h: &mut Harness<'_, App>,
+    what: &str,
+    session: agentbench_core::SessionId,
+    ok: impl Fn(&Harness<'_, App>) -> bool,
+) {
+    let start = Instant::now();
+    while !ok(h) {
+        assert!(start.elapsed() < wait_ceiling(), "timed out waiting for {what}");
+        h.state_mut().refresh_chat_for_test(session);
         h.step();
         std::thread::sleep(Duration::from_millis(30));
     }

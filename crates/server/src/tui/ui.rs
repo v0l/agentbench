@@ -1614,7 +1614,10 @@ mod tests {
         let mut running = session(SessionStatus::Running);
         running.queued = vec!["squash lumina".into()];
         a.open(running.clone(), vec![msg(1, Entry::user("go"))]);
-        a.reply(crate::tui::app::Reply::Refreshed(running.clone(), vec![msg(2, Entry::user("squash lumina"))]));
+        a.reply(crate::tui::app::Reply::Refreshed(
+            running.clone(),
+            vec![msg(2, Entry::user("squash lumina"))],
+        ));
         let shown = joined(&render(&mut a, 40, 12));
         assert!(!shown.contains("(queued)"), "{shown}");
         assert_eq!(shown.matches("squash lumina").count(), 1, "{shown}");
@@ -1623,6 +1626,9 @@ mod tests {
         running.queued = vec!["squash lumina".into()];
         a.reply(crate::tui::app::Reply::Refreshed(running, Vec::new()));
         let shown = joined(&render(&mut a, 40, 12));
-        assert!(shown.contains("squash lumina  (queued)"), "a new send of the same words queues again: {shown}");
+        assert!(
+            shown.contains("squash lumina  (queued)"),
+            "a new send of the same words queues again: {shown}"
+        );
     }
 }

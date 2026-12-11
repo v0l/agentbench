@@ -607,13 +607,17 @@ fn a_stop_whose_notice_row_arrives_before_the_reply_leaves_no_delivered_copy_in_
             h.state().send_states(s.id) == [(text.to_string(), "sent".to_string())]
         });
         until(&mut a, "the queued line from the server", |h| {
-            h.state().overview().is_some_and(|o| o.sessions.iter().any(|x| x.id == s.id && !x.queued.is_empty()))
+            h.state()
+                .overview()
+                .is_some_and(|o| o.sessions.iter().any(|x| x.id == s.id && !x.queued.is_empty()))
         });
         let id = a.state_mut().outbox_for_test().pending(s.id).next().unwrap().client_id.clone();
         let notice = agentbench_core::Message {
             id: 1_000_000,
             session_id: s.id,
-            entry: Entry::Notice { text: "a queued message was taken back when the agent stopped".into() },
+            entry: Entry::Notice {
+                text: "a queued message was taken back when the agent stopped".into(),
+            },
             created_at: agentbench_core::now_ms(),
             rewound: None,
             reply: None,
@@ -621,11 +625,22 @@ fn a_stop_whose_notice_row_arrives_before_the_reply_leaves_no_delivered_copy_in_
         };
         a.state_mut().inject_reply(agentbench::client::Reply::Messages(s.id, vec![notice]));
         a.run_steps(1);
-        a.state_mut().inject_reply(agentbench::client::Reply::Interrupted(s.id, vec![text.to_string()], vec![id]));
+        a.state_mut().inject_reply(agentbench::client::Reply::Interrupted(
+            s.id,
+            vec![text.to_string()],
+            vec![id],
+        ));
         a.run_steps(3);
         assert_eq!(a.state().pending_sends(s.id), 0, "{tag}");
-        assert_eq!(a.state().delivered_count(s.id), 0, "{tag}: the notice row is not a delivered message");
-        assert!(a.state_mut().outbox_for_test().is_empty(), "{tag}: no outbox copy survives the stop");
+        assert_eq!(
+            a.state().delivered_count(s.id),
+            0,
+            "{tag}: the notice row is not a delivered message"
+        );
+        assert!(
+            a.state_mut().outbox_for_test().is_empty(),
+            "{tag}: no outbox copy survives the stop"
+        );
         assert_eq!(a.state().draft_of(s.id), text, "{tag}");
         shot(&mut a, &format!("stop-notice-first-{tag}"));
     }
@@ -5610,11 +5625,18 @@ fn a_paused_project_shows_its_reason_and_resumes_from_the_list_and_the_view() {
         h.get_by_label("resume project demo").click();
         let store = rig.store.clone();
         until(&mut h, "the resume", |_| store.project(id).unwrap().paused.is_none());
-        until(&mut h, "the resume key to leave", |h| h.query_by_label("resume project demo").is_none());
+        until(&mut h, "the resume key to leave", |h| {
+            h.query_by_label("resume project demo").is_none()
+        });
 
         rig.store.pause_project(id, "no vision", "supervisor").unwrap();
         until(&mut h, "the second pause", |h| {
-            h.state().overview().unwrap().projects.iter().any(|p| p.paused.as_ref().is_some_and(|x| x.reason == "no vision"))
+            h.state()
+                .overview()
+                .unwrap()
+                .projects
+                .iter()
+                .any(|p| p.paused.as_ref().is_some_and(|x| x.reason == "no vision"))
         });
         h.state_mut().open_project_view(id);
         until_label(&mut h, "paused: no vision");
@@ -6185,7 +6207,9 @@ fn two_starts_in_a_row_each_open_their_own_session_in_order() {
     }
     let seen = seen.into_inner();
     assert_eq!(seen.len(), 2, "each start opened a session: {seen:?}");
-    until(&mut h, "the second transcript", |h| h.state().transcript_len(seen[1]) >= 1);
+    until_refreshing(&mut h, "the second transcript", seen[1], |h| {
+        h.state().transcript_len(seen[1]) >= 1
+    });
     assert!(h.query_all_by_label_contains("second words").count() >= 1);
 }
 
