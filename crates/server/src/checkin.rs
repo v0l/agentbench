@@ -179,6 +179,30 @@ pub fn waited_ms(store: &crate::store::Store, id: SessionId, now: i64) -> i64 {
     p.provider_wait_ms + p.harness_wait_ms
 }
 
+pub fn resume_time(text: &str) -> Option<String> {
+    let at = text.find("resumes at ").map(|i| i + 11).or_else(|| text.find("next at ").map(|i| i + 8))?;
+    let word = text[at..].split_whitespace().next()?;
+    let ok = word.len() == 5 && word.as_bytes()[2] == b':' && word.bytes().enumerate().all(|(i, b)| i == 2 || b.is_ascii_digit());
+    ok.then(|| word.to_string())
+}
+
+pub fn model_route_wait(store: &crate::store::Store, id: SessionId) -> Option<String> {
+    let rows = agentbench_core::shown(&store.messages(id, 0).unwrap_or_default());
+    let last = rows.iter().rev().find(|m| !matches!(m.entry, Entry::Diagnostics { .. }))?;
+    match &last.entry {
+        Entry::Warning { text } if crate::phases::is_provider_text(text) => {
+            let until = resume_time(text).map(|t| format!(" until {t} UTC")).unwrap_or_default();
+            Some(format!("waiting on the model route{until}"))
+        }
+        _ => None,
+    }
+}
+
+pub fn planning_hint(store: &crate::store::Store, session: &Session) -> Option<String> {
+    let issue = session.issue_id?;
+    store.issue_work(issue).ok()?.times.slow_planning.filter(|s| s.starts_with("slow planning"))
+}
+
 struct Facts {
     commits_this_turn: usize,
     last_commit: i64,
@@ -406,7 +430,15 @@ impl Autopilot {
             .unwrap_or(session.created_at);
         let escalating = stuck && !fresh.is_empty() && flag(store, autopilot::AUTO_ESCALATE);
         let note = if escalating { "Auto-escalate is on: the session was stopped and a takeover started on the top model." } else { "" };
-        let body = report(session, first_on_issue, &t, &f, now, &reasons, note);
+        let mut hints: Vec<String> = Vec::new();
+        if let Some(h) = model_route_wait(store, session.id) {
+            hints.push(h);
+        }
+        if let Some(h) = planning_hint(store, session) {
+            hints.push(h);
+        }
+        let note = hints.iter().fold(note.to_string(), |n, h| if n.is_empty() { format!("- {h}") } else { format!("{n}\n- {h}") });
+        let body = report(session, first_on_issue, &t, &f, now, &reasons, &note);
         if stuck {
             if !fresh.is_empty() {
                 crate::process::stuck(store, session, &reasons);

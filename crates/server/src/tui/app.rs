@@ -77,6 +77,7 @@ pub enum Reply {
     Changed(Result<Id, String>),
     Usage(agentbench_core::UsageReport),
     Pressure(Option<agentbench_core::HostPressure>),
+    Work(Option<agentbench_core::work::IssueWork>),
     Sent(String),
     SendFailed(String, String, bool),
     Failed(String),
@@ -134,6 +135,7 @@ pub struct App {
     pub reply_to: Option<(Id, String)>,
     pub report: Option<agentbench_core::UsageReport>,
     pub pressure: Option<agentbench_core::HostPressure>,
+    pub work: Option<agentbench_core::work::IssueWork>,
     pub line_at: usize,
     pub standalone: bool,
     pub filter: ChatFilter,
@@ -195,6 +197,7 @@ impl App {
             reply_to: None,
             report: None,
             pressure: None,
+            work: None,
             line_at: 0,
             prompts: std::cell::RefCell::new(None),
             standalone: false,
@@ -335,6 +338,10 @@ impl App {
                 if matches!(self.overlay, Overlay::Sessions { .. }) {
                     self.overlay = Overlay::Sessions { items, at: 0 };
                 }
+            }
+            Reply::Work(w) => {
+                self.work = w;
+                self.dirty = true;
             }
             Reply::Pressure(p) => {
                 self.pressure = p;

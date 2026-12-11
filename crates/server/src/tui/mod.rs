@@ -280,6 +280,10 @@ impl Backend for Loop {
                     self.spawn(async move { Ok(Some(Reply::Usage(net.usage().await?))) });
                     let net = self.net.clone();
                     self.spawn(async move { Ok(net.pressure().await.ok().map(Reply::Pressure)) });
+                    if let Some(issue) = app.session.as_ref().and_then(|s| s.issue_id) {
+                        let net = self.net.clone();
+                        self.spawn(async move { Ok(Some(Reply::Work(net.issue_work(issue).await.ok()))) });
+                    }
                 }
             }
             Reply::Refreshed(..) => {

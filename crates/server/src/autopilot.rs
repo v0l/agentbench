@@ -6131,6 +6131,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_worker_whose_only_quiet_time_was_the_model_route_is_waiting_not_stuck() {
+        let r = rig(LONG);
+        let (sid, path) = running_worker(&r).await;
+        let now = crate::store::now();
+        write_files(&path, 0, 1, ms(now));
+        r.ap.tick_at(now + 1000);
+        write_files(&path, 1, 45, ms(now));
+        r.store.add_message(sid, &Entry::Warning { text: "h m: quota exhausted, resumes at 23:15 UTC (in 1h)".into() }).unwrap();
+        r.ap.tick_at(now + 46 * 60_000);
+        assert!(!crate::checkin::is_stuck(&r.store, sid));
+        let told = check_ins(&r).await;
+        assert!(told.iter().all(|t| !t.contains("STUCK")), "{told:?}");
+        assert!(told.iter().any(|t| t.contains("waiting on the model route until 23:15 UTC")), "{told:?}");
+    }
+
+    #[tokio::test]
+    async fn the_provider_stall_is_said_once_per_episode() {
+        let r = rig(LONG);
+        let (sid, _) = running_worker(&r).await;
+        let until = crate::store::now() + 3_600_000;
+        crate::quota::set_paused(&r.store, sid, Some(until));
+        r.ap.tick();
+        r.ap.tick();
+        idle(&r, r.boss.unwrap()).await;
+        let said = feed(&r).iter().filter(|t| t.contains("waiting on the model route until")).count();
+        assert_eq!(said, 1);
+        let told = said_to_boss(&r).iter().filter(|t| t.contains("provider_stall:")).count();
+        assert_eq!(told, 1);
+        crate::quota::set_paused(&r.store, sid, None);
+        r.ap.tick();
+        crate::quota::set_paused(&r.store, sid, Some(until));
+        r.ap.tick();
+        assert_eq!(feed(&r).iter().filter(|t| t.contains("waiting on the model route until")).count(), 2, "a new episode says it again");
+    }
+
+    #[tokio::test]
     async fn a_worker_with_45_dirty_files_edited_minutes_ago_is_not_stuck() {
         let r = rig(LONG);
         let (sid, path) = running_worker(&r).await;

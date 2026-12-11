@@ -963,6 +963,44 @@ fn work_section_reads_at(size: [f32; 2], name: &str) {
     assert_eq!(h.state().work_report(done).unwrap().estimate.as_ref().unwrap().sample, 8);
 }
 
+fn phase_line_reads_at(size: [f32; 2], name: &str) {
+    use agentbench_core::work::{Phases, ToolSplit};
+    let rig = rig();
+    let (open, _) = work_record(&rig);
+    let tree = rig.store.worktrees(None).unwrap().into_iter().find(|w| w.main).unwrap();
+    let w = rig.store.add_session(tree.id, "echo", "phased", Some("code"), Some(open)).unwrap();
+    let phases = Phases {
+        planning_ms: 6 * 60_000,
+        working_ms: 61 * 60_000,
+        tools: ToolSplit { build_ms: 15 * 60_000, model_ms: 22 * 60_000, edit_ms: 4 * 60_000, ..Default::default() },
+        review_wait_ms: 4 * 60_000,
+        provider_wait_ms: 192 * 60_000,
+        ..Default::default()
+    };
+    rig.store.work_store_phases(open, w.id, &phases).unwrap();
+    let mut h = harness_at(rig.url.clone(), size);
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    h.state_mut().show_issue_work(open);
+    until(&mut h, "the report", |h| h.state().work_report(open).is_some_and(|r| r.times.phases.recorded()));
+    h.run_steps(4);
+    if size[0] < 720.0 {
+        click_label(&mut h, "todo 2");
+    }
+    h.get_by_label_contains("provider wait 3h 12m").scroll_to_me();
+    h.run_steps(3);
+    shot(&mut h, name);
+}
+
+#[test]
+fn the_phase_line_shows_on_the_issue_at_desktop_size() {
+    phase_line_reads_at([1280.0, 720.0], "phases-desktop");
+}
+
+#[test]
+fn the_phase_line_shows_on_the_issue_at_phone_size() {
+    phase_line_reads_at([390.0, 844.0], "phases-phone");
+}
+
 #[test]
 fn the_work_section_shows_the_estimate_and_actual_at_desktop_size() {
     work_section_reads_at([1280.0, 800.0], "work-desktop");

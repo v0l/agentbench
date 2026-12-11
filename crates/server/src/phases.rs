@@ -28,6 +28,11 @@ fn command_of(input: &serde_json::Value) -> &str {
     input.get("command").and_then(|c| c.as_str()).unwrap_or_default()
 }
 
+pub fn is_provider_text(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    PROVIDER_WORDS.iter().any(|w| t.contains(w))
+}
+
 fn kind_of(entry: &Entry) -> Kind {
     match entry {
         Entry::Assistant { .. } | Entry::Thinking { .. } => Kind::Model,
@@ -45,7 +50,7 @@ fn kind_of(entry: &Entry) -> Kind {
         }
         Entry::Warning { text } | Entry::Notice { text } | Entry::Error { text } => {
             let t = text.to_ascii_lowercase();
-            if PROVIDER_WORDS.iter().any(|w| t.contains(w)) {
+            if is_provider_text(text) {
                 Kind::Provider
             } else if HARNESS_WORDS.iter().any(|w| t.contains(w)) {
                 Kind::Harness

@@ -393,6 +393,25 @@ impl Store {
         self.issue_work_at(id, now())
     }
 
+    pub fn work_store_phases(&self, issue: Id, session: SessionId, p: &Phases) -> Result<()> {
+        self.db().execute(
+            "UPDATE issue_work SET planning_ms = ?3, working_ms = ?4, tools = ?5, review_wait_ms = ?6,
+             provider_wait_ms = ?7, harness_wait_ms = ?8, first_edit_at = ?9 WHERE issue_id = ?1 AND session_id = ?2",
+            params![
+                issue,
+                session,
+                p.planning_ms,
+                p.working_ms,
+                serde_json::to_string(&p.tools).unwrap_or_else(|_| "{}".into()),
+                p.review_wait_ms,
+                p.provider_wait_ms,
+                p.harness_wait_ms,
+                p.first_edit_at
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn work_recompute(&self, all: bool) -> Result<(usize, usize)> {
         let rows: Vec<(Id, SessionId, i64)> = {
             let db = self.db();
@@ -415,21 +434,7 @@ impl Store {
             }
             let at = m.last().map_or(0, |l| l.created_at);
             let p = crate::phases::phase_times(&agentbench_core::shown(&m), at);
-            self.db().execute(
-                "UPDATE issue_work SET planning_ms = ?3, working_ms = ?4, tools = ?5, review_wait_ms = ?6,
-                 provider_wait_ms = ?7, harness_wait_ms = ?8, first_edit_at = ?9 WHERE issue_id = ?1 AND session_id = ?2",
-                params![
-                    issue,
-                    session,
-                    p.planning_ms,
-                    p.working_ms,
-                    serde_json::to_string(&p.tools).unwrap_or_else(|_| "{}".into()),
-                    p.review_wait_ms,
-                    p.provider_wait_ms,
-                    p.harness_wait_ms,
-                    p.first_edit_at
-                ],
-            )?;
+            self.work_store_phases(issue, session, &p)?;
             done += 1;
         }
         Ok((done, gone))

@@ -26,6 +26,16 @@ fn state_color(state: agentbench_core::PressureState) -> Color {
     }
 }
 
+pub fn work_row(app: &App, width: usize) -> Option<Line<'static>> {
+    let w = app.work.as_ref()?;
+    let issue = app.session.as_ref()?.issue_id?;
+    if w.issue_id != issue || !w.times.phases.recorded() {
+        return None;
+    }
+    let text = agentbench_core::work::phase_line(&w.times.phases);
+    Some(line(piece(&truncate(&text, width), dim())))
+}
+
 pub fn pressure_rows(app: &App, width: usize) -> Vec<Line<'static>> {
     let Some(p) = app.pressure.as_ref().filter(|p| !p.areas.is_empty()) else { return Vec::new() };
     let names: usize = p.areas.iter().map(|a| cols(&a.area.short().to_lowercase()) + 1).sum();
@@ -822,7 +832,10 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &mut View) {
     let composer_h = (composer_rows.len() - shown_from) as u16;
 
     let choosing = app.choosing();
-    let pressure = pressure_rows(app, width);
+    let mut pressure = pressure_rows(app, width);
+    if let Some(row) = work_row(app, width) {
+        pressure.insert(0, row);
+    }
     let side: Vec<Line<'static>> = if app.overlay == Overlay::Pressure {
         pressure_overlay(app, width)
     } else if app.overlay != Overlay::None {
@@ -1326,6 +1339,50 @@ mod tests {
         a.key(with(crossterm::event::KeyCode::Char('p'), crossterm::event::KeyModifiers::CONTROL), 10);
         let list = joined(&render(&mut a, 60, 14));
         assert!(list.contains("top contributors") && list.contains("34% session #2043 Basalt comparison 14G"), "{list}");
+    }
+
+    fn worked_session() -> (App, agentbench_core::work::IssueWork) {
+        use agentbench_core::work::{IssueWork, Phases, ToolSplit, WorkTimes};
+        let mut s = session(SessionStatus::Idle);
+        s.issue_id = Some(7);
+        let mut a = app();
+        a.open(s, vec![msg(1, Entry::user("hi"))]);
+        let phases = Phases {
+            planning_ms: 6 * 60_000,
+            working_ms: 61 * 60_000,
+            tools: ToolSplit { build_ms: 15 * 60_000, model_ms: 22 * 60_000, edit_ms: 4 * 60_000, ..Default::default() },
+            review_wait_ms: 4 * 60_000,
+            provider_wait_ms: 192 * 60_000,
+            ..Default::default()
+        };
+        let w = IssueWork { issue_id: 7, times: WorkTimes { phases, ..Default::default() }, ..Default::default() };
+        (a, w)
+    }
+
+    #[test]
+    fn the_phase_line_shows_under_the_title_of_an_issue_session() {
+        let (mut a, w) = worked_session();
+        a.work = Some(w);
+        let rows = render(&mut a, 120, 14);
+        let text = joined(&rows);
+        assert!(
+            text.contains("planning 6m, working 1h 1m (build and test 15m, model 22m, edits 4m), review 4m, provider wait 3h 12m"),
+            "{text}"
+        );
+        let narrow = render(&mut a, 40, 14);
+        assert!(narrow.iter().all(|r| cols(r) <= 40), "{narrow:?}");
+    }
+
+    #[test]
+    fn no_phase_line_for_another_issue_or_before_anything_is_recorded() {
+        let (mut a, mut w) = worked_session();
+        w.issue_id = 8;
+        a.work = Some(w);
+        assert!(!joined(&render(&mut a, 120, 14)).contains("planning"));
+        let (mut a, mut w) = worked_session();
+        w.times.phases = Default::default();
+        a.work = Some(w);
+        assert!(!joined(&render(&mut a, 120, 14)).contains("planning"));
     }
 
     #[test]

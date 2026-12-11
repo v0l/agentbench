@@ -127,6 +127,10 @@ impl Net {
         self.get("/api/usage").await
     }
 
+    pub async fn issue_work(&self, id: Id) -> Result<agentbench_core::work::IssueWork, String> {
+        self.get(&format!("/api/issues/{id}/work")).await
+    }
+
     pub async fn pressure(&self) -> Result<Option<agentbench_core::HostPressure>, String> {
         let state: agentbench_core::AutopilotState = self.get("/api/autopilot").await?;
         Ok(state.pressure.filter(|p| p.enabled))

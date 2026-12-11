@@ -363,6 +363,40 @@ fn slow_planning_needs_eight_samples_and_then_the_quartile_range() {
 }
 
 #[test]
+fn the_check_in_hint_names_slow_planning_only_with_enough_history() {
+    let (s, p, tree) = rig();
+    let past = finished(&s, tree, p, 8);
+    {
+        let db = s.db_for_test();
+        for (n, i) in past.iter().enumerate() {
+            db.execute("UPDATE issue_work SET planning_ms = ?1 WHERE issue_id = ?2", params![(n as i64 + 1) * 60_000, i]).unwrap();
+        }
+    }
+    let i = issue(&s, p, &[], "");
+    let w = quota_session(&s, tree, i);
+    s.set_status(w, SessionStatus::Idle).unwrap();
+    stamp(&s, w, &[0, 600, 1320, 1330, 4930, 4940, 4990, 5000]);
+    let session = s.session(w).unwrap();
+    assert_eq!(crate::checkin::planning_hint(&s, &session).unwrap(), "slow planning: planning 22m against a typical 4m");
+    {
+        let db = s.db_for_test();
+        db.execute("DELETE FROM issue_record WHERE issue_id != ?1", [past[0]]).unwrap();
+    }
+    assert_eq!(crate::checkin::planning_hint(&s, &session), None);
+}
+
+#[test]
+fn the_cli_text_for_a_session_with_provider_wait_shows_the_phase_line() {
+    let (s, p, tree) = rig();
+    let i = issue(&s, p, &[], "");
+    let w = quota_session(&s, tree, i);
+    s.set_status(w, SessionStatus::Idle).unwrap();
+    let text = crate::work::issue_text(&s.issue_work(i).unwrap());
+    let line = text.lines().find(|l| l.starts_with("planning")).unwrap();
+    assert_eq!(line, "planning 20s, working 30s (build and test 0s, model 0s, edits 10s), review 1m, provider wait 1h");
+}
+
+#[test]
 fn the_rest_shape_carries_the_phases() {
     let (s, p, tree) = rig();
     let i = issue(&s, p, &[], "");
