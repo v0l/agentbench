@@ -4142,6 +4142,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_command_row_before_a_clear_stays_in_the_transcript() {
+        let agent = Foldy::new(10, 0, &[]);
+        let (runner, s) = setup(Box::new(agent.clone()));
+        runner.send_reply(&s, "/model high", &[], false, None, Some("c-1")).unwrap();
+        runner.send_reply(&fresh_session(&runner, s.id), "/clear", &[], false, None, Some("c-2")).unwrap();
+        let shown = agentbench_core::shown(&runner.store().messages(s.id, 0).unwrap());
+        let said: Vec<&str> = shown
+            .iter()
+            .filter_map(|m| match &m.entry {
+                Entry::User { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, ["/model high", "/clear"]);
+        let ids: Vec<Id> = runner.store().messages(s.id, 0).unwrap().iter().map(|m| m.id).collect();
+        let linked = runner.store().client_ids_of(s.id, &ids).unwrap();
+        let has = |c: &str| linked.values().any(|v| v == &[c.to_string()]);
+        assert!(has("c-1") && has("c-2"), "{linked:?}");
+        assert!(runner.store().messages_since_summary(s.id).unwrap().iter().all(|m| !matches!(&m.entry, Entry::User { text, .. } if text == "/model high")));
+    }
+
+    #[tokio::test]
     async fn an_idle_chat_is_folded_once_the_delay_has_passed() {
         let agent = Foldy::new(600, 0, &[400]);
         let (runner, s) = idle_chat(&agent).await;
