@@ -6223,8 +6223,9 @@ fn two_starts_in_a_row_each_open_their_own_session_in_order() {
     }
     let seen = seen.into_inner();
     assert_eq!(seen.len(), 2, "each start opened a session: {seen:?}");
-    until_refreshing(&mut h, "the second transcript", seen[1], |h| {
+    until_refreshing(&mut h, "the second prompt on screen", seen[1], |h| {
         h.state().transcript_len(seen[1]) >= 1
+            && h.query_all_by_label_contains("second words").count() >= 1
     });
     assert!(h.query_all_by_label_contains("second words").count() >= 1);
 }
