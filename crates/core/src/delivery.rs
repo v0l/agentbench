@@ -235,7 +235,10 @@ impl Outbox {
     }
 
     pub fn seen(&mut self, rows: &[Message]) {
-        for row in rows {
+        for row in rows.iter().filter(|r| matches!(r.entry, crate::Entry::Notice { .. })) {
+            self.items.retain(|o| o.state == SendState::Delivered || !row.client_ids.contains(&o.client_id));
+        }
+        for row in rows.iter().filter(|r| !matches!(r.entry, crate::Entry::Notice { .. })) {
             for id in &row.client_ids {
                 if let Some(o) = self.get_mut(id) {
                     log::info!(
@@ -381,6 +384,18 @@ mod tests {
         let mut o = Outbox::default();
         let body = o.queue(session(), "squash lumina", Vec::new(), false, None, 1_000);
         (o, body.client_id.unwrap())
+    }
+
+    #[test]
+    fn the_withdraw_notice_row_taken_before_the_stop_reply_leaves_no_delivered_copy() {
+        let (mut o, id) = queued();
+        o.accepted(&id);
+        let mut notice = row(Some(&id));
+        notice.entry = Entry::Notice { text: "a queued message was taken back when the agent stopped".into() };
+        o.seen(&[notice]);
+        o.withdraw(session(), std::slice::from_ref(&id), &["squash lumina".to_string()]);
+        assert!(o.is_empty(), "{:?}", o.state_of(&id));
+        assert!(o.echoed_texts(session(), &[]).is_empty());
     }
 
     #[test]
