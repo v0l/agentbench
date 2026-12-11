@@ -166,8 +166,8 @@ fn every_slash_command_the_server_runs_ends_delivered_and_a_refused_one_failed_w
     let session = first_session(&rig);
     h.state_mut().open_session(session.id, session.project_id);
     wait(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 2);
-    let mut want = 0;
-    for c in agentbench_core::SLASH.iter().filter(|c| matches!(c.name, "model" | "thinking" | "title" | "clear")) {
+    let accepted = agentbench_core::SLASH.iter().filter(|c| matches!(c.name, "model" | "thinking" | "title" | "clear"));
+    for (n, c) in accepted.enumerate() {
         let text = match c.name {
             "model" => "/model high".to_string(),
             "thinking" => "/thinking low".to_string(),
@@ -175,7 +175,7 @@ fn every_slash_command_the_server_runs_ends_delivered_and_a_refused_one_failed_w
             other => format!("/{other}"),
         };
         h.state_mut().send_from_composer(session.id, &text, Vec::new(), false, None);
-        want += 1;
+        let want = n + 1;
         wait(&mut h, &format!("{text} to be delivered"), |h| h.state().delivered_count(session.id) >= want);
         assert_eq!(user_rows(&rig, session.id, &text), 1, "{text} is one stored row");
         assert_eq!(h.state().pending_sends(session.id), 0, "{text} left the outbox");
