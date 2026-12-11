@@ -1,6 +1,6 @@
 # Host pressure
 
-The autopilot halves its worker cap when the host is stalled for a sustained time, and tells running workers to hold heavy builds.
+The autopilot halves its worker cap when the host is under sustained load, and sends running workers what it measured. The message never asks them to wait: it tells them to keep working, to run heavy builds and tests under `systemd-run --user --scope -p MemoryMax=<size>` and `nice -n 19`, and never to invent a load limit.
 
 ## What counts
 
@@ -24,6 +24,23 @@ ignored: /core (not used by workers), io busy on core 99 percent
 ```
 
 The system wide `/proc/pressure/io` stays in the readings (`io_some10`) for display, and is only used when no device could be resolved.
+
+## Intentional load
+
+Some load is on purpose, for example a miner the user runs at idle priority. The setting `autopilot_pressure_intentional` lists process names, comma separated, matched as a part of the process name without case. It is empty by default and read on every sample, so a change needs no restart.
+
+```
+agentbench autopilot set --intentional scruple
+agentbench autopilot set --intentional
+```
+
+The second line clears the list. Over the API it is `pressure_intentional`, a list of strings, on `PATCH /api/autopilot` and in its reply; the supervisor's `autopilot` tool takes the same field.
+
+The share of a listed process in an area is taken off that area's reading before the lines are checked: its cores off cpu busy, its share off memory used and off disk busy. Load from the listed process alone therefore never scales the cap, never sends workers a message and is never named as the cause. The rest of the load still counts as before. When a reading is over its line only because of listed processes, the activity feed says once per episode, and the status line shows while it lasts:
+
+```
+load from an intentional process (scruple-idle): not acting
+```
 
 ## Where to see it
 
@@ -52,7 +69,7 @@ Each area lists the top three by share, sessions and processes together. A sessi
 
 ## Telling workers
 
-The pause message starts with a sentence for that session. The largest contributor of an area at pressure is told `You are the largest contributor to the host memory pressure: finish or reduce your own heavy run.` Others are told `The host is busy on memory because of session #2043 ..., not you.` The autopilot activity line names the contributor too. Each node worker still gets its own node's reading.
+The message to a worker starts with a sentence for that session. The largest contributor of an area at pressure is told `You are the largest contributor to the host memory pressure: finish or reduce your own heavy run.` Others are told `The host is busy on memory because of session #2043 ..., not you.` The autopilot activity line names the contributor too. Each node worker still gets its own node's reading.
 
 ## The widget
 

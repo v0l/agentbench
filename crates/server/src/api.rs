@@ -2998,6 +2998,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_intentional_load_list_round_trips_over_the_api() {
+        let f = fixture();
+        let (_, a) = call(&f.app, "GET", "/api/autopilot", None, T).await;
+        assert_eq!(a["pressure_intentional"], json!([]));
+        let (s, a) = call(&f.app, "PATCH", "/api/autopilot", Some(json!({"pressure_intentional": [" scruple ", ""]})), T).await;
+        assert_eq!(s, StatusCode::OK, "{a}");
+        assert_eq!(a["pressure_intentional"], json!(["scruple"]));
+        let (_, a) = call(&f.app, "GET", "/api/autopilot", None, T).await;
+        assert_eq!(a["pressure_intentional"], json!(["scruple"]));
+        assert!(a["activity"].as_array().unwrap().iter().any(|x| x["text"] == "intentional load processes: scruple"), "{a}");
+        let (_, a) = call(&f.app, "PATCH", "/api/autopilot", Some(json!({"pressure_intentional": []})), T).await;
+        assert_eq!(a["pressure_intentional"], json!([]));
+    }
+
+    #[tokio::test]
     async fn a_copy_of_the_store_says_so_in_the_overview() {
         let f = fixture();
         let (_, o) = call(&f.app, "GET", "/api/overview", None, T).await;
