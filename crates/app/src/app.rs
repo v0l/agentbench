@@ -890,7 +890,7 @@ pub struct App {
     jump: Option<Tile>,
     awaiting: Vec<(Id, Option<Id>, Instant)>,
     unconfirmed: Vec<Session>,
-    consumed: HashSet<(SessionId, String)>,
+    consumed: agentbench_core::Consumed,
     outbox: agentbench_core::Outbox,
     cache_boot: Option<String>,
     title_sent: String,
@@ -1157,7 +1157,7 @@ impl App {
             jump: None,
             awaiting: Vec::new(),
             unconfirmed: Vec::new(),
-            consumed: HashSet::new(),
+            consumed: agentbench_core::Consumed::default(),
             outbox: storage
                 .and_then(|s| s.get_string("outbox"))
                 .map(|j| agentbench_core::Outbox::load(&j))

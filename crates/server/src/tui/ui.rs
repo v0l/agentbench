@@ -891,11 +891,15 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &mut View) {
         f.render_widget(Paragraph::new(pressure), pressure_area);
     }
     if app.lines_stale || view.width != width || view.expanded != app.expanded {
-        let queued = app.session.as_ref().map(|s| s.queued.as_slice()).unwrap_or_default();
+        let queued = app.session.as_ref().map(|s| s.queued.clone()).unwrap_or_default();
+        let mut queued = queued;
+        if let Some(s) = &app.session {
+            app.consumed.hide(s.id, &mut queued);
+        }
         let pending = app.session.as_ref().map(|s| app.outbox.labels(s.id)).unwrap_or_default();
         let (lines, starts) = transcript_marked(
             &app.messages,
-            queued,
+            &queued,
             &pending,
             app.expanded,
             width,
@@ -1602,5 +1606,23 @@ mod tests {
         let shown = joined(&render(&mut a, 40, 10));
         assert!(shown.contains("steer  (queued)"), "{shown}");
         assert!(shown.find("go").unwrap() < shown.find("steer").unwrap());
+    }
+
+    #[test]
+    fn a_queued_line_is_hidden_once_its_stored_row_arrives_while_the_overview_still_lists_it() {
+        let mut a = app();
+        let mut running = session(SessionStatus::Running);
+        running.queued = vec!["squash lumina".into()];
+        a.open(running.clone(), vec![msg(1, Entry::user("go"))]);
+        a.reply(crate::tui::app::Reply::Refreshed(running.clone(), vec![msg(2, Entry::user("squash lumina"))]));
+        let shown = joined(&render(&mut a, 40, 12));
+        assert!(!shown.contains("(queued)"), "{shown}");
+        assert_eq!(shown.matches("squash lumina").count(), 1, "{shown}");
+        running.queued = Vec::new();
+        a.reply(crate::tui::app::Reply::Refreshed(running.clone(), Vec::new()));
+        running.queued = vec!["squash lumina".into()];
+        a.reply(crate::tui::app::Reply::Refreshed(running, Vec::new()));
+        let shown = joined(&render(&mut a, 40, 12));
+        assert!(shown.contains("squash lumina  (queued)"), "a new send of the same words queues again: {shown}");
     }
 }

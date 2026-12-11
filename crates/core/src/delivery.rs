@@ -44,6 +44,27 @@ impl SendState {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Consumed(std::collections::HashSet<(SessionId, String)>);
+
+impl Consumed {
+    pub fn note(&mut self, session: SessionId, rows: &[Message]) {
+        for m in crate::shown(rows) {
+            if let crate::Entry::User { text, .. } = &m.entry {
+                self.0.insert((session, text.trim().to_string()));
+            }
+        }
+    }
+
+    pub fn retain_where(&mut self, mut keep: impl FnMut(SessionId, &str) -> bool) {
+        self.0.retain(|(sid, text)| keep(*sid, text));
+    }
+
+    pub fn hide(&self, session: SessionId, queued: &mut Vec<String>) {
+        queued.retain(|q| !self.0.contains(&(session, q.trim().to_string())));
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Outgoing {
     pub client_id: String,

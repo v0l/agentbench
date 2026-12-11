@@ -14,7 +14,7 @@ pub use approval::{
     API_APPROVALS, Approval, ApprovalChoice, ApprovalDecision, ApprovalKind, ChoiceKind, Decide, Fact, FactList,
     OpenApproval, Risk,
 };
-pub use delivery::{API_SEND_STATE, Outbox, Outgoing, SendAck, SendState, new_client_id};
+pub use delivery::{API_SEND_STATE, Consumed, Outbox, Outgoing, SendAck, SendState, new_client_id};
 pub use areas::{API_PRESSURE_AREAS, AreaReading, Contributor, ContributorKind, PressureArea};
 pub use reply::{API_REPLY, MessageClosed, OpenMessage, Reply, ReplyStatus};
 pub use view::{API_SEARCH, ChatFilter, SearchHit, SearchResults};

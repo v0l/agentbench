@@ -143,6 +143,7 @@ pub struct App {
     pub find: Option<Find>,
     pub starts: Vec<(Id, usize)>,
     pub outbox: agentbench_core::Outbox,
+    pub consumed: agentbench_core::Consumed,
     prompts: std::cell::RefCell<Option<(Instant, Vec<agentbench_core::prompts::Template>)>>,
 }
 
@@ -206,6 +207,7 @@ impl App {
             find: None,
             starts: Vec::new(),
             outbox: agentbench_core::Outbox::default(),
+            consumed: agentbench_core::Consumed::default(),
         }
     }
 
@@ -267,6 +269,15 @@ impl App {
         if self.session.as_ref().map(|s| s.id) != Some(session.id) {
             return;
         }
+        self.consumed.retain_where(|sid, text| {
+            sid == session.id && session.queued.iter().any(|q| q.trim() == text)
+        });
+        let fresh: Vec<Message> = incoming
+            .iter()
+            .filter(|m| !self.messages.iter().any(|x| x.id == m.id))
+            .cloned()
+            .collect();
+        self.consumed.note(session.id, &fresh);
         self.session = Some(session);
         self.outbox.seen(&incoming);
         for m in incoming {
