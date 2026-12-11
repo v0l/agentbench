@@ -1,6 +1,6 @@
 use crate::store::{Result, Store, now};
 use agentbench_core::work::{
-    self, BackfillReport, DiffFacts, Estimate, EstimateQuery, IssueFacts, IssueWork, Sample, WorkRow, WorkSummary,
+    self, BackfillReport, DiffFacts, Estimate, EstimateQuery, IssueFacts, IssueWork, Phases, Sample, WorkRow, WorkSummary,
 };
 use agentbench_core::{Entry, Id, Issue, IssueState, Session, SessionId, SessionStatus};
 use rusqlite::{OptionalExtension, params};
@@ -31,6 +31,15 @@ fn row_of(r: &rusqlite::Row) -> rusqlite::Result<WorkRow> {
         quota_units: r.get("quota_units")?,
         outcome: r.get("outcome")?,
         active_ms: r.get("active_ms")?,
+        phases: Phases {
+            planning_ms: r.get("planning_ms")?,
+            working_ms: r.get("working_ms")?,
+            tools: serde_json::from_str(&r.get::<_, String>("tools")?).unwrap_or_default(),
+            review_wait_ms: r.get("review_wait_ms")?,
+            provider_wait_ms: r.get("provider_wait_ms")?,
+            harness_wait_ms: r.get("harness_wait_ms")?,
+            first_edit_at: r.get("first_edit_at")?,
+        },
     })
 }
 
@@ -49,6 +58,7 @@ impl Store {
     pub fn work_sync_at(&self, id: SessionId, now: i64) -> Result<()> {
         let Ok(session) = self.session(id) else { return Ok(()) };
         let Some(issue) = session.issue_id else { return Ok(()) };
+        let phases = self.messages(id, 0).ok().filter(|m| !m.is_empty()).filter(|_| session.status != SessionStatus::Running).map(|m| crate::phases::phase_times(&agentbench_core::shown(&m), now));
         let db = self.db();
         db.execute(
             "INSERT OR IGNORE INTO issue_work (issue_id, session_id, started_at) VALUES (?1, ?2, ?3)",
@@ -98,6 +108,23 @@ impl Store {
                 ended
             ],
         )?;
+        if let Some(p) = phases {
+            db.execute(
+                "UPDATE issue_work SET planning_ms = ?3, working_ms = ?4, tools = ?5, review_wait_ms = ?6,
+                 provider_wait_ms = ?7, harness_wait_ms = ?8, first_edit_at = ?9 WHERE issue_id = ?1 AND session_id = ?2",
+                params![
+                    issue,
+                    id,
+                    p.planning_ms,
+                    p.working_ms,
+                    serde_json::to_string(&p.tools).unwrap_or_else(|_| "{}".into()),
+                    p.review_wait_ms,
+                    p.provider_wait_ms,
+                    p.harness_wait_ms,
+                    p.first_edit_at
+                ],
+            )?;
+        }
         Ok(())
     }
 
@@ -317,16 +344,36 @@ impl Store {
         let mut rows_now = rows.clone();
         for r in rows_now.iter_mut() {
             r.active_ms += self.running_extra(id, &r.session_id, now);
+            if r.outcome == work::OUTCOME_OPEN
+                && let Ok(sid) = r.session_id.parse::<SessionId>()
+                && let Ok(m) = self.messages(sid, 0)
+                && !m.is_empty()
+            {
+                r.phases = crate::phases::phase_times(&agentbench_core::shown(&m), now);
+            }
         }
         let estimate = self.work_estimate(&self.work_query_for(&issue))?;
+        let mut times = work::times(&rows_now, rounds, completed, now);
+        times.slow_planning = work::slow_planning(times.phases.planning_ms, &self.planning_history(issue.project_id, id)?);
         Ok(IssueWork {
             issue_id: id,
             totals: work::totals(&rows),
-            times: work::times(&rows_now, rounds, completed, now),
+            times,
             facts: record.map(|(_, _, f)| f),
             estimate: Some(estimate),
             rows: rows_now,
         })
+    }
+
+    pub fn planning_history(&self, project: Id, exclude: Id) -> Result<Vec<i64>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT SUM(w.planning_ms) FROM issue_work w JOIN issue_record r ON r.issue_id = w.issue_id
+             WHERE r.project_id = ?1 AND r.issue_id != ?2 GROUP BY r.issue_id HAVING SUM(w.planning_ms) > 0
+             ORDER BY r.completed_at DESC LIMIT 50",
+        )?;
+        let rows = stmt.query_map(params![project, exclude], |r| r.get::<_, i64>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn running_extra(&self, issue: Id, session: &str, now: i64) -> i64 {
@@ -344,6 +391,48 @@ impl Store {
 
     pub fn issue_work(&self, id: Id) -> Result<IssueWork> {
         self.issue_work_at(id, now())
+    }
+
+    pub fn work_recompute(&self, all: bool) -> Result<(usize, usize)> {
+        let rows: Vec<(Id, SessionId, i64)> = {
+            let db = self.db();
+            let sql = if all {
+                "SELECT issue_id, session_id, planning_ms + working_ms + review_wait_ms + provider_wait_ms FROM issue_work"
+            } else {
+                "SELECT issue_id, session_id, planning_ms + working_ms + review_wait_ms + provider_wait_ms FROM issue_work
+                 WHERE planning_ms + working_ms + review_wait_ms + provider_wait_ms = 0"
+            };
+            let mut stmt = db.prepare(sql)?;
+            let found = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            found.collect::<rusqlite::Result<_>>()?
+        };
+        let (mut done, mut gone) = (0, 0);
+        for (issue, session, _) in rows {
+            let m = self.messages(session, 0).unwrap_or_default();
+            if m.is_empty() {
+                gone += 1;
+                continue;
+            }
+            let at = m.last().map_or(0, |l| l.created_at);
+            let p = crate::phases::phase_times(&agentbench_core::shown(&m), at);
+            self.db().execute(
+                "UPDATE issue_work SET planning_ms = ?3, working_ms = ?4, tools = ?5, review_wait_ms = ?6,
+                 provider_wait_ms = ?7, harness_wait_ms = ?8, first_edit_at = ?9 WHERE issue_id = ?1 AND session_id = ?2",
+                params![
+                    issue,
+                    session,
+                    p.planning_ms,
+                    p.working_ms,
+                    serde_json::to_string(&p.tools).unwrap_or_else(|_| "{}".into()),
+                    p.review_wait_ms,
+                    p.provider_wait_ms,
+                    p.harness_wait_ms,
+                    p.first_edit_at
+                ],
+            )?;
+            done += 1;
+        }
+        Ok((done, gone))
     }
 
     pub fn work_backfilled(&self) -> Result<Option<BackfillReport>> {
@@ -513,6 +602,12 @@ pub fn issue_text(w: &IssueWork) -> String {
         w.times.judge_rounds,
         if w.times.finished { "" } else { " (still open)" },
     ));
+    if w.times.phases.recorded() {
+        out.push_str(&format!("{}\n", work::phase_line(&w.times.phases)));
+    }
+    if let Some(s) = &w.times.slow_planning {
+        out.push_str(&format!("{s}\n"));
+    }
     for r in &w.rows {
         out.push_str(&format!(
             "  {} {} {} in {} out {} ${:.2} {}\n",

@@ -784,7 +784,7 @@ pub(crate) fn clip(text: &str, max: usize) -> String {
 #[derive(Clone)]
 pub struct Autopilot {
     pub(crate) runner: Runner,
-    said: Arc<Mutex<HashSet<String>>>,
+    pub(crate) said: Arc<Mutex<HashSet<String>>>,
     pub(crate) checks: Arc<Mutex<HashMap<SessionId, crate::checkin::Check>>>,
     pub(crate) stuck_hook: Arc<Mutex<Option<crate::checkin::StuckHook>>>,
     merges: Arc<Mutex<HashMap<SessionId, (u32, i64)>>>,
@@ -1217,6 +1217,7 @@ impl Autopilot {
         for w in &workers {
             self.reconcile(w, now);
         }
+        self.provider_stall(now);
         self.sweep(now);
         let low = self.low_disk();
         if low {

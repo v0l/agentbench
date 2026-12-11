@@ -1,0 +1,116 @@
+use agentbench_core::work::{Phases, ToolSplit};
+use agentbench_core::{Entry, Message};
+
+pub const EDIT_TOOLS: [&str; 8] = ["edit_file", "write_file", "replace_in_files", "save_file", "Edit", "Write", "MultiEdit", "NotebookEdit"];
+pub const READ_TOOLS: [&str; 6] = ["read_file", "search_files", "code_find", "code_outline", "list_files", "code_diagnostics"];
+pub const BUILD_WORDS: [&str; 9] = ["cargo", "nextest", "clippy", "gradle", "bun", "npm", "make", "pytest", "go test"];
+pub const PROVIDER_WORDS: [&str; 6] = ["quota exhausted", "rate limit", "provider unreachable", "the stream broke", "retrying in", "resumes at"];
+pub const HARNESS_WORDS: [&str; 5] = ["server restart", "the server restarted", "node lost", "under heavy", "pressure"];
+
+pub fn is_edit_tool(name: &str) -> bool {
+    EDIT_TOOLS.iter().any(|n| name.eq_ignore_ascii_case(n))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Model,
+    Edit,
+    Read,
+    Build,
+    Shell,
+    Other,
+    Provider,
+    Harness,
+    Plain,
+}
+
+fn command_of(input: &serde_json::Value) -> &str {
+    input.get("command").and_then(|c| c.as_str()).unwrap_or_default()
+}
+
+fn kind_of(entry: &Entry) -> Kind {
+    match entry {
+        Entry::Assistant { .. } | Entry::Thinking { .. } => Kind::Model,
+        Entry::Tool { name, input, .. } => {
+            if is_edit_tool(name) {
+                Kind::Edit
+            } else if READ_TOOLS.iter().any(|n| name.eq_ignore_ascii_case(n)) {
+                Kind::Read
+            } else if name.eq_ignore_ascii_case("bash") {
+                let c = command_of(input);
+                if BUILD_WORDS.iter().any(|w| c.contains(w)) { Kind::Build } else { Kind::Shell }
+            } else {
+                Kind::Other
+            }
+        }
+        Entry::Warning { text } | Entry::Notice { text } | Entry::Error { text } => {
+            let t = text.to_ascii_lowercase();
+            if PROVIDER_WORDS.iter().any(|w| t.contains(w)) {
+                Kind::Provider
+            } else if HARNESS_WORDS.iter().any(|w| t.contains(w)) {
+                Kind::Harness
+            } else {
+                Kind::Plain
+            }
+        }
+        _ => Kind::Plain,
+    }
+}
+
+fn is_edit_row(entry: &Entry) -> bool {
+    matches!(entry, Entry::Tool { name, .. } if is_edit_tool(name))
+}
+
+fn is_user(entry: &Entry) -> bool {
+    matches!(entry, Entry::User { .. })
+}
+
+pub fn phase_times(rows: &[Message], now: i64) -> Phases {
+    let mut p = Phases::default();
+    if rows.is_empty() {
+        return p;
+    }
+    let first_edit = rows.iter().find(|m| is_edit_row(&m.entry)).map(|m| m.created_at);
+    p.first_edit_at = first_edit;
+    for (i, m) in rows.iter().enumerate() {
+        let (gap, next_is_user) = match rows.get(i + 1) {
+            Some(n) => ((n.created_at - m.created_at).max(0), is_user(&n.entry)),
+            None => {
+                let tail = (now - m.created_at).max(0);
+                match kind_of(&m.entry) {
+                    Kind::Provider | Kind::Harness => (tail, false),
+                    _ => (0, false),
+                }
+            }
+        };
+        let kind = kind_of(&m.entry);
+        match kind {
+            Kind::Provider => p.provider_wait_ms += gap,
+            Kind::Harness => p.harness_wait_ms += gap,
+            _ if next_is_user && i > 0 => p.review_wait_ms += gap,
+            _ => {
+                let planning = first_edit.is_none_or(|e| m.created_at < e);
+                if planning {
+                    p.planning_ms += gap;
+                } else {
+                    p.working_ms += gap;
+                    let t: &mut ToolSplit = &mut p.tools;
+                    match kind {
+                        Kind::Model => t.model_ms += gap,
+                        Kind::Edit => t.edit_ms += gap,
+                        Kind::Read => t.read_ms += gap,
+                        Kind::Build => t.build_ms += gap,
+                        Kind::Shell => t.shell_ms += gap,
+                        Kind::Other => t.other_ms += gap,
+                        _ => t.other_ms += gap,
+                    }
+                }
+            }
+        }
+    }
+    p
+}
+
+#[cfg(test)]
+#[path = "phases_tests.rs"]
+mod tests;

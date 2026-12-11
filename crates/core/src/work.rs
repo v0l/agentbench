@@ -2,6 +2,7 @@ use crate::Id;
 use serde::{Deserialize, Serialize};
 
 pub const API_ISSUE_WORK: u32 = 23;
+pub const API_WORK_PHASES: u32 = 40;
 pub const ESTIMATE_MIN: usize = 3;
 pub const ESTIMATE_ENOUGH: usize = 8;
 
@@ -36,6 +37,81 @@ pub struct WorkRow {
     pub outcome: String,
     #[serde(default)]
     pub active_ms: i64,
+    #[serde(default)]
+    pub phases: Phases,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Phases {
+    #[serde(default)]
+    pub planning_ms: i64,
+    #[serde(default)]
+    pub working_ms: i64,
+    #[serde(default)]
+    pub tools: ToolSplit,
+    #[serde(default)]
+    pub review_wait_ms: i64,
+    #[serde(default)]
+    pub provider_wait_ms: i64,
+    #[serde(default)]
+    pub harness_wait_ms: i64,
+    #[serde(default)]
+    pub first_edit_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolSplit {
+    #[serde(default)]
+    pub model_ms: i64,
+    #[serde(default)]
+    pub edit_ms: i64,
+    #[serde(default)]
+    pub read_ms: i64,
+    #[serde(default)]
+    pub build_ms: i64,
+    #[serde(default)]
+    pub shell_ms: i64,
+    #[serde(default)]
+    pub other_ms: i64,
+}
+
+impl Phases {
+    pub fn add(&mut self, o: &Phases) {
+        self.planning_ms += o.planning_ms;
+        self.working_ms += o.working_ms;
+        self.tools.model_ms += o.tools.model_ms;
+        self.tools.edit_ms += o.tools.edit_ms;
+        self.tools.read_ms += o.tools.read_ms;
+        self.tools.build_ms += o.tools.build_ms;
+        self.tools.shell_ms += o.tools.shell_ms;
+        self.tools.other_ms += o.tools.other_ms;
+        self.review_wait_ms += o.review_wait_ms;
+        self.provider_wait_ms += o.provider_wait_ms;
+        self.harness_wait_ms += o.harness_wait_ms;
+        self.first_edit_at = match (self.first_edit_at, o.first_edit_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
+
+    pub fn recorded(&self) -> bool {
+        self.planning_ms + self.working_ms + self.review_wait_ms + self.provider_wait_ms + self.harness_wait_ms > 0
+    }
+}
+
+pub fn phase_line(p: &Phases) -> String {
+    let m = |ms: i64| fmt_ms(ms as f64);
+    let t = &p.tools;
+    let mut parts = vec![
+        format!("planning {}", m(p.planning_ms)),
+        format!("working {} (build and test {}, model {}, edits {})", m(p.working_ms), m(t.build_ms), m(t.model_ms), m(t.edit_ms)),
+        format!("review {}", m(p.review_wait_ms)),
+        format!("provider wait {}", m(p.provider_wait_ms)),
+    ];
+    if p.harness_wait_ms > 0 {
+        parts.push(format!("harness wait {}", m(p.harness_wait_ms)));
+    }
+    parts.join(", ")
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -72,6 +148,10 @@ pub struct WorkTimes {
     pub judge_rounds: usize,
     #[serde(default)]
     pub finished: bool,
+    #[serde(default)]
+    pub phases: Phases,
+    #[serde(default)]
+    pub slow_planning: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -300,7 +380,11 @@ pub fn times(rows: &[WorkRow], judge_rounds: usize, completed_at: Option<i64>, n
     };
     let end = completed_at.unwrap_or(now);
     let elapsed_ms = (end - start).max(0);
-    let active_ms: i64 = rows.iter().map(|r| r.active_ms.max(0)).sum();
+    let mut phases = Phases::default();
+    for r in rows {
+        phases.add(&r.phases);
+    }
+    let active_ms: i64 = rows.iter().map(|r| (r.active_ms - r.phases.provider_wait_ms - r.phases.harness_wait_ms).max(0)).sum();
     let takeovers = rows.iter().filter(|r| r.outcome == "takeover").count();
     WorkTimes {
         elapsed_ms,
@@ -310,6 +394,8 @@ pub fn times(rows: &[WorkRow], judge_rounds: usize, completed_at: Option<i64>, n
         takeovers,
         judge_rounds,
         finished: completed_at.is_some(),
+        phases,
+        slow_planning: None,
     }
 }
 
@@ -375,6 +461,22 @@ pub fn estimate(samples: &[Sample], q: &EstimateQuery) -> Estimate {
         elapsed_ms: Some(range(&col(|s| s.elapsed_ms as f64))),
         cost_usd: Some(range(&col(|s| s.cost_usd))),
         judge_rounds: Some(range(&col(|s| s.judge_rounds as f64))),
+    }
+}
+
+pub fn slow_planning(planning_ms: i64, history: &[i64]) -> Option<String> {
+    if planning_ms <= 0 {
+        return None;
+    }
+    if history.len() < ESTIMATE_ENOUGH {
+        return Some(format!("planning {} (too few completed issues to say what is typical: {} of {})", fmt_ms(planning_ms as f64), history.len(), ESTIMATE_ENOUGH));
+    }
+    let s = spread(&history.iter().map(|h| *h as f64).collect::<Vec<_>>());
+    let iqr = s.p75 - s.p25;
+    if planning_ms as f64 > s.median + iqr {
+        Some(format!("slow planning: planning {} against a typical {}", fmt_ms(planning_ms as f64), fmt_ms(s.median)))
+    } else {
+        None
     }
 }
 

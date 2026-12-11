@@ -254,3 +254,121 @@ fn the_backfill_builds_rows_from_done_issues_and_reports_what_it_covered() {
     assert_eq!(s.work_rows(a).unwrap().len(), 2);
     assert_eq!(again.issues, 2);
 }
+
+fn stamp(s: &Store, session: SessionId, offsets_s: &[i64]) {
+    let ids: Vec<i64> = s.messages(session, 0).unwrap().iter().map(|m| m.id).collect();
+    let db = s.db_for_test();
+    for (id, at) in ids.iter().zip(offsets_s) {
+        db.execute("UPDATE messages SET created_at = ?1 WHERE id = ?2", params![at * 1000, id]).unwrap();
+    }
+}
+
+fn quota_session(s: &Store, tree: Id, i: Id) -> SessionId {
+    use agentbench_core::Entry;
+    let w = worker(s, tree, i, "worker");
+    let say = |e: Entry| {
+        s.add_message(w, &e).unwrap();
+    };
+    say(Entry::User { text: "go".into(), attachments: vec![], from: vec![] });
+    say(Entry::Assistant { text: "plan".into() });
+    say(Entry::Tool { call_id: "1".into(), name: "edit_file".into(), input: serde_json::json!({}), output: Some(String::new()), error: false });
+    say(Entry::Warning { text: "h m: quota exhausted, resumes at 10:00 UTC (in 1h)".into() });
+    say(Entry::Notice { text: "quota available again, resuming".into() });
+    say(Entry::Assistant { text: "done".into() });
+    say(Entry::User { text: "followup".into(), attachments: vec![], from: vec![] });
+    say(Entry::Assistant { text: "fixed".into() });
+    stamp(s, w, &[0, 10, 20, 30, 3630, 3640, 3700, 3710]);
+    w
+}
+
+#[test]
+fn provider_wait_is_stored_and_left_out_of_active_time() {
+    let (s, p, tree) = rig();
+    let i = issue(&s, p, &[], "");
+    let w = quota_session(&s, tree, i);
+    s.set_status(w, SessionStatus::Idle).unwrap();
+    let row = &s.work_rows(i).unwrap()[0];
+    assert_eq!(row.phases.planning_ms, 20_000);
+    assert_eq!(row.phases.provider_wait_ms, 3_600_000);
+    assert_eq!(row.phases.review_wait_ms, 60_000);
+    assert_eq!(row.phases.first_edit_at, Some(20_000));
+    {
+        let db = s.db_for_test();
+        db.execute("UPDATE issue_work SET active_ms = 3700000", []).unwrap();
+    }
+    let report = s.issue_work(i).unwrap();
+    assert_eq!(report.times.active_ms, 100_000);
+    let text = crate::work::issue_text(&report);
+    assert!(text.contains("provider wait 1h"), "{text}");
+    assert!(text.contains("planning 20s"), "{text}");
+}
+
+#[test]
+fn phase_totals_survive_a_restart_and_deleting_the_session() {
+    let (s, p, tree) = rig();
+    let i = issue(&s, p, &[], "");
+    let w = quota_session(&s, tree, i);
+    s.set_status(w, SessionStatus::Idle).unwrap();
+    s.set_status(w, SessionStatus::Running).unwrap();
+    s.set_status(w, SessionStatus::Idle).unwrap();
+    assert_eq!(s.work_rows(i).unwrap()[0].phases.provider_wait_ms, 3_600_000);
+    s.delete_session(w).unwrap();
+    let rows = s.work_rows(i).unwrap();
+    assert_eq!(rows[0].phases.provider_wait_ms, 3_600_000);
+    assert_eq!(rows[0].phases.planning_ms, 20_000);
+}
+
+#[test]
+fn recompute_fills_rows_that_have_messages_and_counts_the_ones_without() {
+    let (s, p, tree) = rig();
+    let i = issue(&s, p, &[], "");
+    let _w = quota_session(&s, tree, i);
+    let _gone = worker(&s, tree, issue(&s, p, &[], ""), "gone");
+    {
+        let db = s.db_for_test();
+        db.execute("UPDATE issue_work SET planning_ms = 0, provider_wait_ms = 0", []).unwrap();
+    }
+    let (done, none) = s.work_recompute(false).unwrap();
+    assert_eq!((done, none), (1, 1));
+    assert_eq!(s.work_rows(i).unwrap()[0].phases.provider_wait_ms, 3_600_000);
+}
+
+#[test]
+fn an_old_database_gets_the_phase_columns_with_zero_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let steps = crate::store::schema_steps();
+        for (n, step) in steps[..steps.len() - 1].iter().enumerate() {
+            conn.execute_batch(step).unwrap();
+            conn.pragma_update(None, "user_version", n as i64 + 1).unwrap();
+        }
+        conn.execute("INSERT INTO issue_work (issue_id, session_id, started_at, active_ms) VALUES (5, 'abc', 1000, 777)", []).unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    let rows = s.work_rows(5).unwrap();
+    assert_eq!(rows[0].active_ms, 777);
+    assert_eq!(rows[0].phases, Default::default());
+}
+
+#[test]
+fn slow_planning_needs_eight_samples_and_then_the_quartile_range() {
+    let history: Vec<i64> = (1..=8).map(|n| n * 60_000).collect();
+    let text = work::slow_planning(22 * 60_000, &history).unwrap();
+    assert_eq!(text, "slow planning: planning 22m against a typical 4m");
+    assert_eq!(work::slow_planning(5 * 60_000, &history), None);
+    let few = work::slow_planning(22 * 60_000, &history[..3]).unwrap();
+    assert!(few.contains("too few"), "{few}");
+}
+
+#[test]
+fn the_rest_shape_carries_the_phases() {
+    let (s, p, tree) = rig();
+    let i = issue(&s, p, &[], "");
+    let w = quota_session(&s, tree, i);
+    s.set_status(w, SessionStatus::Idle).unwrap();
+    let v = serde_json::to_value(s.issue_work(i).unwrap()).unwrap();
+    assert_eq!(v["times"]["phases"]["provider_wait_ms"], 3_600_000);
+    assert_eq!(v["rows"][0]["phases"]["planning_ms"], 20_000);
+}

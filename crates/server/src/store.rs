@@ -353,7 +353,21 @@ CREATE TABLE issue_diff (
     tests_added INTEGER NOT NULL
 );
 "#,
+    r#"
+ALTER TABLE issue_work ADD COLUMN planning_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE issue_work ADD COLUMN working_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE issue_work ADD COLUMN tools TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE issue_work ADD COLUMN review_wait_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE issue_work ADD COLUMN provider_wait_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE issue_work ADD COLUMN harness_wait_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE issue_work ADD COLUMN first_edit_at INTEGER;
+"#,
 ];
+
+#[cfg(test)]
+pub(crate) fn schema_steps() -> &'static [&'static str] {
+    SCHEMA
+}
 
 const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "title_auto", "INTEGER NOT NULL DEFAULT 0"),

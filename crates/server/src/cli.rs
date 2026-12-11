@@ -270,7 +270,11 @@ pub enum IssueAction {
     },
     /// What an issue took: sessions, tokens, cost, active and elapsed time.
     Work {
-        id: i64,
+        id: Option<i64>,
+        #[arg(long, help = "Recompute the phase times from the stored messages of sessions that still exist.")]
+        recompute: bool,
+        #[arg(long, requires = "recompute", help = "Recompute rows that already have phase times too.")]
+        all: bool,
     },
     List {
         #[arg(long)]
@@ -1409,8 +1413,15 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
-    if let Some(Command::Issue { action: IssueAction::Work { id } }) = &cli.command {
-        let out = issue_work_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), *id).await?;
+    if let Some(Command::Issue { action: IssueAction::Work { id, recompute, all } }) = &cli.command {
+        if *recompute {
+            let store = Store::open_with_memory(&home.join("agentbench.db"), crate::memory::default_root()).map_err(|e| e.0)?;
+            let (done, gone) = store.work_recompute(*all).map_err(|e| e.0)?;
+            println!("recomputed {done} sessions; {gone} have no stored messages left, so their totals stay as recorded");
+            return Ok(());
+        }
+        let id = id.ok_or("give an issue id")?;
+        let out = issue_work_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), id).await?;
         println!("{out}");
         return Ok(());
     }

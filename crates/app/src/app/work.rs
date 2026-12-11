@@ -178,6 +178,12 @@ impl App {
                 Line::new().legend(name).gap(6.0).value(value).size(11.5).show(ui);
             }
         });
+        if w.phases.recorded() {
+            note(ui, agentbench_core::work::phase_line(&w.phases), LEGEND);
+        }
+        if let Some(s) = &w.slow_planning {
+            note(ui, s.clone(), LEGEND);
+        }
         for r in &report.rows {
             let model = if r.model.is_empty() { "unknown" } else { r.model.as_str() };
             note(

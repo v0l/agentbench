@@ -173,6 +173,12 @@ pub fn is_stuck(store: &crate::store::Store, id: SessionId) -> bool {
     store.setting(&stuck_key(id)).ok().flatten().as_deref() == Some("1")
 }
 
+pub fn waited_ms(store: &crate::store::Store, id: SessionId, now: i64) -> i64 {
+    let rows = store.messages(id, 0).unwrap_or_default();
+    let p = crate::phases::phase_times(&agentbench_core::shown(&rows), now);
+    p.provider_wait_ms + p.harness_wait_ms
+}
+
 struct Facts {
     commits_this_turn: usize,
     last_commit: i64,
@@ -294,6 +300,42 @@ impl Autopilot {
             || crate::providers::level_model(store, &session.agent, "high").as_deref() == Some(model)
     }
 
+    pub(crate) fn provider_stall(&self, now: i64) {
+        let store = self.store();
+        let waiting: Vec<(Session, i64)> = store
+            .sessions()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|s| crate::quota::paused_until(store, s.id).filter(|u| *u > now).map(|u| (s, u)))
+            .collect();
+        let Some(until) = waiting.iter().map(|w| w.1).max() else {
+            let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+            said.retain(|k| !k.contains("provider_stall"));
+            return;
+        };
+        let text = format!(
+            "{} session{} waiting on the model route until {}",
+            waiting.len(),
+            if waiting.len() == 1 { "" } else { "s" },
+            clock_hm(until)
+        );
+        let key = format!("None/provider_stall {}", clock_hm(until));
+        if !self.said.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            return;
+        }
+        self.log(None, None, &text);
+        let Some(sup) = self.runner.supervisor_session() else { return };
+        let list: Vec<String> = waiting
+            .iter()
+            .map(|(s, u)| format!("- {} \"{}\"{} until {}", s.id, s.title, s.issue_id.map(|i| format!(" (#{i})")).unwrap_or_default(), clock_hm(*u)))
+            .collect();
+        let body = format!(
+            "provider_stall: {text}. They are waiting, not stuck. You can restart them on another model; nothing is switched automatically.\n{}",
+            list.join("\n")
+        );
+        let _ = self.runner.tell(&sup, &body, Origin::new("provider_stall", None));
+    }
+
     pub(crate) fn check_in(&self, w: &Worker, session: &Session, now: i64) -> bool {
         let store = self.store();
         if (self.is_top(session) && !flag(store, autopilot::CHECK_IN_ALL))
@@ -337,8 +379,9 @@ impl Autopilot {
             let grown = c.baseline.is_some_and(|b| f.dirty > b.1);
             let quiet_since = f.last_commit.max(t.turn_started);
             let active_at = quiet_since.max(f.last_edit).max(t.last_tool_at);
-            if quiet_limit > 0 && grown && now - active_at >= quiet_limit {
-                signals.push(("no_commit", format!("no commit for {} and no file edited or tool run for {} while the dirty files grew to {}", span(now - quiet_since), span(now - active_at), f.dirty)));
+            let waited = waited_ms(store, session.id, now);
+            if quiet_limit > 0 && grown && now - active_at - waited >= quiet_limit {
+                signals.push(("no_commit", format!("no commit for {} and no file edited or tool run for {} while the dirty files grew to {}", span((now - quiet_since - waited).max(0)), span((now - active_at - waited).max(0)), f.dirty)));
             }
             let due = interval > 0 && now >= c.next_at;
             if due {
