@@ -5232,6 +5232,18 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_slash_command_row_is_never_replayed_to_the_model() {
+        let wire = |text: &str| Entry::Wire {
+            messages: vec![Sent { message: json!({"role": "user", "content": text}), said: Said::Plain }],
+        };
+        let entries = [wire("one"), Entry::user("/model high"), Entry::Notice { text: "this chat now uses high".into() }, wire("two")];
+        assert_eq!(
+            history(&entries),
+            [json!({"role": "user", "content": "one"}), json!({"role": "user", "content": "two"})]
+        );
+    }
+
+    #[test]
     fn a_tool_result_saved_after_the_next_prompt_is_replayed_before_it() {
         let row =
             |message: Value| Entry::Wire { messages: vec![Sent { message, said: Said::Plain }] };

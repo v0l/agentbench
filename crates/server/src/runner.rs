@@ -4123,6 +4123,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_slash_command_row_survives_a_restart_and_the_next_prompt_is_only_the_next_message() {
+        let agent = Foldy::new(10, 0, &[]);
+        let (runner, s) = setup(Box::new(agent.clone()));
+        let store = runner.store().clone();
+        runner.send_reply(&s, "/model high", &[], false, None, Some("c-1")).unwrap();
+        runner.send(&fresh_session(&runner, s.id), "next").unwrap();
+        wait_idle(&runner, s.id).await;
+        assert_eq!(agent.log(), ["turn: next"], "the command was never a prompt");
+        let again = Runner::new(store.clone(), vec![Box::new(agent.clone())]);
+        let rows = rows(&again, s.id);
+        let commands = rows.iter().filter(|e| matches!(e, Entry::User { text, .. } if text == "/model high")).count();
+        assert_eq!(commands, 1, "{rows:?}");
+        let shown = agentbench_core::shown(&store.messages(s.id, 0).unwrap());
+        let commands = shown.iter().filter(|m| matches!(&m.entry, Entry::User { text, .. } if text == "/model high")).count();
+        assert_eq!(commands, 1, "the transcript keeps the command once");
+        assert!(shown.iter().any(|m| m.client_ids == ["c-1".to_string()]) || store.client_send_seen(s.id, "c-1").unwrap());
+    }
+
+    #[tokio::test]
     async fn an_idle_chat_is_folded_once_the_delay_has_passed() {
         let agent = Foldy::new(600, 0, &[400]);
         let (runner, s) = idle_chat(&agent).await;
