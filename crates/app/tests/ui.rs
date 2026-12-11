@@ -383,16 +383,18 @@ impl agentbench_server::agent::Agent for Steerer {
             said: agentbench_core::Said::Typed { attachments: Vec::new(), from: Vec::new() },
         };
         io.emit(Event::Sent(vec![typed(turn.prompt.to_string())]));
-        for _ in 0..3000 {
+        loop {
             if let Some(steer) = io.steer() {
                 io.emit(Event::Steered { text: steer.text.clone() });
                 io.emit(Event::Sent(vec![typed(steer.text)]));
                 io.emit(Event::Done);
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::select! {
+                _ = io.stop().cancelled() => return Err("stopped before a steer".into()),
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
         }
-        Err("never steered".into())
     }
 }
 
@@ -1502,11 +1504,12 @@ fn on_a_phone_the_open_drawer_is_fully_on_screen() {
     until(&mut h, "the quota", |h| {
         h.state().overview().and_then(|o| o.usage.as_ref()).is_some_and(|u| !u.quotas.is_empty())
     });
-    h.run_steps(3);
+    until(&mut h, "the projects key", |h| h.query_by_label("projects").is_some());
     h.get_by_label("projects").click();
-    h.run_steps(5);
+    until(&mut h, "the drawer with its add project key", |h| {
+        h.state().drawer_open() && h.query_by_label("add project").is_some()
+    });
     assert!(h.state().drawer_open());
-    shot(&mut h, "phone-drawer-fit");
     let add = h.get_by_label("add project").rect();
     assert!(add.left() >= 0.0 && add.right() <= size[0], "add project at {add:?}");
     let off = off_screen(&h, size);
@@ -4393,13 +4396,8 @@ fn open_externally_downloads_the_file_and_calls_the_opener() {
     show_chat(&mut h, &rig, id);
     open_key(&mut h);
     until(&mut h, "the viewer", |h| h.state().viewer_open() && h.state().viewer_ready());
-    h.get_by_label("open externally").click();
-    let start = Instant::now();
-    while seen.lock().unwrap().is_empty() {
-        assert!(start.elapsed() < Duration::from_secs(20), "the opener was not called");
-        h.step();
-        std::thread::sleep(Duration::from_millis(30));
-    }
+    click_until(&mut h, "open externally", "the opener call", || !seen.lock().unwrap().is_empty());
+    until(&mut h, "the opener to be called", |_| !seen.lock().unwrap().is_empty());
     let path = seen.lock().unwrap()[0].clone();
     assert_eq!(path.file_name().unwrap(), "notes.txt");
     assert_eq!(std::fs::read(&path).unwrap(), b"hello");
@@ -5564,24 +5562,23 @@ fn a_paused_project_shows_its_reason_and_resumes_from_the_list_and_the_view() {
         let mut h = harness_at(rig.url.clone(), size);
         open_projects(&mut h);
         until(&mut h, "the pause", |h| h.state().overview().unwrap().projects.iter().any(|p| p.paused.is_some()));
-        h.run_steps(3);
+        until_label(&mut h, "paused: all goals done");
         let tag = size[0] as u32;
-        h.get_by_label("paused: all goals done");
         shot(&mut h, &format!("projects-paused-{tag}"));
         let bad = off_sideways(&h, size);
         assert!(bad.is_empty(), "list at {size:?}: {bad:?}");
         h.get_by_label("resume project demo").click();
         let store = rig.store.clone();
         until(&mut h, "the resume", |_| store.project(id).unwrap().paused.is_none());
-        h.run_steps(3);
-        assert!(h.query_by_label("resume project demo").is_none());
+        until(&mut h, "the resume key to leave", |h| h.query_by_label("resume project demo").is_none());
 
         rig.store.pause_project(id, "no vision", "supervisor").unwrap();
-        until(&mut h, "the second pause", |h| h.state().overview().unwrap().projects.iter().any(|p| p.paused.is_some()));
+        until(&mut h, "the second pause", |h| {
+            h.state().overview().unwrap().projects.iter().any(|p| p.paused.as_ref().is_some_and(|x| x.reason == "no vision"))
+        });
         h.state_mut().open_project_view(id);
-        h.run_steps(3);
+        until_label(&mut h, "paused: no vision");
         shot(&mut h, &format!("project-view-paused-{tag}"));
-        h.get_by_label("paused: no vision");
         let bad = off_sideways(&h, size);
         assert!(bad.is_empty(), "view at {size:?}: {bad:?}");
         h.get_by_label("resume project demo").click();
