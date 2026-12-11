@@ -160,9 +160,14 @@ fn a_refused_message_shows_failed_with_the_reason_and_never_sent() {
 
 #[test]
 fn every_slash_command_the_server_runs_ends_delivered_and_a_refused_one_failed_with_its_reason() {
+    slash_commands_at([390.0, 844.0], "390");
+    slash_commands_at([1280.0, 720.0], "1280");
+}
+
+fn slash_commands_at(size: [f32; 2], tag: &str) {
     let rig = rig();
     let link = flaky(rig.url.trim_start_matches("http://").trim_start_matches("https://"));
-    let (mut h, _) = open(&link, [390.0, 844.0]);
+    let (mut h, _) = open(&link, size);
     let session = first_session(&rig);
     h.state_mut().open_session(session.id, session.project_id);
     wait(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 2);
@@ -181,7 +186,7 @@ fn every_slash_command_the_server_runs_ends_delivered_and_a_refused_one_failed_w
         assert_eq!(h.state().pending_sends(session.id), 0, "{text} left the outbox");
     }
     h.run_steps(3);
-    shot(&mut h, "slash-delivered-390");
+    shot(&mut h, &format!("slash-delivered-{tag}"));
 
     h.state_mut().send_from_composer(session.id, "/thinking nope", Vec::new(), false, None);
     wait(&mut h, "failed", |h| h.state().send_states(session.id).iter().any(|(_, s)| s == "failed"));
@@ -189,7 +194,7 @@ fn every_slash_command_the_server_runs_ends_delivered_and_a_refused_one_failed_w
     assert!(labels[0].1.contains("thinking is one of"), "{labels:?}");
     assert_eq!(user_rows(&rig, session.id, "/thinking nope"), 0);
     h.run_steps(3);
-    shot(&mut h, "slash-failed-390");
+    shot(&mut h, &format!("slash-failed-{tag}"));
 }
 
 #[test]
