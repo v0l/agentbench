@@ -366,10 +366,18 @@ impl eframe::Storage for Mem {
     fn flush(&mut self) {}
 }
 
+pub const SLOWEST_QUIET_WAIT_MS: u64 = 155;
+pub const MEASURED_LOAD_SLOWDOWN: u64 = 15;
+pub const WAIT_MARGIN: u64 = 25;
+
+pub fn wait_ceiling() -> Duration {
+    Duration::from_millis(SLOWEST_QUIET_WAIT_MS * MEASURED_LOAD_SLOWDOWN * WAIT_MARGIN)
+}
+
 pub fn until(h: &mut Harness<'_, App>, what: &str, ok: impl Fn(&Harness<'_, App>) -> bool) {
     let start = Instant::now();
     while !ok(h) {
-        assert!(start.elapsed() < Duration::from_secs(60), "timed out waiting for {what}");
+        assert!(start.elapsed() < wait_ceiling(), "timed out waiting for {what}");
         h.step();
         std::thread::sleep(Duration::from_millis(30));
     }

@@ -383,12 +383,16 @@ impl agentbench_server::agent::Agent for Steerer {
             said: agentbench_core::Said::Typed { attachments: Vec::new(), from: Vec::new() },
         };
         io.emit(Event::Sent(vec![typed(turn.prompt.to_string())]));
+        let started = Instant::now();
         loop {
             if let Some(steer) = io.steer() {
                 io.emit(Event::Steered { text: steer.text.clone() });
                 io.emit(Event::Sent(vec![typed(steer.text)]));
                 io.emit(Event::Done);
                 return Ok(());
+            }
+            if started.elapsed() > wait_ceiling() {
+                return Err("never steered".into());
             }
             tokio::select! {
                 _ = io.stop().cancelled() => return Err("stopped before a steer".into()),
