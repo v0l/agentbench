@@ -245,6 +245,19 @@ impl Outbox {
         self.items.iter().filter(move |o| o.session == session && o.state != SendState::Delivered)
     }
 
+    pub fn unstored<'a>(&'a self, session: SessionId, rows: &'a [Message]) -> impl Iterator<Item = &'a Outgoing> {
+        self.pending(session).filter(move |o| !rows.iter().any(|r| r.client_ids.contains(&o.client_id)))
+    }
+
+    pub fn echoed_texts(&self, session: SessionId, rows: &[Message]) -> Vec<String> {
+        self.items
+            .iter()
+            .filter(|o| o.session == session)
+            .filter(|o| o.state == SendState::Delivered || rows.iter().any(|r| r.client_ids.contains(&o.client_id)))
+            .map(|o| o.text.clone())
+            .collect()
+    }
+
     pub fn withdraw(&mut self, session: SessionId, client_ids: &[String], texts: &[String]) {
         self.items.retain(|o| {
             if o.session != session || o.state == SendState::Delivered {
@@ -402,6 +415,57 @@ mod tests {
         assert_eq!(body.client_id.as_deref(), Some(id.as_str()));
         back.seen(&[row(Some(&id))]);
         assert_eq!(back.pending(session()).count(), 0);
+    }
+
+    #[test]
+    fn a_client_id_is_painted_at_most_once_for_any_order_of_events() {
+        let events = 5;
+        for code in 0..4usize.pow(events) {
+            let mut o = Outbox::default();
+            let mut stored: Vec<Message> = Vec::new();
+            let id = "c-1".to_string();
+            for step in 0..events {
+                match (code >> (2 * step)) & 3 {
+                    0 => {
+                        if o.get(&id).is_none() {
+                            o.add(Outgoing {
+                                client_id: id.clone(),
+                                session: session(),
+                                text: "squash lumina".into(),
+                                files: Vec::new(),
+                                voice: false,
+                                reply_to: None,
+                                state: SendState::Sending,
+                                tries: 0,
+                                created_at: 0,
+                                retry_at: None,
+                            });
+                            o.accepted(&id);
+                        }
+                    }
+                    1 => {
+                        if stored.is_empty() {
+                            stored.push(row(Some(&id)));
+                        }
+                    }
+                    2 => o.withdraw(session(), std::slice::from_ref(&id), &[]),
+                    _ => {}
+                }
+                let painted = stored.iter().filter(|r| r.client_ids.contains(&id)).count()
+                    + o.unstored(session(), &stored).filter(|x| x.client_id == id).count();
+                assert!(painted <= 1, "sequence {code} step {step} paints it {painted} times");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sent_copy_is_not_listed_once_its_row_is_stored_even_before_the_outbox_sees_it() {
+        let (mut o, id) = queued();
+        o.accepted(&id);
+        let stored = [row(Some(&id))];
+        assert_eq!(o.pending(session()).count(), 1);
+        assert_eq!(o.unstored(session(), &stored).count(), 0);
+        assert_eq!(o.echoed_texts(session(), &stored), ["squash lumina"]);
     }
 
     #[test]

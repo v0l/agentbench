@@ -557,6 +557,55 @@ fn stopping_a_queued_steer_leaves_no_sent_copy_in_either_window() {
     }
 }
 
+#[test]
+fn a_stored_row_hides_the_outbox_and_queued_copies_of_the_same_message() {
+    for (tag, size) in [("desktop", [1280.0, 720.0]), ("phone", [390.0, 844.0])] {
+        let rig = rig_with(vec![Box::new(Holder)]);
+        let (mut a, _b, s) = two_windows("holder", size, &rig);
+        let text = "that pve node is thermal throttling";
+        a.state_mut().send_from_composer(s.id, text, Vec::new(), false, None);
+        until(&mut a, "the send to be accepted", |h| {
+            h.state().send_states(s.id) == [(text.to_string(), "sent".to_string())]
+        });
+        until(&mut a, "the queued line from the server", |h| {
+            h.state().overview().is_some_and(|o| o.sessions.iter().any(|x| x.id == s.id && !x.queued.is_empty()))
+        });
+        a.run_steps(3);
+        shot(&mut a, &format!("one-entry-sent-{tag}"));
+        let id = a.state_mut().outbox_for_test().pending(s.id).next().unwrap().client_id.clone();
+        let row = agentbench_core::Message {
+            id: 1_000_000,
+            session_id: s.id,
+            entry: Entry::user(text),
+            created_at: agentbench_core::now_ms(),
+            rewound: None,
+            reply: None,
+            client_ids: vec![id],
+        };
+        a.state_mut().inject_reply(agentbench::client::Reply::Messages(s.id, vec![row]));
+        a.run_steps(1);
+        let painted = a.query_all_by_label_contains(text).count();
+        assert_eq!(painted, 1, "{tag}: the stored row wins over the outbox and the server queue line");
+        assert_eq!(a.state().pending_sends(s.id), 0);
+        shot(&mut a, &format!("one-entry-delivered-{tag}"));
+    }
+}
+
+#[test]
+fn a_failed_send_is_drawn_once_with_its_state() {
+    for (tag, size) in [("desktop", [1280.0, 720.0]), ("phone", [390.0, 844.0])] {
+        let rig = rig_with(vec![Box::new(Holder)]);
+        let (mut a, _b, s) = two_windows("holder", size, &rig);
+        let text = "that pve node is thermal throttling";
+        a.state_mut().send_from_composer(s.id, text, Vec::new(), false, None);
+        let id = a.state_mut().outbox_for_test().pending(s.id).next().unwrap().client_id.clone();
+        a.state_mut().inject_reply(agentbench::client::Reply::SendFailed(s.id, id, "refused".into(), false));
+        a.run_steps(2);
+        assert_eq!(a.query_all_by_label_contains(text).count(), 1);
+        shot(&mut a, &format!("one-entry-failed-{tag}"));
+    }
+}
+
 struct Waiter;
 
 #[agentbench_server::agent::async_trait]

@@ -1,6 +1,6 @@
 use super::*;
 use agent_ui::transcript::{self as shared, Action, Delivery, Item};
-use agentbench_core::{SendMessage, SendState, Upload};
+use agentbench_core::{Entry, SendMessage, SendState, Upload};
 
 const STALE_AFTER_MS: i64 = 60_000;
 const PULL_TO_REFRESH: f32 = 70.0;
@@ -201,12 +201,39 @@ impl App {
         }
     }
 
+    pub(super) fn note_queued_baseline(&mut self) {
+        let Some(o) = &self.overview else { return };
+        self.consumed.retain(|(sid, text)| {
+            o.sessions.iter().any(|s| s.id == *sid && s.queued.iter().any(|q| q.trim() == text))
+        });
+    }
+
+    pub(super) fn note_consumed(&mut self, session: SessionId, rows: &[Message]) {
+        for m in agentbench_core::shown(rows) {
+            if let Entry::User { text, .. } = &m.entry {
+                self.consumed.insert((session, text.trim().to_string()));
+            }
+        }
+    }
+
     pub(super) fn outgoing_lines(&mut self, ui: &mut Ui, session: SessionId, queued: &mut Vec<String>) {
+        queued.retain(|q| !self.consumed.contains(&(session, q.trim().to_string())));
+        let rows: Vec<Message> = self
+            .transcripts
+            .get(&session)
+            .map(|t| t.rows.iter().filter(|m| !m.client_ids.is_empty()).cloned().collect())
+            .unwrap_or_default();
+        let echoed = self.outbox.echoed_texts(session, &rows);
         let pending: Vec<(String, String, SendState)> = self
             .outbox
-            .pending(session)
+            .unstored(session, &rows)
             .map(|o| (o.client_id.clone(), o.text.clone(), o.state.clone()))
             .collect();
+        for text in echoed {
+            if let Some(at) = queued.iter().position(|q| q.trim() == text.trim()) {
+                queued.remove(at);
+            }
+        }
         for (n, (client_id, text, state)) in pending.into_iter().enumerate() {
             if let Some(at) = queued.iter().position(|q| q.trim() == text.trim()) {
                 queued.remove(at);
