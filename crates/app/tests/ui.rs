@@ -4266,10 +4266,16 @@ fn the_paste_menu_fills_a_settings_field() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.get_by_label("settings").click();
-    h.run_steps(3);
+    until(&mut h, "the settings field", |h| {
+        h.query_all_by_label("https://agentbench.example.com").last().is_some()
+    });
     agentbench::system::stand_in_clipboard(Some("https://pasted.example.com"));
-    h.get_all_by_label("https://agentbench.example.com").last().unwrap().click_secondary();
-    h.run_steps(2);
+    let start = Instant::now();
+    while h.query_by_label("PASTE").is_none() {
+        assert!(start.elapsed() < wait_ceiling(), "timed out waiting for the paste menu");
+        h.get_all_by_label("https://agentbench.example.com").last().unwrap().click_secondary();
+        h.run_steps(2);
+    }
     h.get_by_label("PASTE").click();
     h.run_steps(4);
     agentbench::system::stand_in_clipboard(None);
