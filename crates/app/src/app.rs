@@ -890,6 +890,7 @@ pub struct App {
     jump: Option<Tile>,
     awaiting: Vec<(Id, Option<Id>, Instant)>,
     unconfirmed: Vec<Session>,
+    consumed: HashSet<(SessionId, String)>,
     outbox: agentbench_core::Outbox,
     cache_boot: Option<String>,
     title_sent: String,
@@ -1156,6 +1157,7 @@ impl App {
             jump: None,
             awaiting: Vec::new(),
             unconfirmed: Vec::new(),
+            consumed: HashSet::new(),
             outbox: storage
                 .and_then(|s| s.get_string("outbox"))
                 .map(|j| agentbench_core::Outbox::load(&j))
@@ -3343,6 +3345,7 @@ impl App {
                 // outlive its session or the next chat to take the id would show it.
                 self.transcripts.retain(|id, _| o.sessions.iter().any(|x| x.id == *id));
                 self.overview = Some(o);
+                self.note_queued_baseline();
                 self.cursor = Some(cursor);
                 // A window just started gets back the chat of the tile that was focused.
                 if self.session.is_none() && self.fresh.is_none() {
@@ -3405,6 +3408,13 @@ impl App {
             }
             Reply::Messages(sid, msgs) => {
                 self.drop_gap(sid, &msgs);
+                let last = self.transcripts.get(&sid).map_or(0, |t| t.last);
+                let fresh: Vec<Message> = if last > 0 {
+                    msgs.iter().filter(|m| m.id > last).cloned().collect()
+                } else {
+                    msgs.iter().rev().find(|m| matches!(m.entry, Entry::User { .. } | Entry::Wire { .. })).cloned().into_iter().collect()
+                };
+                self.note_consumed(sid, &fresh);
                 self.rows_arrived(sid, &msgs);
                 let t = self.transcripts.entry(sid).or_default();
                 t.loading = false;
