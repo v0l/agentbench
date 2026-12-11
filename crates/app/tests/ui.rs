@@ -5388,6 +5388,7 @@ fn the_projects_list_shows_every_project_with_its_counts() {
     shot(&mut h, "projects-list");
     h.get_by_label("open project demo");
     let id = h.state().listed_projects().into_iter().find(|id| h.state().server_label(*id).is_none() && h.state().overview().unwrap().projects.iter().any(|p| p.id == *id && p.name == "demo")).unwrap();
+    until(&mut h, "the running session in the summary", |h| h.state().project_summary(id).is_some_and(|s| s.1 == 1));
     let (counts, running, vision) = h.state().project_summary(id).unwrap();
     assert_eq!(counts, [0, 2, 1, 0, 0]);
     assert_eq!(running, 1);
