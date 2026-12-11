@@ -593,6 +593,41 @@ fn stopping_a_queued_steer_leaves_no_sent_copy_in_either_window() {
 }
 
 #[test]
+fn a_stop_whose_notice_row_arrives_before_the_reply_leaves_no_delivered_copy_in_the_window() {
+    for (tag, size) in [("desktop", [1280.0, 720.0]), ("phone", [390.0, 844.0])] {
+        let rig = rig_with(vec![Box::new(Holder)]);
+        let (mut a, _b, s) = two_windows("holder", size, &rig);
+        let text = "that pve node is thermal throttling";
+        a.state_mut().send_from_composer(s.id, text, Vec::new(), false, None);
+        until(&mut a, "the send to be accepted", |h| {
+            h.state().send_states(s.id) == [(text.to_string(), "sent".to_string())]
+        });
+        until(&mut a, "the queued line from the server", |h| {
+            h.state().overview().is_some_and(|o| o.sessions.iter().any(|x| x.id == s.id && !x.queued.is_empty()))
+        });
+        let id = a.state_mut().outbox_for_test().pending(s.id).next().unwrap().client_id.clone();
+        let notice = agentbench_core::Message {
+            id: 1_000_000,
+            session_id: s.id,
+            entry: Entry::Notice { text: "a queued message was taken back when the agent stopped".into() },
+            created_at: agentbench_core::now_ms(),
+            rewound: None,
+            reply: None,
+            client_ids: vec![id.clone()],
+        };
+        a.state_mut().inject_reply(agentbench::client::Reply::Messages(s.id, vec![notice]));
+        a.run_steps(1);
+        a.state_mut().inject_reply(agentbench::client::Reply::Interrupted(s.id, vec![text.to_string()], vec![id]));
+        a.run_steps(3);
+        assert_eq!(a.state().pending_sends(s.id), 0, "{tag}");
+        assert_eq!(a.state().delivered_count(s.id), 0, "{tag}: the notice row is not a delivered message");
+        assert!(a.state_mut().outbox_for_test().is_empty(), "{tag}: no outbox copy survives the stop");
+        assert_eq!(a.state().draft_of(s.id), text, "{tag}");
+        shot(&mut a, &format!("stop-notice-first-{tag}"));
+    }
+}
+
+#[test]
 fn a_stored_row_hides_the_outbox_and_queued_copies_of_the_same_message() {
     for (tag, size) in [("desktop", [1280.0, 720.0]), ("phone", [390.0, 844.0])] {
         let rig = rig_with(vec![Box::new(Holder)]);
