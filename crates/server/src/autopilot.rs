@@ -3690,7 +3690,7 @@ mod tests {
         assert_eq!(on_primary.len(), 1, "{on_primary:?}");
         assert!(pause_texts(&r, h.node).is_empty(), "the node is healthy");
         let text = &on_primary[0];
-        assert!(text.starts_with("the primary is under heavy memory pressure"), "{text}");
+        assert!(text.starts_with("the primary measures heavy memory load"), "{text}");
         assert!(text.contains("ram used 88 percent over 10 s and 88 percent over 60 s"), "{text}");
         assert!(!text.contains("/proc/pressure/io"), "{text}");
         let lines = feed(&r);
@@ -3705,8 +3705,8 @@ mod tests {
         load_hosts(&r, &h, &calm(), &memory_only(), 0, 100 * S);
         let on_node = pause_texts(&r, h.node);
         assert_eq!(on_node.len(), 1, "{on_node:?}");
-        assert!(on_node[0].starts_with("builder is under heavy memory pressure"), "{}", on_node[0]);
-        assert!(on_node[0].contains("on builder itself"), "{}", on_node[0]);
+        assert!(on_node[0].starts_with("builder measures heavy memory load"), "{}", on_node[0]);
+        assert!(on_node[0].contains("tests on builder under"), "{}", on_node[0]);
         assert!(pause_texts(&r, h.primary).is_empty(), "the primary is healthy");
     }
 
@@ -3720,7 +3720,7 @@ mod tests {
         let on_node = pause_texts(&r, h.node);
         assert_eq!(on_node.len(), 1, "{on_node:?}");
         let text = &on_node[0];
-        assert!(text.starts_with("builder is under heavy io pressure"), "{text}");
+        assert!(text.starts_with("builder measures heavy io load"), "{text}");
         assert!(text.contains("disk nvme0n1 (/) busy 90 percent over 10 s and 90 percent over 60 s"), "{text}");
         assert!(!text.contains("memory") && !text.contains("swap") && !text.contains("free -g"), "{text}");
         assert!(pause_texts(&r, h.primary).is_empty());

@@ -674,7 +674,10 @@ Every 10 s the server reads `/proc/pressure/{cpu,memory,io}`, `/proc/meminfo`,
 resident memory of each process tree it started. When tasks stay stalled
 the autopilot backs off: in `pressure` it starts workers only up to half the
 cap (at least 1), in `critical` it starts none and tells each running worker
-once to pause test and build runs and commit. Running workers are never
+once what it measured, to keep working and to run heavy builds under
+`nice -n 19` and a memory limit. It never asks a worker to wait. Load from
+processes listed in `autopilot_pressure_intentional` (see docs/pressure.md)
+is not counted at all. Running workers are never
 stopped, and sessions the user started or took control of, and the supervisor,
 are never messaged. Pressure clears after the cooldown with no rule firing,
 then the cap comes back one worker per step. Every change goes to the
