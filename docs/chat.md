@@ -27,3 +27,9 @@ The `all` key in the search box searches every chat of the project on the server
 `GET /api/search?q=text&project=ID` returns `{query, hits: [{session_id, message_id, title, snippet, at}], scanned, ms, more}`, newest chats first, at most 200 hits. `project` is optional. API 34 (`API_SEARCH`); older servers have no such route and the app hides the `all` key.
 
 The server scans the stored messages of each chat in a blocking task. On 20,001 messages with about 1 KB of text each and 7 KB tool outputs the scan took 68 ms in an optimised test build, so there is no index.
+
+## Slash commands
+
+A slash command a chat runs on the server (`/stop`, `/compact`, `/clear`, `/model`, `/thinking`, `/title`) is a message you sent. When the server accepts it, it stores your command as a user row carrying the message's client id, runs it, and adds its notice. The row is what turns the outbox copy from sent to delivered, so a command ends with two ticks like any other message.
+
+A refused command (`/clear` or `/compact` while the agent runs, a bad `/thinking` value, `/title` with no title model) stores nothing and answers with an error. The window shows the message as failed with the server's reason and a retry key, and the client id stays free, so a retry after the cause is gone runs the command once. `/new`, `/close` and `/stop` typed in the window are handled there and never enter the outbox.

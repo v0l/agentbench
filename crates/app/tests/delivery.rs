@@ -159,6 +159,40 @@ fn a_refused_message_shows_failed_with_the_reason_and_never_sent() {
 }
 
 #[test]
+fn every_slash_command_the_server_runs_ends_delivered_and_a_refused_one_failed_with_its_reason() {
+    let rig = rig();
+    let link = flaky(rig.url.trim_start_matches("http://").trim_start_matches("https://"));
+    let (mut h, _) = open(&link, [390.0, 844.0]);
+    let session = first_session(&rig);
+    h.state_mut().open_session(session.id, session.project_id);
+    wait(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 2);
+    let mut want = 0;
+    for c in agentbench_core::SLASH.iter().filter(|c| matches!(c.name, "model" | "thinking" | "title" | "clear")) {
+        let text = match c.name {
+            "model" => "/model high".to_string(),
+            "thinking" => "/thinking low".to_string(),
+            "title" => "/title a name".to_string(),
+            other => format!("/{other}"),
+        };
+        h.state_mut().send_from_composer(session.id, &text, Vec::new(), false, None);
+        want += 1;
+        wait(&mut h, &format!("{text} to be delivered"), |h| h.state().delivered_count(session.id) >= want);
+        assert_eq!(user_rows(&rig, session.id, &text), 1, "{text} is one stored row");
+        assert_eq!(h.state().pending_sends(session.id), 0, "{text} left the outbox");
+    }
+    h.run_steps(3);
+    shot(&mut h, "slash-delivered-390");
+
+    h.state_mut().send_from_composer(session.id, "/thinking nope", Vec::new(), false, None);
+    wait(&mut h, "failed", |h| h.state().send_states(session.id).iter().any(|(_, s)| s == "failed"));
+    let labels = h.state_mut().outbox_for_test().labels(session.id);
+    assert!(labels[0].1.contains("thinking is one of"), "{labels:?}");
+    assert_eq!(user_rows(&rig, session.id, "/thinking nope"), 0);
+    h.run_steps(3);
+    shot(&mut h, "slash-failed-390");
+}
+
+#[test]
 fn the_chat_keeps_its_rows_and_says_reconnecting_when_the_load_fails() {
     let rig = rig();
     let link = flaky(rig.url.trim_start_matches("http://").trim_start_matches("https://"));

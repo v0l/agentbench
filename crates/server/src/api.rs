@@ -4204,6 +4204,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_slash_command_the_server_runs_is_stored_with_its_client_id_or_refused_and_retryable() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let (_, session) = call(
+            &f.app,
+            "POST",
+            "/api/sessions",
+            Some(json!({"project_id": pid, "agent": "echo", "place": {"kind": "main"}, "prompt": "hello"})),
+            T,
+        )
+        .await;
+        let id = sid(&session);
+        settle(&f.api, id).await;
+        let path = format!("/api/sessions/{id}/messages");
+        for (n, c) in agentbench_core::SLASH.iter().enumerate() {
+            let text = match c.name {
+                "model" => "/model high".to_string(),
+                "thinking" => "/thinking low".to_string(),
+                "title" => "/title a name".to_string(),
+                other => format!("/{other}"),
+            };
+            let client = format!("slash-{n}");
+            let (s, body) = call(&f.app, "POST", &path, Some(json!({"text": text, "client_id": client})), T).await;
+            settle(&f.api, id).await;
+            let (_, rows) = call(&f.app, "GET", &path, None, T).await;
+            let carried = rows.as_array().unwrap().iter().filter(|m| m["client_ids"] == json!([client])).count();
+            if s == StatusCode::ACCEPTED {
+                assert_eq!(carried, 1, "{text} was accepted so one stored row carries its client id: {rows}");
+            } else {
+                assert_eq!(carried, 0, "{text} was refused ({body}) so no row carries its client id");
+                assert!(body.to_string().len() > 4, "{text} refused with a reason");
+                let (again, _) = call(&f.app, "POST", &path, Some(json!({"text": text, "client_id": client})), T).await;
+                assert_eq!(again, s, "{text} retried is refused again, not swallowed as a duplicate");
+            }
+        }
+        let (s, body) = call(&f.app, "POST", &path, Some(json!({"text": "/thinking nope", "client_id": "bad-1"})), T).await;
+        assert_ne!(s, StatusCode::ACCEPTED, "{body}");
+        assert!(body.to_string().contains("thinking is one of"), "{body}");
+        let (s, _) = call(&f.app, "POST", &path, Some(json!({"text": "/thinking high", "client_id": "bad-1"})), T).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "the refused id is free again");
+    }
+
+    #[tokio::test]
     async fn the_messages_page_by_limit_and_before() {
         let f = fixture();
         let pid = project(&f).await;

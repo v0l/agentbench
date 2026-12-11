@@ -1218,6 +1218,10 @@ impl Runner {
         if uploads.is_empty()
             && let Some((cmd, arg)) = agentbench_core::parse_slash(text)
         {
+            self.check_command(session, cmd.name, arg)?;
+            let linked: Vec<String> = client_id.map(str::to_string).into_iter().collect();
+            self.store.add_message_linked(session.id, &Entry::user(text), &linked)?;
+            self.changed.notify_waiters();
             return self.command(session, cmd.name, arg);
         }
         let expanded = expand_prompt(&session.cwd, text);
@@ -1309,6 +1313,48 @@ impl Runner {
                 Some(Attached { name: a.name.clone(), mime: a.mime.clone(), path })
             })
             .collect()
+    }
+
+    fn check_command(&self, session: &Session, name: &str, arg: &str) -> Result<(), StoreError> {
+        match name {
+            "stop" => Ok(()),
+            "clear" if self.is_running(session.id) => Err(StoreError("stop the agent before clearing".into())),
+            "clear" => Ok(()),
+            "model" => {
+                if let Some(pinned) = self.pinned_model(session) {
+                    let pinned = pinned.unwrap_or_default();
+                    if Some(arg).filter(|m| !m.is_empty()).is_some_and(|m| m != pinned) {
+                        return Err(StoreError(format!(
+                            "the supervisor is pinned to the supervisor model ({pinned}); change which model that is in settings"
+                        )));
+                    }
+                }
+                Ok(())
+            }
+            "thinking" => {
+                let arg = arg.to_lowercase();
+                if !arg.is_empty() && !agentbench_core::EFFORTS.contains(&arg.as_str()) {
+                    return Err(StoreError(format!(
+                        "thinking is one of {}",
+                        agentbench_core::EFFORTS.join(", ")
+                    )));
+                }
+                Ok(())
+            }
+            "title" => {
+                if arg.is_empty() && self.titles.as_ref().and_then(|t| t.target()).is_none() {
+                    return Err(StoreError(
+                        "no title model: set one under [title_model] in agentbench.toml, or give a title: /title my title".into(),
+                    ));
+                }
+                Ok(())
+            }
+            "compact" if self.is_running(session.id) => {
+                Err(StoreError("stop the agent or let it finish before compacting".into()))
+            }
+            "compact" => Ok(()),
+            other => Err(StoreError(format!("/{other} is handled by the window"))),
+        }
     }
 
     fn command(&self, session: &Session, name: &str, arg: &str) -> Result<(), StoreError> {
