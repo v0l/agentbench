@@ -223,6 +223,7 @@ pub fn state(store: &Store) -> AutopilotState {
         pressure_cpu_pct: lines.cpu_pct,
         pressure_ram_pct: lines.ram_pct,
         pressure_hold_secs: lines.hold_ms as u64 / 1000,
+        pressure_intentional: lines.intentional.clone(),
     }
 }
 
@@ -329,6 +330,15 @@ pub fn apply(store: &Store, patch: &AutopilotPatch) -> Result<AutopilotState, St
             store.set_setting(&format!("{}_{key}", crate::pressure::SETTING), &v.to_string())?;
             store.log_autopilot(None, None, &format!("pressure line {name} {v} percent"))?;
         }
+    }
+    if let Some(list) = &patch.pressure_intentional {
+        let clean: Vec<String> = list.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).map(str::to_string).collect();
+        if clean.iter().any(|p| p.contains(',')) {
+            return Err(StoreError("an intentional load process name cannot contain a comma".into()));
+        }
+        store.set_setting(crate::pressure::INTENTIONAL, &clean.join(","))?;
+        let text = if clean.is_empty() { "none".to_string() } else { clean.join(", ") };
+        store.log_autopilot(None, None, &format!("intentional load processes: {text}"))?;
     }
     if let Some(n) = patch.pressure_hold_secs {
         if n == 0 || n > 3600 {
@@ -1048,7 +1058,7 @@ impl Autopilot {
         }
         let configured = number(store, CAP, DEFAULT_CAP);
         let limits = crate::pressure::limits(store);
-        let (events, first_notice) = {
+        let (events, first_notice, intentional) = {
             let mut m = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
             let events = m.observe(readings, &limits, configured, now);
             let entering = events.iter().any(|e| matches!(e, Event::Changed { from: PressureState::Ok, .. }));
@@ -1056,8 +1066,11 @@ impl Autopilot {
             if first {
                 m.notified = true;
             }
-            (events, first)
+            (events, first, m.take_intentional_note())
         };
+        if let Some(line) = intentional {
+            self.log(None, None, &format!("host pressure on the primary: {line}"));
+        }
         let strained = matches!(
             self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).state(),
             PressureState::Pressure | PressureState::Critical
@@ -1141,18 +1154,19 @@ impl Autopilot {
 
     fn pause_for_pressure(&self, host: Id, name: &str, text: &str) {
         let areas = if host == 0 { Some(self.pressure_areas()) } else { None };
+        let intentional = crate::pressure::intentional(self.store());
         for s in self.pressure_targets(host) {
             let fresh = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).messaged.insert(s.id);
             if !fresh {
                 continue;
             }
             let text = match &areas {
-                Some(a) => format!("{} {text}", crate::pressure::advice_for(a, s.id)).trim_start().to_string(),
+                Some(a) => format!("{} {text}", crate::pressure::advice_for_with(a, s.id, &intentional)).trim_start().to_string(),
                 None => text.to_string(),
             };
             let text = text.as_str();
             match self.runner.tell(&s, text, Origin::new("autopilot", Some(s.id))) {
-                Ok(()) => self.log(Some(s.project_id), s.issue_id, &format!("host pressure: told session {} on {name} to pause test and build runs", s.id)),
+                Ok(()) => self.log(Some(s.project_id), s.issue_id, &format!("host pressure: sent the measured load to session {} on {name}, told it to keep working", s.id)),
                 Err(e) => self.log(Some(s.project_id), s.issue_id, &format!("host pressure: could not tell session {}: {}", s.id, clip(&e.0, 160))),
             }
         }
@@ -3921,6 +3935,71 @@ mod tests {
         assert_eq!(r.store.workers().unwrap().len(), 4, "none started either");
     }
 
+    fn mine(r: &Rig, listed: bool) -> Vec<agentbench_core::SessionId> {
+        use crate::attribution::tests::{host, proc};
+        r.ap.tick();
+        let sids: Vec<_> = r.store.workers().unwrap().iter().map(|w| w.session).collect();
+        assert_eq!(sids.len(), 2);
+        let list = if listed { vec!["scruple".to_string()] } else { Vec::new() };
+        apply(&r.store, &AutopilotPatch { cap: Some(4), pressure_intentional: Some(list), ..Default::default() }).unwrap();
+        let table = tempfile::tempdir().unwrap();
+        let (cg, procs) = (table.path().join("cg"), table.path().join("proc"));
+        std::fs::create_dir_all(&cg).unwrap();
+        let mut attribution = crate::attribution::Attribution::at(&cg, &procs, &table.path().join("passwd"), 100.0);
+        let readings = agentbench_core::PressureReadings { cpu_busy10: Some(96.0), ..crate::pressure::tests::calm() };
+        for i in 0..30u64 {
+            host(&procs, 3500 * i);
+            proc(&procs, 3158536, "scruple-idle", 1000, 1 << 20, 0, 0, 3500 * i, "/user.slice/miner.scope");
+            let t = i as i64 * 10 * S;
+            let ap = r.ap.clone();
+            let culprits = attribution.sample(t, 0.0, &|id| ap.session_info(id));
+            r.ap.runner.pressure.lock().unwrap().set_culprits(culprits);
+            r.ap.observe_pressure(readings.clone(), t);
+        }
+        r.ap.tick();
+        r.ap.tick();
+        sids
+    }
+
+    #[tokio::test]
+    async fn an_intentional_miner_sends_no_message_keeps_the_full_cap_and_says_so_once() {
+        let r = pressure_rig(2, 6);
+        let sids = mine(&r, true);
+        assert_eq!(running_issues(&r), 4, "the full cap, nothing halved");
+        for sid in &sids {
+            assert!(pause_texts(&r, *sid).is_empty(), "no message to {sid}");
+            assert!(told(&r, *sid).iter().all(|t| !t.contains("scruple")), "{:?}", told(&r, *sid));
+        }
+        let lines = feed(&r);
+        let said: Vec<&String> = lines.iter().filter(|l| l.contains("intentional process")).collect();
+        assert_eq!(said.len(), 1, "{lines:?}");
+        assert!(said[0].contains("load from an intentional process (scruple-idle): not acting"), "{}", said[0]);
+        assert!(lines.iter().all(|l| !l.contains("to pressure on the primary")), "{lines:?}");
+        let st = state_for(&r.ap.runner);
+        let p = st.pressure.clone().unwrap();
+        assert_eq!((p.state, p.effective_cap), (agentbench_core::PressureState::Ok, 4));
+        assert!(st.status_line().contains("load from an intentional process (scruple-idle): not acting"), "{}", st.status_line());
+        assert_eq!(st.pressure_intentional, vec!["scruple".to_string()]);
+        assert!(load_notices(&r).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_same_miner_unlisted_scales_and_tells_workers_to_keep_working() {
+        let r = pressure_rig(2, 6);
+        let sids = mine(&r, false);
+        assert_eq!(running_issues(&r), 2, "halved to 2 of 4");
+        for sid in &sids {
+            let texts = pause_texts(&r, *sid);
+            assert_eq!(texts.len(), 1, "{texts:?}");
+            let text = texts[0].to_lowercase();
+            assert!(text.contains("scruple-idle"), "{text}");
+            for banned in ["hold", "wait", "until the load"] {
+                assert!(!text.contains(banned), "{banned} in {text}");
+            }
+        }
+        assert!(feed(&r).iter().all(|l| !l.contains("intentional process")));
+    }
+
     #[tokio::test]
     async fn critical_starts_nothing_and_messages_each_worker_once() {
         use crate::pressure::tests::heavy;
@@ -3937,7 +4016,7 @@ mod tests {
         for sid in &sids {
             assert_eq!(pause_messages(&r, *sid), 1, "exactly one message to {sid}");
         }
-        let told_lines = feed(&r).into_iter().filter(|l| l.contains("to pause test and build runs")).count();
+        let told_lines = feed(&r).into_iter().filter(|l| l.contains("told it to keep working")).count();
         assert_eq!(told_lines, 2);
         let st = state_for(&r.ap.runner);
         assert_eq!(st.pressure.unwrap().effective_cap, 0);

@@ -124,18 +124,21 @@ pub enum AutopilotAction {
         pressure_hold: Option<u64>,
         #[arg(long, help = "Put every pressure line and the hold time back to the default.")]
         reset_pressure: bool,
+        #[arg(long, value_delimiter = ',', num_args = 0.., help = "Process names whose load is intentional, comma separated; their load never scales the cap or messages workers. Give it empty to clear.")]
+        intentional: Option<Vec<String>>,
     },
 }
 
 impl AutopilotAction {
     pub fn patch(&self) -> agentbench_core::AutopilotPatch {
-        let AutopilotAction::Set { pressure_disk, pressure_cpu, pressure_ram, pressure_hold, reset_pressure } = self;
+        let AutopilotAction::Set { pressure_disk, pressure_cpu, pressure_ram, pressure_hold, reset_pressure, intentional } = self;
         agentbench_core::AutopilotPatch {
             pressure_disk_pct: *pressure_disk,
             pressure_cpu_pct: *pressure_cpu,
             pressure_ram_pct: *pressure_ram,
             pressure_hold_secs: *pressure_hold,
             reset_pressure_lines: *reset_pressure,
+            pressure_intentional: intentional.clone(),
             ..Default::default()
         }
     }
@@ -1229,6 +1232,9 @@ pub fn autopilot_text(a: &agentbench_core::AutopilotState) -> String {
             a.pressure_disk_pct, a.pressure_cpu_pct, a.pressure_ram_pct, a.pressure_hold_secs
         ));
     }
+    if !a.pressure_intentional.is_empty() {
+        out.push_str(&format!("\nintentional load: {}", a.pressure_intentional.join(", ")));
+    }
     if let Some(p) = &a.pressure
         && p.enabled
     {
@@ -1777,6 +1783,18 @@ mod tests {
         let Some(Command::Autopilot { action: Some(a) }) = set.command else { panic!("set parses") };
         let p = a.patch();
         assert_eq!((p.pressure_disk_pct, p.pressure_cpu_pct, p.pressure_hold_secs), (Some(90.0), None, Some(30)));
+        assert_eq!(p.pressure_intentional, None);
+        let set = Cli::try_parse_from(["agentbench", "autopilot", "set", "--intentional", "scruple,xmrig"]).unwrap();
+        let Some(Command::Autopilot { action: Some(a) }) = set.command else { panic!("set parses") };
+        let p = a.patch();
+        assert_eq!(p.pressure_intentional, Some(vec!["scruple".to_string(), "xmrig".to_string()]));
+        let store = crate::store::Store::memory().unwrap();
+        let st = crate::autopilot::apply(&store, &p).unwrap();
+        assert_eq!(st.pressure_intentional, vec!["scruple".to_string(), "xmrig".to_string()]);
+        assert!(autopilot_text(&st).contains("intentional load: scruple, xmrig"), "{}", autopilot_text(&st));
+        let clear = Cli::try_parse_from(["agentbench", "autopilot", "set", "--intentional"]).unwrap();
+        let Some(Command::Autopilot { action: Some(a) }) = clear.command else { panic!("set parses") };
+        assert!(crate::autopilot::apply(&store, &a.patch()).unwrap().pressure_intentional.is_empty());
         let a = agentbench_core::AutopilotState {
             enabled: true,
             cap: 8,

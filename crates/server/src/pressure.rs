@@ -11,10 +11,11 @@ pub use crate::admission::{Limits, gb_text, pressure_cap};
 
 pub const SETTING: &str = "autopilot_pressure";
 pub const DEVICES: &str = "autopilot_pressure_devices";
+pub const INTENTIONAL: &str = "autopilot_pressure_intentional";
 pub const SAMPLE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 pub const WARM_UP: std::time::Duration = std::time::Duration::from_secs(1);
 
-pub const PAUSE_MARK: &str = "hold only the heavy build and test commands";
+pub const PAUSE_MARK: &str = "keep working on your task, builds and tests included";
 pub const RESUME_TEXT: &str = "the host pressure has eased: carry on with your task, including build and test runs";
 
 const TEN_SECONDS: i64 = 10_000;
@@ -40,7 +41,20 @@ pub fn limits(store: &Store) -> Limits {
         critical_hold_ms: secs("critical_hold_secs", d.critical_hold_ms),
         cooldown_ms: secs("cooldown_secs", d.cooldown_ms),
         step_ms: secs("recover_secs", d.step_ms).max(1000),
+        intentional: intentional(store),
     }
+}
+
+pub fn intentional(store: &Store) -> Vec<String> {
+    store
+        .setting(INTENTIONAL)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .split(',')
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
 }
 
 pub fn devices(store: &Store) -> Vec<String> {
@@ -88,6 +102,14 @@ pub fn largest_contributor(areas: &[AreaReading], session: SessionId) -> Option<
 }
 
 pub fn advice_for(areas: &[AreaReading], session: SessionId) -> String {
+    advice_for_with(areas, session, &[])
+}
+
+fn listed(intentional: &[String], c: &Contributor) -> bool {
+    !c.is_session() && Limits { intentional: intentional.to_vec(), ..Limits::default() }.is_intentional(&c.name)
+}
+
+pub fn advice_for_with(areas: &[AreaReading], session: SessionId, intentional: &[String]) -> String {
     if let Some(a) = largest_contributor(areas, session) {
         let top = &a.top[0];
         return format!(
@@ -97,7 +119,12 @@ pub fn advice_for(areas: &[AreaReading], session: SessionId) -> String {
             a.of
         );
     }
-    match worst_contributor(areas) {
+    let worst = areas
+        .iter()
+        .filter(|a| a.state != PressureState::Ok)
+        .max_by(|a, b| a.level.total_cmp(&b.level))
+        .and_then(|a| Some((a, a.top.iter().find(|c| !listed(intentional, c))?)));
+    match worst {
         Some((a, top)) => format!(
             "The host is busy on {} because of {} ({} {}), not you.",
             a.area.as_str(),
@@ -158,6 +185,9 @@ pub struct Monitor {
     pub(crate) notified: bool,
     pub(crate) messaged: HashSet<SessionId>,
     pub(crate) swallowed: HashMap<SessionId, i64>,
+    intentional: String,
+    intentional_said: bool,
+    intentional_pending: bool,
 }
 
 pub type Shared = Arc<Mutex<Monitor>>;
@@ -204,7 +234,7 @@ impl Monitor {
         self.effective_cap(configured, self.last_at, l)
     }
 
-    fn owners(&self) -> BTreeMap<Measure, Whose> {
+    fn owners(&self, l: &Limits) -> BTreeMap<Measure, Whose> {
         use PressureArea::{Cpu, Io, Memory, Swap};
         let mut out = BTreeMap::new();
         for (area, measure) in [
@@ -214,7 +244,7 @@ impl Monitor {
             (Memory, Measure::CriticalMemory),
             (Swap, Measure::SwapSpace),
         ] {
-            let Some(top) = self.culprits.get(area).and_then(|r| r.top.first()) else { continue };
+            let Some(top) = self.culprits.get(area).and_then(|r| r.top.iter().find(|c| !listed(&l.intentional, c))) else { continue };
             let whose = if top.is_session() {
                 Whose::Workers(top.long_label())
             } else if top.is_server() {
@@ -225,6 +255,66 @@ impl Monitor {
             out.insert(measure, whose);
         }
         out
+    }
+
+    fn intentional_share(&self, area: PressureArea, l: &Limits) -> f32 {
+        self.culprits
+            .get(area)
+            .map(|r| r.top.iter().filter(|c| listed(&l.intentional, c)).map(|c| c.share).sum::<f32>())
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0)
+    }
+
+    fn intentional_names(&self, area: PressureArea, l: &Limits) -> Vec<String> {
+        self.culprits
+            .get(area)
+            .map(|r| r.top.iter().filter(|c| listed(&l.intentional, c)).map(|c| c.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    fn without_intentional(&self, raw: &Readings, l: &Limits) -> Readings {
+        let mut v = raw.clone();
+        let cpu = self.intentional_share(PressureArea::Cpu, l) * 100.0;
+        v.cpu = raw.cpu.map(|(ten, sixty)| ((ten - cpu).max(0.0), (sixty - cpu).max(0.0)));
+        let ram = 1.0 - self.intentional_share(PressureArea::Memory, l);
+        v.ram = raw.ram.map(|(ten, sixty)| (ten * ram, sixty * ram));
+        let io = 1.0 - self.intentional_share(PressureArea::Io, l);
+        for d in &mut v.disks {
+            d.busy = d.busy.map(|(ten, sixty)| (ten * io, sixty * io));
+        }
+        v
+    }
+
+    fn note_intentional(&mut self, raw: &Readings, l: &Limits) {
+        let counted: Vec<Measure> = admission::hits(&self.view, l).iter().map(|h| h.measure).collect();
+        let mut names: Vec<String> = Vec::new();
+        for hit in admission::hits(raw, l).iter().filter(|h| !counted.contains(&h.measure)) {
+            let area = match hit.measure {
+                Measure::Disk => PressureArea::Io,
+                Measure::Cpu => PressureArea::Cpu,
+                _ => PressureArea::Memory,
+            };
+            for n in self.intentional_names(area, l) {
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+        }
+        if names.is_empty() {
+            self.intentional.clear();
+            self.intentional_said = false;
+            self.intentional_pending = false;
+            return;
+        }
+        self.intentional = format!("load from an intentional process ({}): not acting", names.join(", "));
+        if !self.intentional_said {
+            self.intentional_said = true;
+            self.intentional_pending = true;
+        }
+    }
+
+    pub fn take_intentional_note(&mut self) -> Option<String> {
+        std::mem::take(&mut self.intentional_pending).then(|| self.intentional.clone())
     }
 
     fn view_of(&mut self, r: &PressureReadings, now: i64) -> Readings {
@@ -271,12 +361,14 @@ impl Monitor {
             }
             self.resident.push_back((now, w));
         }
-        let mut view = self.view_of(&r, now);
-        view.owners = self.owners();
-        view.largest_worker = self.largest_worker();
+        let mut raw = self.view_of(&r, now);
+        raw.owners = self.owners(l);
+        raw.largest_worker = self.largest_worker();
+        let view = self.without_intentional(&raw, l);
         let before = self.last_cap.unwrap_or(configured);
         let changed = self.history.observe(&view, l, configured, now);
         self.view = view;
+        self.note_intentional(&raw, l);
         self.readings = r;
         let decision = admission::admission(&self.view, l, 0, configured, &self.history);
         self.reason = decision.reason.text.clone();
@@ -316,7 +408,7 @@ impl Monitor {
         };
         let notes = if d.reason.notes.is_empty() { String::new() } else { format!(" ({})", d.reason.notes.join("; ")) };
         Some(format!(
-            "{host} is under heavy {kind} pressure: {}{notes}. Keep editing, committing and reading, and {PAUSE_MARK} on {host}. Check the load on {host} itself, not on another machine, before each one, and continue by yourself when the numbers recover. Do not end your turn or report BLOCKED because of this",
+            "{host} measures heavy {kind} load: {}{notes}. {PAUSE_MARK}. Run heavy builds and tests on {host} under `systemd-run --user --scope -p MemoryMax=<size>` and `nice -n 19` so they yield to other work. Never invent a load limit or gate your work on a number. Do not end your turn or report BLOCKED because of this",
             d.reason.text
         ))
     }
@@ -347,6 +439,7 @@ impl Monitor {
             },
             measures: self.measures(l),
             not_workers: self.history.foreign && self.history.state != PressureState::Ok,
+            intentional: self.intentional.clone(),
             ..HostPressure::default()
         }
     }
@@ -848,8 +941,9 @@ pub(crate) mod tests {
         m.set_culprits(foreign_disk(process("transmission-da")));
         run(&mut m, &busy(), 0, 80 * S);
         let text = m.pause_notice("the primary", &Limits::default()).unwrap();
-        assert!(text.starts_with("the primary is under heavy io pressure: disk nvme1n1 (/mnt/data) busy 90 percent over 10 s and 90 percent over 60 s"), "{text}");
+        assert!(text.starts_with("the primary measures heavy io load: disk nvme1n1 (/mnt/data) busy 90 percent over 10 s and 90 percent over 60 s"), "{text}");
         assert!(text.contains("not caused by workers") && text.contains(PAUSE_MARK), "{text}");
+        assert!(text.contains("transmission-da"), "{text}");
         assert_eq!(Monitor::default().pause_notice("the primary", &Limits::default()), None);
     }
 
@@ -881,6 +975,97 @@ pub(crate) mod tests {
         assert_eq!((l.disk_pct, l.cpu_pct, l.ram_pct, l.hold_ms), (90.0, 1.0, 100.0, 30_000));
         s.set_setting("autopilot_pressure_ram_pct", "NaN").unwrap();
         assert_eq!(limits(&s).ram_pct, 80.0);
+    }
+
+    fn miner(share: f32) -> Culprits {
+        let top = Contributor {
+            kind: agentbench_core::ContributorKind::Process,
+            name: "scruple-idle".into(),
+            pid: Some(3158536),
+            share,
+            value_text: format!("{:.1} cores", share * 48.0),
+            ..Default::default()
+        };
+        let mut c = Culprits::default();
+        c.by.insert(PressureArea::Cpu, crate::attribution::Ranked { top: vec![top], ours: 0.0, of: "46.2 of 48 cores busy".into() });
+        c
+    }
+
+    fn mined() -> PressureReadings {
+        PressureReadings { cpu_busy10: Some(96.0), ..calm() }
+    }
+
+    fn with_miner() -> Limits {
+        Limits { intentional: vec!["scruple".into()], ..Limits::default() }
+    }
+
+    #[test]
+    fn the_load_of_an_intentional_process_is_not_pressure_and_is_said_once() {
+        let l = with_miner();
+        let mut m = Monitor::default();
+        m.set_culprits(miner(0.69));
+        let ev = observe_all(&mut m, &l, &vec![mined(); 40], 0);
+        assert!(ev.is_empty(), "{ev:?}");
+        assert_eq!(m.state(), PressureState::Ok);
+        assert_eq!(m.effective_cap(8, 390 * S, &l), 8);
+        assert_eq!(m.pause_notice("the primary", &l), None);
+        let snap = m.snapshot(8, 0, 390 * S, &l);
+        assert_eq!(snap.intentional, "load from an intentional process (scruple-idle): not acting");
+        assert_eq!(snap.line().unwrap(), snap.intentional);
+        assert_eq!(m.take_intentional_note().as_deref(), Some("load from an intentional process (scruple-idle): not acting"));
+        assert_eq!(m.take_intentional_note(), None);
+        observe_all(&mut m, &l, &vec![mined(); 5], 400 * S);
+        assert_eq!(m.take_intentional_note(), None, "once per episode");
+    }
+
+    #[test]
+    fn the_same_load_from_an_unlisted_process_is_pressure_as_before() {
+        let mut m = Monitor::default();
+        m.set_culprits(miner(0.69));
+        let l = Limits { intentional: vec!["transmission".into()], ..Limits::default() };
+        observe_all(&mut m, &l, &vec![mined(); 12], 0);
+        assert_eq!(m.state(), PressureState::Pressure);
+        assert!(m.reason().contains("scruple-idle, not caused by workers"), "{}", m.reason());
+        assert_eq!(m.take_intentional_note(), None);
+        let mut empty = Monitor::default();
+        empty.set_culprits(miner(0.69));
+        observe_all(&mut empty, &Limits::default(), &vec![mined(); 12], 0);
+        assert_eq!(empty.state(), PressureState::Pressure);
+        assert!(empty.snapshot(8, 0, 110 * S, &Limits::default()).intentional.is_empty());
+    }
+
+    #[test]
+    fn real_load_beside_an_intentional_process_still_counts_and_does_not_name_it() {
+        let mut m = Monitor::default();
+        m.set_culprits(miner(0.1));
+        let l = with_miner();
+        observe_all(&mut m, &l, &vec![mined(); 12], 0);
+        assert_eq!(m.state(), PressureState::Pressure);
+        assert!(!m.reason().contains("scruple"), "{}", m.reason());
+        assert!(m.reason().starts_with("cpu busy 86 percent"), "{}", m.reason());
+        let areas = m.snapshot(8, 0, 110 * S, &l).areas;
+        assert!(!advice_for_with(&areas, SessionId(uuid::Uuid::from_u128(9)), &l.intentional).contains("scruple"));
+    }
+
+    #[test]
+    fn the_pressure_note_never_tells_a_worker_to_wait() {
+        let mut m = Monitor::default();
+        m.set_culprits(foreign_disk(process("transmission-da")));
+        run(&mut m, &busy(), 0, 80 * S);
+        let text = m.pause_notice("the primary", &Limits::default()).unwrap().to_lowercase();
+        for banned in ["hold", "wait", "until the load", "recover"] {
+            assert!(!text.contains(banned), "{banned} in {text}");
+        }
+        assert!(text.contains("nice -n 19") && text.contains("systemd-run --user") && text.contains("memorymax"), "{text}");
+        assert!(text.contains("never invent a load limit"), "{text}");
+    }
+
+    #[test]
+    fn the_intentional_list_is_a_comma_setting_read_live() {
+        let s = Store::memory().unwrap();
+        assert!(limits(&s).intentional.is_empty());
+        s.set_setting(INTENTIONAL, " scruple , ,xmrig").unwrap();
+        assert_eq!(limits(&s).intentional, vec!["scruple".to_string(), "xmrig".to_string()]);
     }
 
     #[test]

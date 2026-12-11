@@ -15,6 +15,7 @@ pub struct Limits {
     pub critical_hold_ms: i64,
     pub cooldown_ms: i64,
     pub step_ms: i64,
+    pub intentional: Vec<String>,
 }
 
 impl Default for Limits {
@@ -29,6 +30,7 @@ impl Default for Limits {
             critical_hold_ms: 30_000,
             cooldown_ms: 300_000,
             step_ms: 120_000,
+            intentional: Vec::new(),
         }
     }
 }
@@ -38,6 +40,11 @@ pub fn clamp_line(v: f32) -> f32 {
 }
 
 impl Limits {
+    pub fn is_intentional(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        !name.is_empty() && self.intentional.iter().any(|p| !p.is_empty() && name.contains(&p.to_lowercase()))
+    }
+
     pub fn line(&self, m: Measure) -> f32 {
         clamp_line(match m {
             Measure::Disk => self.disk_pct,

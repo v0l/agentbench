@@ -2789,6 +2789,8 @@ pub struct AutopilotState {
     pub pressure_ram_pct: f32,
     #[serde(default)]
     pub pressure_hold_secs: u64,
+    #[serde(default)]
+    pub pressure_intentional: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2973,6 +2975,8 @@ pub struct HostPressure {
     pub measures: Vec<MeasureReading>,
     #[serde(default)]
     pub not_workers: bool,
+    #[serde(default)]
+    pub intentional: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -3014,6 +3018,7 @@ impl HostPressure {
             PressureState::Critical => Some(format!("starts paused, 0 of {of}: {}", self.reason)),
             PressureState::Pressure => Some(format!("scaled to {on} of {of}: {}", self.reason)),
             _ if self.enabled && on < of => Some(format!("recovering, {on} of {of}")),
+            _ if self.enabled && !self.intentional.is_empty() => Some(self.intentional.clone()),
             _ if self.enabled && !self.ignored.is_empty() => Some(self.ignored.clone()),
             _ => None,
         }
@@ -3072,6 +3077,8 @@ pub struct AutopilotPatch {
     pub pressure_hold_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressure_stall_pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure_intentional: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset_pressure_lines: bool,
 }

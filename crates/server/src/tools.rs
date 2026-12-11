@@ -1894,6 +1894,7 @@ impl Api for StoreApi {
                     pressure_ram_pct: args.get("pressure_ram_pct").and_then(Value::as_f64).map(|v| v as f32),
                     pressure_hold_secs: args.get("pressure_hold_secs").and_then(Value::as_u64),
                     pressure_stall_pct: None,
+                    pressure_intentional: args.get("pressure_intentional").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()),
                     reset_pressure_lines: false,
                 };
                 let mut state = crate::autopilot::apply(s, &patch).map_err(|e| e.0)?;

@@ -516,7 +516,7 @@ fn slice_detail(s: &SliceNow) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::host::tests::fake_proc;
 
@@ -563,7 +563,7 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn proc(
+    pub(crate) fn proc(
         root: &Path,
         pid: u32,
         name: &str,
@@ -601,7 +601,7 @@ mod tests {
         );
     }
 
-    fn host(root: &Path, busy: u64) {
+    pub(crate) fn host(root: &Path, busy: u64) {
         fake_proc(
             root,
             &[
