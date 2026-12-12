@@ -243,7 +243,8 @@ mod tests {
 
     async fn running(r: &Rig, session: &Session) {
         r.runner.send(session, "go").unwrap();
-        for _ in 0..100 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             if r.runner.is_running(session.id) {
                 return;
             }
