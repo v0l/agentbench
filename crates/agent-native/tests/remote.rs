@@ -515,3 +515,26 @@ async fn a_placed_bash_call_gets_a_tmpdir_under_the_node_home_and_the_primary_do
     let out = bash(&plain_node, root.path(), "echo \"[$TMPDIR]\"", Duration::from_secs(20)).await;
     assert!(!out.contains(".cache/agentbench"), "{out}");
 }
+
+#[tokio::test]
+async fn a_proxy_call_in_flight_when_the_link_drops_gets_an_answer() {
+    let (mut primary, far) = loopback();
+    let node = Arc::new(Node::default());
+    tokio::spawn({
+        let node = node.clone();
+        async move { node.link(far).await }
+    });
+    let call = tokio::spawn({
+        let node = node.clone();
+        async move { node.forward_proxy("s".into(), "gh".into(), vec!["pr".into()], "/".into(), Vec::new()).await }
+    });
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), primary.rx.recv()).await.expect("the call was never sent").unwrap();
+        if matches!(frame.head, agentbench_core::nodes::Wire::Proxy { .. }) {
+            break;
+        }
+    }
+    drop(primary);
+    let reply = tokio::time::timeout(Duration::from_secs(5), call).await.expect("the call hung after the link dropped").unwrap();
+    assert_eq!(reply.exit, 125);
+}

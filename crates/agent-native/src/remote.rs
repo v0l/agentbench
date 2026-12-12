@@ -1184,6 +1184,7 @@ impl Node {
             return;
         }
         node.hub.detach();
+        lock(&node.proxied).clear();
         let limit = *lock(&node.hold);
         let later = node.clone();
         tokio::spawn(async move {
