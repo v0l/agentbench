@@ -8,13 +8,13 @@ use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug)]
 pub enum Filed {
-    Existing(Project),
+    Existing(Box<Project>),
     Pending { proposal: Id, request: AddProject },
 }
 
 #[derive(Debug)]
 pub enum Outcome {
-    Added(Project),
+    Added(Box<Project>),
     Declined(AddProject),
 }
 
@@ -197,7 +197,7 @@ fn pending_for(store: &Store, path: &str) -> Option<Proposal> {
 pub fn file(store: &Store, home: &Path, args: &Value, requester: SessionId) -> Result<Filed, String> {
     let request = match build(store, home, args, requester)? {
         Ok(r) => r,
-        Err(project) => return Ok(Filed::Existing(project)),
+        Err(project) => return Ok(Filed::Existing(Box::new(project))),
     };
     if let Some(p) = pending_for(store, &request.path) {
         let request = p
@@ -264,7 +264,7 @@ pub fn decide(store: &Store, home: &Path, id: Id, accept: bool) -> Result<Outcom
     }
     let project = run(store, home, &request)?;
     store.decide_proposal(id, ProposalState::Accepted).map_err(|e| e.0)?;
-    Ok(Outcome::Added(project))
+    Ok(Outcome::Added(Box::new(project)))
 }
 
 pub fn requester_message(outcome: &Outcome) -> String {
