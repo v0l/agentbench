@@ -637,7 +637,7 @@ pub(crate) fn diff_summary(store: &Store, session: &Session) -> String {
     if tree.main {
         return "it works in the main checkout, so there is no branch diff".into();
     }
-    let base = project.branch.clone().or_else(|| crate::git::current_branch(Path::new(&project.path)));
+    let base = crate::git::default_branch(Path::new(&project.path), project.default_branch.as_deref());
     let Some(base) = base else { return "the default branch is unknown".into() };
     match crate::git::diff_stat(Path::new(&tree.path), &base) {
         Ok(s) if s.trim().is_empty() => format!("no changes against {base}"),
@@ -1583,7 +1583,7 @@ impl Autopilot {
         let _ = store.delete_session(s.id);
         if let (Some(b), Some(p), false) = (tree.branch.as_deref(), &project, tree.main) {
             let main = Path::new(&p.path);
-            let _ = crate::git::delete_merged_branch(main, b, crate::git::default_branch(main, p.branch.as_deref()).as_deref());
+            let _ = crate::git::delete_merged_branch(main, b, crate::git::default_branch(main, p.default_branch.as_deref()).as_deref());
         }
         self.log(
             Some(s.project_id),
@@ -2051,7 +2051,7 @@ impl Autopilot {
         let (branch, main) = match (store.project(w.project), store.worktree(session.worktree_id)) {
             (Ok(p), Ok(t)) => (
                 t.branch.unwrap_or_default(),
-                p.branch.clone().or_else(|| crate::git::current_branch(Path::new(&p.path))).unwrap_or_default(),
+                crate::git::default_branch(Path::new(&p.path), p.default_branch.as_deref()).unwrap_or_default(),
             ),
             _ => (String::new(), String::new()),
         };
@@ -2475,7 +2475,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     if let Err(e) = crate::node_git::fetch_back(store, &tree) {
         return Err(fail(format!("could not fetch {branch} from its node: {}", clip(&e, 200))));
     }
-    let main_name = crate::git::default_branch(main, project.branch.as_deref()).unwrap_or_default();
+    let main_name = crate::git::default_branch(main, project.default_branch.as_deref()).unwrap_or_default();
     if tree.node != 0 {
         let behind = crate::node_git::behind_primary_main(store, &tree);
         if behind > 0 {
@@ -5911,6 +5911,8 @@ mod tests {
         git_in(&r.repo, &["commit", "-qm", "main work"]);
         git_in(&r.repo, &["push", "-q", "origin", "main"]);
         git_in(&r.repo, &["checkout", "-q", "side"]);
+        crate::projects::sync(&r.store, r.project, None).unwrap();
+        assert_eq!(r.store.project(r.project).unwrap().branch.as_deref(), Some("side"), "the sync records the checkout");
         let (a, sid, tree) = judged_feature(&r).await;
         assert_eq!(git_out(std::path::Path::new(&tree.path), &["rev-parse", "HEAD~1"]), git_out(&r.repo, &["rev-parse", "main"]));
         let out = merge_tool(&r, sid);
@@ -5921,7 +5923,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn merge_branch_of_a_worker_made_from_a_diverged_side_branch_names_the_conflict() {
+    async fn merge_branch_of_a_worker_branched_from_the_checked_out_side_branch_reports_the_conflict_with_main() {
         let r = rig(DONE);
         let _bare = bare_remote(&r);
         git_in(&r.repo, &["checkout", "-q", "-b", "side"]);
@@ -5934,6 +5936,7 @@ mod tests {
         git_in(&r.repo, &["commit", "-qm", "main work"]);
         git_in(&r.repo, &["push", "-q", "origin", "main"]);
         git_in(&r.repo, &["checkout", "-q", "side"]);
+        crate::projects::sync(&r.store, r.project, None).unwrap();
         let a = todo(&r, "a", 0, &[]);
         let made = crate::projects::add_worktree(&r.store, r.project, "issue-old", Some("side")).unwrap();
         commit_in(&made.path, "feature.txt");
@@ -5942,11 +5945,11 @@ mod tests {
         let shipped = ship(&r.store, &session);
         let why = match shipped {
             Err(un) => un.why(),
-            Ok(done) => panic!("{}", done.describe()),
+            Ok(done) => panic!("merged into the checked out branch instead of main: {}", done.describe()),
         };
         assert!(why.contains("shared.txt"), "{why}");
-        assert!(why.contains("issue-old") || why.contains("main"), "{why}");
         assert_eq!(git_out(&r.repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "side");
+        assert_eq!(git_out(&r.repo, &["log", "-1", "--format=%s", "main"]), "main work", "main is untouched");
     }
 
     #[cfg(unix)]

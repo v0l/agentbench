@@ -419,6 +419,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("issues", "judge_at", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "rewound", "TEXT"),
     ("worktrees", "base", "TEXT"),
+    ("projects", "default_branch", "TEXT"),
 ];
 
 const LATE_COLUMNS: &[(&str, &str, &str)] = &[
@@ -1007,6 +1008,7 @@ fn project_row(row: &Row) -> rusqlite::Result<Project> {
         merge_method: MergeMethod::parse(&row.get::<_, String>("merge_method")?).unwrap_or_default(),
         judge_unset_goals: row.get("judge_unset_goals")?,
         sign_commits: row.get("sign_commits")?,
+        default_branch: row.get("default_branch")?,
         paused: match row.get::<_, i64>("paused_at")? {
             0 => None,
             at => Some(agentbench_core::ProjectPause { reason: row.get("paused_reason")?, at, by: row.get("paused_by")? }),
@@ -1529,6 +1531,9 @@ impl Store {
         if let Some(sign) = patch.sign_commits {
             project.sign_commits = sign;
         }
+        if let Some(name) = &patch.default_branch {
+            project.default_branch = Some(name.trim().to_string()).filter(|n| !n.is_empty());
+        }
         if let Some(levels) = &patch.model_levels {
             project.model_levels = agentbench_core::ModelLevels {
                 low: levels.low.trim().to_string(),
@@ -1539,7 +1544,7 @@ impl Store {
         {
             let db = self.db();
             db.execute(
-                "UPDATE projects SET name = ?1, pinned = ?2, tags = ?3, automation = ?4, risky = ?5, deploy = ?6, tracker = ?8, github_repo = ?9, post_mode = ?10, model_low = ?11, model_med = ?12, model_high = ?13, merge_mode = ?14, automerge = ?15, merge_method = ?16, judge_unset_goals = ?17, sign_commits = ?18 WHERE id = ?7",
+                "UPDATE projects SET name = ?1, pinned = ?2, tags = ?3, automation = ?4, risky = ?5, deploy = ?6, tracker = ?8, github_repo = ?9, post_mode = ?10, model_low = ?11, model_med = ?12, model_high = ?13, merge_mode = ?14, automerge = ?15, merge_method = ?16, judge_unset_goals = ?17, sign_commits = ?18, default_branch = ?19 WHERE id = ?7",
                 params![
                     project.name,
                     project.pinned,
@@ -1561,7 +1566,8 @@ impl Store {
                     project.automerge.as_str(),
                     project.merge_method.as_str(),
                     project.judge_unset_goals,
-                    project.sign_commits
+                    project.sign_commits,
+                    project.default_branch
                 ],
             )?;
             Store::changed(&db, "project", id)?;

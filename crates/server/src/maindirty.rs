@@ -260,8 +260,8 @@ fn commit(project: &Project, args: &Value) -> Result<(Option<String>, Value), St
     let main = Path::new(&project.path);
     let message = text(args, "message").ok_or("commit needs `message`, the commit message; nothing is committed without one")?;
     let branch = git::current_branch(main).unwrap_or_default();
-    let allowed = match &project.branch {
-        Some(b) => *b == branch,
+    let allowed = match git::default_branch(main, project.default_branch.as_deref()) {
+        Some(b) => b == branch,
         None => matches!(branch.as_str(), "main" | "master"),
     };
     if !allowed {

@@ -592,6 +592,8 @@ pub enum ProjectsAction {
     Rename { project: String, name: String },
     #[command(about = "Pin a project to hosts with these capabilities, like gpu,fonts; an empty list clears the default pin")]
     SetNeeds { project: String, needs: String },
+    #[command(about = "Name the branch work merges into and starts from, for a repo whose default is not main or master; an empty name clears it")]
+    SetDefaultBranch { project: String, branch: String },
 }
 
 #[derive(Subcommand)]
@@ -1630,6 +1632,11 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                     let p = rename_project(&store, &project, &name)?;
                     println!("{} is now {}", project, p.name);
                 }
+                ProjectsAction::SetDefaultBranch { project, branch } => {
+                    let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;
+                    let set = crate::autopilot::set_project(&store, p.id, &agentbench_core::ProjectPatch { default_branch: Some(branch), ..Default::default() }).map_err(|e| e.0)?;
+                    println!("{} default branch: {}", project, set.default_branch.as_deref().unwrap_or("automatic"));
+                }
                 ProjectsAction::SetNeeds { project, needs } => {
                     let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;
                     let list = crate::needs::set_project_needs(&store, p.id, &needs)?;
@@ -1755,6 +1762,20 @@ mod tests {
         assert_eq!(store.project(p.id).unwrap().name, "Billing");
         assert!(super::rename_project(&store, "nope", "x").is_err());
         assert!(super::rename_project(&store, "Billing", "  ").is_err());
+    }
+
+    #[test]
+    fn projects_set_default_branch_parses_and_the_patch_stores_and_clears_it() {
+        let parsed = Cli::try_parse_from(["agentbench", "projects", "set-default-branch", "demo", "trunk"]).unwrap();
+        assert!(matches!(parsed.command, Some(Command::Projects { action: ProjectsAction::SetDefaultBranch { .. } })));
+        let store = Store::memory().unwrap();
+        let (p, _) = crate::store::testing::project(&store, "/tmp/defaulter");
+        let patch = |b: &str| agentbench_core::ProjectPatch { default_branch: Some(b.into()), ..Default::default() };
+        let set = crate::autopilot::set_project(&store, p.id, &patch(" trunk ")).unwrap();
+        assert_eq!(set.default_branch.as_deref(), Some("trunk"));
+        assert_eq!(store.project(p.id).unwrap().default_branch.as_deref(), Some("trunk"));
+        let cleared = crate::autopilot::set_project(&store, p.id, &patch("")).unwrap();
+        assert_eq!(cleared.default_branch, None);
     }
 
     #[test]

@@ -97,7 +97,7 @@ fn entry(n: usize, e: &Idle, now: i64) -> String {
         p.name,
         p.id,
         e.idle_ms / 60_000,
-        p.branch.as_deref().unwrap_or("the default branch"),
+        crate::git::default_branch(Path::new(&p.path), p.default_branch.as_deref()).as_deref().unwrap_or("the default branch"),
     );
     match &e.vision {
         Some(v) => {
@@ -215,7 +215,7 @@ impl Autopilot {
                     vision: store.vision(p.id).ok().flatten(),
                     backlog: backlog_of(&issues, p.id),
                     finished,
-                    last_commit: crate::git::last_commit_at(Path::new(&p.path), p.branch.as_deref()),
+                    last_commit: crate::git::last_commit_at(Path::new(&p.path), crate::git::default_branch(Path::new(&p.path), p.default_branch.as_deref()).as_deref()),
                     idle_ms: *idle_ms,
                 }
             })

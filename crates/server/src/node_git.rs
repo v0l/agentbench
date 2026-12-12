@@ -109,7 +109,7 @@ pub fn clone_dir(host: &RemoteHost, project: &Project) -> Result<PathBuf, String
 }
 
 fn default_of(project: &Project) -> Result<String, String> {
-    crate::git::default_branch(Path::new(&project.path), project.branch.as_deref()).ok_or_else(|| "the project has no default branch".to_string())
+    crate::git::default_branch(Path::new(&project.path), project.default_branch.as_deref()).ok_or_else(|| "the project has no default branch".to_string())
 }
 
 fn remote_has_default(main: &Path, default: &str) -> bool {

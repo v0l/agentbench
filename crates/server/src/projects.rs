@@ -235,10 +235,10 @@ pub fn add_worktree(
         return Err(StoreError(format!("{branch:?} is not a usable branch name")));
     }
     let asked = base.map(str::trim).filter(|b| !b.is_empty());
-    let start = git::start_base(&main, project.branch.as_deref(), asked);
+    let start = git::start_base(&main, project.default_branch.as_deref(), asked);
     let label = start.as_deref().map(|b| git::base_label(&main, b));
     let existed = git::branch_exists(&main, branch);
-    let path = git::add_worktree_on(&main, branch, project.branch.as_deref(), asked).map_err(err)?;
+    let path = git::add_worktree_on(&main, branch, project.default_branch.as_deref(), asked).map_err(err)?;
     let path = canonical(&path)?;
     sync(store, project_id, Some(&path))?;
     let made = store
@@ -296,7 +296,7 @@ pub fn tidy_worktree(
     let mut out = Tidied { removed: Some(w.path.clone()), ..Default::default() };
     if let Some(b) = w.branch {
         let main = Path::new(&project.path);
-        let default = git::default_branch(main, project.branch.as_deref());
+        let default = git::default_branch(main, project.default_branch.as_deref());
         match git::delete_merged_branch(main, &b, default.as_deref()) {
             Ok(()) => out.branch_deleted = true,
             Err(_) if !git::is_merged(main, &b) => {
@@ -564,6 +564,40 @@ mod tests {
         let again = dir.path().join("again");
         repo(&again);
         assert!(add(&s, &again, None, true).is_ok(), "an existing repo is left as it is");
+    }
+
+    #[test]
+    fn a_project_whose_recorded_branch_follows_an_old_checkout_still_starts_from_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("r");
+        let bare = dir.path().join("origin.git");
+        repo(&main);
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C").arg(&main)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        run(&["branch", "old"]);
+        std::fs::write(main.join("new.txt"), "new").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "new work"]);
+        assert!(std::process::Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).status().unwrap().success());
+        run(&["remote", "add", "origin", bare.to_str().unwrap()]);
+        run(&["push", "-q", "origin", "main"]);
+        run(&["checkout", "-q", "old"]);
+        let s = Store::memory().unwrap();
+        let p = add(&s, &main, None, false).unwrap();
+        assert_eq!(p.branch.as_deref(), Some("old"), "the sync records the checkout");
+        let main_tip = run(&["rev-parse", "main"]);
+
+        let w = add_worktree(&s, p.id, "issue-9-x", None).unwrap();
+        assert_eq!(run(&["-C", &w.path, "rev-parse", "HEAD"]), main_tip);
+        assert!(Path::new(&w.path).join("new.txt").exists());
+        assert!(w.base.as_deref().is_some_and(|b| b.starts_with("main @ ")), "{:?}", w.base);
+        assert_eq!(run(&["rev-parse", "--abbrev-ref", "HEAD"]), "old");
     }
 
     #[test]

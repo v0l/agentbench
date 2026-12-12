@@ -100,7 +100,7 @@ pub fn sweep(store: &Store, s: &Sweep) -> Swept {
             }
         }
         let _ = crate::projects::sync(store, project.id, None);
-        let Some(default) = git::default_branch(main, project.branch.as_deref()) else { continue };
+        let Some(default) = git::default_branch(main, project.default_branch.as_deref()) else { continue };
         let locked: Vec<std::path::PathBuf> =
             git::worktrees(main).unwrap_or_default().into_iter().filter(|t| t.locked).map(|t| t.path).collect();
         for tree in store.worktrees(Some(project.id)).unwrap_or_default() {

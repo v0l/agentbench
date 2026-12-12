@@ -5259,6 +5259,7 @@ mod tests {
             merge_method: Default::default(),
             judge_unset_goals: None,
             sign_commits: false,
+            default_branch: None,
             paused: None,
         }
     }

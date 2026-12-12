@@ -614,7 +614,10 @@ pub fn merge_branch_signing(main: &Path, branch: &str, sign_commits: bool) -> Re
     })
 }
 
-pub fn default_branch(main: &Path, _checked_out_mirror: Option<&str>) -> Option<String> {
+pub fn default_branch(main: &Path, configured: Option<&str>) -> Option<String> {
+    if let Some(b) = configured.filter(|b| !b.is_empty() && branch_exists(main, b)) {
+        return Some(b.to_string());
+    }
     let remote_head = if crate::node_git::remote(main).is_none() {
         crate::gitfs::origin_head(main)
     } else {
@@ -1132,6 +1135,39 @@ mod tests {
             "snort"
         );
         assert_eq!(repo_name(Path::new("/x/local"), None), "local");
+    }
+
+    #[test]
+    fn the_default_branch_resolves_explicit_then_origin_head_then_main_then_master_then_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("r");
+        testing::repo(&main);
+        let run = |args: &[&str]| {
+            let out = Command::new("git").arg("-C").arg(&main).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        run(&["branch", "trunk"]);
+        run(&["checkout", "-q", "-b", "old"]);
+        assert_eq!(default_branch(&main, None).as_deref(), Some("main"), "checkout is not the default");
+        assert_eq!(default_branch(&main, Some("trunk")).as_deref(), Some("trunk"), "explicit wins");
+        assert_eq!(default_branch(&main, Some("gone")).as_deref(), Some("main"), "an explicit name that does not exist is skipped");
+        run(&["update-ref", "refs/remotes/origin/trunk", "refs/heads/trunk"]);
+        run(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
+        assert_eq!(default_branch(&main, None).as_deref(), Some("trunk"), "origin/HEAD beats main");
+        run(&["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+        run(&["branch", "-m", "main", "master"]);
+        assert_eq!(default_branch(&main, None).as_deref(), Some("master"));
+        run(&["branch", "-D", "master", "trunk"]);
+        assert_eq!(default_branch(&main, None).as_deref(), Some("old"), "last resort is the checkout");
+    }
+
+    #[test]
+    #[ignore]
+    fn print_the_default_branch_of_each_path_in_the_env() {
+        for path in std::env::var("RESOLVE_PATHS").unwrap_or_default().split(':').filter(|p| !p.is_empty()) {
+            let dir = Path::new(path);
+            println!("{path}: checked out {:?}, default {:?}", current_branch(dir), default_branch(dir, None));
+        }
     }
 
     #[test]

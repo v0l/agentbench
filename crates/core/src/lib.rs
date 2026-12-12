@@ -336,6 +336,8 @@ pub struct Project {
     #[serde(default)]
     pub sign_commits: bool,
     #[serde(default)]
+    pub default_branch: Option<String>,
+    #[serde(default)]
     pub paused: Option<ProjectPause>,
 }
 
@@ -2196,6 +2198,8 @@ pub struct ProjectPatch {
     pub judge_unset_goals: Option<Option<bool>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_commits: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -3221,8 +3225,9 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 41;
+pub const API_VERSION: u32 = 42;
 pub const API_WORKTREE_BASE: u32 = 41;
+pub const API_DEFAULT_BRANCH: u32 = 42;
 pub const API_WORK_PHASES: u32 = work::API_WORK_PHASES;
 pub const API_STORE_COPY: u32 = 39;
 pub const API_DISK: u32 = disk::API_DISK;
