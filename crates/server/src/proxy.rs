@@ -254,7 +254,7 @@ mod tests {
         let store = Store::memory().unwrap();
         let project = crate::projects::add(&store, &main, None, false).unwrap();
         let (token, _) = store.new_node_link("box").unwrap();
-        let links = Links::every(Duration::from_millis(100));
+        let links = Links::every(Duration::from_secs(2));
         let (mut client, server) = pair().await;
         tokio::spawn(serve(server, store.clone(), links.clone()));
         let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();

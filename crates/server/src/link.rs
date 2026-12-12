@@ -636,7 +636,7 @@ pub(crate) mod tests {
         use agent_native::ToolHost;
         let store = crate::store::Store::memory().unwrap();
         let (token, _) = store.new_node_link("box").unwrap();
-        let links = Links::every(Duration::from_millis(100));
+        let links = Links::every(Duration::from_secs(2));
         let (mut client, server) = pair().await;
         let first = tokio::spawn(serve(server, store.clone(), links.clone()));
         let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
@@ -705,7 +705,7 @@ pub(crate) mod tests {
         use agent_native::ToolHost;
         let store = crate::store::Store::memory().unwrap();
         let (token, _) = store.new_node_link("box").unwrap();
-        let links = Links::every(Duration::from_millis(100));
+        let links = Links::every(Duration::from_secs(2));
         let (mut client, server) = pair().await;
         let first = tokio::spawn(serve(server, store.clone(), links.clone()));
         let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
@@ -725,7 +725,7 @@ pub(crate) mod tests {
         let ended = tokio::time::timeout(Duration::from_secs(5), beating).await.expect("the node noticed").unwrap();
         assert!(ended.is_err());
 
-        let restarted = Links::every(Duration::from_millis(100));
+        let restarted = Links::every(Duration::from_secs(2));
         let (mut client2, server2) = pair().await;
         tokio::spawn(serve(server2, store.clone(), restarted.clone()));
         greet(&mut client2, hello(w.node_id, &w.secret, "box", primary_version())).await.unwrap();
@@ -761,7 +761,7 @@ pub(crate) mod tests {
         let store = crate::store::Store::memory().unwrap();
         store.set_setting(crate::restart::DRAIN_SETTING, "1").unwrap();
         let (token, _) = store.new_node_link("box").unwrap();
-        let links = Links::every(Duration::from_millis(100));
+        let links = Links::every(Duration::from_secs(2));
         let (mut client, server) = pair().await;
         let first = tokio::spawn(serve(server, store.clone(), links.clone()));
         let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
@@ -782,7 +782,7 @@ pub(crate) mod tests {
         let _ = tokio::time::timeout(Duration::from_secs(5), beating).await;
         tokio::time::sleep(Duration::from_millis(1600)).await;
 
-        let restarted = Links::every(Duration::from_millis(100));
+        let restarted = Links::every(Duration::from_secs(2));
         let (mut client2, server2) = pair().await;
         tokio::spawn(serve(server2, store.clone(), restarted.clone()));
         greet(&mut client2, hello(w.node_id, &w.secret, "box", primary_version())).await.unwrap();
