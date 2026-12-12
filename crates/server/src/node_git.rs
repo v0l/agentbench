@@ -208,6 +208,7 @@ pub fn behind_primary_main(store: &Store, tree: &Worktree) -> usize {
 pub fn add_worktree(store: &Store, host: &Arc<RemoteHost>, node: Id, project: &Project, branch: &str, base: Option<&str>) -> Result<Worktree, String> {
     let (dest, _) = onboard(host, project)?;
     refresh_default(host, &dest, project)?;
+    let default_name = default_of(project)?;
     let path = crate::git::sibling_path(&dest, branch);
     let target = path.to_string_lossy().into_owned();
     let exists = run_text(host, &dest, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok();
@@ -216,14 +217,21 @@ pub fn add_worktree(store: &Store, host: &Arc<RemoteHost>, node: Id, project: &P
         args.extend([target.as_str(), branch]);
     } else {
         args.extend(["-b", branch, target.as_str()]);
-        if let Some(b) = base {
+        if let Some(b) = base.or(Some(default_name.as_str())) {
             args.push(b);
         }
     }
     run_text(host, &dest, &args)?;
+    let base_name = base.unwrap_or(default_name.as_str()).to_string();
     let head = run_text(host, &path, &["rev-parse", "HEAD"]).ok();
     route(&path, host.clone());
-    store.add_node_worktree(project.id, &target, Some(branch), head.as_deref(), node).map_err(|e| e.0)
+    let made = store.add_node_worktree(project.id, &target, Some(branch), head.as_deref(), node).map_err(|e| e.0)?;
+    if !exists {
+        let label = head.as_deref().map(|h| format!("{base_name} @ {}", &h[..h.len().min(8)])).unwrap_or(base_name);
+        store.set_worktree_base(made.id, &label).map_err(|e| e.0)?;
+        return store.worktree(made.id).map_err(|e| e.0);
+    }
+    Ok(made)
 }
 
 pub fn main_of(path: &Path) -> Option<PathBuf> {

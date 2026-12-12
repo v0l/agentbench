@@ -418,6 +418,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("issues", "judge_state", "TEXT NOT NULL DEFAULT ''"),
     ("issues", "judge_at", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "rewound", "TEXT"),
+    ("worktrees", "base", "TEXT"),
 ];
 
 const LATE_COLUMNS: &[(&str, &str, &str)] = &[
@@ -958,6 +959,7 @@ fn worktree_row(row: &Row) -> rusqlite::Result<Worktree> {
         owned: row.get("owned")?,
         node: row.get::<_, Option<Id>>("node")?.unwrap_or(0),
         node_name: row.get::<_, Option<String>>("node_name")?.unwrap_or_default(),
+        base: row.get("base")?,
         created_at: row.get("created_at")?,
     })
 }
@@ -1622,6 +1624,14 @@ impl Store {
         )?;
         let rows = stmt.query_map([project_id], worktree_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_worktree_base(&self, id: Id, base: &str) -> Result<()> {
+        {
+            let db = self.db();
+            db.execute("UPDATE worktrees SET base = ?2 WHERE id = ?1", params![id, base])?;
+        }
+        Ok(())
     }
 
     pub fn add_node_worktree(&self, project_id: Id, path: &str, branch: Option<&str>, head: Option<&str>, node: Id) -> Result<Worktree> {

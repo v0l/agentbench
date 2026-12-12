@@ -234,15 +234,26 @@ pub fn add_worktree(
     if !git::valid_branch(&main, branch) {
         return Err(StoreError(format!("{branch:?} is not a usable branch name")));
     }
-    let path = git::add_worktree(&main, branch, base.map(str::trim).filter(|b| !b.is_empty()))
-        .map_err(err)?;
+    let asked = base.map(str::trim).filter(|b| !b.is_empty());
+    let start = git::start_base(&main, project.branch.as_deref(), asked);
+    let label = start.as_deref().map(|b| git::base_label(&main, b));
+    let existed = git::branch_exists(&main, branch);
+    let path = git::add_worktree_on(&main, branch, project.branch.as_deref(), asked).map_err(err)?;
     let path = canonical(&path)?;
     sync(store, project_id, Some(&path))?;
-    store
+    let made = store
         .worktrees(Some(project_id))?
         .into_iter()
         .find(|w| Path::new(&w.path) == path)
-        .ok_or_else(|| StoreError(format!("git made {} but does not list it", path.display())))
+        .ok_or_else(|| StoreError(format!("git made {} but does not list it", path.display())))?;
+    if !existed
+        && made.base.is_none()
+        && let Some(label) = label
+    {
+        store.set_worktree_base(made.id, &label)?;
+        return store.worktree(made.id);
+    }
+    Ok(made)
 }
 
 #[derive(Default)]
@@ -553,6 +564,36 @@ mod tests {
         let again = dir.path().join("again");
         repo(&again);
         assert!(add(&s, &again, None, true).is_ok(), "an existing repo is left as it is");
+    }
+
+    #[test]
+    fn a_new_worktree_starts_from_the_default_branch_not_the_checked_out_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("r");
+        repo(&main);
+        let s = Store::memory().unwrap();
+        let p = add(&s, &main, None, false).unwrap();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C").arg(&main)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        run(&["checkout", "-q", "--orphan", "old"]);
+        std::fs::write(main.join("old.txt"), "old").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "old history"]);
+        let main_tip = run(&["rev-parse", "main"]);
+        let w = add_worktree(&s, p.id, "issue-1-x", None).unwrap();
+        let tree_head = run(&["-C", &w.path, "rev-parse", "HEAD"]);
+        assert_eq!(tree_head, main_tip);
+        assert!(!Path::new(&w.path).join("old.txt").exists());
+        assert!(w.base.as_deref().is_some_and(|b| b.starts_with("main @ ")), "{:?}", w.base);
+
+        let from_old = add_worktree(&s, p.id, "issue-2-y", Some("old")).unwrap();
+        assert!(Path::new(&from_old.path).join("old.txt").exists(), "an asked base is kept");
     }
 
     #[test]

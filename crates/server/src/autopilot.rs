@@ -5879,6 +5879,25 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn merge_branch_ignores_the_history_of_an_unrelated_old_branch_checked_out() {
+        let r = rig(DONE);
+        let _bare = bare_remote(&r);
+        let (a, sid, _tree) = judged_feature(&r).await;
+        git_in(&r.repo, &["push", "-q", "origin", "main"]);
+        git_in(&r.repo, &["checkout", "-q", "--orphan", "old"]);
+        for name in ["feature.txt", "other.txt"] {
+            std::fs::write(r.repo.join(name), "old side").unwrap();
+        }
+        git_in(&r.repo, &["add", "."]);
+        git_in(&r.repo, &["commit", "-qm", "old history"]);
+        let out = merge_tool(&r, sid);
+        assert!(out.is_ok(), "{out:?}");
+        assert_eq!(git_out(&r.repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "old");
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Done);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn merge_branch_opens_a_pull_request_when_the_default_branch_is_protected() {
         let r = rig(DONE);
         let bare = bare_remote(&r);

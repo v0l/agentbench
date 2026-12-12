@@ -944,6 +944,8 @@ pub struct Worktree {
     pub node: Id,
     #[serde(default)]
     pub node_name: String,
+    #[serde(default)]
+    pub base: Option<String>,
     pub created_at: i64,
 }
 
@@ -3219,7 +3221,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 40;
+pub const API_VERSION: u32 = 41;
+pub const API_WORKTREE_BASE: u32 = 41;
 pub const API_WORK_PHASES: u32 = work::API_WORK_PHASES;
 pub const API_STORE_COPY: u32 = 39;
 pub const API_DISK: u32 = disk::API_DISK;
@@ -3621,6 +3624,7 @@ mod tests {
             owned: false,
             node: 0,
             node_name: String::new(),
+            base: None,
             created_at: 0,
         };
         assert_eq!(w.label(), "feat");

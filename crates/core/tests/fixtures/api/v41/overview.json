@@ -1,0 +1,272 @@
+{
+  "agents": [
+    {
+      "about": "sh",
+      "available": true,
+      "label": "Echo",
+      "name": "echo",
+      "resumable": false,
+      "rewinds": false
+    },
+    {
+      "about": "test-model at http://127.0.0.1:9/v1",
+      "available": true,
+      "label": "Native",
+      "name": "native",
+      "resumable": false,
+      "rewinds": true
+    }
+  ],
+  "agents_disabled": null,
+  "api_version": 41,
+  "autopilot": {
+    "activity": [],
+    "auto_close": true,
+    "auto_escalate": false,
+    "cap": 4,
+    "check_in_all": false,
+    "check_in_minutes": 30,
+    "default_level": "delegate",
+    "disk_low_free": 0,
+    "enabled": false,
+    "groom": true,
+    "groom_hours": 24,
+    "idle": false,
+    "idle_minutes": 60,
+    "intake_per_hour": 20,
+    "judge_unset_goals": true,
+    "kept_worktrees": [],
+    "max_nudges": 2,
+    "nodes": [],
+    "paused_projects": [],
+    "pressure": {
+      "areas": [],
+      "configured_cap": 4,
+      "effective_cap": 4,
+      "enabled": false,
+      "ignored": "",
+      "intentional": "",
+      "lines": {
+        "cpu": 80.0,
+        "disk": 80.0,
+        "hold_secs": 60,
+        "ram": 80.0
+      },
+      "lsp_resident": 0,
+      "lsp_servers": 0,
+      "measures": [
+        {
+          "line": 80.0,
+          "measure": "disk",
+          "note": "disk not measured on this platform",
+          "sixty": null,
+          "ten": null
+        },
+        {
+          "line": 80.0,
+          "measure": "cpu",
+          "note": "no reading",
+          "sixty": null,
+          "ten": null
+        },
+        {
+          "line": 80.0,
+          "measure": "ram",
+          "note": "no reading",
+          "sixty": null,
+          "ten": null
+        }
+      ],
+      "not_workers": false,
+      "readings": {
+        "cpu_busy10": null,
+        "cpu_some10": null,
+        "cpu_some60": null,
+        "disks": [],
+        "io_devices": [],
+        "io_full10": null,
+        "io_full60": null,
+        "io_some10": null,
+        "io_some60": null,
+        "known": false,
+        "load_per_core": null,
+        "mem_available": null,
+        "mem_total": null,
+        "memory_full10": null,
+        "memory_full60": null,
+        "memory_some10": null,
+        "memory_some60": null,
+        "swap_device": null,
+        "swap_in_rate": null,
+        "swap_out_rate": null,
+        "swap_total": null,
+        "swap_used": null,
+        "worker_resident": null
+      },
+      "reason": "",
+      "reason_detail": "",
+      "since": 0,
+      "state": "ok"
+    },
+    "pressure_cpu_pct": 80.0,
+    "pressure_disk_pct": 80.0,
+    "pressure_hold_secs": 60,
+    "pressure_intentional": [],
+    "pressure_ram_pct": 80.0,
+    "project_cap": 2,
+    "stuck_compactions": 2,
+    "stuck_failed_runs": 3,
+    "stuck_minutes": 15,
+    "stuck_no_commit_minutes": 45,
+    "untrusted_turns_per_day": 50,
+    "untrusted_turns_today": 0,
+    "waiting_for_host": [],
+    "workers": 0
+  },
+  "cursor": 9,
+  "host": {
+    "cores": 48,
+    "disk_free": 670959108096,
+    "disk_total": 3935812239360,
+    "load": 50.72,
+    "mem_total": 66741596160,
+    "mem_used": 51175604224,
+    "nodes": []
+  },
+  "issues": [
+    {
+      "blocks": [],
+      "body": "details",
+      "created_at": 1797036485626,
+      "depends_on": [],
+      "external_author": null,
+      "external_number": null,
+      "external_updated_at": null,
+      "external_url": null,
+      "goal": null,
+      "held": null,
+      "id": 1,
+      "labels": [
+        "bug"
+      ],
+      "model_level": "med",
+      "off_vision": false,
+      "priority": 3,
+      "project_id": 1,
+      "ready_by": null,
+      "source": "internal",
+      "state": "doing",
+      "title": "Fix it",
+      "trust": "trusted",
+      "updated_at": 1797036485626,
+      "waiting_on": []
+    }
+  ],
+  "min_client_api": 1,
+  "projects": [
+    {
+      "automation": null,
+      "automerge": "off",
+      "branch": "main",
+      "created_at": 1797036485625,
+      "deploy": null,
+      "folder": false,
+      "home": false,
+      "id": 1,
+      "judge_unset_goals": null,
+      "merge_method": "merge",
+      "merge_mode": "pr",
+      "model_levels": {
+        "high": "",
+        "low": "",
+        "med": ""
+      },
+      "name": "demo",
+      "path": "/tmp/.tmpUXWIeP/demo",
+      "paused": null,
+      "pinned": false,
+      "post_mode": "draft",
+      "remote": null,
+      "risky": [],
+      "sign_commits": false,
+      "supervisor": false,
+      "tags": [],
+      "tracker": {
+        "kind": "internal"
+      }
+    }
+  ],
+  "sessions": [
+    {
+      "agent": "echo",
+      "agent_session": null,
+      "created_at": 1797036485627,
+      "cwd": "/tmp/.tmpUXWIeP/demo",
+      "effort": null,
+      "id": "e98c1d8a-6a6a-4023-9f6d-8ba07bbe8594",
+      "issue_id": null,
+      "model": null,
+      "node": "",
+      "parent": null,
+      "project_id": 1,
+      "status": "idle",
+      "title": "hello",
+      "updated_at": 1797036485630,
+      "usage": {
+        "bash_edits": 0,
+        "bash_sleeps": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "context": 0,
+        "cost_usd": 0.0,
+        "effort": "",
+        "file_edits": 0,
+        "host": "",
+        "input_tokens": 0,
+        "lsp": [],
+        "max_tokens": 0,
+        "model": "",
+        "output_tokens": 0,
+        "turns": 0,
+        "window": 0
+      },
+      "worktree_id": 1
+    }
+  ],
+  "supervisor": null,
+  "triage": {
+    "budget_tokens": 0,
+    "every_hours": 0,
+    "last_run": null,
+    "last_status": "",
+    "notes": [],
+    "proposals": [],
+    "running": false
+  },
+  "usage": {
+    "quotas": [],
+    "spend": {
+      "projects": [],
+      "today_usd": -0.0,
+      "total_usd": -0.0
+    }
+  },
+  "version": "0.14.1",
+  "visions": [],
+  "worktrees": [
+    {
+      "base": null,
+      "branch": "main",
+      "created_at": 1797036485625,
+      "head": "eb244823e017fd4eefd4ad72dfb0b89779baf228",
+      "id": 1,
+      "main": true,
+      "missing": false,
+      "node": 0,
+      "node_name": "",
+      "owned": false,
+      "path": "/tmp/.tmpUXWIeP/demo",
+      "project_id": 1
+    }
+  ]
+}

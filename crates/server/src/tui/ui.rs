@@ -641,7 +641,8 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
 
 fn title_line(app: &App, width: usize) -> Line<'static> {
     let title = app.session.as_ref().map(|s| s.title.as_str()).unwrap_or("new chat");
-    let rest = format!(" {}", title);
+    let from = app.base.as_deref().map(|b| format!("  from {b}")).unwrap_or_default();
+    let rest = format!(" {}{}", title, from);
     let head = "agentbench";
     let mut spans = vec![
         (head.to_string(), Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),

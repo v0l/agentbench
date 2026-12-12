@@ -131,6 +131,11 @@ impl Net {
         self.get(&format!("/api/issues/{id}/work")).await
     }
 
+    pub async fn worktree_base(&self, project: Id, worktree: Id) -> Result<Option<String>, String> {
+        let trees: Vec<agentbench_core::Worktree> = self.get(&format!("/api/projects/{project}/worktrees")).await?;
+        Ok(trees.into_iter().find(|w| w.id == worktree).and_then(|w| w.base))
+    }
+
     pub async fn pressure(&self) -> Result<Option<agentbench_core::HostPressure>, String> {
         let state: agentbench_core::AutopilotState = self.get("/api/autopilot").await?;
         Ok(state.pressure.filter(|p| p.enabled))

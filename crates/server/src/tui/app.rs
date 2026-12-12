@@ -78,6 +78,7 @@ pub enum Reply {
     Usage(agentbench_core::UsageReport),
     Pressure(Option<agentbench_core::HostPressure>),
     Work(Option<agentbench_core::work::IssueWork>),
+    Base(Option<String>),
     Sent(String),
     SendFailed(String, String, bool),
     Failed(String),
@@ -136,6 +137,7 @@ pub struct App {
     pub report: Option<agentbench_core::UsageReport>,
     pub pressure: Option<agentbench_core::HostPressure>,
     pub work: Option<agentbench_core::work::IssueWork>,
+    pub base: Option<String>,
     pub line_at: usize,
     pub standalone: bool,
     pub filter: ChatFilter,
@@ -199,6 +201,7 @@ impl App {
             report: None,
             pressure: None,
             work: None,
+            base: None,
             line_at: 0,
             prompts: std::cell::RefCell::new(None),
             standalone: false,
@@ -352,6 +355,10 @@ impl App {
             }
             Reply::Work(w) => {
                 self.work = w;
+                self.dirty = true;
+            }
+            Reply::Base(b) => {
+                self.base = b;
                 self.dirty = true;
             }
             Reply::Pressure(p) => {

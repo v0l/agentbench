@@ -257,7 +257,25 @@ pub fn branch_exists(dir: &Path, branch: &str) -> bool {
     git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
 }
 
+pub fn start_base(main: &Path, configured: Option<&str>, asked: Option<&str>) -> Option<String> {
+    if let Some(asked) = asked.map(str::trim).filter(|a| !a.is_empty()) {
+        return Some(asked.to_string());
+    }
+    default_branch(main, configured).filter(|b| branch_exists(main, b))
+}
+
+pub fn base_label(main: &Path, base: &str) -> String {
+    let sha = git(main, &["rev-parse", "--short=8", "--verify", &format!("{base}^{{commit}}")]).unwrap_or_default();
+    if sha.is_empty() { base.to_string() } else { format!("{base} @ {sha}") }
+}
+
 pub fn add_worktree(main: &Path, branch: &str, base: Option<&str>) -> Result<PathBuf, String> {
+    add_worktree_on(main, branch, None, base)
+}
+
+pub fn add_worktree_on(main: &Path, branch: &str, configured: Option<&str>, base: Option<&str>) -> Result<PathBuf, String> {
+    let default = start_base(main, configured, base);
+    let base = default.as_deref();
     let path = sibling_path(main, branch);
     if path.exists() {
         reuse_or_clear(main, branch, &path)?;
