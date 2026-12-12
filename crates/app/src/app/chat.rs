@@ -368,8 +368,10 @@ impl App {
                     }
                     if let Some(w) = tree.filter(|_| !home) {
                         chip(ui, &w.label(), VALUE, false).on_hover_text(&about);
-                        if let Some(base) = w.base.as_deref().filter(|b| !b.is_empty()) {
-                            chip(ui, &format!("from {base}"), TRACE, false).on_hover_text("the branch this worktree was created from");
+                        if let Some(base) = w.base.as_deref().filter(|b| !b.is_empty()).filter(|_| !self.narrow) {
+                            chip(ui, &format!("from {base}"), TRACE, false)
+                                .on_hover_text("the branch this worktree was created from")
+                                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("from {base}")));
                         }
                         if !w.node_name.is_empty() {
                             let down = self.node_lost(&w.node_name);
@@ -408,6 +410,13 @@ impl App {
                 });
             });
         });
+        if self.narrow
+            && !home
+            && let Some(base) = tree.and_then(|w| w.base.as_deref()).filter(|b| !b.is_empty())
+        {
+            let text = format!("from {base}");
+            Line::new().value(&text).size(11.0).elided(ui).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text.clone()));
+        }
         if !s.title.trim().is_empty() {
             Line::new().value(&s.title).size(12.5).elided(ui);
         }

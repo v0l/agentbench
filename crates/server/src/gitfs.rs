@@ -65,6 +65,13 @@ pub fn branch_sha(dir: &Path, branch: &str) -> Option<String> {
     ref_sha(&common, &format!("refs/heads/{branch}"))
 }
 
+pub fn origin_head(dir: &Path) -> Option<String> {
+    let common = common_dir(&git_dir(dir)?);
+    let text = read(&common.join("refs/remotes/origin/HEAD"))?;
+    let target = text.strip_prefix("ref:")?.trim();
+    target.strip_prefix("refs/remotes/origin/").map(str::to_string)
+}
+
 pub fn remote_names(common: &Path) -> Vec<String> {
     let text = read(&common.join("config")).unwrap_or_default();
     let mut names: Vec<String> = text

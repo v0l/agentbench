@@ -1379,6 +1379,17 @@ mod tests {
     }
 
     #[test]
+    fn the_title_line_names_the_base_when_one_is_recorded() {
+        let (mut a, _) = worked_session();
+        assert!(!joined(&render(&mut a, 100, 14)).contains("from main"));
+        a.base = Some("main @ abc12345".into());
+        let text = joined(&render(&mut a, 100, 14));
+        assert!(text.contains("from main @ abc12345"), "{text}");
+        let narrow = render(&mut a, 30, 14);
+        assert!(narrow.iter().all(|r| cols(r) <= 30), "{narrow:?}");
+    }
+
+    #[test]
     fn no_phase_line_for_another_issue_or_before_anything_is_recorded() {
         let (mut a, mut w) = worked_session();
         w.issue_id = 8;

@@ -5898,6 +5898,59 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn merge_branch_of_a_worker_made_while_the_checkout_sits_on_a_diverged_side_branch_is_clean() {
+        let r = rig(DONE);
+        let _bare = bare_remote(&r);
+        git_in(&r.repo, &["checkout", "-q", "-b", "side"]);
+        std::fs::write(r.repo.join("shared.txt"), "side").unwrap();
+        git_in(&r.repo, &["add", "."]);
+        git_in(&r.repo, &["commit", "-qm", "side work"]);
+        git_in(&r.repo, &["checkout", "-q", "main"]);
+        std::fs::write(r.repo.join("shared.txt"), "main").unwrap();
+        git_in(&r.repo, &["add", "."]);
+        git_in(&r.repo, &["commit", "-qm", "main work"]);
+        git_in(&r.repo, &["push", "-q", "origin", "main"]);
+        git_in(&r.repo, &["checkout", "-q", "side"]);
+        let (a, sid, tree) = judged_feature(&r).await;
+        assert_eq!(git_out(std::path::Path::new(&tree.path), &["rev-parse", "HEAD~1"]), git_out(&r.repo, &["rev-parse", "main"]));
+        let out = merge_tool(&r, sid);
+        assert!(out.is_ok(), "{out:?}");
+        assert_eq!(git_out(&r.repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "side");
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Done);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn merge_branch_of_a_worker_made_from_a_diverged_side_branch_names_the_conflict() {
+        let r = rig(DONE);
+        let _bare = bare_remote(&r);
+        git_in(&r.repo, &["checkout", "-q", "-b", "side"]);
+        std::fs::write(r.repo.join("shared.txt"), "side").unwrap();
+        git_in(&r.repo, &["add", "."]);
+        git_in(&r.repo, &["commit", "-qm", "side work"]);
+        git_in(&r.repo, &["checkout", "-q", "main"]);
+        std::fs::write(r.repo.join("shared.txt"), "main").unwrap();
+        git_in(&r.repo, &["add", "."]);
+        git_in(&r.repo, &["commit", "-qm", "main work"]);
+        git_in(&r.repo, &["push", "-q", "origin", "main"]);
+        git_in(&r.repo, &["checkout", "-q", "side"]);
+        let a = todo(&r, "a", 0, &[]);
+        let made = crate::projects::add_worktree(&r.store, r.project, "issue-old", Some("side")).unwrap();
+        commit_in(&made.path, "feature.txt");
+        let session = r.store.add_session(made.id, "echo", "w", None, None).unwrap();
+        let _ = (a, &session);
+        let shipped = ship(&r.store, &session);
+        let why = match shipped {
+            Err(un) => un.why(),
+            Ok(done) => panic!("{}", done.describe()),
+        };
+        assert!(why.contains("shared.txt"), "{why}");
+        assert!(why.contains("issue-old") || why.contains("main"), "{why}");
+        assert_eq!(git_out(&r.repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "side");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn merge_branch_opens_a_pull_request_when_the_default_branch_is_protected() {
         let r = rig(DONE);
         let bare = bare_remote(&r);

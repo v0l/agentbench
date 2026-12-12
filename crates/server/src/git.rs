@@ -254,6 +254,11 @@ pub fn sibling_path(main: &Path, branch: &str) -> PathBuf {
 }
 
 pub fn branch_exists(dir: &Path, branch: &str) -> bool {
+    if crate::node_git::remote(dir).is_none()
+        && crate::gitfs::git_dir(dir).is_some()
+    {
+        return crate::gitfs::branch_sha(dir, branch).is_some();
+    }
     git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
 }
 
@@ -609,15 +614,16 @@ pub fn merge_branch_signing(main: &Path, branch: &str, sign_commits: bool) -> Re
     })
 }
 
-pub fn default_branch(main: &Path, configured: Option<&str>) -> Option<String> {
-    if let Some(b) = configured.filter(|b| !b.is_empty()) {
-        return Some(b.to_string());
-    }
-    if let Ok(head) = git(main, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-        && let Some(b) = head.strip_prefix("origin/")
-        && branch_exists(main, b)
+pub fn default_branch(main: &Path, _checked_out_mirror: Option<&str>) -> Option<String> {
+    let remote_head = if crate::node_git::remote(main).is_none() {
+        crate::gitfs::origin_head(main)
+    } else {
+        git(main, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).ok().and_then(|h| h.strip_prefix("origin/").map(str::to_string))
+    };
+    if let Some(b) = remote_head
+        && branch_exists(main, &b)
     {
-        return Some(b.to_string());
+        return Some(b);
     }
     for b in ["main", "master"] {
         if branch_exists(main, b) {
