@@ -241,16 +241,19 @@ mod tests {
         Rig { runner, store, node, tree, issue, _dir: dir }
     }
 
+    const SLOWEST_LOADED_LIB_SUITE_RUN_SECS: u64 = 367;
+
+    async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let began = std::time::Instant::now();
+        while !done() {
+            assert!(began.elapsed() < Duration::from_secs(SLOWEST_LOADED_LIB_SUITE_RUN_SECS), "never reached: {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     async fn running(r: &Rig, session: &Session) {
         r.runner.send(session, "go").unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while std::time::Instant::now() < deadline {
-            if r.runner.is_running(session.id) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        panic!("never started");
+        wait_for("start", || r.runner.is_running(session.id)).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -339,15 +342,11 @@ mod tests {
         });
         let done = {
             assert!(until(|| !runner.node_parked().contains(&session.id)).await, "never resumed");
-            let mut s = store.session(session.id).unwrap();
-            for _ in 0..400 {
-                if !runner.is_running(session.id) && store.session(session.id).unwrap().status == SessionStatus::Idle {
-                    s = store.session(session.id).unwrap();
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            s
+            wait_for("resume to idle", || {
+                !runner.is_running(session.id) && store.session(session.id).unwrap().status == SessionStatus::Idle
+            })
+            .await;
+            store.session(session.id).unwrap()
         };
         assert_eq!(done.status, SessionStatus::Idle);
         let all = texts();
@@ -366,13 +365,7 @@ mod tests {
         running(&r, &session).await;
         let ended = r.runner.remove_node(r.node).await.unwrap();
         assert_eq!(ended, 1);
-        for _ in 0..100 {
-            if !r.runner.is_running(session.id) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-        assert!(!r.runner.is_running(session.id));
+        wait_for("stop", || !r.runner.is_running(session.id)).await;
         assert_eq!(r.store.session(session.id).unwrap().status, SessionStatus::Stopped);
         let comments = r.store.comments(r.issue).unwrap();
         assert!(comments.iter().any(|c| c.body.contains("node removed") && c.body.contains("abcdef123456")), "{comments:?}");
