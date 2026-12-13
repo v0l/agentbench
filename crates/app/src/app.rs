@@ -938,8 +938,6 @@ pub enum Link {
 
 const BACKOFF: [u64; 5] = [1, 2, 5, 10, 30];
 
-const TRANSIENT_FAILURES: u32 = (BACKOFF.len() / 2) as u32;
-
 fn backoff(failures: u32) -> Duration {
     let i = (failures.max(1) as usize - 1).min(BACKOFF.len() - 1);
     Duration::from_secs(BACKOFF[i])
@@ -1255,7 +1253,7 @@ impl App {
     }
 
     pub fn link_needs_row(&self) -> bool {
-        self.remote && self.link() != Link::Connected && self.failures > TRANSIENT_FAILURES
+        self.remote && self.link() != Link::Connected && self.failures > 1
     }
 
     pub fn link(&self) -> Link {

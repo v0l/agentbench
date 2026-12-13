@@ -129,6 +129,26 @@ async fn describe(r: reqwest::Response) -> String {
     }
 }
 
+pub(crate) fn error_kind(e: &reqwest::Error) -> &'static str {
+    if e.is_timeout() {
+        "timeout"
+    } else if e.is_connect() {
+        "connect"
+    } else if e.is_decode() {
+        "decode"
+    } else if e.is_body() {
+        "body"
+    } else if e.is_request() {
+        "request"
+    } else {
+        "other"
+    }
+}
+
+pub(crate) fn failure_line(what: &str, kind: &str, text: &str) -> String {
+    format!("agentbench request failed: {what} [{kind}] {text}")
+}
+
 pub(crate) fn reason(e: &reqwest::Error) -> String {
     let mut out = e.to_string();
     let mut source = std::error::Error::source(e);
@@ -266,22 +286,33 @@ impl Client {
     ) {
         let tx = self.tx.clone();
         let wake = self.wake.clone();
-        let method = req.try_clone().and_then(|r| r.build().ok()).map(|r| r.method().clone());
+        let built = req.try_clone().and_then(|r| r.build().ok());
+        let method = built.as_ref().map(|r| r.method().clone());
+        let what = built.map(|r| format!("{} {}", r.method(), r.url().path())).unwrap_or_default();
         let ordered =
             method.as_ref().is_some_and(|m| matches!(*m, Method::PUT | Method::PATCH | Method::DELETE));
         let reading = method == Some(Method::GET);
         self.pending += 1;
         let task = async move {
             let res = match req.send().await {
-                Err(e) => Err(Reply::Offline(reason(&e))),
+                Err(e) => {
+                    let text = reason(&e);
+                    log::info!("{}", failure_line(&what, error_kind(&e), &text));
+                    Err(Reply::Offline(text))
+                }
                 Ok(r) if r.status() == 401 => {
+                    log::info!("{}", failure_line(&what, "status 401", "the server refused the token"));
                     Err(Reply::Offline("the server refused the token".into()))
                 }
                 Ok(r) if reading && r.status() == 404 => Err(Reply::Done(String::new())),
                 Ok(r) if !r.status().is_success() => Err(Reply::Failed(describe(r).await)),
                 Ok(r) => match r.bytes().await {
                     Ok(b) => Ok(b.to_vec()),
-                    Err(e) => Err(Reply::Offline(reason(&e))),
+                    Err(e) => {
+                        let text = reason(&e);
+                        log::info!("{}", failure_line(&what, "body", &text));
+                        Err(Reply::Offline(text))
+                    }
                 },
             };
             let _ = tx.send(finish(res));
