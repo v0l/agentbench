@@ -420,6 +420,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("messages", "rewound", "TEXT"),
     ("worktrees", "base", "TEXT"),
     ("projects", "default_branch", "TEXT"),
+    ("projects", "devices", "TEXT NOT NULL DEFAULT '[]'"),
 ];
 
 const LATE_COLUMNS: &[(&str, &str, &str)] = &[
@@ -516,6 +517,12 @@ CREATE TABLE IF NOT EXISTS turn_leases (
     epoch INTEGER NOT NULL,
     holder TEXT NOT NULL,
     taken_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS device_leases (
+    device TEXT PRIMARY KEY,
+    session TEXT NOT NULL,
+    taken_at INTEGER NOT NULL,
+    reason TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS disk_sizes (
     path TEXT PRIMARY KEY,
@@ -1009,6 +1016,7 @@ fn project_row(row: &Row) -> rusqlite::Result<Project> {
         judge_unset_goals: row.get("judge_unset_goals")?,
         sign_commits: row.get("sign_commits")?,
         default_branch: row.get("default_branch")?,
+        devices: serde_json::from_str(&row.get::<_, String>("devices")?).unwrap_or_default(),
         paused: match row.get::<_, i64>("paused_at")? {
             0 => None,
             at => Some(agentbench_core::ProjectPause { reason: row.get("paused_reason")?, at, by: row.get("paused_by")? }),
@@ -1534,6 +1542,9 @@ impl Store {
         if let Some(name) = &patch.default_branch {
             project.default_branch = Some(name.trim().to_string()).filter(|n| !n.is_empty());
         }
+        if let Some(devices) = &patch.devices {
+            project.devices = crate::devices::validate(devices)?;
+        }
         if let Some(levels) = &patch.model_levels {
             project.model_levels = agentbench_core::ModelLevels {
                 low: levels.low.trim().to_string(),
@@ -1544,7 +1555,7 @@ impl Store {
         {
             let db = self.db();
             db.execute(
-                "UPDATE projects SET name = ?1, pinned = ?2, tags = ?3, automation = ?4, risky = ?5, deploy = ?6, tracker = ?8, github_repo = ?9, post_mode = ?10, model_low = ?11, model_med = ?12, model_high = ?13, merge_mode = ?14, automerge = ?15, merge_method = ?16, judge_unset_goals = ?17, sign_commits = ?18, default_branch = ?19 WHERE id = ?7",
+                "UPDATE projects SET name = ?1, pinned = ?2, tags = ?3, automation = ?4, risky = ?5, deploy = ?6, tracker = ?8, github_repo = ?9, post_mode = ?10, model_low = ?11, model_med = ?12, model_high = ?13, merge_mode = ?14, automerge = ?15, merge_method = ?16, judge_unset_goals = ?17, sign_commits = ?18, default_branch = ?19, devices = ?20 WHERE id = ?7",
                 params![
                     project.name,
                     project.pinned,
@@ -1567,8 +1578,8 @@ impl Store {
                     project.merge_method.as_str(),
                     project.judge_unset_goals,
                     project.sign_commits,
-                    project.default_branch
-                ],
+                    project.default_branch,
+                    serde_json::to_string(&project.devices).unwrap_or_else(|_| "[]".into())                ],
             )?;
             Store::changed(&db, "project", id)?;
         }
@@ -2534,6 +2545,9 @@ impl Store {
             params![status.as_str(), now(), id],
         )?;
         Store::changed(&db, "session", id)?;
+        if matches!(status, SessionStatus::Stopped | SessionStatus::Failed) {
+            db.execute("DELETE FROM device_leases WHERE session = ?1", [id])?;
+        }
         drop(db);
         self.work_sync(id);
         Ok(())
@@ -2721,6 +2735,7 @@ impl Store {
             return Err(not_found("session", id));
         }
         db.execute("DELETE FROM settings WHERE key = ?1", [format!("no_plan_{id}")])?;
+        db.execute("DELETE FROM device_leases WHERE session = ?1", [id])?;
         Store::changed(&db, "session", id)?;
         // A vanished worktree only stays listed so its sessions can be read; once the
         // last one is deleted there is nothing left to show.

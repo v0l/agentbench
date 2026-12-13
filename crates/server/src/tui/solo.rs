@@ -544,6 +544,7 @@ impl Solo {
             sign_commits: false,
             default_branch: None,
             paused: None,
+            devices: Vec::new(),
         };
         let mut app = App::new(project, vec![info], "native".into());
         app.standalone = true;

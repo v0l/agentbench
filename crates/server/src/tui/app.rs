@@ -1145,6 +1145,7 @@ pub mod tests {
             sign_commits: false,
             default_branch: None,
             paused: None,
+            devices: Vec::new(),
         }
     }
 

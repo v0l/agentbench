@@ -9,6 +9,7 @@ pub mod checkin;
 pub mod cli;
 pub mod compact;
 pub mod connect;
+pub mod devices;
 pub mod git;
 pub mod gitfs;
 pub mod heap;

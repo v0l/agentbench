@@ -406,6 +406,7 @@ pub fn summary(store: &Store) -> String {
     if !kept.is_empty() {
         out.push_str(&crate::worktree_sweep::kept_text(&kept, 20));
     }
+    out.push_str(&crate::devices::lines(store));
     out
 }
 

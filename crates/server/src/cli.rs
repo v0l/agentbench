@@ -594,6 +594,16 @@ pub enum ProjectsAction {
     SetNeeds { project: String, needs: String },
     #[command(about = "Name the branch work merges into and starts from, for a repo whose default is not main or master; an empty name clears it")]
     SetDefaultBranch { project: String, branch: String },
+    #[command(about = "Name the shared devices of a project as name=pattern, the pattern a regular expression for the commands that touch it; none clears the list")]
+    SetDevices { project: String, devices: Vec<String> },
+}
+
+#[derive(Subcommand)]
+pub enum DeviceAction {
+    Acquire { name: String, reason: Vec<String> },
+    Release { name: String },
+    Status { name: Option<String> },
+    Steal { name: String, reason: Vec<String> },
 }
 
 #[derive(Subcommand)]
@@ -608,6 +618,11 @@ pub enum Command {
     Session {
         #[command(subcommand)]
         action: SessionAction,
+    },
+    /// Take, release or show a shared device (a TV, a Pi) for this session.
+    Device {
+        #[command(subcommand)]
+        action: DeviceAction,
     },
     /// Run as a worker node of a primary: dials out, hosts no supervisor, autopilot or listener.
     Worker {
@@ -1198,6 +1213,51 @@ pub async fn session_command(
     }
 }
 
+pub async fn device_command(
+    home: &std::path::Path,
+    url: Option<String>,
+    token: Option<String>,
+    action: DeviceAction,
+) -> Result<String, (i32, String)> {
+    use reqwest::Method;
+    let fail = |e: String| (1, e);
+    let Target::Remote(server) = resolve_target(home, url, token).map_err(fail)? else {
+        return Err((1, "the agentbench server is not running, so there are no devices to lease".into()));
+    };
+    let session = std::env::var("AGENTBENCH_SESSION").map_err(|_| (2, "no AGENTBENCH_SESSION in the environment: a lease belongs to a session".to_string()))?;
+    let post = |name: String, action: &'static str, reason: Vec<String>| {
+        let body = serde_json::json!({ "action": action, "session": session, "reason": reason.join(" ") });
+        let server = &server;
+        async move {
+            let path = format!("/api/devices/{name}");
+            let r = server.http().post(format!("{}{path}", server.base())).bearer_auth(&server.token).json(&body).send().await.map_err(|e| (1, e.to_string()))?;
+            let status = r.status();
+            let text = r.text().await.map_err(|e| (1, e.to_string()))?;
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            if status.is_success() {
+                return Ok(v["message"].as_str().unwrap_or_default().to_string());
+            }
+            let why = v["error"].as_str().unwrap_or(&text).to_string();
+            Err((if status == reqwest::StatusCode::CONFLICT { 3 } else { 1 }, why))
+        }
+    };
+    match action {
+        DeviceAction::Acquire { name, reason } | DeviceAction::Steal { name, reason } => post(name, "acquire", reason).await,
+        DeviceAction::Release { name } => post(name, "release", Vec::new()).await,
+        DeviceAction::Status { name } => {
+            let held = remote_call(&server, Method::GET, "/api/devices", None).await.map_err(fail)?;
+            let leases: Vec<agentbench_core::DeviceLease> = serde_json::from_value(held).map_err(|e| (1, e.to_string()))?;
+            let now = crate::store::now();
+            let lines: Vec<String> = leases
+                .iter()
+                .filter(|l| name.as_ref().is_none_or(|n| *n == l.device))
+                .map(|l| format!("{} held by {} for {}: {}", l.device, crate::devices::holder_text(l), crate::devices::age_text(l.taken_at, now), l.reason))
+                .collect();
+            Ok(if lines.is_empty() { "free".to_string() } else { lines.join("\n") })
+        }
+    }
+}
+
 pub async fn restart_command(
     home: &std::path::Path,
     url: Option<String>,
@@ -1451,6 +1511,19 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
+    if let Some(Command::Device { .. }) = &cli.command {
+        let Some(Command::Device { action }) = cli.command else { unreachable!() };
+        return match device_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), action).await {
+            Ok(out) => {
+                println!("{out}");
+                Ok(())
+            }
+            Err((code, text)) => {
+                eprintln!("{text}");
+                std::process::exit(code)
+            }
+        };
+    }
     if let Some(Command::Session { .. }) = &cli.command {
         let Some(Command::Session { action }) = cli.command else { unreachable!() };
         let out = session_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), action).await?;
@@ -1615,6 +1688,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Supervisor { .. } => unreachable!("handled before the store opens"),
         Command::Chat { .. } => unreachable!("handled before the store opens"),
         Command::Restart { .. } => unreachable!("handled before the store opens"),
+        Command::Device { .. } => unreachable!("handled before the store opens"),
         Command::Session { .. } => unreachable!("handled before the store opens"),
         Command::Nodes { .. } => unreachable!("handled before the store opens"),
         Command::Work { .. } => unreachable!("handled before the store opens"),
@@ -1631,6 +1705,13 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                 ProjectsAction::Rename { project, name } => {
                     let p = rename_project(&store, &project, &name)?;
                     println!("{} is now {}", project, p.name);
+                }
+                ProjectsAction::SetDevices { project, devices } => {
+                    let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;
+                    let list = crate::devices::parse_devices(&devices.join("\n")).map_err(|e| e.0)?;
+                    let set = crate::autopilot::set_project(&store, p.id, &agentbench_core::ProjectPatch { devices: Some(list), ..Default::default() }).map_err(|e| e.0)?;
+                    let names: Vec<&str> = set.devices.iter().map(|d| d.name.as_str()).collect();
+                    println!("{} shared devices: {}", project, if names.is_empty() { "none".to_string() } else { names.join(", ") });
                 }
                 ProjectsAction::SetDefaultBranch { project, branch } => {
                     let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;
@@ -1776,6 +1857,21 @@ mod tests {
         assert_eq!(store.project(p.id).unwrap().default_branch.as_deref(), Some("trunk"));
         let cleared = crate::autopilot::set_project(&store, p.id, &patch("")).unwrap();
         assert_eq!(cleared.default_branch, None);
+    }
+
+    #[test]
+    fn projects_set_devices_parses_and_the_list_stores_and_clears() {
+        let parsed = Cli::try_parse_from(["agentbench", "projects", "set-devices", "demo", "tv=webos-install\\.sh", "pi=ssh pi@host"]).unwrap();
+        assert!(matches!(parsed.command, Some(Command::Projects { action: ProjectsAction::SetDevices { .. } })));
+        assert!(Cli::try_parse_from(["agentbench", "device", "acquire", "tv", "why", "now"]).is_ok());
+        let store = Store::memory().unwrap();
+        let (p, _) = crate::store::testing::project(&store, "/tmp/devicer");
+        let list = crate::devices::parse_devices("tv=webos-install\\.sh\npi=ssh pi@host").unwrap();
+        let patch = agentbench_core::ProjectPatch { devices: Some(list.clone()), ..Default::default() };
+        assert_eq!(crate::autopilot::set_project(&store, p.id, &patch).unwrap().devices, list);
+        assert_eq!(store.project(p.id).unwrap().devices, list);
+        let none = agentbench_core::ProjectPatch { devices: Some(crate::devices::parse_devices("none").unwrap()), ..Default::default() };
+        assert!(crate::autopilot::set_project(&store, p.id, &none).unwrap().devices.is_empty());
     }
 
     #[test]

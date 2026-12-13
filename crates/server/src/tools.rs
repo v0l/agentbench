@@ -758,7 +758,9 @@ impl StoreApi {
             "_brief": self.brief_of(me),
             "_untrusted": if self.on_untrusted_issue(me) { "yes" } else { "no" },
         });
-        crate::guards::hit(&self.store, "bash", &call).or_else(|| self.restart_hit(me, "bash", &call))
+        crate::guards::hit(&self.store, "bash", &call)
+            .or_else(|| crate::devices::guard_hit(&self.store, me, command))
+            .or_else(|| self.restart_hit(me, "bash", &call))
     }
 }
 
@@ -963,7 +965,8 @@ impl Api for StoreApi {
                     m.insert("_brief".into(), json!(self.brief_of(&me)));
                     m.insert("_untrusted".into(), json!(if self.on_untrusted_issue(&me) { "yes" } else { "no" }));
                 }
-                match crate::guards::hit(s, &tool, &call).or_else(|| self.restart_hit(&me, &tool, &call)) {
+                let device = call.get("command").and_then(Value::as_str).filter(|_| tool == "bash").and_then(|c| crate::devices::guard_hit(s, &me, c));
+                match crate::guards::hit(s, &tool, &call).or(device).or_else(|| self.restart_hit(&me, &tool, &call)) {
                     Some(h) => json!({ "hit": h.id, "ask": h.ask, "message": h.message }),
                     None => json!({ "hit": null }),
                 }

@@ -377,6 +377,7 @@ When you start sub-sessions, you are the parent.\n\n\
 - Record the queue state in an issue comment or `remember` so a fresh parent can resume.\n\n\
 When your prompt contains `PARENT=<id>`, you are a worker.\n\n\
 - Stay in your worktree and on your issue. File out-of-scope work with `file_issue`.\n\
+- Before touching a shared device (a TV, a Pi), run `agentbench device acquire <name> \"why\"`, and `agentbench device release <name>` when your test is done. If it is held, work without it.\n\
 - When finished, `update_issue state=review`, then end your turn with a normal reply whose LAST line is `DONE #<issue> <branch> tests:<pass|fail> <one-line result>` (or `BLOCKED #<issue> <reason>`). Do NOT send it with send_message: the parent receives your reply, diff stat and test runs when your turn ends.\n\
 - Your last reply is the one final report, including when you fail.\n\
  - When your prompt names a PARENT, questions go to that supervisor, not the user. Decide yourself when you can, and ask only when you cannot. Secrets still go to the user.\n\

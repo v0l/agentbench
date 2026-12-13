@@ -339,6 +339,10 @@ impl App {
             };
             line(ui, "risky actions", risky);
             line(ui, "deploy", p.deploy.clone().unwrap_or_else(|| "not set".into()));
+            for d in &p.devices {
+                let held = o.leases.iter().find(|l| l.device == d.name).map(|l| format!("held by {} for {}", l.title, ago(l.taken_at).trim_end_matches(" ago")));
+                line(ui, &format!("device {}", d.name), held.unwrap_or_else(|| "free".into()));
+            }
             if let Some(pause) = &p.paused {
                 note(ui, format!("paused: {}", pause.reason), WARN);
                 Line::new().note(format!("paused by {} {}", pause.by, ago(pause.at))).size(10.5).wrapped(ui);

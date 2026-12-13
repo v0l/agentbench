@@ -339,6 +339,30 @@ pub struct Project {
     pub default_branch: Option<String>,
     #[serde(default)]
     pub paused: Option<ProjectPause>,
+    #[serde(default)]
+    pub devices: Vec<Device>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Device {
+    pub name: String,
+    #[serde(default)]
+    pub pattern: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceLease {
+    pub device: String,
+    #[serde(default)]
+    pub session: Option<SessionId>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub issue_id: Option<Id>,
+    #[serde(default)]
+    pub taken_at: i64,
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2200,6 +2224,8 @@ pub struct ProjectPatch {
     pub sign_commits: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<Vec<Device>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2691,6 +2717,8 @@ pub struct Overview {
     #[serde(default)]
     pub agents_disabled: Option<String>,
     pub cursor: Id,
+    #[serde(default)]
+    pub leases: Vec<DeviceLease>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -3225,7 +3253,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 42;
+pub const API_VERSION: u32 = 43;
+pub const API_DEVICES: u32 = 43;
 pub const API_WORKTREE_BASE: u32 = 41;
 pub const API_DEFAULT_BRANCH: u32 = 42;
 pub const API_WORK_PHASES: u32 = work::API_WORK_PHASES;

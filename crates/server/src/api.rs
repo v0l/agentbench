@@ -279,6 +279,8 @@ pub fn router(api: Api) -> Router {
         .route("/api/sessions/{id}/rewind", post(rewind))
         .route("/api/sessions/{id}/release", post(release))
         .route("/api/sessions/{id}/cap", put(put_session_cap))
+        .route("/api/devices", get(get_devices))
+        .route("/api/devices/{name}", get(get_device).post(post_device))
         .route("/api/caps", get(get_caps))
         .route("/api/sessions/{id}/adopt", post(adopt))
         .route(
@@ -477,6 +479,7 @@ async fn overview(State(api): State<Api>) -> Reply<Overview> {
         }),
         cursor,
         agents_disabled: api.runner.agents_disabled(),
+        leases: store.leases()?,
     }))
 }
 
@@ -2119,6 +2122,59 @@ async fn attachment(
         data,
     )
         .into_response())
+}
+
+#[derive(serde::Deserialize)]
+struct DeviceBody {
+    action: String,
+    session: SessionId,
+    #[serde(default)]
+    reason: String,
+}
+
+async fn get_devices(State(api): State<Api>) -> Reply<Vec<agentbench_core::DeviceLease>> {
+    Ok(Json(api.runner.store().leases()?))
+}
+
+async fn get_device(State(api): State<Api>, Path(name): Path<String>) -> Reply<serde_json::Value> {
+    let held = api.runner.store().lease(&name)?;
+    Ok(Json(match held {
+        Some((lease, live)) => json!({ "device": name, "lease": lease, "stale": !live }),
+        None => json!({ "device": name, "lease": null, "stale": false }),
+    }))
+}
+
+async fn post_device(State(api): State<Api>, Path(name): Path<String>, Json(body): Json<DeviceBody>) -> Reply<serde_json::Value> {
+    let store = api.runner.store();
+    let me = store.session(body.session)?;
+    let listed = store.project(me.project_id)?.devices.iter().any(|d| d.name == name);
+    if !listed {
+        return Err(bad(format!("no shared device named {name} in this project; list them with agentbench projects set-devices")));
+    }
+    let out = match body.action.as_str() {
+        "acquire" | "steal" => {
+            if body.reason.trim().is_empty() {
+                return Err(bad("a reason is needed"));
+            }
+            match store.acquire_device(&name, me.id, body.reason.trim())? {
+                crate::devices::Taken::Acquired(lease) => json!({ "message": format!("acquired by {}", me.id), "lease": lease }),
+                crate::devices::Taken::Refused(lease) => return Err(Failure(StatusCode::CONFLICT, crate::devices::refused_text(&name, &lease))),
+            }
+        }
+        "release" => match store.lease(&name)? {
+            Some((lease, _)) if lease.session != Some(me.id) => {
+                return Err(Failure(StatusCode::CONFLICT, format!("not yours: held by {}", crate::devices::holder_text(&lease))));
+            }
+            Some(_) => {
+                store.release_device(&name, me.id)?;
+                json!({ "message": "released" })
+            }
+            None => json!({ "message": "already free" }),
+        },
+        other => return Err(bad(format!("unknown device action {other}"))),
+    };
+    changed(&api);
+    Ok(Json(out))
 }
 
 async fn get_caps(State(api): State<Api>) -> Json<Vec<agent_core::cap::Usage>> {

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+device=${TV_LOCK_DEVICE:-tv}
+
+usage() {
+  echo 'usage: tv-lock status | acquire "<why>" | release | steal "<why>" | run -- <command>' >&2
+  exit 2
+}
+
+cmd=${1:-}
+[ -n "$cmd" ] || usage
+shift
+
+case $cmd in
+  status | release) exec agentbench device "$cmd" "$device" ;;
+  acquire | steal)
+    [ -n "${1:-}" ] || usage
+    exec agentbench device "$cmd" "$device" "$@"
+    ;;
+  run)
+    [ "${1:-}" = "--" ] && shift
+    [ $# -gt 0 ] || usage
+    exec "$@"
+    ;;
+  *) usage ;;
+esac
