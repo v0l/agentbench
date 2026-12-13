@@ -5465,6 +5465,31 @@ fn clicking_a_project_opens_its_view_with_goals_agents_and_notes() {
 }
 
 #[test]
+fn the_project_page_shows_a_free_and_a_held_device_at_desktop_and_phone_width() {
+    for (tag, size) in [("desktop", [1280.0, 720.0]), ("phone", [390.0, 844.0])] {
+        let (rig, id) = project_rig();
+        let devices = vec![
+            agentbench_core::Device { name: "tv".into(), pattern: "webos-install\\.sh".into() },
+            agentbench_core::Device { name: "pi".into(), pattern: "ssh pi@10\\.0\\.0\\.5".into() },
+        ];
+        rig.store.update_project(id, &agentbench_core::ProjectPatch { devices: Some(devices), ..Default::default() }).unwrap();
+        let holder = rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
+        rig.store.acquire_device("tv", holder.id, "install build 7").unwrap();
+        let mut h = harness_at(rig.url.clone(), size);
+        open_projects(&mut h);
+        h.get_by_label("open project demo").click();
+        until(&mut h, "the lease in the overview", |h| h.state().overview().is_some_and(|o| o.leases.len() == 1));
+        h.run_steps(3);
+        until(&mut h, "the held device", |h| h.query_by_label_contains("device tv held by say hello").is_some());
+        shot(&mut h, &format!("project-devices-{tag}"));
+        for label in ["device tv held by say hello", "device pi free"] {
+            let r = h.query_all_by_label_contains(label).next().unwrap_or_else(|| panic!("{tag}: no {label}")).rect();
+            assert!(r.min.x >= 0.0 && r.max.x <= size[0], "{tag}: {label} is cut off: {r:?}");
+        }
+    }
+}
+
+#[test]
 fn the_issue_model_level_is_shown_edited_and_fits_a_phone() {
     use agentbench_core::{IssueState, ModelLevel};
     for size in [[1280.0, 800.0], [390.0, 844.0]] {

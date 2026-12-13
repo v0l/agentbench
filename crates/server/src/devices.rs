@@ -271,6 +271,25 @@ mod tests {
     }
 
     #[test]
+    fn a_bash_call_through_the_tool_path_needs_the_lease_and_allows_a_dry_run() {
+        use agent_native::Api;
+        let (s, a, b) = setup();
+        let api = crate::tools::StoreApi::new(s.clone());
+        let check = |who: &Session, command: &str| {
+            api.call("check_guard", &serde_json::json!({ "tool": "bash", "args": { "command": command } }), who.id).unwrap()
+        };
+        let install = "scripts/webos-install.sh app.ipk";
+        assert_eq!(check(&a, install)["hit"], "device-tv-needs-the-lease");
+        assert!(check(&a, "scripts/webos-install.sh --dry-run app.ipk")["hit"].is_null());
+        s.acquire_device("tv", a.id, "install").unwrap();
+        assert!(check(&a, install)["hit"].is_null());
+        let other = check(&b, install);
+        assert_eq!(other["hit"], "device-tv-needs-the-lease");
+        assert!(other["message"].as_str().unwrap().contains("first"));
+        assert!(check(&b, "cargo test")["hit"].is_null());
+    }
+
+    #[test]
     fn a_dry_run_is_allowed_without_the_lease() {
         let (s, a, _) = setup();
         assert!(guard_hit(&s, &a, "scripts/webos-install.sh --dry-run build.ipk").is_none());

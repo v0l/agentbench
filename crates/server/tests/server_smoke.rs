@@ -63,6 +63,11 @@ fn start(bin: &Path) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("agentbench.toml"),
+        "[[agent]]\nname = \"hold\"\nprogram = \"sh\"\nargs = [\"-c\", \"read p; sleep 600\"]\n",
+    )
+    .unwrap();
     let out = command(bin, dir.path())
         .arg("--home")
         .arg(&home)
@@ -243,4 +248,92 @@ fn run_checks(bin: &Path) {
 #[test]
 fn the_built_server_answers_every_gui_read_in_three_seconds() {
     run_checks(&binary());
+}
+
+fn device(s: &Server, session: &str, args: &[&str]) -> (i32, String) {
+    let out = Command::new(binary())
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", s._dir.path())
+        .env("AGENTBENCH_HOME", s._dir.path().join("home"))
+        .env("AGENTBENCH_URL", &s.base)
+        .env("AGENTBENCH_TOKEN", &s.token)
+        .env("AGENTBENCH_SESSION", session)
+        .arg("device")
+        .args(args)
+        .output()
+        .expect("the device command");
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    (out.status.code().unwrap_or(-1), text)
+}
+
+fn patch(s: &Server, path: &str, body: Value) {
+    let res = agent()
+        .patch(&format!("{}{path}", s.base))
+        .header("authorization", &format!("Bearer {}", s.token))
+        .header("content-type", "application/json")
+        .send(body.to_string())
+        .unwrap();
+    assert!(res.status().is_success(), "PATCH {path} answered {}", res.status());
+}
+
+fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !ready() {
+        assert!(Instant::now() < deadline, "never saw: {what}");
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_device_cli_leases_over_http_and_a_stopped_holder_goes_stale() {
+    let s = start(&binary());
+    let repo_dir = s._dir.path().join("rig");
+    repo(&repo_dir);
+    let project = post(&s, "/api/projects", json!({"path": repo_dir.display().to_string()}));
+    let pid = project["id"].as_i64().unwrap();
+    patch(&s, &format!("/api/projects/{pid}"), json!({"devices": [{"name": "tv", "pattern": "webos-install\\.sh"}]}));
+    let issue = post(&s, "/api/issues", json!({"project_id": pid, "title": "tv work", "state": "todo"}));
+    let new = |title: &str, issue: Option<i64>| {
+        post(&s, "/api/sessions", json!({"project_id": pid, "agent": "hold", "title": title, "issue_id": issue, "prompt": "go"}))
+    };
+    let a = new("first worker", issue["id"].as_i64());
+    let b = new("second worker", None);
+    let (a_id, b_id) = (a["id"].as_str().unwrap().to_string(), b["id"].as_str().unwrap().to_string());
+
+    let (code, text) = device(&s, &a_id, &["acquire", "tv", "install", "build", "7"]);
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = device(&s, &b_id, &["acquire", "tv", "me too"]);
+    assert_eq!(code, 3, "{text}");
+    assert!(text.contains("first worker") && text.contains(&format!("#{}", issue["id"])), "{text}");
+    let (code, text) = device(&s, &b_id, &["status", "tv"]);
+    assert_eq!(code, 0);
+    assert!(text.contains("first worker") && text.contains("install build 7"), "{text}");
+    let (code, text) = device(&s, &b_id, &["release", "tv"]);
+    assert_eq!(code, 3, "{text}");
+    let (code, text) = device(&s, &a_id, &["acquire", "nothing", "x"]);
+    assert_eq!(code, 1, "{text}");
+    let (_, _, body) = get(&s, "/api/overview");
+    let overview: agentbench_core::Overview = serde_json::from_str(&body).unwrap();
+    assert_eq!(overview.leases.len(), 1);
+
+    let res = agent()
+        .post(&format!("{}/api/sessions/{a_id}/interrupt", s.base))
+        .header("authorization", &format!("Bearer {}", s.token))
+        .send_empty()
+        .unwrap();
+    assert!(res.status().is_success());
+    wait_for("the stopped holder's lease is gone", || {
+        let (_, _, body) = get(&s, "/api/devices");
+        body.trim() == "[]"
+    });
+    let (code, text) = device(&s, &b_id, &["acquire", "tv", "takeover"]);
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = device(&s, &b_id, &["steal", "tv", "again"]);
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = device(&s, &b_id, &["release", "tv"]);
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = device(&s, &b_id, &["status", "tv"]);
+    assert!(code == 0 && text.trim() == "free", "{text}");
 }

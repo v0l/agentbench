@@ -320,12 +320,12 @@ impl App {
         let trees: Vec<&Worktree> = o.worktrees.iter().filter(|w| w.project_id == id).collect();
         section(ui, "overview", &short_path(&p.path), |ui| {
             let col = if phone { 0.0 } else { 120.0 };
-            let line = |ui: &mut Ui, label: &str, value: String| {
+            let line = |ui: &mut Ui, label: &str, value: String| -> egui::Response {
                 if phone {
                     Line::new().legend(label).size(10.0).elided(ui);
-                    Line::new().value(value).size(11.5).wrapped(ui);
+                    Line::new().value(value).size(11.5).wrapped(ui)
                 } else {
-                    Line::new().legend(label).hanging(ui, col, Line::new().value(value).size(11.5));
+                    Line::new().legend(label).hanging(ui, col, Line::new().value(value).size(11.5))
                 }
             };
             line(ui, "path", p.path.clone());
@@ -341,7 +341,10 @@ impl App {
             line(ui, "deploy", p.deploy.clone().unwrap_or_else(|| "not set".into()));
             for d in &p.devices {
                 let held = o.leases.iter().find(|l| l.device == d.name).map(|l| format!("held by {} for {}", l.title, ago(l.taken_at).trim_end_matches(" ago")));
-                line(ui, &format!("device {}", d.name), held.unwrap_or_else(|| "free".into()));
+                let name = format!("device {}", d.name);
+                let state = held.unwrap_or_else(|| "free".into());
+                let said = format!("{name} {state}");
+                line(ui, &name, state).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, said.clone()));
             }
             if let Some(pause) = &p.paused {
                 note(ui, format!("paused: {}", pause.reason), WARN);
