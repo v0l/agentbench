@@ -9,7 +9,7 @@ use agent_core::workspace::Workspace;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
@@ -1503,10 +1503,14 @@ fn section(tag: &str, body: &str) -> String {
     format!("<{tag}>\n{}\n</{tag}>\n\n", body.trim())
 }
 
-fn instructions(dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join("AGENTS.md")).ok()?;
+fn instruction_file(dir: &Path, name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(name)).ok()?;
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_string())
+}
+
+fn instructions(dir: &Path) -> Option<String> {
+    instruction_file(dir, "AGENTS.md")
 }
 
 pub fn system(turn: &Turn, base: &Model, mcp: &Mcp) -> String {
@@ -1539,6 +1543,10 @@ You are a worker. This session runs on the node {node}, not on the primary machi
 }
 
 fn system_with(turn: &Turn, base: &Model, files: PromptFiles, scope: Scope) -> String {
+    system_at(turn, base, files, scope, dirs::home_dir().map(|h| h.join(".agents")))
+}
+
+fn system_at(turn: &Turn, base: &Model, files: PromptFiles, scope: Scope, agents_dir: Option<PathBuf>) -> String {
     let servers = if scope.mcp { files.mcp } else { None };
     let skills = if scope.skills { files.skills } else { Vec::new() };
     let mut out = format!("Working directory: {}\n\n", turn.cwd.display());
@@ -1567,11 +1575,14 @@ fn system_with(turn: &Turn, base: &Model, files: PromptFiles, scope: Scope) -> S
         }
         out.push_str(&section("project_notes", &notes));
     }
-    if let Some(text) = dirs::home_dir()
-        .filter(|_| scope.memory)
-        .and_then(|h| instructions(&h.join(".agents")))
-    {
+    let agents_dir = agents_dir.filter(|_| scope.memory);
+    if let Some(text) = agents_dir.as_deref().and_then(instructions) {
         out.push_str(&section("user_instructions", &text));
+    }
+    if turn.context.supervisor
+        && let Some(text) = agents_dir.as_deref().and_then(|d| instruction_file(d, "SUPERVISOR.md"))
+    {
+        out.push_str(&section("supervisor_instructions", &text));
     }
     if let Some(text) = files.instructions {
         out.push_str(&section("project_instructions", &text));
@@ -5147,6 +5158,42 @@ mod tests {
                 _ => Vec::new(),
             })
             .collect()
+    }
+
+    #[test]
+    fn the_supervisor_prompt_carries_supervisor_md_after_the_user_instructions_and_a_worker_does_not() {
+        let cwd = tempfile::tempdir().unwrap();
+        let agents = tempfile::tempdir().unwrap();
+        std::fs::write(agents.path().join("AGENTS.md"), "Plain words.\n").unwrap();
+        std::fs::write(agents.path().join("SUPERVISOR.md"), "Judge before merge.\n").unwrap();
+        let build = |supervisor: bool| {
+            let c = Context { supervisor, ..context() };
+            let turn = Turn { prompt: "x", files: &[], cwd: cwd.path(), model: None, effort: None, resume: None, history: &[], context: &c };
+            system_at(&turn, &Model::default(), PromptFiles::default(), Scope::default(), Some(agents.path().to_path_buf()))
+        };
+        let sup = build(true);
+        assert!(sup.contains("<supervisor_instructions>\nJudge before merge.\n</supervisor_instructions>"), "{sup}");
+        assert!(sup.find("</user_instructions>").unwrap() < sup.find("<supervisor_instructions>").unwrap());
+        let worker = build(false);
+        assert!(!worker.contains("supervisor_instructions") && !worker.contains("Judge before merge."), "{worker}");
+        assert!(worker.contains("<user_instructions>"));
+    }
+
+    #[test]
+    fn an_edit_to_supervisor_md_shows_in_the_next_prompt_built_and_a_missing_file_gives_no_tag() {
+        let cwd = tempfile::tempdir().unwrap();
+        let agents = tempfile::tempdir().unwrap();
+        let c = Context { supervisor: true, ..context() };
+        let build = || {
+            let turn = Turn { prompt: "x", files: &[], cwd: cwd.path(), model: None, effort: None, resume: None, history: &[], context: &c };
+            system_at(&turn, &Model::default(), PromptFiles::default(), Scope::default(), Some(agents.path().to_path_buf()))
+        };
+        assert!(!build().contains("supervisor_instructions"));
+        std::fs::write(agents.path().join("SUPERVISOR.md"), "alpha-marker").unwrap();
+        assert!(build().contains("<supervisor_instructions>\nalpha-marker\n"));
+        std::fs::write(agents.path().join("SUPERVISOR.md"), "second").unwrap();
+        let now = build();
+        assert!(now.contains("<supervisor_instructions>\nsecond\n") && !now.contains("alpha-marker"), "{now}");
     }
 
     #[cfg(unix)]
