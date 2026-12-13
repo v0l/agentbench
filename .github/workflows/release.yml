@@ -307,3 +307,10 @@ jobs:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           body_path: notes.md
           files: dist/*
+
+      - uses: v0l/apt-publish@v1
+        with:
+          project: agentbench
+          debs: dist/*.deb
+          user: ${{ secrets.APT_API_USER }}
+          password: ${{ secrets.APT_API_PASSWORD }}
