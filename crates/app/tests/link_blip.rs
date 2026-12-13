@@ -147,13 +147,9 @@ fn the_latest_chip_never_covers_the_transcript() {
             phase: egui::TouchPhase::Move,
         });
         h.run_steps(8);
-        let chip = h.get_by_label("Autoscroll paused").rect().union(h.get_by_label("latest").rect());
+        let chip = h.get_by_label("Autoscroll paused").rect().union(h.get_by_label("latest").rect()).expand2(egui::vec2(8.0, 6.0));
         shot(&mut h, &format!("autoscroll-chip-{}", size[0] as u32));
-        let covered: Vec<String> = h
-            .get_all_by_role(egui::accesskit::Role::Label)
-            .filter(|n| n.rect().intersects(chip) && n.accesskit_node().label().is_some_and(|l| l != "Autoscroll paused"))
-            .map(|n| format!("{:?}", n.accesskit_node().label()))
-            .collect();
-        assert!(covered.is_empty(), "{size:?}: the chip covers {covered:?}");
+        let bottom = h.state().transcript_view_bottom(s.id);
+        assert!(chip.top() >= bottom, "{size:?}: the chip {chip:?} reaches into the transcript that ends at {bottom}");
     }
 }

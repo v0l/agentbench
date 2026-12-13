@@ -994,6 +994,7 @@ impl App {
             t.place.last_size = Some((scroll.content_size.y, view));
             t.content_h = scroll.content_size.y;
             t.view_h = view;
+            t.view_bottom = scroll.inner_rect.bottom();
             t.scroll_y = offset_now;
         }
         if at_bottom != was_following {
