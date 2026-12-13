@@ -1023,6 +1023,22 @@ impl App {
         }
         ui.ctx().data_mut(|d| d.insert_temp(approval_key, shown_h));
         let missing = tree.as_ref().is_some_and(|w| w.missing);
+        if let Some(gone) = tree.as_ref().filter(|w| w.missing) {
+            let fix = format!("agentbench projects set-path {} {}", self.project_name(s.project_id), gone.path);
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::Label::new(
+                    egui::RichText::new(format!("this worktree is gone: {}", gone.path)).color(WARN),
+                ));
+                if ui
+                    .add(Key::new("fix path").outline(WARN))
+                    .on_hover_text("copy the command that points the project at its new folder")
+                    .clicked()
+                {
+                    ui.ctx().copy_text(fix);
+                }
+            });
+            ui.add_space(4.0);
+        }
         let hint_text = if missing {
             "this worktree is gone, the session can only be read"
         } else if s.status == SessionStatus::Waiting {

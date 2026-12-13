@@ -205,7 +205,78 @@ pub fn sync(store: &Store, project_id: Id, created: Option<&Path>) -> Result<boo
     let main = PathBuf::from(&project.path);
     let trees = git::worktrees(&main).map_err(err)?;
     let created = created.map(|p| p.to_string_lossy().into_owned());
-    store.sync_worktrees(project_id, &seen(&trees, &main), created.as_deref())
+    let seen = seen(&trees, &main);
+    let mut changed = store.sync_worktrees(project_id, &seen, created.as_deref())?;
+    changed |= revive_renamed(store, project_id, &seen)?;
+    Ok(changed)
+}
+
+fn same_place(a: &str, b: &Path) -> bool {
+    dunce::canonicalize(a).is_ok_and(|a| a == b)
+}
+
+fn revive_renamed(store: &Store, project_id: Id, seen: &[SeenTree]) -> Result<bool, StoreError> {
+    let mut changed = false;
+    let live_of = |dir: &Path| -> Option<String> {
+        let real = dunce::canonicalize(dir).ok()?;
+        let root = git::toplevel(&real).ok().and_then(|t| dunce::canonicalize(t).ok());
+        seen.iter()
+            .find(|t| same_place(&t.path, &real) || root.as_deref().is_some_and(|r| same_place(&t.path, r)))
+            .map(|t| t.path.clone())
+    };
+    for dead in store.worktrees(Some(project_id))?.into_iter().filter(|w| w.missing && w.node == 0) {
+        let Some(target) = live_of(Path::new(&dead.path)) else { continue };
+        let Some(live) = store.worktrees(Some(project_id))?.into_iter().find(|w| w.path == target) else {
+            continue;
+        };
+        tracing::info!("worktree {} now lives at {}, its sessions move there", dead.path, live.path);
+        store.repoint_worktree(dead.id, live.id)?;
+        changed = true;
+    }
+    let project = store.project(project_id)?;
+    if let Some(main) = seen.iter().find(|t| t.main)
+        && project.path != main.path
+        && Path::new(&project.path).exists()
+        && live_of(Path::new(&project.path)).as_deref() == Some(main.path.as_str())
+    {
+        tracing::info!("project {} path {} now resolves to {}, updating it", project.name, project.path, main.path);
+        store.move_project_path(project_id, &main.path)?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
+pub fn set_path(store: &Store, project_id: Id, path: &str, root: &Path) -> Result<Project, StoreError> {
+    let project = store.project(project_id)?;
+    if project.builtin() {
+        return Err(StoreError("a built in project has no path to change".into()));
+    }
+    let asked = expand(Path::new(path.trim()));
+    if asked.as_os_str().is_empty() || asked.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(StoreError(format!("{path:?} is not a usable path")));
+    }
+    let dir = dunce::canonicalize(&asked).map_err(|e| StoreError(format!("{}: {e}", asked.display())))?;
+    let root = dunce::canonicalize(root).map_err(|e| StoreError(format!("{}: {e}", root.display())))?;
+    if !dir.starts_with(&root) {
+        return Err(StoreError(format!("{} is outside {}", dir.display(), root.display())));
+    }
+    if !dir.is_dir() {
+        return Err(StoreError(format!("{} is not a folder", dir.display())));
+    }
+    let target = if project.has_worktrees() {
+        git::main_worktree(&dir)
+            .map_err(|e| StoreError(format!("{} is not a git repo: {e}", dir.display())))?
+            .path
+    } else {
+        dir
+    };
+    let target = dunce::canonicalize(&target).unwrap_or(target);
+    if !target.starts_with(&root) {
+        return Err(StoreError(format!("{} is outside {}", target.display(), root.display())));
+    }
+    store.move_project_path(project_id, &target.to_string_lossy())?;
+    sync(store, project_id, None)?;
+    store.project(project_id)
 }
 
 pub fn sync_all(store: &Store) -> Result<bool, StoreError> {
@@ -665,5 +736,135 @@ mod tests {
         assert!(sync_all(&s).unwrap());
         let names: Vec<_> = s.worktrees(Some(p.id)).unwrap().iter().map(|w| w.label()).collect();
         assert_eq!(names, ["main", "agent-made"]);
+    }
+
+    #[cfg(unix)]
+    fn renamed_with_symlink(s: &Store, base: &Path) -> (Project, PathBuf, PathBuf, agentbench_core::SessionId) {
+        let old = dunce::canonicalize(base).unwrap().join("pool");
+        repo(&old);
+        let p = add(s, &old, None, false).unwrap();
+        let dead = s.main_worktree(p.id).unwrap();
+        let session = s.add_session(dead.id, "pi", "t", None, None).unwrap();
+        let new = old.with_file_name("pool-new");
+        std::fs::rename(&old, &new).unwrap();
+        (p, old, new, session.id)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_whose_directory_was_renamed_and_symlinked_back_is_revived() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::memory().unwrap();
+        let (p, old, new, session) = renamed_with_symlink(&s, dir.path());
+        assert!(sync(&s, p.id, None).is_err(), "nothing there to read yet");
+        s.db_for_test().execute("UPDATE worktrees SET missing = 1", []).unwrap();
+        std::os::unix::fs::symlink(&new, &old).unwrap();
+        let changed = sync(&s, p.id, None).unwrap();
+        let trees = s.worktrees(Some(p.id)).unwrap();
+        assert!(changed, "{trees:?}");
+        assert_eq!(trees.len(), 1, "{trees:?}");
+        assert!(!trees[0].missing && trees[0].main);
+        assert_eq!(s.session(session).unwrap().worktree_id, trees[0].id);
+        assert!(Path::new(&s.project(p.id).unwrap().path).exists());
+        assert!(!sync(&s, p.id, None).unwrap(), "settled");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_linked_worktree_that_comes_back_by_symlink_keeps_its_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let main = base.join("r");
+        repo(&main);
+        let s = Store::memory().unwrap();
+        let p = add(&s, &main, None, false).unwrap();
+        let side = git::add_worktree(&main, "feat", None).unwrap();
+        sync(&s, p.id, None).unwrap();
+        let wt = s.worktrees(Some(p.id)).unwrap().into_iter().find(|w| !w.main).unwrap();
+        let session = s.add_session(wt.id, "pi", "t", None, None).unwrap();
+        let moved = base.join("elsewhere");
+        let out = std::process::Command::new(git::program())
+            .arg("-C")
+            .arg(&main)
+            .args(["worktree", "move"])
+            .arg(&side)
+            .arg(&moved)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        std::os::unix::fs::symlink(&moved, &side).unwrap();
+        s.db_for_test().execute("UPDATE worktrees SET missing = 1 WHERE id = ?1", [wt.id]).unwrap();
+        sync(&s, p.id, None).unwrap();
+        let trees = s.worktrees(Some(p.id)).unwrap();
+        assert!(trees.iter().all(|w| !w.missing), "{trees:?}");
+        let live = trees.iter().find(|w| !w.main).unwrap();
+        assert_eq!(s.session(session.id).unwrap().worktree_id, live.id);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_loop_at_the_old_path_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::memory().unwrap();
+        let (p, old, _new, _) = renamed_with_symlink(&s, dir.path());
+        std::os::unix::fs::symlink(&old, &old).unwrap();
+        assert!(sync(&s, p.id, None).is_err());
+        assert_eq!(s.worktrees(Some(p.id)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn set_path_moves_the_project_and_its_main_tree_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let old = base.join("a");
+        repo(&old);
+        let s = Store::memory().unwrap();
+        let p = add(&s, &old, None, false).unwrap();
+        let main = s.main_worktree(p.id).unwrap();
+        let session = s.add_session(main.id, "pi", "t", None, None).unwrap();
+        let new = base.join("b");
+        std::fs::rename(&old, &new).unwrap();
+        let moved = set_path(&s, p.id, new.to_str().unwrap(), &base).unwrap();
+        assert_eq!(Path::new(&moved.path), new);
+        let trees = s.worktrees(Some(p.id)).unwrap();
+        assert_eq!(trees.len(), 1);
+        assert_eq!(trees[0].id, main.id, "the record is the same one");
+        assert!(!trees[0].missing);
+        assert_eq!(s.session(session.id).unwrap().cwd, new.to_string_lossy());
+    }
+
+    #[test]
+    fn set_path_refuses_hostile_and_unusable_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let home = base.join("home");
+        let mine = home.join("mine");
+        repo(&mine);
+        let outside = base.join("outside");
+        repo(&outside);
+        let other = home.join("other");
+        repo(&other);
+        let s = Store::memory().unwrap();
+        let p = add(&s, &mine, None, false).unwrap();
+        let before = s.project(p.id).unwrap().path;
+        let walk = format!("{}/../outside", mine.display());
+        for bad in ["", "   ", walk.as_str(), outside.to_str().unwrap(), "/nope/not/here", other.join("missing").to_str().unwrap()] {
+            assert!(set_path(&s, p.id, bad, &home).is_err(), "{bad:?}");
+        }
+        let linked = home.join("sneaky");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, &linked).unwrap();
+            assert!(set_path(&s, p.id, linked.to_str().unwrap(), &home).is_err(), "a link out of the home folder");
+            let looped = home.join("loop");
+            std::os::unix::fs::symlink(&looped, &looped).unwrap();
+            assert!(set_path(&s, p.id, looped.to_str().unwrap(), &home).is_err());
+        }
+        add(&s, &other, None, false).unwrap();
+        assert!(set_path(&s, p.id, other.to_str().unwrap(), &home).is_err(), "another project's folder");
+        assert_eq!(s.project(p.id).unwrap().path, before);
+        let plain = home.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert!(set_path(&s, p.id, plain.to_str().unwrap(), &home).is_err(), "not a repo");
     }
 }

@@ -445,6 +445,39 @@ fn a_steer_typed_in_the_box_is_one_entry_through_every_state() {
     }
 }
 
+#[test]
+fn a_session_on_a_gone_worktree_says_why_and_offers_the_fix() {
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        let rig = rig();
+        let project = rig.store.projects().unwrap().into_iter().find(|p| !p.builtin()).unwrap().id;
+        let ghost = agentbench_server::store::SeenTree { path: "/nowhere/renamed-away".into(), branch: Some("ghost".into()), head: None, main: false };
+        let mut seen: Vec<_> = rig
+            .store
+            .worktrees(Some(project))
+            .unwrap()
+            .iter()
+            .map(|w| agentbench_server::store::SeenTree { path: w.path.clone(), branch: w.branch.clone(), head: w.head.clone(), main: w.main })
+            .collect();
+        seen.push(ghost);
+        rig.store.sync_worktrees(project, &seen, None).unwrap();
+        let gone = rig.store.worktrees(Some(project)).unwrap().into_iter().find(|w| w.path == "/nowhere/renamed-away").unwrap();
+        let session = rig.store.add_session(gone.id, "echo", "stranded", None, None).unwrap();
+        seen.pop();
+        rig.store.sync_worktrees(project, &seen, None).unwrap();
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        until(&mut h, "the worktree marked gone", |h| {
+            h.state().overview().is_some_and(|o| o.worktrees.iter().any(|w| w.id == gone.id && w.missing))
+        });
+        h.state_mut().open_session(session.id, project);
+        h.run_steps(10);
+        assert!(h.query_all_by_label_contains("this worktree is gone").count() >= 1, "at {size:?}");
+        let key = h.get_by_label("fix path");
+        assert!(key.rect().right() <= size[0] && key.rect().bottom() <= size[1], "at {size:?}");
+        shot(&mut h, &format!("gone-worktree-{}", size[0]));
+    }
+}
+
 struct Holder;
 
 #[agentbench_server::agent::async_trait]

@@ -596,6 +596,8 @@ pub enum ProjectsAction {
     SetDefaultBranch { project: String, branch: String },
     #[command(about = "Name the shared devices of a project as name=pattern, the pattern a regular expression for the commands that touch it; none clears the list")]
     SetDevices { project: String, devices: Vec<String> },
+    #[command(about = "Point a project at its new folder after the directory was renamed or moved; the main worktree record moves with it")]
+    SetPath { project: String, path: String },
 }
 
 #[derive(Subcommand)]
@@ -1712,6 +1714,11 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                     let set = crate::autopilot::set_project(&store, p.id, &agentbench_core::ProjectPatch { devices: Some(list), ..Default::default() }).map_err(|e| e.0)?;
                     let names: Vec<&str> = set.devices.iter().map(|d| d.name.as_str()).collect();
                     println!("{} shared devices: {}", project, if names.is_empty() { "none".to_string() } else { names.join(", ") });
+                }
+                ProjectsAction::SetPath { project, path } => {
+                    let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;
+                    let set = crate::autopilot::set_project(&store, p.id, &agentbench_core::ProjectPatch { path: Some(path), ..Default::default() }).map_err(|e| e.0)?;
+                    println!("{} is now at {}", project, set.path);
                 }
                 ProjectsAction::SetDefaultBranch { project, branch } => {
                     let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;

@@ -1752,6 +1752,43 @@ impl Store {
         Ok(changed)
     }
 
+    pub fn repoint_worktree(&self, dead: Id, live: Id) -> Result<()> {
+        let from = self.worktree(dead)?;
+        let to = self.worktree(live)?;
+        if from.project_id != to.project_id || dead == live {
+            return Err(StoreError("a worktree can only move to another one of its project".into()));
+        }
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute("UPDATE sessions SET worktree_id = ?2 WHERE worktree_id = ?1", [dead, live])?;
+        tx.execute("UPDATE target_dirs SET worktree_id = ?2 WHERE worktree_id = ?1", [dead, live])?;
+        tx.execute("DELETE FROM worktrees WHERE id = ?1", [dead])?;
+        Store::changed(&tx, "project", from.project_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn move_project_path(&self, project_id: Id, path: &str) -> Result<()> {
+        let project = self.project(project_id)?;
+        let main = self.main_worktree(project_id)?;
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let taken: i64 = tx.query_row(
+            "SELECT (SELECT COUNT(*) FROM projects WHERE path = ?1 AND id != ?2) + (SELECT COUNT(*) FROM worktrees WHERE path = ?1 AND id != ?3)",
+            params![path, project_id, main.id],
+            |r| r.get(0),
+        )?;
+        if taken > 0 {
+            return Err(StoreError(format!("{path} already belongs to another project or worktree")));
+        }
+        tx.execute("UPDATE projects SET path = ?2 WHERE id = ?1", params![project_id, path])?;
+        tx.execute("UPDATE worktrees SET path = ?2, missing = 0 WHERE id = ?1", params![main.id, path])?;
+        Store::changed(&tx, "project", project_id)?;
+        tx.commit()?;
+        tracing::info!("project {} moved from {} to {path}", project.name, project.path);
+        Ok(())
+    }
+
     pub fn forget_worktree(&self, id: Id) -> Result<()> {
         let w = self.worktree(id)?;
         let db = self.db();

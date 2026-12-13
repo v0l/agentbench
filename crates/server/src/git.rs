@@ -231,6 +231,10 @@ pub fn init(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub fn toplevel(dir: &Path) -> Result<PathBuf, String> {
+    git(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
+}
+
 pub fn remote_url(dir: &Path) -> Option<String> {
     git(dir, &["remote", "get-url", "origin"]).ok().filter(|u| !u.is_empty())
 }

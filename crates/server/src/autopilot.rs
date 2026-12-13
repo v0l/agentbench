@@ -365,6 +365,12 @@ pub fn set_project(
     patch: &ProjectPatch,
 ) -> Result<Project, StoreError> {
     let before = store.project(id)?;
+    if let Some(path) = &patch.path {
+        let home = dirs::home_dir().ok_or_else(|| StoreError("no home folder to keep the path inside".into()))?;
+        crate::projects::set_path(store, id, path, &home)?;
+        let moved = store.project(id)?;
+        store.log_autopilot(Some(id), None, &format!("{} moved from {} to {}", moved.name, before.path, moved.path))?;
+    }
     let after = store.update_project(id, patch)?;
     let default = default_level(store);
     if before.automation != after.automation {

@@ -2226,6 +2226,8 @@ pub struct ProjectPatch {
     pub default_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Vec<Device>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -3253,7 +3255,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 43;
+pub const API_VERSION: u32 = 44;
+pub const API_PROJECT_PATH: u32 = 44;
 pub const API_DEVICES: u32 = 43;
 pub const API_WORKTREE_BASE: u32 = 41;
 pub const API_DEFAULT_BRANCH: u32 = 42;

@@ -57,6 +57,10 @@ It asks the real server for the same endpoints with a 3 second limit and exits n
 
 It then runs `scripts/gate-check.sh`, which reads the pressure block of `/api/autopilot` and fails when every measure is under its line but the effective cap is below the configured cap.
 
+## Renamed project folders
+
+Sync revives a missing worktree record when its old path resolves again (for example a symlink to the new place) to a tree git lists: sessions move to the live record and the dead one is dropped. A project path that still exists but resolves to the main tree under another name is updated the same way. When sync cannot decide, run `agentbench projects set-path <project> <folder>`; the folder must be a git repo inside the home folder, and the project and its main worktree record move together.
+
 ## Git spawn budget
 
 The server must not run git inside a request handler, and idle timers must not respawn git for a repo that has not changed. `crates/server/src/spawn_budget.rs` builds 4 repos with 40 worktrees and counts every spawn through `git::spawn_counts` (also served at `GET /api/debug/spawns`, grouped by subcommand and directory). It asserts:
