@@ -4,6 +4,7 @@ use super::transcript::latest_plan;
 use agent_ui::transcript::plan_panel;
 use super::*;
 
+const LATEST_ROW: f32 = 34.0;
 
 impl App {
     pub(super) fn chat(&mut self, ui: &mut Ui) {
@@ -741,7 +742,8 @@ impl App {
         ) + 6.0;
         let approval_key = egui::Id::unique(("pinned-approval-h", s.id));
         let approval_h = ui.ctx().data(|d| d.get_temp::<f32>(approval_key)).unwrap_or(0.0);
-        let avail = (ui.available_height() - input_h - approval_h).max(120.0);
+        let latest_row = if self.follow { 0.0 } else { LATEST_ROW };
+        let avail = (ui.available_height() - input_h - approval_h - latest_row).max(120.0);
         // Taken out while the transcript is drawn, so drawing it can borrow the app and nothing
         // is cloned; put back below.
         let (messages, mut heights) = {
@@ -992,14 +994,22 @@ impl App {
             t.place.last_size = Some((scroll.content_size.y, view));
             t.content_h = scroll.content_size.y;
             t.view_h = view;
+            t.view_bottom = scroll.inner_rect.bottom();
             t.scroll_y = offset_now;
         }
         if at_bottom != was_following {
             crate::probe::trace_scroll(at_bottom, view, scroll.content_size.y, offset_now, s.status.busy());
         }
         self.follow = at_bottom && !holding;
-        if !at_bottom {
-            self.latest_key(ui, scroll.inner_rect);
+        if latest_row > 0.0 {
+            let strip = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(rect.width(), LATEST_ROW));
+            if !at_bottom {
+                self.latest_key(ui, strip);
+            }
+            ui.allocate_rect(strip, Sense::hover());
+        }
+        if self.follow != was_following {
+            ui.ctx().request_repaint();
         }
 
         ui.add_space(6.0);
@@ -1102,11 +1112,8 @@ impl App {
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::End))
     }
 
-    fn latest_key(&mut self, ui: &mut Ui, transcript: egui::Rect) {
-        let strip = egui::Rect::from_min_max(
-            egui::pos2(transcript.left() + 8.0, transcript.bottom() - 52.0),
-            egui::pos2(transcript.right() - 14.0, transcript.bottom() - 8.0),
-        );
+    fn latest_key(&mut self, ui: &mut Ui, strip: egui::Rect) {
+        let strip = strip.shrink2(Vec2::new(8.0, 2.0));
         let mut chip =
             ui.new_child(egui::UiBuilder::new().max_rect(strip).layout(Layout::right_to_left(Align::Max)));
         let mut clicked = false;

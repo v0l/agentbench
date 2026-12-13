@@ -16,8 +16,14 @@ impl App {
                     self.key_new_chat_short(ui);
                 });
             });
-            if self.link() != Link::Connected && self.remote {
+            if self.link_needs_row() {
                 ui.horizontal(|ui| self.link_chip(ui));
+            } else if self.remote && self.link() != Link::Connected {
+                let r = ui.min_rect();
+                ui.painter().line_segment(
+                    [r.left_bottom(), r.right_bottom()],
+                    Stroke::new(2.0, WARN),
+                );
             }
             self.usage_row(ui);
         } else {

@@ -680,6 +680,7 @@ struct Transcript {
     anchor: Option<f32>,
     content_h: f32,
     view_h: f32,
+    view_bottom: f32,
     scroll_y: f32,
     shift: Option<f32>,
     place: agent_ui::anchor::Anchor,
@@ -1250,6 +1251,10 @@ impl App {
             self.offline = None;
             client.overview();
         }
+    }
+
+    pub fn link_needs_row(&self) -> bool {
+        self.remote && self.link() != Link::Connected && self.failures > 1
     }
 
     pub fn link(&self) -> Link {
@@ -2873,6 +2878,10 @@ impl App {
         self.transcripts
             .get(&session)
             .map_or((0.0, 0.0, 0.0, composer), |t| (t.view_h, t.content_h, t.scroll_y, composer))
+    }
+
+    pub fn transcript_view_bottom(&self, session: SessionId) -> f32 {
+        self.transcripts.get(&session).map_or(0.0, |t| t.view_bottom)
     }
 
     pub fn composer_draft(&mut self) -> &mut String {
