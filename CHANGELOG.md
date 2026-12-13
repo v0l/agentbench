@@ -6,6 +6,15 @@ All notable changes to Agentbench are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-13
+
+### Added
+- Shared device leases. A project can list shared hardware, such as a TV or a Pi, and a session takes a lease on a device before it touches it. Use `agentbench device acquire|release|status|steal`, and set a project's devices with `agentbench projects set-devices`. A command that touches a held device is refused and the refusal names the holder. The lease ends when the holder session stops, fails or is closed. See docs/devices.md.
+- The supervisor overview has a line for each held device with its holder and age, and the project page lists each device as free or held.
+
+### Changed
+- The API is v43 and the change is additive: devices on a project and leases on the overview. Older apps keep working.
+
 ## [0.14.1] - 2026-12-12
 
 ### Added
