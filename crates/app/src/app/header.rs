@@ -10,7 +10,16 @@ impl App {
                     self.drawer = !self.drawer;
                 }
                 let w = (ui.available_width() - 150.0).max(100.0);
-                ui.allocate_ui(Vec2::new(w, 24.0), |ui| self.header_tabs(ui, w));
+                ui.allocate_ui_with_layout(
+                    Vec2::new(w, agent_ui::key::TAP),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        egui::ScrollArea::horizontal()
+                            .id_salt("phone tabs")
+                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                            .show(ui, |ui| self.header_tabs(ui, w));
+                    },
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     self.phone_more(ui);
                     self.key_new_chat_short(ui);
@@ -118,6 +127,16 @@ impl App {
             self.tab = Tab::Chat;
         }
         if self.issues_first && self.tab == Tab::Issues {
+            return;
+        }
+        if self.narrow {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (tab, label) in opts {
+                let on = self.tab == tab;
+                if tab_chip_as(ui, label, &format!("{label} tab"), READOUT, on).clicked() {
+                    self.tab = tab;
+                }
+            }
             return;
         }
         tabs(ui, &mut self.tab, &opts);
@@ -250,9 +269,12 @@ impl App {
             return;
         }
         let mut tapped = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            tapped = usage_badges(ui, o.usage.as_ref(), self.project, true, false);
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.y = 7.0;
+                tapped = usage_badges(ui, o.usage.as_ref(), self.project, true, false);
+            });
         });
         if tapped {
             self.quota_sheet = true;

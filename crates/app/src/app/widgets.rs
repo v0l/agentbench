@@ -155,27 +155,41 @@ struct UsageChip {
 }
 
 fn usage_chips(report: &agentbench_core::UsageReport, project: Option<agentbench_core::Id>, now: i64) -> Vec<UsageChip> {
-    let mut out: Vec<UsageChip> = report
-        .quotas
-        .iter()
-        .filter(|q| !q.expired(now))
-        .map(|q| {
-            let full = q.label(now);
-            UsageChip {
-                inline: q.chip_label(now),
-                short: full.split(", ").next().unwrap_or(&full).to_string(),
-                bare: format!("{:.0}%", q.used_pct),
-                hover: full,
-                hot: q.level(now) > 0 || q.exhausted_until(now).is_some(),
-                stale: q.stale_for(now).is_some(),
-            }
-        })
-        .collect();
+    let mut out: Vec<UsageChip> = Vec::new();
+    let mut shared: Vec<(String, usize)> = Vec::new();
+    for q in report.quotas.iter().filter(|q| !q.expired(now)) {
+        let anonymous = agentbench_core::Quota { model: String::new(), ..q.clone() };
+        let key = anonymous.chip_label(now);
+        let full = q.label(now);
+        let hot = q.level(now) > 0 || q.exhausted_until(now).is_some();
+        let stale = q.stale_for(now).is_some();
+        if let Some((_, at)) = shared.iter().find(|(k, at)| *k == key && out[*at].hot == hot && out[*at].stale == stale) {
+            let chip = &mut out[*at];
+            chip.inline = key;
+            chip.short = key_short(&chip.inline);
+            chip.bare = format!("{:.0}%", q.used_pct);
+            chip.hover = format!("{}\n{full}", chip.hover);
+            continue;
+        }
+        shared.push((key, out.len()));
+        out.push(UsageChip {
+            inline: q.chip_label(now),
+            short: full.split(", ").next().unwrap_or(&full).to_string(),
+            bare: format!("{:.0}%", q.used_pct),
+            hover: full,
+            hot,
+            stale,
+        });
+    }
     if let Some((text, _)) = usage_labels(report, project, now).into_iter().find(|(t, _)| t.contains(" today, ")) {
         let short = text.split(", ").next().unwrap_or(&text).replace(" today", "");
         out.push(UsageChip { inline: short.clone(), bare: short.clone(), short, hover: text, hot: false, stale: false });
     }
     out
+}
+
+fn key_short(label: &str) -> String {
+    label.split(" resets ").next().unwrap_or(label).to_string()
 }
 
 pub(super) fn has_usage_chips(report: Option<&agentbench_core::UsageReport>, project: Option<agentbench_core::Id>) -> bool {
@@ -211,7 +225,7 @@ pub(super) fn usage_badges(
         }
         let phone = narrow || ui.ctx().content_rect().width() < 720.0 || ui.ctx().content_rect().height() < 480.0;
         let tap = if phone {
-            r.rect.expand2(Vec2::new(0.0, ((agent_ui::key::TAP - r.rect.height()) / 2.0).max(0.0))).intersect(ui.ctx().content_rect())
+            r.rect.expand2(Vec2::new(0.0, ((agent_ui::key::TAP - r.rect.height()) / 2.0).clamp(0.0, 3.0))).intersect(ui.ctx().content_rect())
         } else {
             r.rect
         };
@@ -420,6 +434,10 @@ pub(super) fn blocked_word(sessions: &[&agentbench_core::Session]) -> Option<&'s
 }
 
 pub(super) fn tab_chip(ui: &mut Ui, text: &str, tint: egui::Color32, on: bool) -> egui::Response {
+    tab_chip_as(ui, text, text, tint, on)
+}
+
+pub(super) fn tab_chip_as(ui: &mut Ui, text: &str, name: &str, tint: egui::Color32, on: bool) -> egui::Response {
     let font = egui::FontId::proportional(11.5);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, tint);
     let tall = if agent_ui::key::phone(ui.ctx()) { agent_ui::key::TAP } else { 0.0 };
@@ -429,7 +447,7 @@ pub(super) fn tab_chip(ui: &mut Ui, text: &str, tint: egui::Color32, on: bool) -
     );
     let resp = ui.interact(rect, ui.scope_id().with(("tab", text)), Sense::click());
     resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, true, on, text.to_string())
+        egui::WidgetInfo::selected(egui::Role::Button, true, on, name.to_string())
     });
     let fill = if on {
         tint.gamma_multiply(0.18)

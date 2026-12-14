@@ -2880,6 +2880,10 @@ impl App {
         self.transcripts.get(&session).and_then(|t| t.place.top())
     }
 
+    pub fn transcript_view_top(&self, session: SessionId) -> f32 {
+        self.transcripts.get(&session).map_or(0.0, |t| t.view_bottom - t.view_h)
+    }
+
     pub fn transcript_view_height(&self, session: SessionId) -> f32 {
         self.transcripts.get(&session).map_or(0.0, |t| t.view_h)
     }
