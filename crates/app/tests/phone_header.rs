@@ -5,7 +5,7 @@ mod common;
 use common::*;
 
 const DESKTOP_HEADER_MAX: f32 = 134.0;
-const TITLE: &str = "#2598 GLM-5.3 Flash retries the failed tool call after the provider drops the stream";
+const TITLE: &str = "Worker retries the failed tool call after the provider drops the stream mid reply";
 
 fn quota(model: &str, now: i64) -> agentbench_core::Quota {
     agentbench_core::Quota {
