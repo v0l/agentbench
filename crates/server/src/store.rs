@@ -873,6 +873,17 @@ fn proposal_row(row: &Row) -> rusqlite::Result<Option<agentbench_core::Proposal>
     Ok(Some(p))
 }
 
+const ISSUE_SUMMARY: &str = "id, project_id, title, '' AS body, state, priority, labels, goal, off_vision, source, external_number, external_url, external_author, external_updated_at, trust, ready_by, held, model_level, created_at, updated_at";
+
+#[derive(Clone, Debug, Default)]
+pub struct IssuePage {
+    pub state: Option<IssueState>,
+    pub project: Option<Id>,
+    pub cursor: Option<Id>,
+    pub limit: usize,
+    pub summary: bool,
+}
+
 fn issue_row(row: &Row) -> rusqlite::Result<Issue> {
     let state: String = row.get("state")?;
     let labels: String = row.get("labels")?;
@@ -1806,6 +1817,53 @@ impl Store {
         drop(stmt);
         fill_deps(&db, &mut issues)?;
         Ok(issues)
+    }
+
+    pub fn open_issue_summaries(&self) -> Result<Vec<Issue>> {
+        let db = self.db();
+        let sql = format!(
+            "SELECT {ISSUE_SUMMARY} FROM issues WHERE state != 'done' ORDER BY priority DESC, updated_at DESC"
+        );
+        let mut stmt = db.prepare(&sql)?;
+        let mut issues: Vec<Issue> = stmt.query_map([], issue_row)?.collect::<rusqlite::Result<_>>()?;
+        drop(stmt);
+        fill_deps(&db, &mut issues)?;
+        Ok(issues)
+    }
+
+    pub fn issue_page(&self, page: &IssuePage) -> Result<Vec<Issue>> {
+        let db = self.db();
+        let columns = if page.summary { ISSUE_SUMMARY } else { "*" };
+        let sql = format!(
+            "SELECT {columns} FROM issues WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR project_id = ?2) AND (?3 IS NULL OR id < ?3) ORDER BY id DESC LIMIT ?4"
+        );
+        let mut stmt = db.prepare(&sql)?;
+        let mut issues: Vec<Issue> = stmt
+            .query_map(
+                params![page.state.map(|s| s.as_str()), page.project, page.cursor, page.limit as i64],
+                issue_row,
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(stmt);
+        fill_deps(&db, &mut issues)?;
+        Ok(issues)
+    }
+
+    pub fn issue_tally(&self) -> Result<Vec<agentbench_core::IssueTally>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT project_id, goal, state, COUNT(*), MAX(updated_at) FROM issues GROUP BY project_id, goal, state ORDER BY project_id, goal, state",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(agentbench_core::IssueTally {
+                project_id: r.get(0)?,
+                goal: r.get(1)?,
+                state: IssueState::parse(&r.get::<_, String>(2)?).unwrap_or(IssueState::Backlog),
+                count: r.get::<_, i64>(3)? as usize,
+                updated_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn issue(&self, id: Id) -> Result<Issue> {

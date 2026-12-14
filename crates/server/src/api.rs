@@ -451,10 +451,19 @@ fn pending_cards(store: &crate::store::Store) -> agentbench_core::TriageState {
     agentbench_core::TriageState { proposals, ..Default::default() }
 }
 
-async fn overview(State(api): State<Api>) -> Reply<Overview> {
+#[derive(Deserialize, Default)]
+struct OverviewQuery {
+    #[serde(default)]
+    issues: Option<String>,
+}
+
+async fn overview(State(api): State<Api>, Query(q): Query<OverviewQuery>) -> Reply<Overview> {
     let store = api.runner.store();
     let cursor = store.cursor()?;
     let hidden = store.supervisor_project()?.map(|p| p.id);
+    let slim = q.issues.as_deref() == Some("open");
+    let issues = if slim { store.open_issue_summaries()? } else { store.issues()? };
+    let issue_tally = if slim { store.issue_tally()? } else { Vec::new() };
     Ok(Json(Overview {
         version: env!("CARGO_PKG_VERSION").to_string(),
         api_version: agentbench_core::API_VERSION,
@@ -466,7 +475,7 @@ async fn overview(State(api): State<Api>) -> Reply<Overview> {
             .into_iter()
             .filter(|w| Some(w.project_id) != hidden)
             .collect(),
-        issues: store.issues()?,
+        issues,
         sessions: api.runner.with_queued(store.sessions()?),
         supervisor: api.runner.supervisor_session().map(|s| s.id),
         autopilot: Some(crate::autopilot::state_for(&api.runner)),
@@ -480,6 +489,7 @@ async fn overview(State(api): State<Api>) -> Reply<Overview> {
         cursor,
         agents_disabled: api.runner.agents_disabled(),
         leases: store.leases()?,
+        issue_tally,
     }))
 }
 
@@ -1377,6 +1387,31 @@ async fn remove_worktree(
 struct IssuesQuery {
     #[serde(default)]
     label: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    project: Option<Id>,
+    #[serde(default)]
+    cursor: Option<Id>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    summary: bool,
+}
+
+const ISSUE_PAGE_MAX: usize = 500;
+
+impl IssuesQuery {
+    fn page(&self) -> Option<crate::store::IssuePage> {
+        let paged = self.state.is_some() || self.project.is_some() || self.cursor.is_some() || self.limit.is_some() || self.summary;
+        paged.then(|| crate::store::IssuePage {
+            state: self.state.as_deref().map(|s| agentbench_core::IssueState::parse(s).unwrap_or(agentbench_core::IssueState::Unknown)),
+            project: self.project,
+            cursor: self.cursor,
+            limit: self.limit.unwrap_or(agentbench_core::DONE_PAGE).clamp(1, ISSUE_PAGE_MAX),
+            summary: self.summary,
+        })
+    }
 }
 
 pub fn has_label(issue: &agentbench_core::Issue, label: &str) -> bool {
@@ -1388,7 +1423,10 @@ async fn issues(
     scope: Option<axum::Extension<SessionScope>>,
     Query(q): Query<IssuesQuery>,
 ) -> Reply<Vec<agentbench_core::Issue>> {
-    let mut all = api.runner.store().issues()?;
+    let mut all = match q.page() {
+        Some(page) => api.runner.store().issue_page(&page)?,
+        None => api.runner.store().issues()?,
+    };
     if let Some(label) = q.label.as_deref().filter(|l| !l.trim().is_empty()) {
         all.retain(|i| has_label(i, label));
     }
@@ -2487,6 +2525,85 @@ mod tests {
     }
 
     const T: Option<&str> = Some("secret");
+
+    async fn slim_overview_bytes(f: &Fixture) -> usize {
+        let req = axum::http::Request::builder()
+            .uri(agentbench_core::OVERVIEW_PATH)
+            .header("authorization", "Bearer secret")
+            .body(Body::empty())
+            .unwrap();
+        let res = f.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        res.into_body().collect().await.unwrap().to_bytes().len()
+    }
+
+    fn file_issues(f: &Fixture, pid: Id, n: usize, state: agentbench_core::IssueState) {
+        let body = "a long description that is never shown on the first screen. ".repeat(40);
+        for i in 0..n {
+            let new = NewIssue { project_id: pid, title: format!("issue {i}"), body: body.clone(), state: Some(state), ..Default::default() };
+            f.api.runner.store().add_issue(&new).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn the_overview_stays_small_as_done_issues_pile_up() {
+        let f = fixture();
+        let pid = project(&f).await;
+        file_issues(&f, pid, 20, agentbench_core::IssueState::Todo);
+        let open_only = slim_overview_bytes(&f).await;
+        file_issues(&f, pid, 300, agentbench_core::IssueState::Done);
+        let with_done = slim_overview_bytes(&f).await;
+        assert!(with_done < open_only + 512, "done issues grew the overview from {open_only} to {with_done} bytes");
+        let bound = 20 * 600 + 64 * 1024;
+        assert!(open_only < bound, "20 open issues took {open_only} bytes, over {bound}");
+        let (_, o) = call(&f.app, "GET", agentbench_core::OVERVIEW_PATH, None, T).await;
+        let o: Overview = serde_json::from_value(o).unwrap();
+        assert!(o.issues.iter().all(|i| i.body.is_empty() && i.state.is_open()));
+        assert_eq!(o.issues.len(), 20);
+        let done: usize = o.issue_tally.iter().filter(|t| t.state == agentbench_core::IssueState::Done).map(|t| t.count).sum();
+        assert_eq!(done, 300);
+    }
+
+    #[tokio::test]
+    async fn an_old_client_still_gets_every_issue_with_its_body() {
+        let f = fixture();
+        let pid = project(&f).await;
+        file_issues(&f, pid, 2, agentbench_core::IssueState::Todo);
+        file_issues(&f, pid, 3, agentbench_core::IssueState::Done);
+        let (_, o) = call(&f.app, "GET", "/api/overview", None, T).await;
+        let o: Overview = serde_json::from_value(o).unwrap();
+        assert_eq!(o.issues.len(), 5);
+        assert!(o.issues.iter().all(|i| !i.body.is_empty()));
+        let (_, all) = call(&f.app, "GET", "/api/issues", None, T).await;
+        assert_eq!(all.as_array().unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn done_issues_come_in_pages_and_one_issue_brings_its_body() {
+        let f = fixture();
+        let pid = project(&f).await;
+        file_issues(&f, pid, 5, agentbench_core::IssueState::Done);
+        file_issues(&f, pid, 1, agentbench_core::IssueState::Todo);
+        let path = agentbench_core::issue_page_path(Some(pid), agentbench_core::IssueState::Done, None, 2);
+        let (_, first) = call(&f.app, "GET", &path, None, T).await;
+        let first: Vec<agentbench_core::Issue> = serde_json::from_value(first).unwrap();
+        assert_eq!(first.len(), 2);
+        assert!(first.iter().all(|i| i.body.is_empty() && i.state == agentbench_core::IssueState::Done));
+        let mut seen: Vec<Id> = first.iter().map(|i| i.id).collect();
+        let mut cursor = first.last().map(|i| i.id);
+        while let Some(c) = cursor {
+            let path = agentbench_core::issue_page_path(Some(pid), agentbench_core::IssueState::Done, Some(c), 2);
+            let (_, page) = call(&f.app, "GET", &path, None, T).await;
+            let page: Vec<agentbench_core::Issue> = serde_json::from_value(page).unwrap();
+            cursor = page.last().map(|i| i.id);
+            seen.extend(page.iter().map(|i| i.id));
+        }
+        assert_eq!(seen.len(), 5);
+        let (_, one) = call(&f.app, "GET", &format!("/api/issues/{}", seen[0]), None, T).await;
+        assert!(one["body"].as_str().unwrap().starts_with("a long description"));
+        let (_, other) = call(&f.app, "GET", &agentbench_core::issue_page_path(Some(pid + 1), agentbench_core::IssueState::Done, None, 10), None, T).await;
+        assert_eq!(other.as_array().unwrap().len(), 0);
+    }
 
     async fn project(f: &Fixture) -> Id {
         let (s, p) = call(
@@ -4366,6 +4483,11 @@ mod tests {
         keep("request_send_message", &send);
         let (_, overview) = call(&f.app, "GET", "/api/overview", None, T).await;
         keep("overview", &overview);
+        let (_, slim) = call(&f.app, "GET", agentbench_core::OVERVIEW_PATH, None, T).await;
+        assert!(slim["issue_tally"].as_array().is_some_and(|t| !t.is_empty()), "{slim}");
+        keep("overview_open", &slim);
+        let (_, page) = call(&f.app, "GET", &agentbench_core::issue_page_path(Some(pid), agentbench_core::IssueState::Doing, None, 10), None, T).await;
+        keep("issue_page", &page);
         let (_, sessions) = call(&f.app, "GET", "/api/sessions", None, T).await;
         keep("sessions", &sessions);
         let (_, issues) = call(&f.app, "GET", "/api/issues", None, T).await;

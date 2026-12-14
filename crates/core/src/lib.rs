@@ -2721,6 +2721,95 @@ pub struct Overview {
     pub cursor: Id,
     #[serde(default)]
     pub leases: Vec<DeviceLease>,
+    #[serde(default)]
+    pub issue_tally: Vec<IssueTally>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IssueTally {
+    pub project_id: Id,
+    #[serde(default)]
+    pub goal: Option<String>,
+    pub state: IssueState,
+    pub count: usize,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+pub const OVERVIEW_PATH: &str = "/api/overview?issues=open";
+pub const DONE_PAGE: usize = 100;
+
+pub fn issue_page_path(project: Option<Id>, state: IssueState, cursor: Option<Id>, limit: usize) -> String {
+    let mut path = format!("/api/issues?state={}&summary=true&limit={limit}", state.as_str());
+    if let Some(p) = project {
+        path.push_str(&format!("&project={p}"));
+    }
+    if let Some(c) = cursor {
+        path.push_str(&format!("&cursor={c}"));
+    }
+    path
+}
+
+pub fn tally_issues(issues: &[Issue]) -> Vec<IssueTally> {
+    let mut out: Vec<IssueTally> = Vec::new();
+    for i in issues {
+        match out.iter_mut().find(|t| t.project_id == i.project_id && t.goal == i.goal && t.state == i.state) {
+            Some(t) => {
+                t.count += 1;
+                t.updated_at = t.updated_at.max(i.updated_at);
+            }
+            None => out.push(IssueTally {
+                project_id: i.project_id,
+                goal: i.goal.clone(),
+                state: i.state,
+                count: 1,
+                updated_at: i.updated_at,
+            }),
+        }
+    }
+    out
+}
+
+impl Issue {
+    pub fn summary(mut self) -> Issue {
+        self.body = String::new();
+        self
+    }
+}
+
+impl Overview {
+    pub fn slim(&self) -> bool {
+        !self.issue_tally.is_empty()
+    }
+
+    pub fn issue_counts(&self, project: Id, goal: Option<&str>) -> [usize; 5] {
+        let mut out = [0; 5];
+        let mut add = |state: IssueState, n: usize| {
+            if let Some(at) = IssueState::ALL.iter().position(|s| *s == state) {
+                out[at] += n;
+            }
+        };
+        if self.issue_tally.iter().any(|t| t.project_id == project) {
+            for t in self.issue_tally.iter().filter(|t| t.project_id == project && goal.is_none_or(|g| t.goal.as_deref() == Some(g))) {
+                add(t.state, t.count);
+            }
+        } else {
+            for i in self.issues.iter().filter(|i| i.project_id == project && goal.is_none_or(|g| i.goal.as_deref() == Some(g))) {
+                add(i.state, 1);
+            }
+        }
+        out
+    }
+
+    pub fn issue_total(&self, project: Id) -> usize {
+        self.issue_counts(project, None).iter().sum()
+    }
+
+    pub fn last_issue_update(&self, project: Id) -> Option<i64> {
+        let listed = self.issues.iter().filter(|i| i.project_id == project).map(|i| i.updated_at).max();
+        let tallied = self.issue_tally.iter().filter(|t| t.project_id == project).map(|t| t.updated_at).max();
+        listed.max(tallied)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -3255,7 +3344,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 44;
+pub const API_VERSION: u32 = 45;
+pub const API_SLIM_OVERVIEW: u32 = 45;
 pub const API_PROJECT_PATH: u32 = 44;
 pub const API_DEVICES: u32 = 43;
 pub const API_WORKTREE_BASE: u32 = 41;

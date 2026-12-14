@@ -114,9 +114,9 @@ fn reserialised(name: &str, json: &Value) -> Result<Value, String> {
         decodes::<T>(name, json).map(|t| serde_json::to_value(t).unwrap())
     }
     match name {
-        "overview" => via::<Overview>(name, json),
+        "overview" | "overview_open" => via::<Overview>(name, json),
         "sessions" => via::<Vec<Session>>(name, json),
-        "issues" => via::<Vec<Issue>>(name, json),
+        "issues" | "issue_page" => via::<Vec<Issue>>(name, json),
         "messages" => via::<Vec<Message>>(name, json),
         "changes" => via::<ChangesFeed>(name, json),
         "pulls" => via::<Vec<PullRequest>>(name, json),
@@ -141,7 +141,7 @@ fn reserialised(name: &str, json: &Value) -> Result<Value, String> {
     }
 }
 
-const RESPONSES: [&str; 23] = ["autopilot", "open_messages", "message_closed", "search", "overview", "sessions", "issues", "messages", "changes", "pulls", "outbox", "github_settings", "restart_settings", "restarted", "supervisor_log", "supervisor_log_settings", "web_search", "web_search_test", "issue_work", "work_summary", "nodes", "node_link", "node_forgotten"];
+const RESPONSES: [&str; 25] = ["autopilot", "open_messages", "message_closed", "search", "overview", "overview_open", "issue_page", "sessions", "issues", "messages", "changes", "pulls", "outbox", "github_settings", "restart_settings", "restarted", "supervisor_log", "supervisor_log_settings", "web_search", "web_search_test", "issue_work", "work_summary", "nodes", "node_link", "node_forgotten"];
 
 fn fixture_dir(version: u32) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/api/v{version}"))
@@ -243,9 +243,9 @@ fn fixtures() -> Vec<(u32, String, Value)> {
 
 fn check(name: &str, json: &Value) -> Result<(), String> {
     match name {
-        "overview" => response_still_holds::<Overview>(name, json),
+        "overview" | "overview_open" => response_still_holds::<Overview>(name, json),
         "sessions" => response_still_holds::<Vec<Session>>(name, json),
-        "issues" => response_still_holds::<Vec<Issue>>(name, json),
+        "issues" | "issue_page" => response_still_holds::<Vec<Issue>>(name, json),
         "messages" => response_still_holds::<Vec<Message>>(name, json),
         "changes" => response_still_holds::<ChangesFeed>(name, json),
         "pulls" => response_still_holds::<Vec<PullRequest>>(name, json),
