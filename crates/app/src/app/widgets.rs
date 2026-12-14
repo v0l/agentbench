@@ -154,7 +154,7 @@ struct UsageChip {
     stale: bool,
 }
 
-fn usage_chips(report: &agentbench_core::UsageReport, project: Option<agentbench_core::Id>, now: i64) -> Vec<UsageChip> {
+fn usage_chips(report: &agentbench_core::UsageReport, project: Option<agentbench_core::Id>, now: i64, merge: bool) -> Vec<UsageChip> {
     let mut out: Vec<UsageChip> = Vec::new();
     let mut shared: Vec<(String, usize)> = Vec::new();
     for q in report.quotas.iter().filter(|q| !q.expired(now)) {
@@ -163,7 +163,7 @@ fn usage_chips(report: &agentbench_core::UsageReport, project: Option<agentbench
         let full = q.label(now);
         let hot = q.level(now) > 0 || q.exhausted_until(now).is_some();
         let stale = q.stale_for(now).is_some();
-        if let Some((_, at)) = shared.iter().find(|(k, at)| *k == key && out[*at].hot == hot && out[*at].stale == stale) {
+        if let Some((_, at)) = shared.iter().filter(|_| merge).find(|(k, at)| *k == key && out[*at].hot == hot && out[*at].stale == stale) {
             let chip = &mut out[*at];
             chip.inline = key;
             chip.short = key_short(&chip.inline);
@@ -193,7 +193,7 @@ fn key_short(label: &str) -> String {
 }
 
 pub(super) fn has_usage_chips(report: Option<&agentbench_core::UsageReport>, project: Option<agentbench_core::Id>) -> bool {
-    report.is_some_and(|r| !usage_chips(r, project, agentbench_core::now_ms()).is_empty())
+    report.is_some_and(|r| !usage_chips(r, project, agentbench_core::now_ms(), true).is_empty())
 }
 
 pub(super) fn usage_badges(
@@ -205,7 +205,7 @@ pub(super) fn usage_badges(
 ) -> bool {
     let Some(report) = report else { return false };
     let now = agentbench_core::now_ms();
-    let mut chips = usage_chips(report, project, now);
+    let mut chips = usage_chips(report, project, now, narrow);
     if right_to_left {
         chips.reverse();
     }

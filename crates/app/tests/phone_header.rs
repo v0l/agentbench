@@ -4,6 +4,7 @@ use egui_kittest::Harness;
 mod common;
 use common::*;
 
+const DESKTOP_HEADER_MAX: f32 = 134.0;
 const TITLE: &str = "#2598 GLM-5.3 Flash retries the failed tool call after the provider drops the stream";
 
 fn quota(model: &str, now: i64) -> agentbench_core::Quota {
@@ -86,5 +87,5 @@ fn the_phone_header_has_no_empty_row_and_the_transcript_starts_high() {
 #[test]
 fn the_desktop_header_is_measured() {
     let (top, _) = measure([1280.0, 800.0], "header-desktop-1280");
-    assert!(top > 0.0);
+    assert!(top <= DESKTOP_HEADER_MAX, "the desktop header is {top}px, master is at most {DESKTOP_HEADER_MAX}px");
 }
