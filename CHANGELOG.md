@@ -6,22 +6,20 @@ All notable changes to Agentbench are listed here. The format follows
 
 ## [Unreleased]
 
-### Added
-- A project whose folder was renamed or moved can be pointed at the new place with `agentbench projects set-path`, and a session in a renamed worktree can be revived.
-- A session whose worktree is gone shows a "this worktree is gone" notice instead of failing quietly.
-- The supervisor chat now loads your SUPERVISOR.md rules file into its prompt on every turn.
-
-### Fixed
-- The phone chat stays still when one request fails, instead of jumping or clearing.
-
-## [0.14.2] - 2026-12-13
+## [0.14.2] - 2026-12-14
 
 ### Added
 - Shared device leases. A project can list shared hardware, such as a TV or a Pi, and a session takes a lease on a device before it touches it. Use `agentbench device acquire|release|status|steal`, and set a project's devices with `agentbench projects set-devices`. A command that touches a held device is refused and the refusal names the holder. The lease ends when the holder session stops, fails or is closed. See docs/devices.md.
 - The supervisor overview has a line for each held device with its holder and age, and the project page lists each device as free or held.
+- A project whose folder was renamed or moved can be pointed at the new place with `agentbench projects set-path`, and a session in a renamed worktree can be revived.
+- A session whose worktree is gone shows a "this worktree is gone" notice instead of failing quietly.
+- The supervisor chat now loads your SUPERVISOR.md rules file into its prompt on every turn.
 
 ### Changed
-- The API is v43 and the change is additive: devices on a project and leases on the overview. Older apps keep working.
+- The API is v44 and the change is additive: devices on a project, leases on the overview and the project path. Older apps keep working.
+
+### Fixed
+- The phone chat stays still when one request fails, instead of jumping or clearing.
 
 ## [0.14.1] - 2026-12-12
 
