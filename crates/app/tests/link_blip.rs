@@ -1,4 +1,4 @@
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 
 mod common;
 use common::*;

@@ -851,9 +851,9 @@ mod tests {
         for bad in ["", "   ", walk.as_str(), outside.to_str().unwrap(), "/nope/not/here", other.join("missing").to_str().unwrap()] {
             assert!(set_path(&s, p.id, bad, &home).is_err(), "{bad:?}");
         }
-        let linked = home.join("sneaky");
         #[cfg(unix)]
         {
+            let linked = home.join("sneaky");
             std::os::unix::fs::symlink(&outside, &linked).unwrap();
             assert!(set_path(&s, p.id, linked.to_str().unwrap(), &home).is_err(), "a link out of the home folder");
             let looped = home.join("loop");
