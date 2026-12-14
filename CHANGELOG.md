@@ -9,7 +9,7 @@ All notable changes to Agentbench are listed here. The format follows
 ### Added
 - A project whose folder was renamed or moved can be pointed at the new place with `agentbench projects set-path`, and a session in a renamed worktree can be revived.
 - A session whose worktree is gone shows a "this worktree is gone" notice instead of failing quietly.
-- The supervisor prompt now includes SUPERVISOR.md from the project when it exists.
+- The supervisor chat now loads your SUPERVISOR.md rules file into its prompt on every turn.
 
 ### Fixed
 - The phone chat stays still when one request fails, instead of jumping or clearing.
