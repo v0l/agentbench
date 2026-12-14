@@ -23,6 +23,7 @@ mod delivery;
 mod find;
 mod github;
 mod header;
+mod issue_store;
 mod modals;
 mod nodes;
 mod onboarding;
@@ -837,6 +838,7 @@ pub struct App {
     side_filter: String,
     transcripts: HashMap<SessionId, Transcript>,
     comments: HashMap<Id, Vec<Comment>>,
+    issue_store: issue_store::IssueStore,
     draft: String,
     reply_target: HashMap<SessionId, (Id, String)>,
     open_list: Option<SessionId>,
@@ -938,6 +940,14 @@ pub enum Link {
 }
 
 const BACKOFF: [u64; 5] = [1, 2, 5, 10, 30];
+
+fn done_tally(o: &Overview) -> Vec<(Id, usize, i64)> {
+    o.issue_tally
+        .iter()
+        .filter(|t| t.state == IssueState::Done)
+        .map(|t| (t.project_id, t.count, t.updated_at))
+        .collect()
+}
 
 fn backoff(failures: u32) -> Duration {
     let i = (failures.max(1) as usize - 1).min(BACKOFF.len() - 1);
@@ -1105,6 +1115,7 @@ impl App {
             side_filter: String::new(),
             transcripts: HashMap::new(),
             comments: HashMap::new(),
+            issue_store: Default::default(),
             draft: String::new(),
             reply_target: HashMap::new(),
             open_list: None,
@@ -3353,7 +3364,13 @@ impl App {
                 // Ids can be reused once a chat is deleted, so a cached transcript must not
                 // outlive its session or the next chat to take the id would show it.
                 self.transcripts.retain(|id, _| o.sessions.iter().any(|x| x.id == *id));
+                let done_before = self.overview.as_ref().map(done_tally);
+                self.issue_store.fill(&mut o);
+                let done_now = done_tally(&o);
                 self.overview = Some(o);
+                if done_before.is_some_and(|d| d != done_now) {
+                    self.issues_changed();
+                }
                 self.note_queued_baseline();
                 self.cursor = Some(cursor);
                 // A window just started gets back the chat of the tile that was focused.
@@ -3370,6 +3387,12 @@ impl App {
                     self.ask_work(iid);
                 }
             }
+            Reply::Touched(cursor, _) => {
+                self.watching = false;
+                self.cursor = Some(cursor);
+                self.fetch_shown();
+            }
+            r @ (Reply::Issue(_) | Reply::IssuePage(..)) => self.issue_reply(r),
             Reply::Changed(cursor) => {
                 self.watching = false;
                 if Some(cursor) != self.cursor {
@@ -4192,6 +4215,11 @@ impl App {
         self.tab = Tab::Issues;
     }
 
+    pub fn show_all_issues(&mut self) {
+        self.tab = Tab::Issues;
+        self.filter = Filter::All;
+    }
+
     pub fn open_issue_pane(&mut self, id: Id) {
         self.detail = Some(id);
         self.tab = Tab::Issues;
@@ -4248,6 +4276,10 @@ impl App {
             let found = self.overview.as_ref().and_then(|o| o.issues.iter().find(|i| i.id == id));
             match found.cloned() {
                 Some(issue) => return self.issue_pane(ui, issue),
+                None if self.awaiting_issue(id) => {
+                    hint(ui, "loading the issue");
+                    return;
+                }
                 None => self.detail = None,
             }
         }
@@ -4260,6 +4292,9 @@ impl App {
         };
         if self.scope == Scope::Project && self.github_mode(pid) && self.github_issues_page(ui, pid) {
             return;
+        }
+        if self.filter == Filter::All {
+            self.want_done_issues((self.scope != Scope::Everything).then_some(pid));
         }
         let Some(o) = &self.overview else {
             return;
@@ -4293,13 +4328,19 @@ impl App {
         });
         ui.add_space(8.0);
         let open = all.iter().filter(|i| i.state.is_open()).count();
+        let total = if everything {
+            o.projects.iter().filter(|p| tagged.contains(&p.id)).map(|p| o.issue_total(p.id)).sum::<usize>()
+        } else {
+            o.issue_total(pid)
+        }
+        .max(all.len());
         let process: u32 = all.iter().filter(|i| filter_keeps(Filter::Process, i)).map(process_count).sum();
         segments(
             ui,
             &mut self.filter,
             &[
                 (Filter::Open, "open", Some(open)),
-                (Filter::All, "all", Some(all.len())),
+                (Filter::All, "all", Some(total)),
                 (Filter::Process, "process", Some(process as usize)),
             ],
         );
@@ -4521,6 +4562,13 @@ impl App {
                 if collapsed {
                     let text = format!("show all {total}");
                     expand = ui.add(Key::new(&text).outline(READOUT).id_salt(("show_all", label))).clicked();
+                }
+                let scope = if everything { None } else { self.project };
+                if label == IssueState::Done.as_str()
+                    && !self.done_issues_complete(scope)
+                    && ui.add(Key::new("load older").outline(READOUT).id_salt(("load_older", label))).clicked()
+                {
+                    self.more_done_issues(scope);
                 }
             });
         if expand {
@@ -4938,6 +4986,7 @@ impl App {
     }
 
     fn issue_detail(&mut self, ui: &mut Ui, issue: &Issue) {
+        self.want_body(issue);
         ui.add_space(4.0);
         self.github_issue_block(ui, issue);
         if self.server_has(issue.id, agentbench_core::API_MODEL_LEVEL) {

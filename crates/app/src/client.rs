@@ -65,6 +65,9 @@ pub enum Reply {
     LoginScreen(Option<agentbench_core::Screen>),
     AgentModels(String, Result<Vec<String>, String>),
     Changed(Id),
+    Touched(Id, Vec<SessionId>),
+    Issue(agentbench_core::Issue),
+    IssuePage(IssuePageKey, Vec<agentbench_core::Issue>),
     Messages(SessionId, Vec<Message>),
     Older(SessionId, Vec<Message>, usize),
     Sent(SessionId, String),
@@ -112,7 +115,8 @@ pub struct Client {
     writes: tokio::sync::mpsc::UnboundedSender<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
 }
 
-/// How long an ordinary request may take before the window calls the server offline.
+/// How long a request may wait for the reply to start, or for the next bytes of it, before the
+/// window calls the server offline. A slow body that keeps arriving is not cut off.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The long poll asks the server to hold for this long, and gives up a little after.
 const WATCH_WAIT: u64 = 20;
@@ -142,6 +146,73 @@ pub(crate) fn error_kind(e: &reqwest::Error) -> &'static str {
         "request"
     } else {
         "other"
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct IssuePageKey {
+    pub project: Option<Id>,
+    pub state: agentbench_core::IssueState,
+    pub slot: u32,
+}
+
+const CHANGES_PAGE: usize = 1000;
+const MESSAGE_ONLY: [&str; 2] = ["message", "supervisor_log"];
+
+#[derive(serde::Deserialize)]
+pub struct Changes {
+    pub cursor: Id,
+    #[serde(default)]
+    pub changes: Vec<ChangeRow>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct ChangeRow {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default, rename = "ref")]
+    pub target: serde_json::Value,
+}
+
+impl Changes {
+    pub fn reply(self) -> Reply {
+        let light = !self.changes.is_empty()
+            && self.changes.len() < CHANGES_PAGE
+            && self.changes.iter().all(|c| MESSAGE_ONLY.contains(&c.kind.as_str()));
+        if !light {
+            return Reply::Changed(self.cursor);
+        }
+        let mut sessions: Vec<SessionId> = Vec::new();
+        for c in self.changes.iter().filter(|c| c.kind == "message") {
+            if let Some(id) = c.target.as_str().and_then(|s| s.parse().ok())
+                && !sessions.contains(&id)
+            {
+                sessions.push(id);
+            }
+        }
+        Reply::Touched(self.cursor, sessions)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn within<T>(patience: Duration, work: impl std::future::Future<Output = T>) -> Option<T> {
+    tokio::time::timeout(patience, work).await.ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn within<T>(_patience: Duration, work: impl std::future::Future<Output = T>) -> Option<T> {
+    Some(work.await)
+}
+
+async fn read_body(mut r: reqwest::Response, patience: Duration) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    loop {
+        match within(patience, r.chunk()).await {
+            None => return Err(format!("the reply stalled for {}s after {} bytes", patience.as_secs(), out.len())),
+            Some(Err(e)) => return Err(reason(&e)),
+            Some(Ok(None)) => return Ok(out),
+            Some(Ok(Some(b))) => out.extend_from_slice(&b),
+        }
     }
 }
 
@@ -252,8 +323,7 @@ impl Client {
             .request(method, url)
             .header("Accept", "application/json")
             .header(agentbench_core::API_HEADER, agentbench_core::API_VERSION.to_string())
-            .bearer_auth(self.server.token.trim())
-            .timeout(self.patience);
+            .bearer_auth(self.server.token.trim());
         if let Some(body) = body {
             req = req.header("Content-Type", "application/json").body(body);
         }
@@ -288,28 +358,35 @@ impl Client {
         let wake = self.wake.clone();
         let built = req.try_clone().and_then(|r| r.build().ok());
         let method = built.as_ref().map(|r| r.method().clone());
+        let guarded = built.as_ref().is_none_or(|r| r.timeout().is_none());
+        let patience = self.patience;
         let what = built.map(|r| format!("{} {}", r.method(), r.url().path())).unwrap_or_default();
         let ordered =
             method.as_ref().is_some_and(|m| matches!(*m, Method::PUT | Method::PATCH | Method::DELETE));
         let reading = method == Some(Method::GET);
         self.pending += 1;
         let task = async move {
-            let res = match req.send().await {
-                Err(e) => {
+            let sent = if guarded { within(patience, req.send()).await } else { Some(req.send().await) };
+            let res = match sent {
+                None => {
+                    let text = format!("no reply in {}s", patience.as_secs());
+                    log::info!("{}", failure_line(&what, "timeout", &text));
+                    Err(Reply::Offline(text))
+                }
+                Some(Err(e)) => {
                     let text = reason(&e);
                     log::info!("{}", failure_line(&what, error_kind(&e), &text));
                     Err(Reply::Offline(text))
                 }
-                Ok(r) if r.status() == 401 => {
+                Some(Ok(r)) if r.status() == 401 => {
                     log::info!("{}", failure_line(&what, "status 401", "the server refused the token"));
                     Err(Reply::Offline("the server refused the token".into()))
                 }
-                Ok(r) if reading && r.status() == 404 => Err(Reply::Done(String::new())),
-                Ok(r) if !r.status().is_success() => Err(Reply::Failed(describe(r).await)),
-                Ok(r) => match r.bytes().await {
-                    Ok(b) => Ok(b.to_vec()),
-                    Err(e) => {
-                        let text = reason(&e);
+                Some(Ok(r)) if reading && r.status() == 404 => Err(Reply::Done(String::new())),
+                Some(Ok(r)) if !r.status().is_success() => Err(Reply::Failed(describe(r).await)),
+                Some(Ok(r)) => match read_body(r, patience).await {
+                    Ok(b) => Ok(b),
+                    Err(text) => {
                         log::info!("{}", failure_line(&what, "body", &text));
                         Err(Reply::Offline(text))
                     }
@@ -340,20 +417,27 @@ impl Client {
     }
 
     pub fn overview(&mut self) {
-        let req = self.request(Method::GET, "/api/overview", None);
+        let req = self.request(Method::GET, agentbench_core::OVERVIEW_PATH, None);
         self.send(req, Reply::Overview);
     }
 
+    pub fn issue(&mut self, id: Id) {
+        let req = self.request(Method::GET, &format!("/api/issues/{id}"), None);
+        self.send(req, Reply::Issue);
+    }
+
+    pub fn issue_page(&mut self, key: IssuePageKey, cursor: Option<Id>) {
+        let path = agentbench_core::issue_page_path(key.project, key.state, cursor, agentbench_core::DONE_PAGE);
+        let req = self.request(Method::GET, &path, None);
+        self.send(req, move |list| Reply::IssuePage(key, list));
+    }
+
     pub fn watch(&mut self, since: Id) {
-        #[derive(serde::Deserialize)]
-        struct Changes {
-            cursor: Id,
-        }
         let wait = self.watch_wait;
         let req = self
             .request(Method::GET, &format!("/api/changes?since={since}&wait={wait}"), None)
             .timeout(Duration::from_secs(wait + 5));
-        self.send(req, |c: Changes| Reply::Changed(c.cursor));
+        self.send(req, |c: Changes| c.reply());
     }
 
     pub fn messages(&mut self, session: SessionId, after: Id, limit: usize) {
@@ -1138,6 +1222,34 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reply_of(json: serde_json::Value) -> Reply {
+        serde_json::from_value::<Changes>(json).unwrap().reply()
+    }
+
+    #[test]
+    fn message_only_changes_refresh_chats_without_a_new_overview() {
+        let sid = "0e62bbce-cc59-47b3-8d24-93450ea70785";
+        let messages = serde_json::json!({"cursor": 9, "changes": [
+            {"id": 8, "kind": "message", "ref": sid},
+            {"id": 9, "kind": "supervisor_log", "ref": "3"},
+        ]});
+        match reply_of(messages) {
+            Reply::Touched(9, ids) => assert_eq!(ids, vec![sid.parse::<SessionId>().unwrap()]),
+            _ => panic!("message changes must not ask for the overview"),
+        }
+        for kind in ["issue", "session", "project", "autopilot", "triage", "pull_request", "something_new"] {
+            let mixed = serde_json::json!({"cursor": 9, "changes": [
+                {"id": 8, "kind": "message", "ref": sid},
+                {"id": 9, "kind": kind, "ref": "1"},
+            ]});
+            assert!(matches!(reply_of(mixed), Reply::Changed(9)), "{kind} must refresh the overview");
+        }
+        assert!(matches!(reply_of(serde_json::json!({"cursor": 9})), Reply::Changed(9)), "an old server sends no kinds");
+        let full: Vec<serde_json::Value> =
+            (0..CHANGES_PAGE).map(|i| serde_json::json!({"id": i, "kind": "message", "ref": sid})).collect();
+        assert!(matches!(reply_of(serde_json::json!({"cursor": 9, "changes": full})), Reply::Changed(9)), "a full page may hide a gap");
+    }
 
     #[test]
     fn the_base_url_gets_a_scheme_and_loses_a_trailing_slash() {

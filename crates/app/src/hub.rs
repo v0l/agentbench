@@ -1,4 +1,4 @@
-use crate::client::{Client, Reply, Server};
+use crate::client::{Client, IssuePageKey, Reply, Server};
 use agentbench_core::{
     Host, Id, IssuePatch, NewComment, NewIssue, NewProject, NewSession, NewWorktree, Overview,
     Place, ProjectPatch, SessionId,
@@ -117,6 +117,7 @@ fn merge(links: &[Link], focus: Option<u32>, supervisor: u32) -> Option<Overview
     out.projects.clear();
     out.worktrees.clear();
     out.issues.clear();
+    out.issue_tally.clear();
     out.sessions.clear();
     out.visions.clear();
     out.host = None;
@@ -151,12 +152,12 @@ fn merge(links: &[Link], focus: Option<u32>, supervisor: u32) -> Option<Overview
             w
         }));
         out.issues.extend(o.issues.iter().cloned().map(|mut i| {
-            i.id = tag(s, i.id);
-            i.project_id = tag(s, i.project_id);
-            i.depends_on.iter_mut().for_each(|d| *d = tag(s, *d));
-            i.waiting_on.iter_mut().for_each(|d| *d = tag(s, *d));
-            i.blocks.iter_mut().for_each(|d| *d = tag(s, *d));
+            retag_issue(&mut i, s);
             i
+        }));
+        out.issue_tally.extend(o.issue_tally.iter().cloned().map(|mut t| {
+            t.project_id = tag(s, t.project_id);
+            t
         }));
         out.sessions.extend(
             o.sessions
@@ -183,6 +184,14 @@ fn merge(links: &[Link], focus: Option<u32>, supervisor: u32) -> Option<Overview
         }
     }
     Some(out)
+}
+
+fn retag_issue(i: &mut agentbench_core::Issue, slot: u32) {
+    i.id = tag(slot, i.id);
+    i.project_id = tag(slot, i.project_id);
+    i.depends_on.iter_mut().for_each(|d| *d = tag(slot, *d));
+    i.waiting_on.iter_mut().for_each(|d| *d = tag(slot, *d));
+    i.blocks.iter_mut().for_each(|d| *d = tag(slot, *d));
 }
 
 fn retag_session(s: &mut agentbench_core::Session, slot: u32) {
@@ -398,6 +407,23 @@ impl Hub {
                             out.push(Reply::Changed(merged));
                         }
                     }
+                    Reply::Touched(c, touched) => {
+                        let l = &mut self.links[i];
+                        l.watching = false;
+                        l.cursor = Some(c);
+                        l.watch();
+                        let merged: Id = self.links.iter().filter_map(|x| x.cursor).sum();
+                        out.push(Reply::Touched(merged, touched));
+                    }
+                    Reply::Issue(mut issue) => {
+                        retag_issue(&mut issue, slot);
+                        out.push(Reply::Issue(issue));
+                    }
+                    Reply::IssuePage(key, mut list) => {
+                        list.iter_mut().for_each(|issue| retag_issue(issue, slot));
+                        let key = IssuePageKey { project: key.project.map(|p| tag(slot, p)), slot, ..key };
+                        out.push(Reply::IssuePage(key, list));
+                    }
                     Reply::SendFailed(_, _, ref e, true) | Reply::LoadFailed(_, _, ref e, true) => {
                         let l = &mut self.links[i];
                         l.watching = false;
@@ -590,6 +616,16 @@ impl Hub {
     pub fn comments(&mut self, issue: Id) {
         let (c, id) = self.by_id(issue);
         c.comments(id);
+    }
+
+    pub fn issue(&mut self, issue: Id) {
+        let (c, id) = self.by_id(issue);
+        c.issue(id);
+    }
+
+    pub fn issue_page(&mut self, key: IssuePageKey, cursor: Option<Id>) {
+        let untagged = IssuePageKey { project: key.project.map(untag), ..key };
+        self.link(key.slot).client.issue_page(untagged, cursor.map(untag));
     }
 
     pub fn issue_work(&mut self, issue: Id) {

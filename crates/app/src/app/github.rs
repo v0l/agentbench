@@ -267,11 +267,14 @@ impl App {
     fn github_issue_list(&mut self, ui: &mut Ui, pid: Id, items: &[OutboxItem], pulls: &[PullRequest]) {
         let Some(o) = self.overview.clone() else { return };
         let everything = self.filter == Filter::All;
+        if everything {
+            self.want_done_issues(Some(pid));
+        }
         let mine: Vec<&Issue> = o.issues.iter().filter(|i| i.project_id == pid).filter(|i| everything || i.state.is_open()).collect();
         let (mut gh, mut internal): (Vec<&Issue>, Vec<&Issue>) = mine.into_iter().partition(|i| i.source == IssueSource::Github);
         gh.sort_by_key(|i| std::cmp::Reverse(i.external_number.unwrap_or(0)));
         sort_issues(&mut internal, self.sort);
-        let all_n = o.issues.iter().filter(|i| i.project_id == pid).count();
+        let all_n = o.issue_total(pid).max(o.issues.iter().filter(|i| i.project_id == pid).count());
         let open_n = o.issues.iter().filter(|i| i.project_id == pid && i.state.is_open()).count();
         segments(ui, &mut self.filter, &[(Filter::Open, "open", Some(open_n)), (Filter::All, "all", Some(all_n))]);
         if self.filter == Filter::Process {

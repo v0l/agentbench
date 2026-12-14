@@ -134,6 +134,85 @@ fn a_server_that_never_answers_is_offline_not_a_hang() {
 }
 
 #[test]
+fn a_slow_reply_that_keeps_coming_is_not_a_disconnect() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = listener.local_addr().unwrap().to_string();
+    let body = recorded_overview().to_string().into_bytes();
+    std::thread::spawn(move || {
+        for (n, mut s) in listener.incoming().flatten().enumerate() {
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len());
+            let _ = s.write_all(head.as_bytes());
+            let stall = n > 0;
+            for (i, piece) in body.chunks(body.len() / 8 + 1).enumerate() {
+                if stall && i == 2 {
+                    std::thread::sleep(Duration::from_secs(3600));
+                }
+                let _ = s.write_all(piece);
+                let _ = s.flush();
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut c = agentbench::client::Client::new(agentbench::client::Server::new(url, TOKEN), move || {
+        let _ = tx.send(());
+    })
+    .with_patience(Duration::from_millis(700));
+    let started = Instant::now();
+    c.overview();
+    rx.recv_timeout(Duration::from_secs(10)).expect("a reply");
+    assert!(started.elapsed() > Duration::from_millis(1500), "the body took {:?}, longer than the patience", started.elapsed());
+    match c.poll().pop() {
+        Some(agentbench::client::Reply::Overview(_)) => {}
+        Some(agentbench::client::Reply::Offline(e)) => panic!("a progressing body was called offline: {e}"),
+        _ => panic!("odd reply"),
+    }
+    c.overview();
+    rx.recv_timeout(Duration::from_secs(10)).expect("a reply, not a hang");
+    match c.poll().pop() {
+        Some(agentbench::client::Reply::Offline(e)) => assert!(e.contains("stalled"), "{e}"),
+        _ => panic!("a stalled body must end as offline"),
+    }
+}
+
+#[test]
+fn the_board_pages_done_issues_and_an_opened_issue_loads_its_body() {
+    let rig = rig();
+    let project = rig.store.issues().unwrap()[0].project_id;
+    let open = rig
+        .store
+        .add_issue(&NewIssue { project_id: project, title: "Open with details".into(), body: "OPEN BODY TEXT".into(), ..Default::default() })
+        .unwrap();
+    for n in 0..3 {
+        rig.store
+            .add_issue(&NewIssue {
+                project_id: project,
+                title: format!("Finished {n}"),
+                body: "DONE BODY TEXT".into(),
+                state: Some(agentbench_core::IssueState::Done),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let mut h = harness(rig.url.clone());
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    let o = h.state().overview().unwrap();
+    assert!(o.issues.iter().all(|i| i.state.is_open() && i.body.is_empty()), "the first load has open summaries only");
+    assert_eq!(o.issue_counts(project, None)[4], 3, "done issues are counted, not sent");
+    h.state_mut().show_all_issues();
+    until(&mut h, "the done issues", |h| {
+        h.state().overview().is_some_and(|o| o.issues.iter().filter(|i| i.title.starts_with("Finished")).count() == 3)
+    });
+    until_label(&mut h, "done 3");
+    h.state_mut().open_issue_pane(open.id);
+    until(&mut h, "the body", |h| h.query_by_label_contains("OPEN BODY TEXT").is_some());
+    shot(&mut h, "issue-body-on-demand");
+}
+
+#[test]
 fn a_network_switch_mid_poll_reconnects_on_a_fresh_connection() {
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};

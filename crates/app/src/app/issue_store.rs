@@ -1,0 +1,221 @@
+use super::*;
+use crate::client::IssuePageKey;
+
+#[derive(Default)]
+pub(super) struct IssueStore {
+    bodies: HashMap<Id, Issue>,
+    asked: HashSet<(Id, i64)>,
+    looked_up: HashMap<Id, Instant>,
+    done: HashMap<Id, Issue>,
+    pages: HashMap<IssuePageKey, DonePage>,
+}
+
+const LOOKUP_WAIT: Duration = Duration::from_secs(15);
+
+#[derive(Default)]
+struct DonePage {
+    cursor: Option<Id>,
+    loading: bool,
+    end: bool,
+}
+
+impl IssueStore {
+    pub(super) fn fill(&self, o: &mut Overview) {
+        for i in o.issues.iter_mut().filter(|i| i.body.is_empty()) {
+            if let Some(full) = self.bodies.get(&i.id).filter(|f| f.updated_at == i.updated_at) {
+                i.body = full.body.clone();
+            }
+        }
+        if !o.slim() {
+            return;
+        }
+        let listed: HashSet<Id> = o.issues.iter().map(|i| i.id).collect();
+        let mut done: Vec<Issue> = self
+            .done
+            .values()
+            .filter(|i| !listed.contains(&i.id))
+            .map(|i| match self.bodies.get(&i.id).filter(|f| f.updated_at == i.updated_at) {
+                Some(full) => full.clone(),
+                None => i.clone(),
+            })
+            .collect();
+        done.sort_by_key(|i| std::cmp::Reverse(i.id));
+        o.issues.extend(done);
+    }
+
+    fn take_body(&mut self, issue: Issue) {
+        if issue.state == IssueState::Done {
+            self.done.insert(issue.id, issue.clone().summary());
+        } else {
+            self.done.remove(&issue.id);
+        }
+        self.bodies.insert(issue.id, issue);
+    }
+
+    fn take_page(&mut self, key: IssuePageKey, list: Vec<Issue>) {
+        let page = self.pages.entry(key).or_default();
+        page.loading = false;
+        page.end = list.len() < agentbench_core::DONE_PAGE;
+        page.cursor = list.iter().map(|i| i.id).min().or(page.cursor);
+        for i in list {
+            self.done.insert(i.id, i);
+        }
+    }
+
+    fn forget_pages(&mut self) {
+        let bodies = &self.bodies;
+        self.done.retain(|id, _| bodies.contains_key(id));
+        self.pages.clear();
+    }
+
+    pub(super) fn done_complete(&self, key: &IssuePageKey) -> bool {
+        self.pages.get(key).is_some_and(|p| p.end)
+    }
+}
+
+impl App {
+    pub(super) fn issue_reply(&mut self, reply: Reply) {
+        match reply {
+            Reply::Issue(issue) => self.issue_store.take_body(issue),
+            Reply::IssuePage(key, list) => self.issue_store.take_page(key, list),
+            _ => return,
+        }
+        if let Some(mut o) = self.overview.take() {
+            self.issue_store.fill(&mut o);
+            self.overview = Some(o);
+        }
+    }
+
+    pub(super) fn issues_changed(&mut self) {
+        let wanted: Vec<IssuePageKey> = self.issue_store.pages.keys().copied().collect();
+        self.issue_store.forget_pages();
+        for key in wanted {
+            self.want_done(key, false);
+        }
+    }
+
+    pub(super) fn want_body(&mut self, issue: &Issue) {
+        if !issue.body.is_empty() || !self.server_has(issue.id, agentbench_core::API_SLIM_OVERVIEW) {
+            return;
+        }
+        if self.issue_store.asked.insert((issue.id, issue.updated_at))
+            && let Some(c) = &mut self.client
+        {
+            c.issue(issue.id);
+        }
+    }
+
+    pub(super) fn awaiting_issue(&mut self, id: Id) -> bool {
+        if !self.overview.as_ref().is_some_and(|o| o.slim()) {
+            return false;
+        }
+        if let Some(at) = self.issue_store.looked_up.get(&id) {
+            return at.elapsed() < LOOKUP_WAIT;
+        }
+        self.issue_store.looked_up.insert(id, Instant::now());
+        if let Some(c) = &mut self.client {
+            c.issue(id);
+        }
+        true
+    }
+
+    fn done_keys(&self, project: Option<Id>) -> Vec<IssuePageKey> {
+        let state = IssueState::Done;
+        match project {
+            Some(p) => vec![IssuePageKey { project: Some(p), state, slot: crate::hub::slot_of(p) }],
+            None => self
+                .client
+                .as_ref()
+                .map(|c| c.slots())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|slot| IssuePageKey { project: None, state, slot })
+                .collect(),
+        }
+    }
+
+    pub(super) fn want_done_issues(&mut self, project: Option<Id>) {
+        if !self.overview.as_ref().is_some_and(|o| o.slim()) {
+            return;
+        }
+        for key in self.done_keys(project) {
+            if !self.issue_store.pages.contains_key(&key) {
+                self.want_done(key, false);
+            }
+        }
+    }
+
+    pub(super) fn more_done_issues(&mut self, project: Option<Id>) {
+        for key in self.done_keys(project) {
+            self.want_done(key, true);
+        }
+    }
+
+    pub(super) fn done_issues_complete(&self, project: Option<Id>) -> bool {
+        !self.overview.as_ref().is_some_and(|o| o.slim())
+            || self.done_keys(project).iter().all(|k| self.issue_store.done_complete(k))
+    }
+
+    fn want_done(&mut self, key: IssuePageKey, more: bool) {
+        if !self.server_has(crate::hub::tag(key.slot, 0), agentbench_core::API_SLIM_OVERVIEW) {
+            return;
+        }
+        let page = self.issue_store.pages.entry(key).or_default();
+        if page.loading || page.end || (more && page.cursor.is_none()) || (!more && page.cursor.is_some()) {
+            return;
+        }
+        page.loading = true;
+        let cursor = page.cursor;
+        if let Some(c) = &mut self.client {
+            c.issue_page(key, cursor);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn issue(id: Id, state: IssueState, body: &str, updated_at: i64) -> Issue {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "project_id": 1, "title": format!("t{id}"), "body": body, "state": state,
+            "priority": 0, "labels": [], "created_at": 0, "updated_at": updated_at,
+        }))
+        .unwrap()
+    }
+
+    fn slim(issues: Vec<Issue>) -> Overview {
+        let mut o: Overview = serde_json::from_value(serde_json::json!({
+            "version": "x", "agents": [], "projects": [], "worktrees": [], "issues": [], "sessions": [], "cursor": 1,
+        }))
+        .unwrap();
+        o.issue_tally = agentbench_core::tally_issues(&issues);
+        o.issues = issues.into_iter().filter(|i| i.state.is_open()).map(Issue::summary).collect();
+        o
+    }
+
+    #[test]
+    fn a_fetched_body_fills_the_summary_until_the_issue_changes() {
+        let mut s = IssueStore::default();
+        s.take_body(issue(1, IssueState::Todo, "the details", 5));
+        let mut o = slim(vec![issue(1, IssueState::Todo, "the details", 5)]);
+        s.fill(&mut o);
+        assert_eq!(o.issues[0].body, "the details");
+        let mut later = slim(vec![issue(1, IssueState::Todo, "new details", 6)]);
+        s.fill(&mut later);
+        assert_eq!(later.issues[0].body, "", "a stale body is not shown");
+    }
+
+    #[test]
+    fn done_pages_join_the_open_issues_and_a_reopened_one_is_not_doubled() {
+        let mut s = IssueStore::default();
+        let key = IssuePageKey { project: Some(1), state: IssueState::Done, slot: 0 };
+        s.take_page(key, vec![issue(3, IssueState::Done, "", 1), issue(2, IssueState::Done, "", 1)]);
+        assert!(s.done_complete(&key));
+        let mut o = slim(vec![issue(1, IssueState::Todo, "x", 1), issue(2, IssueState::Todo, "x", 2), issue(3, IssueState::Done, "x", 1)]);
+        s.fill(&mut o);
+        let ids: Vec<Id> = o.issues.iter().map(|i| i.id).collect();
+        assert_eq!(ids, [1, 2, 3]);
+        assert_eq!(o.issue_counts(1, None), [0, 2, 0, 0, 1]);
+    }
+}

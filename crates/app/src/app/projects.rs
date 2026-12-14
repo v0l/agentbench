@@ -1,25 +1,6 @@
 use super::*;
 use agentbench_core::{Activity, GoalStatus, Risky};
 
-pub fn issue_counts(issues: &[Issue], project: Id) -> [usize; 5] {
-    let mut out = [0; 5];
-    for i in issues.iter().filter(|i| i.project_id == project) {
-        if let Some(at) = IssueState::ALL.iter().position(|s| *s == i.state) {
-            out[at] += 1;
-        }
-    }
-    out
-}
-
-pub fn goal_counts(issues: &[Issue], project: Id, goal: &str) -> [usize; 5] {
-    let mine: Vec<Issue> = issues
-        .iter()
-        .filter(|i| i.project_id == project && i.goal.as_deref() == Some(goal))
-        .cloned()
-        .collect();
-    issue_counts(&mine, project)
-}
-
 pub fn waiting_gpu_count(issues: &[Issue]) -> usize {
     issues.iter().filter(|i| i.state != IssueState::Done && has_waiting_gpu_label(&i.labels)).count()
 }
@@ -54,9 +35,9 @@ pub fn host_wait_chip(waiting: &[agentbench_core::WaitingIssue], issue: &Issue) 
     Some(format!("waiting for a host with {}", w.caps.join(", ")))
 }
 
-pub fn last_activity(project: &Project, issues: &[Issue], sessions: &[Session]) -> i64 {
-    let issue = issues.iter().filter(|i| i.project_id == project.id).map(|i| i.updated_at).max();
-    let session = sessions.iter().filter(|s| s.project_id == project.id).map(|s| s.updated_at).max();
+pub fn last_activity(project: &Project, o: &Overview) -> i64 {
+    let issue = o.last_issue_update(project.id);
+    let session = o.sessions.iter().filter(|s| s.project_id == project.id).map(|s| s.updated_at).max();
     issue.max(session).unwrap_or(project.created_at)
 }
 
@@ -149,7 +130,7 @@ impl App {
     pub fn project_summary(&self, id: Id) -> Option<([usize; 5], usize, bool)> {
         let o = self.overview.as_ref()?;
         Some((
-            issue_counts(&o.issues, id),
+            o.issue_counts(id, None),
             o.sessions.iter().filter(|s| s.project_id == id && s.status.busy()).count(),
             o.visions.iter().any(|v| v.project_id == id && !v.body.summary.trim().is_empty()),
         ))
@@ -216,9 +197,9 @@ impl App {
                     level: p.level(default),
                     inherited: p.automation.is_none(),
                     running: o.sessions.iter().filter(|s| s.project_id == p.id && s.status.busy()).count(),
-                    counts: issue_counts(&o.issues, p.id),
+                    counts: o.issue_counts(p.id, None),
                     vision: o.visions.iter().any(|v| v.project_id == p.id && !v.body.summary.trim().is_empty()),
-                    last: last_activity(p, &o.issues, &o.sessions),
+                    last: last_activity(p, o),
                 })
                 .collect()
         };
@@ -299,6 +280,7 @@ impl App {
     }
 
     fn project_page(&mut self, ui: &mut Ui, id: Id) {
+        self.want_done_issues(Some(id));
         let Some(o) = self.overview.clone() else { return };
         let Some(p) = o.projects.iter().find(|p| p.id == id).cloned() else { return };
         ui.spacing_mut().item_spacing.y = 8.0;
@@ -382,7 +364,7 @@ impl App {
                             id.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("goal {}", g.id)));
                         });
                         note(ui, &g.text, VALUE);
-                        count_chips(ui, &goal_counts(&o.issues, id, &g.id), false);
+                        count_chips(ui, &o.issue_counts(id, Some(&g.id)), false);
                     }
                     if !v.body.non_goals.is_empty() {
                         ui.add_space(4.0);
@@ -429,7 +411,7 @@ impl App {
             }
         });
 
-        let counts = issue_counts(&o.issues, id);
+        let counts = o.issue_counts(id, None);
         section(ui, "issues", "counts by state", |ui| {
             count_chips(ui, &counts, false);
             let mut top: Vec<&Issue> = o
