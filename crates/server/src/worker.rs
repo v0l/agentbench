@@ -43,6 +43,7 @@ pub struct Worker {
     pub every: Duration,
     pub node: std::sync::OnceLock<std::sync::Arc<agent_native::remote::Node>>,
     pub replace: Option<PathBuf>,
+    pub caps: fn() -> Vec<String>,
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -81,7 +82,7 @@ impl Worker {
 
     pub fn from_link(home: &Path, link: &str, name: Option<String>) -> Result<Worker, String> {
         if let Some(saved) = load(home).filter(|s| s.node_id != 0 && !s.secret.is_empty()) {
-            return Ok(Worker { home: home.to_path_buf(), saved, token: String::new(), name: name.unwrap_or_default(), version: link::primary_version().into(), every: crate::pressure::SAMPLE_EVERY, node: Default::default(), replace: None });
+            return Ok(Worker { home: home.to_path_buf(), saved, token: String::new(), name: name.unwrap_or_default(), version: link::primary_version().into(), every: crate::pressure::SAMPLE_EVERY, node: Default::default(), replace: None, caps: crate::probe::system_caps });
         }
         let p = agentbench_core::pairing::Pairing::parse(link).ok_or("that is not an agentbench pairing link")?;
         if p.fp.trim().is_empty() {
@@ -97,6 +98,7 @@ impl Worker {
             every: crate::pressure::SAMPLE_EVERY,
             node: Default::default(),
             replace: None,
+            caps: crate::probe::system_caps,
         })
     }
 
@@ -107,7 +109,7 @@ impl Worker {
         capacity.held = agent_native::remote::Node::held(&self.home.join("agents"));
         let mut hello = link::hello_with(self.saved.node_id, &credential, &self.name, &self.version, capacity);
         if let Wire::Hello { caps, .. } = &mut hello {
-            caps.extend(tokio::task::spawn_blocking(crate::probe::system_caps).await.unwrap_or_default());
+            caps.extend(tokio::task::spawn_blocking(self.caps).await.unwrap_or_default());
         }
         let welcome = link::greet(&mut ws, hello).await?;
         if self.saved.node_id == 0 {
@@ -131,6 +133,8 @@ impl Worker {
         let devices = crate::host::default_devices();
         reader.sample(&devices);
         let mut tick = tokio::time::interval(self.every);
+        let latest_caps: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let mut probing: Option<tokio::task::JoinHandle<()>> = None;
         let (mine, theirs) = agent_native::remote::loopback();
         let agent_native::remote::Way { tx: to_node, rx: mut from_node } = mine;
         let node = self.node().clone();
@@ -145,7 +149,14 @@ impl Worker {
                     _ = tick.tick() => {
                         let readings = reader.sample(&devices);
                         let disks = agent_native::node_area::disks(&area_home);
-                        let caps = tokio::task::spawn_blocking(crate::probe::system_caps).await.unwrap_or_default();
+                        if probing.as_ref().is_none_or(|p| p.is_finished()) {
+                            let (probe, into) = (self.caps, latest_caps.clone());
+                            probing = Some(tokio::spawn(async move {
+                                let found = tokio::task::spawn_blocking(probe).await.unwrap_or_default();
+                                *into.lock().unwrap_or_else(|e| e.into_inner()) = found;
+                            }));
+                        }
+                        let caps = latest_caps.lock().unwrap_or_else(|e| e.into_inner()).clone();
                         link::send(ws, &Wire::Readings { readings, sessions: 0, disks, caps }, &[]).await?;
                     }
                     got = link::recv(ws) => match got {

@@ -257,13 +257,22 @@ mod tests {
 
     async fn running(r: &Rig, session: &Session) {
         r.runner.send(session, "go").unwrap();
+        started(r, session).await;
+    }
+
+    async fn started(r: &Rig, session: &Session) {
         wait_for("start", || r.runner.is_busy(session.id)).await;
+    }
+
+    fn slow_caps() -> Vec<String> {
+        std::thread::sleep(Duration::from_secs(2));
+        Vec::new()
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_turn_parks_when_its_node_is_lost_mid_build_and_resumes_with_the_output_when_it_is_back() {
         use crate::agent::native::{Model, Native};
-        use crate::link::tests::{pair, test_worker, until};
+        use crate::link::tests::{pair, until};
         use crate::link::{greet, hello, primary_version, serve};
         use serde_json::json;
         let build = json!({"command": "echo one; sleep 4; echo two"}).to_string();
@@ -288,7 +297,7 @@ mod tests {
         let first = tokio::spawn(serve(server, store.clone(), links.clone()));
         let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
         let home = tempfile::tempdir().unwrap();
-        let worker = test_worker(home.path(), &w.secret, w.node_id);
+        let worker = crate::link::tests::test_worker_probing(home.path(), &w.secret, w.node_id, slow_caps);
         let beating = tokio::spawn({
             let worker = worker.clone();
             async move { worker.beat(&mut client).await }
@@ -455,6 +464,16 @@ mod tests {
         let e = r.runner.start_session(new).unwrap_err();
         assert!(e.0.contains("already has a running session"), "{}", e.0);
         r.runner.interrupt(first.id);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turn_parked_before_the_first_look_still_counts_as_started() {
+        let r = rig();
+        let session = r.store.add_session(r.tree.id, "slow", "a", None, None).unwrap();
+        r.runner.send(&session, "go").unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!r.runner.is_running(session.id));
+        started(&r, &session).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

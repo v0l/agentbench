@@ -595,7 +595,15 @@ pub(crate) mod tests {
         )
     }
 
+    pub(crate) fn no_caps() -> Vec<String> {
+        Vec::new()
+    }
+
     pub(crate) fn test_worker(home: &std::path::Path, secret: &str, node_id: Id) -> Arc<crate::worker::Worker> {
+        test_worker_probing(home, secret, node_id, no_caps)
+    }
+
+    pub(crate) fn test_worker_probing(home: &std::path::Path, secret: &str, node_id: Id, caps: fn() -> Vec<String>) -> Arc<crate::worker::Worker> {
         Arc::new(crate::worker::Worker {
             home: home.to_path_buf(),
             saved: crate::nodes::Saved { node_id, secret: secret.to_string(), ..Default::default() },
@@ -605,6 +613,7 @@ pub(crate) mod tests {
             every: Duration::from_millis(100),
             node: Default::default(),
             replace: None,
+            caps,
         })
     }
 
@@ -896,6 +905,7 @@ pub(crate) mod tests {
             every: Duration::from_millis(500),
             node: Default::default(),
             replace: None,
+            caps: no_caps,
         };
         tokio::spawn(async move { worker.beat(&mut client).await });
         let mut remote = None;
@@ -961,6 +971,7 @@ pub(crate) mod tests {
             every: Duration::from_millis(500),
             node: Default::default(),
             replace: None,
+            caps: no_caps,
         };
         tokio::spawn(async move { worker.beat(&mut client).await });
         let want = agent_core::mirror::pack(&skills).version;
