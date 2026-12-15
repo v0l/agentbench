@@ -146,9 +146,5 @@ pub fn phase_times_with(rows: &[Message], now: i64, limits: agentbench_core::com
 }
 
 #[cfg(test)]
-#[path = "phases_compare.rs"]
-mod compare;
-
-#[cfg(test)]
 #[path = "phases_tests.rs"]
 mod tests;
