@@ -905,6 +905,7 @@ pub struct App {
     fonts_loaded: u32,
     frames_held: u32,
     fonts_arrived: bool,
+    fonts_applying: bool,
     header_bottoms: [f32; 2],
     started: Instant,
     /// Whether a phone tells you in the background when a chat needs you or finishes.
@@ -1191,6 +1192,7 @@ impl App {
             fonts_loaded: 0,
             frames_held: 0,
             fonts_arrived: false,
+            fonts_applying: false,
             header_bottoms: [0.0; 2],
             started: Instant::now(),
             thinking: storage.and_then(|s| s.get_string("thinking")).as_deref() != Some("false"),
@@ -3766,15 +3768,33 @@ impl App {
             self.open_pending_chat();
             ctx.request_repaint_after(Duration::from_secs(1));
         }
-        if let Some(found) = self.font_scan.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.font_scan = None;
-            self.installed = std::sync::Arc::new(found);
-            self.load_fonts(ctx);
+        if let Some(rx) = &self.font_scan {
+            match rx.try_recv() {
+                Ok(found) => {
+                    self.font_scan = None;
+                    self.installed = std::sync::Arc::new(found);
+                    self.load_fonts(ctx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    log::warn!("agentbench font scan ended without a result, keeping the built in fonts");
+                    self.font_scan = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
         }
-        if let Some(defs) = self.font_load.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.font_load = None;
-            ctx.set_fonts(defs);
-            self.fonts_loaded += 1;
+        if let Some(rx) = &self.font_load {
+            match rx.try_recv() {
+                Ok(defs) => {
+                    self.font_load = None;
+                    ctx.set_fonts(defs);
+                    self.fonts_loaded += 1;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    log::warn!("agentbench font load ended without a result, keeping the built in fonts");
+                    self.font_load = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
         }
         while let Ok((id, image)) = self.icon_rx.try_recv() {
             let icon = match image {
@@ -5057,12 +5077,17 @@ impl App {
         self.own_server();
         self.poll_own();
         self.tick(&ctx);
-        if !self.fonts_arrived && !self.fonts_settled() {
-            egui::CentralPanel::no_frame().show(ui, |ui| {
-                ui.painter().rect_filled(ui.max_rect(), 0.0, CHASSIS);
-            });
-            self.frames_held += 1;
-            return;
+        if !self.fonts_arrived {
+            let settled = self.fonts_settled();
+            let applied = std::mem::replace(&mut self.fonts_applying, settled);
+            if !(applied && settled) {
+                egui::CentralPanel::no_frame().show(ui, |ui| {
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, CHASSIS);
+                });
+                self.frames_held += 1;
+                ctx.request_repaint();
+                return;
+            }
         }
         self.fonts_arrived = true;
         if self.frames_held > 0 {
@@ -5118,7 +5143,7 @@ impl App {
                 let _t = crate::probe::span(crate::probe::Part::Header);
                 self.header(ui)
             });
-        if !self.fonts_settled() {
+        if self.header_bottoms[0] == 0.0 {
             self.header_bottoms[0] = header.response.rect.bottom();
         }
         self.header_bottoms[1] = header.response.rect.bottom();
@@ -5192,6 +5217,12 @@ impl App {
 
 static SLOW_FONT_SCAN_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+static FAIL_FONT_SCAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn fail_font_scan_for_test() {
+    FAIL_FONT_SCAN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn slow_font_scan_for_test(ms: u64) {
     SLOW_FONT_SCAN_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
 }
@@ -5207,6 +5238,10 @@ fn scan_fonts(ctx: &egui::Context) -> Option<std::sync::mpsc::Receiver<Installed
         let lag = SLOW_FONT_SCAN_MS.load(std::sync::atomic::Ordering::Relaxed);
         if lag > 0 {
             std::thread::sleep(Duration::from_millis(lag));
+        }
+        if FAIL_FONT_SCAN.load(std::sync::atomic::Ordering::Relaxed) {
+            drop(tx);
+            return;
         }
         let _ = tx.send(Installed::load());
         ctx.request_repaint();
