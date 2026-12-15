@@ -269,10 +269,11 @@ impl App {
             return;
         }
         let mut tapped = false;
+        ui.add_space(11.0);
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = 0.0;
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.y = 7.0;
+                ui.spacing_mut().item_spacing.y = 14.0;
                 tapped = usage_badges(ui, o.usage.as_ref(), self.project, true, false);
             });
         });
