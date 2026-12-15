@@ -115,6 +115,7 @@ pub fn load(home: &Path, cwd: &Path, model: Option<&str>, flags: Flags) -> Resul
         quota: String::new(),
         vision: String::new(),
         on_node: false,
+        command_heavy: false,
     };
     Ok(Loaded { native, context })
 }

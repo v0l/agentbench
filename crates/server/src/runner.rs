@@ -2020,8 +2020,13 @@ impl Runner {
         let home = project.as_ref().is_some_and(|p| p.home);
         let supervisor = project.as_ref().is_some_and(|p| p.supervisor);
         let on_node = self.store.node_of_path(&session.cwd).ok().flatten().is_some();
+        let command_heavy = session
+            .issue_id
+            .and_then(|i| self.store.issue(i).ok())
+            .is_some_and(|i| i.labels.iter().any(|l| l.eq_ignore_ascii_case(agentbench_core::commands::COMMAND_HEAVY_LABEL)));
         Context {
             on_node,
+            command_heavy,
             session: session.id,
             project_id: session.project_id,
             project: project.as_ref().map(|p| p.name.clone()).unwrap_or_default(),

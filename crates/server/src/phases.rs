@@ -1,15 +1,12 @@
 use agentbench_core::work::{Phases, ToolSplit};
 use agentbench_core::{Entry, Message};
 
-pub const EDIT_TOOLS: [&str; 8] = ["edit_file", "write_file", "replace_in_files", "save_file", "Edit", "Write", "MultiEdit", "NotebookEdit"];
 pub const READ_TOOLS: [&str; 6] = ["read_file", "search_files", "code_find", "code_outline", "list_files", "code_diagnostics"];
 pub const BUILD_WORDS: [&str; 9] = ["cargo", "nextest", "clippy", "gradle", "bun", "npm", "make", "pytest", "go test"];
 pub const PROVIDER_WORDS: [&str; 6] = ["quota exhausted", "rate limit", "provider unreachable", "the stream broke", "retrying in", "resumes at"];
 pub const HARNESS_WORDS: [&str; 5] = ["server restart", "the server restarted", "node lost", "under heavy", "pressure"];
 
-pub fn is_edit_tool(name: &str) -> bool {
-    EDIT_TOOLS.iter().any(|n| name.eq_ignore_ascii_case(n))
-}
+pub use agentbench_core::commands::is_edit_tool;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {

@@ -10,6 +10,12 @@ pub const COMMAND_HEAVY_LABEL: &str = "command-heavy";
 pub const COUNTED_KEPT: usize = 50;
 const COUNTED_WIDTH: usize = 120;
 
+pub const EDIT_TOOLS: [&str; 8] = ["edit_file", "write_file", "replace_in_files", "save_file", "Edit", "Write", "MultiEdit", "NotebookEdit"];
+
+pub fn is_edit_tool(name: &str) -> bool {
+    EDIT_TOOLS.iter().any(|n| name.eq_ignore_ascii_case(n))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Weight {
     Other,

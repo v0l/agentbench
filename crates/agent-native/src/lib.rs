@@ -58,6 +58,7 @@ pub struct Context {
     pub quota: String,
     pub vision: String,
     pub on_node: bool,
+    pub command_heavy: bool,
 }
 
 /// A file the user sent with a message, written out where an agent can read it.
@@ -595,6 +596,7 @@ pub fn context() -> Context {
         quota: String::new(),
         vision: String::new(),
         on_node: false,
+        command_heavy: false,
     }
 }
 

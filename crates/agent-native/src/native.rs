@@ -86,6 +86,10 @@ pub struct Model {
     pub max_tokens: u64,
     #[serde(default = "default_loop_guard")]
     pub loop_guard: usize,
+    #[serde(default = "default_slow_secs")]
+    pub slow_secs: u64,
+    #[serde(default = "default_cycle_share_pct")]
+    pub cycle_share_pct: u32,
 }
 
 /// One rung of the ladder. A level with no model is not set up. One with no
@@ -134,6 +138,14 @@ fn default_loop_guard() -> usize {
     DEFAULT_LOOP_GUARD
 }
 
+fn default_slow_secs() -> u64 {
+    agentbench_core::commands::SLOW_SECS
+}
+
+fn default_cycle_share_pct() -> u32 {
+    agentbench_core::commands::CYCLE_SHARE_PCT
+}
+
 fn default_url() -> String {
     agent_core::config::DEFAULT_URL.to_string()
 }
@@ -164,6 +176,8 @@ impl Default for Model {
             keep_pictures: default_keep_pictures(),
             max_tokens: 0,
             loop_guard: default_loop_guard(),
+            slow_secs: default_slow_secs(),
+            cycle_share_pct: default_cycle_share_pct(),
         }
     }
 }
@@ -259,6 +273,7 @@ pub struct Native {
     pub host: Option<Arc<dyn ToolHost>>,
     pub router: std::sync::OnceLock<crate::host::Router>,
     placed: std::sync::Mutex<std::collections::HashMap<agentbench_core::SessionId, Arc<dyn ToolHost>>>,
+    watches: std::sync::Mutex<std::collections::HashMap<agentbench_core::SessionId, (Instant, agentbench_core::commands::Watch)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,6 +352,7 @@ impl Default for Native {
             host: None,
             router: std::sync::OnceLock::new(),
             placed: Default::default(),
+            watches: Default::default(),
         }
     }
 }
@@ -2241,6 +2257,7 @@ impl Agent for Native {
         if model.model.trim().is_empty() {
             return Err("pick a server and model for the native agent under settings".into());
         }
+        self.watched(turn.context, |w, _| w.begin_turn());
         let host = self.place(turn.context.session, turn.cwd)?;
         let workspace = if host.node().is_some() {
             Workspace::remote(turn.cwd)
@@ -3449,6 +3466,32 @@ fn backoff(attempt: u32) -> Duration {
 }
 
 impl Native {
+    fn watched<R>(&self, cx: &Context, f: impl FnOnce(&mut agentbench_core::commands::Watch, u64) -> R) -> R {
+        let base = self.model.get();
+        let limits = agentbench_core::commands::Limits {
+            slow_secs: base.slow_secs.max(1),
+            share_pct: base.cycle_share_pct.clamp(1, 100),
+            command_heavy: cx.command_heavy,
+            ..Default::default()
+        };
+        let mut all = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+        let (started, watch) = all.entry(cx.session).or_insert_with(|| (Instant::now(), Default::default()));
+        watch.set_limits(limits);
+        let now = started.elapsed().as_secs();
+        f(watch, now)
+    }
+
+    fn append_lines(result: Result<String, String>, lines: Vec<String>) -> Result<String, String> {
+        if lines.is_empty() {
+            return result;
+        }
+        let extra = lines.join("\n");
+        match result {
+            Ok(o) => Ok(format!("{o}\n{extra}")),
+            Err(e) => Err(format!("{e}\n{extra}")),
+        }
+    }
+
     async fn host_bash(
         &self,
         at: &Place,
@@ -3476,6 +3519,9 @@ impl Native {
         let number = |keys: &[&str]| files::number(args, keys);
         let host = self.host_of(cx.session);
         let at = Place::of(cx, ws.root());
+        if agentbench_core::commands::is_edit_tool(name) {
+            self.watched(cx, |w, now| w.edit(now));
+        }
         match name {
             "list_files" | "read_file" | "write_file" | "save_file" | "edit_file"
             | "search_files" | "replace_in_files" | "load_skill" => {
@@ -3516,6 +3562,7 @@ impl Native {
                         agent_core::shell::Shell::from_args(args)?,
                     )
                     .await?;
+                self.watched(cx, |w, now| w.start_job(&handle, command, now));
                 Ok(format!(
                     "started in the background as {handle}. bash_output {handle} reads what it prints; bash_kill {handle} stops it.{}",
                     steer_note(command, io)
@@ -3524,6 +3571,7 @@ impl Native {
             "bash_output" => match files::text(args, &["handle", "id"]) {
                 None => host.job_output(&at, None, Duration::ZERO, None, io.stop()).await,
                 Some(h) => {
+                    let handle = h.to_string();
                     let until = files::text(args, &["until"]).filter(|u| !u.trim().is_empty());
                     if let Some(u) = until {
                         agent_core::jobs::Until::pattern(u)?;
@@ -3531,7 +3579,16 @@ impl Native {
                     let cap = if until.is_some() { OUTPUT_UNTIL_MAX } else { OUTPUT_WAIT_MAX };
                     let wait = number(&["wait_s", "wait"]).map_or(OUTPUT_WAIT, |n| n as u64);
                     let wait = Duration::from_secs(wait.min(cap));
-                    host.job_output(&at, Some(h), wait, until, io.stop()).await
+                    let out = host.job_output(&at, Some(h), wait, until, io.stop()).await?;
+                    let finished = out.contains(&format!("[{handle} exited")) || out.contains(&format!("[{handle} ended]"));
+                    let lines = self.watched(cx, |w, now| {
+                        if finished {
+                            w.finish_job(&handle, now)
+                        } else {
+                            w.poll_running(&handle, now).into_iter().collect()
+                        }
+                    });
+                    Self::append_lines(Ok(out), lines)
                 }
             },
             "bash_kill" => {
@@ -3551,6 +3608,7 @@ impl Native {
                 }
                 guard_bash(args, cx, io).await?;
                 let note = steer_note(command, io);
+                let began = Instant::now();
                 let ran = self
                     .host_bash(
                         &at,
@@ -3561,10 +3619,13 @@ impl Native {
                         io,
                     )
                     .await;
-                match ran {
+                let took = began.elapsed().as_secs();
+                let lines = self.watched(cx, |w, now| w.run(command, took, now));
+                let ran = match ran {
                     Ok(o) => Ok(format!("{o}{note}")),
                     Err(e) => Err(format!("{e}{note}")),
-                }
+                };
+                Self::append_lines(ran, lines)
             }
             n if super::code::TOOLS.contains(&n) => {
                 let out = lsp_out(io);
