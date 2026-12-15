@@ -50,6 +50,8 @@ impl App {
                 high: Default::default(),
                 effort: String::new(),
                 max_tokens: 0,
+                slow_secs: agentbench_core::commands::SLOW_SECS,
+                cycle_share_pct: agentbench_core::commands::CYCLE_SHARE_PCT,
             },
             loaded: false,
             models: None,
@@ -364,6 +366,22 @@ impl App {
                     row_help(ui, "max tokens", MAX_TOKENS_HELP, |ui| {
                         ui.add(egui::DragValue::new(&mut st.model.max_tokens).range(0..=10_000_000).speed(100).custom_formatter(|n, _| if n == 0.0 { "server default".to_string() } else { format!("{n}") }));
                     });
+                    row_help(
+                        ui,
+                        "slow command",
+                        "A bash command that runs longer than this many seconds gets a warning to batch the work and run it once at the end. Nothing is blocked.",
+                        |ui| {
+                            ui.add(egui::DragValue::new(&mut st.model.slow_secs).range(1..=86_400).suffix(" s"));
+                        },
+                    );
+                    row_help(
+                        ui,
+                        "check cycle share",
+                        "A worker is warned when broad build, test and check runs that followed edits take this share of its session. Nothing is blocked.",
+                        |ui| {
+                            ui.add(egui::DragValue::new(&mut st.model.cycle_share_pct).range(1..=100).suffix("%"));
+                        },
+                    );
                     row_help(ui, "thinking", EFFORT_HELP, |ui| {
                         effort_input(ui, "effort-main", &mut st.model.effort, "server default");
                     });

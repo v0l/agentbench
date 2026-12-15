@@ -577,6 +577,8 @@ fn masked(m: &crate::agent::native::Model) -> agentbench_core::ModelSettings {
         high: level_masked(&m.high),
         effort: m.effort.clone(),
         max_tokens: m.max_tokens,
+        slow_secs: m.slow_secs,
+        cycle_share_pct: m.cycle_share_pct,
     }
 }
 
@@ -637,6 +639,8 @@ async fn put_model(
     m.fold_keep = new.fold_keep.clamp(10, 90);
     m.effort = clean_effort(&new.effort);
     m.max_tokens = new.max_tokens.min(10_000_000);
+    m.slow_secs = new.slow_secs.clamp(1, 86_400);
+    m.cycle_share_pct = new.cycle_share_pct.clamp(1, 100);
     m.low = level_merged(&m.low, &new.low);
     m.medium = level_merged(&m.medium, &new.medium);
     m.high = level_merged(&m.high, &new.high);

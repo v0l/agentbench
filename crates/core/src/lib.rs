@@ -1873,6 +1873,18 @@ pub struct ModelSettings {
     /// The most tokens one reply may have. 0 leaves it to the server.
     #[serde(default)]
     pub max_tokens: u64,
+    #[serde(default = "default_slow_secs")]
+    pub slow_secs: u64,
+    #[serde(default = "default_cycle_share_pct")]
+    pub cycle_share_pct: u32,
+}
+
+fn default_slow_secs() -> u64 {
+    commands::SLOW_SECS
+}
+
+fn default_cycle_share_pct() -> u32 {
+    commands::CYCLE_SHARE_PCT
 }
 
 /// One rung of the model ladder: a cheap model for mechanical work, a stronger
