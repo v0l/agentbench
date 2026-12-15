@@ -106,6 +106,51 @@ pub mod scope {
         false
     }
 
+    const STOP_QUEUED: &str = "has 'stop' job queued";
+    const RETRY_DELAYS_MS: [u64; 6] = [20, 40, 80, 160, 320, 640];
+
+    fn probe(program: &str, slice: &str, delays: &[std::time::Duration]) -> Result<usize, String> {
+        let mut tries = 0;
+        loop {
+            let out = std::process::Command::new(program)
+                .args(["--user", "--scope", "--quiet"])
+                .arg(format!("--slice={slice}"))
+                .args(["--", "true"])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map_err(|e| e.to_string())?;
+            let text = String::from_utf8_lossy(&out.stderr).into_owned();
+            if out.status.success() || !text.contains(STOP_QUEUED) {
+                return Ok(tries);
+            }
+            match delays.get(tries) {
+                Some(d) => std::thread::sleep(*d),
+                None => return Err(text.trim().to_string()),
+            }
+            tries += 1;
+        }
+    }
+
+    pub(super) fn usable_slice_with(program: &str, slice: Option<&str>, delays: &[std::time::Duration]) -> Option<String> {
+        let name = slice?;
+        match probe(program, name, delays) {
+            Ok(0) => Some(name.to_string()),
+            Ok(tries) => {
+                tracing::info!("worker slice {name} was stopping, started after {tries} retries");
+                Some(name.to_string())
+            }
+            Err(e) => {
+                tracing::warn!("worker slice {name} kept a stop job queued, running without it: {e}");
+                None
+            }
+        }
+    }
+
+    fn usable_slice(slice: Option<&str>) -> Option<String> {
+        let delays: Vec<_> = RETRY_DELAYS_MS.iter().map(|ms| std::time::Duration::from_millis(*ms)).collect();
+        usable_slice_with("systemd-run", slice, &delays)
+    }
+
     pub fn wrap(cmd: Command, mb: u64) -> Command {
         wrap_in(cmd, mb, None)
     }
@@ -114,7 +159,7 @@ pub mod scope {
         let inner = cmd.as_std();
         let mut wrapped = Command::new("systemd-run");
         wrapped.args(["--user", "--scope", "--quiet"]);
-        if let Some(slice) = slice {
+        if let Some(slice) = usable_slice(slice).as_deref() {
             wrapped.arg(format!("--slice={slice}"));
         }
         wrapped
@@ -485,6 +530,51 @@ impl Jobs {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    fn fake_systemd_run(dir: &Path, failures: usize) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let counter = dir.join("count");
+        std::fs::write(&counter, "0").unwrap();
+        let script = dir.join("systemd-run");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nn=$(cat {c})\necho $((n+1)) > {c}\nif [ \"$n\" -lt {failures} ]; then echo \"Failed to start transient scope unit: Transaction is destructive (x.slice has 'stop' job queued, but 'start' is included in transaction).\" >&2; exit 1; fi\nexit 0\n",
+                c = counter.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script.display().to_string()
+    }
+
+    const NO_WAIT: [Duration; 4] = [Duration::ZERO; 4];
+
+    #[test]
+    fn a_slice_with_a_stop_job_queued_is_retried_until_it_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_systemd_run(dir.path(), 3);
+        let got = scope::usable_slice_with(&program, Some("agentbench-workers-t2680.slice"), &NO_WAIT);
+        assert_eq!(got.as_deref(), Some("agentbench-workers-t2680.slice"));
+        assert_eq!(std::fs::read_to_string(dir.path().join("count")).unwrap().trim(), "4");
+    }
+
+    #[test]
+    fn a_slice_that_keeps_its_stop_job_is_dropped_after_the_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_systemd_run(dir.path(), 100);
+        let got = scope::usable_slice_with(&program, Some("agentbench-workers-t2680.slice"), &NO_WAIT);
+        assert_eq!(got, None);
+        assert_eq!(std::fs::read_to_string(dir.path().join("count")).unwrap().trim(), "5");
+    }
+
+    #[test]
+    fn no_slice_means_no_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_systemd_run(dir.path(), 0);
+        assert_eq!(scope::usable_slice_with(&program, None, &NO_WAIT), None);
+        assert_eq!(std::fs::read_to_string(dir.path().join("count")).unwrap().trim(), "0");
+    }
 
     const SID: &str = "chat-1";
 
