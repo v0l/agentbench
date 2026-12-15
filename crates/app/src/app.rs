@@ -2819,6 +2819,9 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         let (face, installed, ctx) = (self.face.clone(), self.installed.clone(), ctx.clone());
         crate::spawn_blocking(move || {
+            if FAIL_FONT_LOAD.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
             let _ = tx.send(fonts::definitions(&face, &installed));
             ctx.request_repaint();
         });
@@ -5216,6 +5219,12 @@ impl App {
 }
 
 static SLOW_FONT_SCAN_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+static FAIL_FONT_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn fail_font_load_for_test() {
+    FAIL_FONT_LOAD.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 
 static FAIL_FONT_SCAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
