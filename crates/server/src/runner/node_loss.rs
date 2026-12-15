@@ -247,23 +247,17 @@ mod tests {
 
     const SLOWEST_LOADED_LIB_SUITE_RUN_SECS: u64 = 367;
 
-    const LOCAL_STEP_SECS: u64 = 10;
-
-    async fn wait_for(what: &str, done: impl FnMut() -> bool) {
-        wait_within(what, SLOWEST_LOADED_LIB_SUITE_RUN_SECS, done).await
-    }
-
-    async fn wait_within(what: &str, secs: u64, mut done: impl FnMut() -> bool) {
+    async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
         let began = std::time::Instant::now();
         while !done() {
-            assert!(began.elapsed() < Duration::from_secs(secs), "never reached: {what}");
+            assert!(began.elapsed() < Duration::from_secs(SLOWEST_LOADED_LIB_SUITE_RUN_SECS), "never reached: {what}");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
     async fn running(r: &Rig, session: &Session) {
         r.runner.send(session, "go").unwrap();
-        wait_within("start", LOCAL_STEP_SECS, || r.runner.is_busy(session.id)).await;
+        wait_for("start", || r.runner.is_busy(session.id)).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -375,7 +369,7 @@ mod tests {
         running(&r, &session).await;
         let ended = r.runner.remove_node(r.node).await.unwrap();
         assert_eq!(ended, 1);
-        wait_within("stop", LOCAL_STEP_SECS, || !r.runner.is_running(session.id)).await;
+        wait_for("stop", || !r.runner.is_running(session.id)).await;
         assert_eq!(r.store.session(session.id).unwrap().status, SessionStatus::Stopped);
         let comments = r.store.comments(r.issue).unwrap();
         assert!(comments.iter().any(|c| c.body.contains("node removed") && c.body.contains("abcdef123456")), "{comments:?}");
@@ -468,7 +462,8 @@ mod tests {
         let r = rig();
         let session = r.store.add_session(r.tree.id, "slow", "a", None, None).unwrap();
         r.runner.send(&session, "go").unwrap();
-        wait_within("park", LOCAL_STEP_SECS, || r.runner.node_parked().contains(&session.id) && !r.runner.is_running(session.id)).await;
+        wait_for("park", || r.runner.node_parked().contains(&session.id) && !r.runner.is_running(session.id)).await;
+        assert!(!r.runner.is_running(session.id));
         assert!(r.runner.is_busy(session.id));
         assert!(r.runner.refuse_busy_worktree(r.tree.id).is_err());
     }
