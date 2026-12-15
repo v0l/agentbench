@@ -406,3 +406,59 @@ fn the_rest_shape_carries_the_phases() {
     assert_eq!(v["times"]["phases"]["provider_wait_ms"], 3_600_000);
     assert_eq!(v["rows"][0]["phases"]["planning_ms"], 20_000);
 }
+
+fn cycling_session(s: &Store, tree: Id, i: Id, command: &str) -> SessionId {
+    use agentbench_core::Entry;
+    let w = worker(s, tree, i, "worker");
+    let say = |e: Entry| {
+        s.add_message(w, &e).unwrap();
+    };
+    let tool = |name: &str, input: serde_json::Value| Entry::Tool { call_id: "1".into(), name: name.into(), input, output: Some(String::new()), error: false };
+    say(Entry::User { text: "go".into(), attachments: vec![], from: vec![] });
+    let mut stamps = vec![0];
+    let mut at = 0;
+    for _ in 0..10 {
+        say(tool("edit_file", serde_json::json!({})));
+        stamps.push(at);
+        at += 10;
+        say(tool("bash", serde_json::json!({"command": command})));
+        stamps.push(at);
+        at += 40;
+    }
+    say(Entry::Assistant { text: "done".into() });
+    stamps.push(at);
+    stamp(s, w, &stamps);
+    w
+}
+
+#[test]
+fn the_issue_text_the_judge_request_and_the_summary_show_the_three_shares() {
+    let (s, p, tree) = rig();
+    let i = issue(&s, p, &["bug"], "");
+    let w = cycling_session(&s, tree, i, "cargo test --workspace");
+    s.set_status(w, SessionStatus::Idle).unwrap();
+    let text = crate::work::issue_text(&s.issue_work(i).unwrap());
+    assert!(text.contains("commands: check cycles 80 percent (10 broad runs, 6m), narrow runs 0 percent, other commands 0 percent"), "{text}");
+    let session = s.session(w).unwrap();
+    let request = crate::autopilot::judge_request(&s, &session);
+    assert!(request.contains("Bash time in the issue record: commands: check cycles 80 percent"), "{request}");
+    complete(&s, i);
+    for by in ["kind", "project", "all"] {
+        let summary = s.work_summary(&SummaryFilter::default(), by).unwrap();
+        assert_eq!(summary.groups[0].broad_cycle_pct.median, 80.0, "{by}");
+        let shown = crate::work::summary_text(&summary);
+        assert!(shown.contains("share of active time: check cycles 80% (80% to 80%, max 80%)"), "{shown}");
+    }
+    let kinds = s.work_summary(&SummaryFilter::default(), "kind").unwrap();
+    assert_eq!(kinds.groups[0].key, "bug");
+}
+
+#[test]
+fn an_issue_of_other_commands_shows_no_check_cycles() {
+    let (s, p, tree) = rig();
+    let i = issue(&s, p, &[], "");
+    let w = cycling_session(&s, tree, i, "ssh box journalctl -n 5");
+    s.set_status(w, SessionStatus::Idle).unwrap();
+    let text = crate::work::issue_text(&s.issue_work(i).unwrap());
+    assert!(text.contains("check cycles 0 percent (0 broad runs, 0s)") && text.contains("other commands 80 percent"), "{text}");
+}

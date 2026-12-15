@@ -710,13 +710,19 @@ pub fn judge_request(store: &Store, session: &Session) -> String {
         None => reply,
     };
     let tests = test_runs(store, session.id);
+    let commands = session
+        .issue_id
+        .and_then(|i| store.issue_work(i).ok())
+        .and_then(|w| agentbench_core::work::command_line(&w.times.phases.tools))
+        .map(|l| format!("\n\nBash time in the issue record: {l}"))
+        .unwrap_or_default();
     let tests = if tests.is_empty() {
         "No test command appears in the transcript.".to_string()
     } else {
         tests.join("\n")
     };
     format!(
-        "Judge worker {id} (\"{title}\"), its turn ended.\n\n{about}\n\nIts last reply:\n{reply}\n\nDiff stat of its branch (head {head}):\n{diff}\n\nTest runs in its transcript:\n{tests}\n\n\
+        "Judge worker {id} (\"{title}\"), its turn ended.\n\n{about}\n\nIts last reply:\n{reply}\n\nDiff stat of its branch (head {head}):\n{diff}\n\nTest runs in its transcript:\n{tests}{commands}\n\n\
          Call judge_session id={id} with verdict concluded_pass, concluded_fail, needs_followup (give `followup`, the message the worker gets), waiting_on_user or blocked, and a reason. \
          Nothing is reviewed, merged or closed until you do. {rules}",
         id = session.id,

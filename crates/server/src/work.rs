@@ -283,7 +283,13 @@ impl Store {
             let rows = self.work_rows(id)?;
             let t = work::totals(&rows);
             let times = work::times(&rows, rounds as usize, Some(at), at);
+            let (broad, narrow, other) = agentbench_core::commands::shares(&times.phases.tools).map_or((0.0, 0.0, 0.0), |(a, b, c)| (a as f64, b as f64, c as f64));
+            let title = self.issue(id).map(|i| i.title).unwrap_or_default();
             out.push(Sample {
+                kind: work::kind_of(&facts.labels, &title).to_string(),
+                broad_cycle_pct: broad,
+                narrow_pct: narrow,
+                other_pct: other,
                 issue_id: id,
                 project_id: facts.project_id,
                 labels: facts.labels.clone(),
@@ -573,7 +579,7 @@ pub fn summary_text(s: &WorkSummary) -> String {
     let mut out = String::new();
     for g in &s.groups {
         out.push_str(&format!(
-            "{} ({} issues)\n  elapsed {}\n  active {}\n  tokens in {}\n  tokens out {}\n  cost {}\n  judge rounds {}\n",
+            "{} ({} issues)\n  elapsed {}\n  active {}\n  tokens in {}\n  tokens out {}\n  cost {}\n  judge rounds {}\n  share of active time: check cycles {}, narrow runs {}, other commands {}\n",
             g.key,
             g.count,
             cell(&g.elapsed_ms, work::fmt_ms),
@@ -582,6 +588,9 @@ pub fn summary_text(s: &WorkSummary) -> String {
             cell(&g.output_tokens, tokens),
             cell(&g.cost_usd, |c| format!("${c:.2}")),
             cell(&g.judge_rounds, |r| format!("{r:.0}")),
+            cell(&g.broad_cycle_pct, |p| format!("{p:.0}%")),
+            cell(&g.narrow_pct, |p| format!("{p:.0}%")),
+            cell(&g.other_pct, |p| format!("{p:.0}%")),
         ));
     }
     out.push_str("Each figure is the median, then the 25 to 75 percent range and the max.");
@@ -609,6 +618,9 @@ pub fn issue_text(w: &IssueWork) -> String {
     ));
     if w.times.phases.recorded() {
         out.push_str(&format!("{}\n", work::phase_line(&w.times.phases)));
+        if let Some(line) = work::command_line(&w.times.phases.tools) {
+            out.push_str(&format!("{line}\n"));
+        }
     }
     if let Some(s) = &w.times.slow_planning {
         out.push_str(&format!("{s}\n"));

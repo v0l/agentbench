@@ -138,6 +138,20 @@ pub fn phase_line(p: &Phases) -> String {
     parts.join(", ")
 }
 
+pub fn command_line(t: &ToolSplit) -> Option<String> {
+    let (broad, narrow, other) = crate::commands::shares(t)?;
+    if t.broad_runs == 0 && t.narrow_secs == 0 && t.other_secs == 0 && t.slow_commands == 0 {
+        return None;
+    }
+    Some(format!(
+        "commands: check cycles {broad} percent ({} broad runs, {}), narrow runs {narrow} percent, other commands {other} percent, slow commands {} ({})",
+        t.broad_runs,
+        fmt_ms(t.broad_cycle_secs as f64 * 1000.0),
+        t.slow_commands,
+        fmt_ms(t.slow_secs as f64 * 1000.0),
+    ))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WorkTotals {
     #[serde(default)]
@@ -285,6 +299,14 @@ pub struct Sample {
     pub judge_rounds: usize,
     #[serde(default)]
     pub completed_at: i64,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub broad_cycle_pct: f64,
+    #[serde(default)]
+    pub narrow_pct: f64,
+    #[serde(default)]
+    pub other_pct: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -319,6 +341,12 @@ pub struct WorkGroup {
     pub cost_usd: Spread,
     #[serde(default)]
     pub judge_rounds: Spread,
+    #[serde(default)]
+    pub broad_cycle_pct: Spread,
+    #[serde(default)]
+    pub narrow_pct: Spread,
+    #[serde(default)]
+    pub other_pct: Spread,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -548,6 +576,7 @@ pub fn group_key(s: &Sample, by: &str) -> Vec<String> {
         }
         "model" => vec![if s.model.is_empty() { "(unknown)".into() } else { s.model.clone() }],
         "goal" => vec![s.goal.clone().unwrap_or_else(|| "(none)".into())],
+        "kind" => vec![if s.kind.is_empty() { "(unknown)".into() } else { s.kind.clone() }],
         "project" => vec![s.project_id.to_string()],
         _ => vec!["all".into()],
     }
@@ -581,6 +610,9 @@ pub fn summarise(samples: &[Sample], by: &str) -> WorkSummary {
                 output_tokens: spread(&col(|s| s.output_tokens as f64)),
                 cost_usd: spread(&col(|s| s.cost_usd)),
                 judge_rounds: spread(&col(|s| s.judge_rounds as f64)),
+                broad_cycle_pct: spread(&col(|s| s.broad_cycle_pct)),
+                narrow_pct: spread(&col(|s| s.narrow_pct)),
+                other_pct: spread(&col(|s| s.other_pct)),
             }
         })
         .collect();
