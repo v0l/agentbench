@@ -724,8 +724,9 @@ pub fn judge_request(store: &Store, session: &Session) -> String {
     } else {
         tests.join("\n")
     };
+    let finish = crate::finish::judge_section(store, session, &reply);
     format!(
-        "Judge worker {id} (\"{title}\"), its turn ended.\n\n{about}\n\nIts last reply:\n{reply}\n\nDiff stat of its branch (head {head}):\n{diff}\n\nTest runs in its transcript:\n{tests}{commands}\n\n\
+        "Judge worker {id} (\"{title}\"), its turn ended.\n\n{about}\n\nIts last reply:\n{reply}\n\nDiff stat of its branch (head {head}):\n{diff}\n\nTest runs in its transcript:\n{tests}{commands}\n\n{finish}\n\n\
          Call judge_session id={id} with verdict concluded_pass, concluded_fail, needs_followup (give `followup`, the message the worker gets), waiting_on_user or blocked, and a reason. \
          Nothing is reviewed, merged or closed until you do. {rules}",
         id = session.id,
@@ -948,6 +949,14 @@ impl Autopilot {
         if self.said.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
             self.log(project, issue, text);
         }
+    }
+
+    fn warn_if_large(&self, issue: &Issue) {
+        let store = self.store();
+        let Ok(samples) = store.work_samples() else { return };
+        let Some(text) = crate::finish::size_warning(&samples, issue.project_id, issue) else { return };
+        self.comment_once(issue.id, &text);
+        self.log_once(Some(issue.project_id), Some(issue.id), &format!("#{}: large, consider splitting", issue.id));
     }
 
     fn comment(&self, issue: Id, body: &str) {
@@ -1882,6 +1891,36 @@ impl Autopilot {
         }
     }
 
+    fn send_back_unfinished(&self, w: &Worker, session: &Session) -> bool {
+        let store = self.store();
+        if w.reworks >= MAX_REWORKS {
+            return false;
+        }
+        let reply = last_reply(store, w.session);
+        if !crate::finish::ends_with_done(&reply) {
+            return false;
+        }
+        let Some(finish) = crate::finish::for_session(store, session, &reply) else { return false };
+        let missing = finish.missing();
+        if missing.is_empty() {
+            return false;
+        }
+        let _ = store.bump_worker(w.session, "reworks");
+        let _ = store.set_worker(w.session, "working", false);
+        let text = crate::finish::send_back_text(&finish, w.issue);
+        match self.runner.tell(session, &text, Origin::new("autopilot", Some(w.session))) {
+            Ok(()) => {
+                self.log(
+                    Some(w.project),
+                    Some(w.issue),
+                    &format!("finish gate sent #{} back without a verdict ({} of {MAX_REWORKS}): {}", w.issue, w.reworks + 1, clip(&missing.join("; "), 200)),
+                );
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     fn ask(&self, w: &Worker, session: &Session, now: i64) {
         let store = self.store();
         if user_driven(store, session) {
@@ -1902,6 +1941,9 @@ impl Autopilot {
             return;
         }
         let _ = store.settle_verdicts(w.session);
+        if self.send_back_unfinished(w, session) {
+            return;
+        }
         let Some(sup) = self.runner.supervisor_session() else {
             let _ = store.set_worker_asked(w.session, 0);
             let _ = store.set_worker(w.session, "held", false);
@@ -2279,6 +2321,7 @@ impl Autopilot {
                     crate::placing::record_placed(store, place.1);
                     *started_on.entry(place.1).or_default() += 1;
                     self.set_state(issue.id, IssueState::Doing);
+                    self.warn_if_large(issue);
                     if issue.source == agentbench_core::IssueSource::Github
                         && let Some(n) = issue.external_number
                     {

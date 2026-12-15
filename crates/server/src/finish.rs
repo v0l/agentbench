@@ -1,0 +1,264 @@
+use crate::store::Store;
+use agentbench_core::work::{self, Sample};
+use agentbench_core::{Entry, Id, Issue, Session};
+use std::path::Path;
+
+pub const GATE_SETTING_PREFIX: &str = "finish_gate/";
+const NOT_RUN: [&str; 7] = ["did not run", "didn't run", "was not run", "were not run", "could not run", "not run:", "never ran"];
+const SIZE_MIN_SAMPLES: usize = 8;
+const NEAREST: usize = 8;
+pub const DUPLICATE_CHECK_LINES: u64 = 420;
+const DUPLICATE_SCRIPT: &str = "check-duplicates.sh";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    pub command: String,
+    pub output: String,
+    pub failed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Check {
+    Passed(String),
+    Missing(String),
+    NotRequired(String),
+}
+
+impl Check {
+    pub fn missing(&self) -> Option<&str> {
+        match self {
+            Check::Missing(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    fn line(&self) -> String {
+        match self {
+            Check::Passed(s) => format!("verified, {s}"),
+            Check::Missing(s) => format!("MISSING, {s}"),
+            Check::NotRequired(s) => format!("not required, {s}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finish {
+    pub summary: Check,
+    pub red_then_green: Check,
+    pub duplicates: Check,
+    pub no_skipped_gate: Check,
+}
+
+impl Finish {
+    pub fn missing(&self) -> Vec<String> {
+        [&self.summary, &self.red_then_green, &self.duplicates, &self.no_skipped_gate].iter().filter_map(|c| c.missing().map(str::to_string)).collect()
+    }
+
+    pub fn report(&self) -> String {
+        format!(
+            "(a) gate command and its summary line: {}\n(b) bug fix test run red then green: {}\n(c) duplicate check: {}\n(d) no gate left unrun in the reply: {}",
+            self.summary.line(),
+            self.red_then_green.line(),
+            self.duplicates.line(),
+            self.no_skipped_gate.line()
+        )
+    }
+}
+
+pub struct Input<'a> {
+    pub gate: Option<&'a str>,
+    pub bug_fix: bool,
+    pub runs: &'a [Run],
+    pub reply: &'a str,
+    pub duplicate_script: bool,
+    pub new_file_lines: u64,
+}
+
+fn is_summary(line: &str) -> bool {
+    let l = line.trim();
+    l.starts_with("test result:") || l.contains(" passed") || l.contains("tests passed") || l.starts_with("Tests:") || l.contains(" failed")
+}
+
+fn summary_of(run: &Run) -> Option<String> {
+    run.output.lines().rev().find(|l| is_summary(l)).map(|l| l.trim().chars().take(160).collect())
+}
+
+fn is_test_command(command: &str) -> bool {
+    command.contains("test")
+}
+
+fn summary_check(gate: Option<&str>, runs: &[Run]) -> Check {
+    let Some(gate) = gate else { return Check::NotRequired("the project defines no gate command".into()) };
+    let mine: Vec<&Run> = runs.iter().filter(|r| r.command.contains(gate)).collect();
+    let Some(last) = mine.last() else {
+        return Check::Missing(format!("the gate command `{gate}` does not appear in your transcript; run it and quote its summary line"));
+    };
+    if last.failed {
+        return Check::Missing(format!("the last run of `{gate}` failed; fix it and run it again until it passes"));
+    }
+    match summary_of(last) {
+        Some(line) => Check::Passed(format!("`{gate}`: {line}")),
+        None => Check::Missing(format!("the last run of `{gate}` printed no summary line; run it so the summary shows")),
+    }
+}
+
+fn red_then_green_check(bug_fix: bool, runs: &[Run]) -> Check {
+    if !bug_fix {
+        return Check::NotRequired("not a bug fix".into());
+    }
+    let tests: Vec<&Run> = runs.iter().filter(|r| is_test_command(&r.command)).collect();
+    for (i, red) in tests.iter().enumerate().filter(|(_, r)| r.failed) {
+        if tests.iter().skip(i + 1).any(|g| !g.failed && g.command == red.command) {
+            return Check::Passed(format!("`{}` failed first, then passed", red.command.chars().take(120).collect::<String>()));
+        }
+    }
+    Check::Missing("a bug fix needs a test that you ran failing first and then passing with the same command; show that red run and the green run".into())
+}
+
+fn skipped_check(gate: Option<&str>, reply: &str) -> Check {
+    let Some(gate) = gate else { return Check::NotRequired("the project defines no gate command".into()) };
+    let lower = reply.to_lowercase();
+    match NOT_RUN.iter().find(|p| lower.contains(*p)) {
+        Some(p) => Check::Missing(format!("your reply says \"{p}\" for a gate the project defines (`{gate}`); run it and report it, then finish")),
+        None => Check::Passed("the reply claims no gate was left unrun".into()),
+    }
+}
+
+fn duplicate_check(script: bool, new_file_lines: u64, runs: &[Run]) -> Check {
+    if !script {
+        return Check::NotRequired(format!("the repo has no scripts/{DUPLICATE_SCRIPT}"));
+    }
+    if new_file_lines <= DUPLICATE_CHECK_LINES {
+        return Check::NotRequired(format!("new files add {new_file_lines} lines, at most {DUPLICATE_CHECK_LINES}"));
+    }
+    match runs.iter().rfind(|r| r.command.contains(DUPLICATE_SCRIPT)) {
+        Some(r) if !r.failed => Check::Passed(format!("scripts/{DUPLICATE_SCRIPT} ran for {new_file_lines} new file lines")),
+        Some(_) => Check::Missing(format!("scripts/{DUPLICATE_SCRIPT} reported duplicates; remove the copy and run it again")),
+        None => Check::Missing(format!("new files add {new_file_lines} lines; run scripts/{DUPLICATE_SCRIPT} and show its output")),
+    }
+}
+
+pub fn evaluate(i: &Input) -> Finish {
+    Finish {
+        summary: summary_check(i.gate, i.runs),
+        red_then_green: red_then_green_check(i.bug_fix, i.runs),
+        duplicates: duplicate_check(i.duplicate_script, i.new_file_lines, i.runs),
+        no_skipped_gate: skipped_check(i.gate, i.reply),
+    }
+}
+
+pub fn gate_command(store: &Store, project: Id, root: &Path) -> Option<String> {
+    if let Some(c) = store.setting(&format!("{GATE_SETTING_PREFIX}{project}")).ok().flatten().filter(|c| !c.trim().is_empty()) {
+        return Some(c.trim().to_string());
+    }
+    root.join("Cargo.toml").exists().then(|| "cargo test".to_string())
+}
+
+pub fn is_bug_fix(issue: &Issue) -> bool {
+    issue.labels.iter().any(|l| l.eq_ignore_ascii_case("bug"))
+}
+
+pub fn runs_of(store: &Store, session: agentbench_core::SessionId) -> Vec<Run> {
+    let mut runs = Vec::new();
+    for m in agentbench_core::shown(&store.messages(session, 0).unwrap_or_default()) {
+        let Entry::Tool { input, output, error, .. } = m.entry else { continue };
+        let Some(command) = input.get("command").and_then(|c| c.as_str()) else { continue };
+        let output = output.unwrap_or_default();
+        let red = output.contains("test result: FAILED") || output.lines().any(|l| l.trim_start().starts_with("error[") || l.trim_end().ends_with("FAILED"));
+        runs.push(Run { command: command.to_string(), output, failed: error || red });
+    }
+    runs
+}
+
+pub fn ends_with_done(reply: &str) -> bool {
+    reply.lines().map(str::trim).rfind(|l| !l.is_empty()).is_some_and(|l| l.starts_with("DONE"))
+}
+
+pub fn for_session(store: &Store, session: &Session, reply: &str) -> Option<Finish> {
+    let project = store.project(session.project_id).ok()?;
+    let gate = gate_command(store, project.id, Path::new(&project.path));
+    let issue = session.issue_id.and_then(|i| store.issue(i).ok());
+    let runs = runs_of(store, session.id);
+    let (duplicate_script, new_file_lines) = new_file_facts(store, session, &project);
+    Some(evaluate(&Input {
+        gate: gate.as_deref(),
+        bug_fix: issue.as_ref().is_some_and(is_bug_fix),
+        runs: &runs,
+        reply,
+        duplicate_script,
+        new_file_lines,
+    }))
+}
+
+fn new_file_facts(store: &Store, session: &Session, project: &agentbench_core::Project) -> (bool, u64) {
+    let Ok(tree) = store.worktree(session.worktree_id) else { return (false, 0) };
+    let script = Path::new(&tree.path).join("scripts").join(DUPLICATE_SCRIPT).exists();
+    if !script || tree.main {
+        return (script, 0);
+    }
+    let Some(base) = crate::git::default_branch(Path::new(&project.path), project.default_branch.as_deref()) else { return (script, 0) };
+    (script, crate::git::new_file_lines(Path::new(&tree.path), &base).unwrap_or(0))
+}
+
+pub fn send_back_text(finish: &Finish, issue: Id) -> String {
+    format!(
+        "Finish gate from the harness: your DONE was not accepted because it is missing:\n{}\n\nDo these now, then end with a conclusion and a final `DONE #{issue} tests:<pass|fail> <result>` line.",
+        finish.missing().iter().map(|m| format!("- {m}")).collect::<Vec<_>>().join("\n")
+    )
+}
+
+pub fn projected_lines(samples: &[Sample], project: Id, issue: &Issue) -> Option<(f64, f64)> {
+    let mut mine: Vec<(&Sample, u64)> = samples.iter().filter(|s| s.project_id == project && s.issue_id != issue.id).filter_map(|s| s.diff_size.map(|d| (s, d))).collect();
+    if mine.len() < SIZE_MIN_SAMPLES {
+        return None;
+    }
+    let mut all: Vec<f64> = mine.iter().map(|(_, d)| *d as f64).collect();
+    all.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p75 = work::percentile(&all, 0.75);
+    let len = issue.body.chars().count();
+    mine.sort_by_key(|(s, _)| s.body_len.abs_diff(len));
+    let mut near: Vec<f64> = mine.iter().take(NEAREST).map(|(_, d)| *d as f64).collect();
+    near.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    Some((work::percentile(&near, 0.5), p75))
+}
+
+pub fn biggest_steps(body: &str) -> Vec<String> {
+    let mut steps: Vec<String> = body
+        .lines()
+        .map(str::trim)
+        .filter(|l| {
+            let first = l.chars().next().unwrap_or(' ');
+            first == '-' || first == '*' || (first.is_ascii_digit() && l.chars().take(4).any(|c| c == ')' || c == '.'))
+        })
+        .map(str::to_string)
+        .collect();
+    steps.sort_by_key(|s| std::cmp::Reverse(s.chars().count()));
+    steps.into_iter().take(3).map(|s| s.chars().take(140).collect()).collect()
+}
+
+pub fn size_warning(samples: &[Sample], project: Id, issue: &Issue) -> Option<String> {
+    let (projected, p75) = projected_lines(samples, project, issue)?;
+    if projected <= p75 {
+        return None;
+    }
+    let steps = biggest_steps(&issue.body);
+    let steps = if steps.is_empty() {
+        String::new()
+    } else {
+        format!(" Biggest steps: {}", steps.iter().enumerate().map(|(i, s)| format!("{}) {s}", i + 1)).collect::<Vec<_>>().join(" "))
+    };
+    Some(format!(
+        "autopilot: large, consider splitting. Similar issues in this project changed about {projected:.0} lines, above the project's 75th percentile of {p75:.0}.{steps}"
+    ))
+}
+
+pub fn judge_section(store: &Store, session: &Session, reply: &str) -> String {
+    match for_session(store, session, reply) {
+        Some(f) => format!("Finish gate the harness already checked:\n{}", f.report()),
+        None => "Finish gate: not checked".into(),
+    }
+}
+
+#[cfg(test)]
+#[path = "finish_tests.rs"]
+mod tests;
