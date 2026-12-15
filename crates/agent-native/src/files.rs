@@ -67,7 +67,7 @@ fn changes(args: &Value) -> Result<Vec<Change>, String> {
     let mut out = Vec::new();
     if let Some(list) = args.get("edits").and_then(Value::as_array) {
         for (i, e) in list.iter().enumerate() {
-            let old = text(e, &OLD).ok_or_else(|| format!("edits[{i}] has no oldText"))?;
+            let old = text(e, &OLD).ok_or_else(|| format!("edits[{i}] has no oldText (missing or empty). Nothing was applied."))?;
             let new = text(e, &NEW).unwrap_or_default();
             out.push(Change { old: old.to_string(), new: new.to_string(), all });
         }
@@ -84,8 +84,10 @@ fn changes(args: &Value) -> Result<Vec<Change>, String> {
             "give `edits`: [{\"oldText\": ..., \"newText\": ...}], or `old` and `new`".into()
         );
     }
-    if out.iter().any(|c| c.old.is_empty()) {
-        return Err("an oldText is empty; to create or replace a whole file use write_file".into());
+    if let Some(i) = out.iter().position(|c| c.old.is_empty()) {
+        return Err(format!(
+            "edits[{i}] has an empty oldText; to create or replace a whole file use write_file. Nothing was applied."
+        ));
     }
     Ok(out)
 }
@@ -355,6 +357,16 @@ fn render(plan: &Plan) -> String {
     if report.iter().any(|a| a.loose) {
         out.push_str(" (matched ignoring trailing spaces and quote styles)");
     }
+    if report.len() > 1 {
+        for (i, a) in report.iter().enumerate() {
+            out.push_str(&format!(
+                "\nedits[{i}]: applied at line {} ({} replacement{})",
+                a.line + 1,
+                a.count,
+                if a.count == 1 { "" } else { "s" }
+            ));
+        }
+    }
     let mut lines = 0;
     for a in report {
         out.push_str(&format!("\n@@ line {}\n", a.line + 1));
@@ -483,6 +495,38 @@ mod tests {
         assert_eq!(read(&dir), "fn a() { 1 }\nfn b() {}\nfn c() { 3 }\n");
         assert!(out.contains("2 replacements"), "{out}");
         assert!(out.contains("@@ line 3\n-fn c() {}\n+fn c() { 3 }"), "{out}");
+    }
+
+    #[test]
+    fn every_edit_is_listed_even_when_the_diff_is_cut() {
+        let body: String = (0..200).map(|i| format!("l{i}\n")).collect();
+        let (dir, w) = ws(&format!("fn a() {{}}\n{body}fn z() {{}}\nfn q() {{}}\n"));
+        let out = edit(
+            &w,
+            &json!({"path": "a.rs", "edits": [
+                {"oldText": "fn a() {}", "newText": "fn a() { 1 }"},
+                {"oldText": body, "newText": ""},
+                {"oldText": "fn z() {}\n", "newText": ""}
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(read(&dir), "fn a() { 1 }\nfn q() {}\n");
+        for i in 0..3 {
+            assert!(out.contains(&format!("edits[{i}]: applied at line")), "{out}");
+        }
+        assert!(out.contains("more diff lines"), "{out}");
+    }
+
+    #[test]
+    fn an_empty_old_text_names_the_entry_and_says_nothing_was_applied() {
+        let (dir, w) = ws("a\nb\n");
+        let e = edit(
+            &w,
+            &json!({"path": "a.rs", "edits": [{"oldText": "a", "newText": "A"}, {"oldText": "", "newText": "x"}]}),
+        )
+        .unwrap_err();
+        assert!(e.contains("edits[1]") && e.contains("Nothing was applied."), "{e}");
+        assert_eq!(read(&dir), "a\nb\n");
     }
 
     #[test]
