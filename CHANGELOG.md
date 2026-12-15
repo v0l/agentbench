@@ -6,6 +6,15 @@ All notable changes to Agentbench are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-15
+
+### Fixed
+- The phone app no longer keeps reconnecting. The overview now sends open issues as short summaries, and an issue's body and the done issues load when you open them. A slow download no longer counts as a disconnect: only a read that stalls does.
+- The phone header is shorter: one row of tabs, one quota strip, windows with the same numbers shown once, and no empty row.
+
+### Changed
+- The API is v45 and the change is additive: the overview carries open issue summaries, and bodies and done issues are fetched on demand. Older apps still get the full overview.
+
 ## [0.14.2] - 2026-12-14
 
 ### Added
