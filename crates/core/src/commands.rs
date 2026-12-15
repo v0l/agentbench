@@ -1,0 +1,499 @@
+use crate::work::ToolSplit;
+use std::collections::HashMap;
+
+pub const SLOW_SECS: u64 = 60;
+pub const CYCLE_SHARE_PCT: u32 = 50;
+pub const SHARE_REPEAT_STEP_PCT: u32 = 10;
+pub const MIN_SESSION_SECS: u64 = 180;
+pub const SLOW_TURN_LIMIT: u32 = 3;
+pub const COMMAND_HEAVY_LABEL: &str = "command-heavy";
+pub const COUNTED_KEPT: usize = 50;
+const COUNTED_WIDTH: usize = 120;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Weight {
+    Other,
+    Narrow,
+    Broad,
+}
+
+enum Tok {
+    Word(String),
+    Split,
+}
+
+fn tokens(text: &str) -> Vec<Tok> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut has = false;
+    let mut i = 0;
+    let flush = |out: &mut Vec<Tok>, word: &mut String, has: &mut bool| {
+        if *has {
+            out.push(Tok::Word(std::mem::take(word)));
+            *has = false;
+        }
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\'' => {
+                has = true;
+                i += 1;
+                while i < chars.len() && chars[i] != '\'' {
+                    word.push(chars[i]);
+                    i += 1;
+                }
+            }
+            '"' => {
+                has = true;
+                i += 1;
+                while i < chars.len() && chars[i] != '"' {
+                    if chars[i] == '\\' && i + 1 < chars.len() {
+                        i += 1;
+                    }
+                    word.push(chars[i]);
+                    i += 1;
+                }
+            }
+            '\\' if i + 1 < chars.len() => {
+                has = true;
+                i += 1;
+                word.push(chars[i]);
+            }
+            ' ' | '\t' => flush(&mut out, &mut word, &mut has),
+            '\n' | ';' | '|' | '(' | ')' => {
+                flush(&mut out, &mut word, &mut has);
+                out.push(Tok::Split);
+            }
+            '&' if (has && word.ends_with('>')) || chars.get(i + 1) == Some(&'>') => {
+                has = true;
+                word.push(c);
+            }
+            '&' => {
+                flush(&mut out, &mut word, &mut has);
+                out.push(Tok::Split);
+            }
+            _ => {
+                has = true;
+                word.push(c);
+            }
+        }
+        i += 1;
+    }
+    flush(&mut out, &mut word, &mut has);
+    out
+}
+
+fn segments(text: &str) -> Vec<Vec<String>> {
+    let mut all = Vec::new();
+    let mut current = Vec::new();
+    for t in tokens(text) {
+        match t {
+            Tok::Word(w) => current.push(w),
+            Tok::Split => all.push(std::mem::take(&mut current)),
+        }
+    }
+    all.push(current);
+    all.into_iter().filter(|s| !s.is_empty()).collect()
+}
+
+fn is_redirect(w: &str) -> bool {
+    let rest = w.trim_start_matches(|c: char| c.is_ascii_digit());
+    rest.starts_with('>') || rest.starts_with('<') || rest.starts_with("&>")
+}
+
+fn clean(words: &[String]) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut skip = false;
+    for w in words {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if is_redirect(w) {
+            let rest = w.trim_start_matches(|c: char| c.is_ascii_digit());
+            skip = matches!(rest, ">" | ">>" | "<" | "&>");
+            continue;
+        }
+        out.push(w.as_str());
+    }
+    out
+}
+
+fn is_assignment(w: &str) -> bool {
+    match w.split_once('=') {
+        Some((k, _)) => !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !k.starts_with(|c: char| c.is_ascii_digit()),
+        None => false,
+    }
+}
+
+fn base(w: &str) -> &str {
+    w.rsplit('/').next().unwrap_or(w)
+}
+
+fn skip_flags<'a>(mut w: &'a [&'a str], with_value: &[&str]) -> &'a [&'a str] {
+    while let Some(first) = w.first() {
+        if !first.starts_with('-') || *first == "--" {
+            break;
+        }
+        let takes = with_value.contains(first);
+        w = &w[1..];
+        if takes && !w.is_empty() {
+            w = &w[1..];
+        }
+    }
+    w
+}
+
+fn weight_of_script(name: &str) -> Weight {
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s).to_ascii_lowercase();
+    let parts: Vec<&str> = stem.split(['-', '_']).collect();
+    let tool = parts.iter().any(|p| matches!(*p, "test" | "tests" | "check" | "ci" | "gate" | "build"));
+    let qemu = parts.first() == Some(&"run") && parts.last() == Some(&"qemu");
+    if tool || qemu { Weight::Broad } else { Weight::Other }
+}
+
+fn cargo_weight(args: &[&str]) -> Weight {
+    const VALUE: [&str; 20] = [
+        "-p", "--package", "--test", "--bin", "--example", "--bench", "--features", "-F", "--target", "--config", "-Z",
+        "--manifest-path", "-j", "--jobs", "--profile", "--target-dir", "--color", "--exclude", "-E", "--filterset",
+    ];
+    let mut i = 0;
+    while i < args.len() && (args[i].starts_with('+') || args[i].starts_with('-')) {
+        i += if VALUE.contains(&args[i]) { 2 } else { 1 };
+    }
+    let Some(sub) = args.get(i) else { return Weight::Other };
+    let is_test = matches!(*sub, "test" | "t" | "nextest" | "bench");
+    let is_build = matches!(*sub, "build" | "b" | "check" | "c" | "clippy" | "run" | "r" | "rustc" | "doc");
+    if !is_test && !is_build {
+        return Weight::Other;
+    }
+    let mut package = false;
+    let mut targeted = false;
+    let mut broad_flag = false;
+    let mut filters = 0;
+    let mut after_dd = false;
+    let mut skipped_nextest_sub = *sub != "nextest";
+    let mut j = i + 1;
+    while j < args.len() {
+        let a = args[j];
+        j += 1;
+        if after_dd {
+            if !a.starts_with('-') {
+                filters += 1;
+            }
+            continue;
+        }
+        if a == "--" {
+            after_dd = true;
+            continue;
+        }
+        if a.starts_with('-') {
+            let name = a.split('=').next().unwrap_or(a);
+            match name {
+                "-p" | "--package" => package = true,
+                "--test" | "--bin" | "--example" | "--bench" | "-E" | "--filterset" => targeted = true,
+                "--workspace" | "--all" | "--all-targets" | "--release" => broad_flag = true,
+                _ => {}
+            }
+            if VALUE.contains(&name) && !a.contains('=') {
+                j += 1;
+            }
+            continue;
+        }
+        if !skipped_nextest_sub {
+            skipped_nextest_sub = true;
+            continue;
+        }
+        filters += 1;
+    }
+    let narrow = if is_test { filters > 0 || targeted } else { package && !broad_flag };
+    if narrow { Weight::Narrow } else { Weight::Broad }
+}
+
+fn is_source_file(w: &str) -> bool {
+    [".ts", ".tsx", ".js", ".jsx", ".mjs"].iter().any(|e| w.ends_with(e))
+}
+
+fn js_weight(prog: &str, args: &[&str]) -> Weight {
+    let args = skip_flags(args, &[]);
+    let Some(sub) = args.first() else { return Weight::Other };
+    let rest = &args[1..];
+    match (prog, *sub) {
+        ("bun", "test") => {
+            let named = rest.iter().any(|a| is_source_file(a) || matches!(*a, "-t" | "--test-name-pattern"));
+            if named { Weight::Narrow } else { Weight::Broad }
+        }
+        (_, "test") => Weight::Broad,
+        (_, "run") => match rest.first() {
+            Some(s) if matches!(*s, "test" | "build" | "check" | "lint" | "typecheck" | "tsc") => Weight::Broad,
+            _ => Weight::Other,
+        },
+        _ => Weight::Other,
+    }
+}
+
+fn weight_of(words: &[&str]) -> Weight {
+    let mut w = words;
+    loop {
+        let Some(&first) = w.first() else { return Weight::Other };
+        if is_assignment(first) || first.starts_with('$') || matches!(first, "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "}" | "time" | "exec" | "command" | "builtin" | "nohup" | "setsid" | "sudo" | "bunx" | "npx") {
+            w = &w[1..];
+            continue;
+        }
+        match base(first) {
+            "nice" | "ionice" => w = skip_flags(&w[1..], &["-n", "-c", "--adjustment"]),
+            "env" => {
+                let mut rest = skip_flags(&w[1..], &["-u", "-C", "-S"]);
+                while rest.first().is_some_and(|a| is_assignment(a)) {
+                    rest = &rest[1..];
+                }
+                w = rest;
+            }
+            "timeout" => {
+                let rest = skip_flags(&w[1..], &["-k", "-s", "--kill-after", "--signal"]);
+                w = rest.get(1..).unwrap_or(&[]);
+            }
+            "systemd-run" => {
+                w = skip_flags(
+                    &w[1..],
+                    &["-p", "--property", "-E", "--setenv", "-u", "--unit", "--working-directory", "--slice", "-M", "--machine", "--description", "--uid", "--gid", "--nice"],
+                )
+            }
+            "gpu-run" => w = w.iter().position(|a| *a == "--").map_or(&[][..], |p| &w[p + 1..]),
+            _ => break,
+        }
+    }
+    let prog = base(w[0]);
+    let args = &w[1..];
+    match prog {
+        "sh" | "bash" | "zsh" | "dash" => {
+            let mut rest = args;
+            let mut script = false;
+            while let Some(a) = rest.first() {
+                if !a.starts_with('-') {
+                    break;
+                }
+                script |= !a.starts_with("--") && a.contains('c');
+                rest = &rest[1..];
+            }
+            match rest.first() {
+                Some(text) if script => classify(text),
+                Some(path) => weight_of_script(base(path)),
+                None => Weight::Other,
+            }
+        }
+        "cargo" => cargo_weight(args),
+        "rustfmt" => Weight::Narrow,
+        "bun" | "npm" | "pnpm" | "yarn" => js_weight(prog, args),
+        "tsc" => {
+            if args.iter().any(|a| is_source_file(a)) { Weight::Narrow } else { Weight::Broad }
+        }
+        "pytest" | "py.test" => pytest_weight(args),
+        "python" | "python3" => match args.iter().position(|a| *a == "-m") {
+            Some(p) if args.get(p + 1) == Some(&"pytest") => pytest_weight(&args[p + 2..]),
+            _ => Weight::Other,
+        },
+        "go" => match args.first() {
+            Some(&"test") => {
+                if args.iter().any(|a| *a == "-run" || a.starts_with("-run=")) { Weight::Narrow } else { Weight::Broad }
+            }
+            Some(&"build") | Some(&"vet") => Weight::Broad,
+            _ => Weight::Other,
+        },
+        "make" | "gmake" | "gradle" | "gradlew" => Weight::Broad,
+        "docker" => match skip_flags(args, &[]).first() {
+            Some(&"build") | Some(&"buildx") => Weight::Broad,
+            _ => Weight::Other,
+        },
+        _ if w[0].contains('/') => weight_of_script(prog),
+        _ => Weight::Other,
+    }
+}
+
+fn pytest_weight(args: &[&str]) -> Weight {
+    let named = args.iter().any(|a| a.contains("::") || a.ends_with(".py") || *a == "-k");
+    if named { Weight::Narrow } else { Weight::Broad }
+}
+
+pub fn classify(command: &str) -> Weight {
+    segments(command)
+        .iter()
+        .map(|s| weight_of(&clean(s)))
+        .max()
+        .unwrap_or(Weight::Other)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub slow_secs: u64,
+    pub share_pct: u32,
+    pub min_session_secs: u64,
+    pub command_heavy: bool,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { slow_secs: SLOW_SECS, share_pct: CYCLE_SHARE_PCT, min_session_secs: MIN_SESSION_SECS, command_heavy: false }
+    }
+}
+
+struct Job {
+    command: String,
+    started: u64,
+    warned: bool,
+}
+
+#[derive(Default)]
+pub struct Watch {
+    limits: Limits,
+    pub split: ToolSplit,
+    now: u64,
+    edited: bool,
+    turn_slow: u32,
+    turn_fired: bool,
+    last_pct: Option<u32>,
+    jobs: HashMap<String, Job>,
+}
+
+fn minutes(secs: u64) -> String {
+    if secs < 60 { format!("{secs}s") } else { format!("{}m", secs / 60) }
+}
+
+impl Watch {
+    pub fn new(limits: Limits) -> Watch {
+        Watch { limits, ..Watch::default() }
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
+    }
+
+    pub fn begin_turn(&mut self) {
+        self.turn_slow = 0;
+        self.turn_fired = false;
+    }
+
+    fn tick(&mut self, now: u64) {
+        self.now = self.now.max(now);
+        self.split.active_secs = self.now;
+    }
+
+    pub fn edit(&mut self, now: u64) {
+        self.tick(now);
+        self.edited = true;
+    }
+
+    pub fn active_secs(&self) -> u64 {
+        self.now
+    }
+
+    pub fn run(&mut self, command: &str, took: u64, now: u64) -> Vec<String> {
+        self.account(command, took, now, true)
+    }
+
+    fn account(&mut self, command: &str, took: u64, now: u64, say_slow: bool) -> Vec<String> {
+        self.tick(now);
+        let weight = match classify(command) {
+            Weight::Narrow if took > self.limits.slow_secs => Weight::Broad,
+            w => w,
+        };
+        let mut lines = Vec::new();
+        match weight {
+            Weight::Other => self.split.other_secs += took,
+            Weight::Narrow => self.split.narrow_secs += took,
+            Weight::Broad => {
+                let cycle = std::mem::take(&mut self.edited);
+                if cycle {
+                    self.split.broad_runs += 1;
+                    self.split.broad_cycle_secs += took;
+                    if self.split.counted.len() < COUNTED_KEPT {
+                        let shown: String = command.chars().take(COUNTED_WIDTH).collect();
+                        self.split.counted.push(format!("{took}s broad: {shown}"));
+                    }
+                } else {
+                    self.split.other_secs += took;
+                }
+                if took > self.limits.slow_secs {
+                    self.split.slow_commands += 1;
+                    self.split.slow_secs += took;
+                    self.turn_slow += 1;
+                    if say_slow {
+                        lines.push(if cycle {
+                            format!("[slow: this took {took}s. Do the rest of the edits first and run this once at the end, not after each change.]")
+                        } else {
+                            format!("[slow: this took {took}s. One long run is fine, but do not repeat it after every edit.]")
+                        });
+                        if self.turn_slow == SLOW_TURN_LIMIT {
+                            lines.push(format!("[{SLOW_TURN_LIMIT} slow commands this turn. Stop running them between edits.]"));
+                        }
+                    }
+                }
+                if cycle && let Some(line) = self.share_line() {
+                    lines.push(line);
+                }
+            }
+        }
+        lines
+    }
+
+    fn share_line(&mut self) -> Option<String> {
+        let l = self.limits;
+        if l.command_heavy || self.turn_fired || self.now < l.min_session_secs || self.now == 0 {
+            return None;
+        }
+        let pct = (self.split.broad_cycle_secs * 100 / self.now) as u32;
+        let above = self.last_pct.map_or(l.share_pct, |p| p + SHARE_REPEAT_STEP_PCT.max(1));
+        if pct < l.share_pct.max(above) {
+            return None;
+        }
+        self.turn_fired = true;
+        self.last_pct = Some(pct);
+        Some(format!(
+            "[broad build, test and check runs that followed edits are {pct} percent of this session so far ({} of {}, {} broad runs). If this task is mostly commands (device, ops, investigation), carry on. Otherwise batch your edits and run checks once at the end.]",
+            minutes(self.split.broad_cycle_secs),
+            minutes(self.now),
+            self.split.broad_runs
+        ))
+    }
+
+    pub fn start_job(&mut self, handle: &str, command: &str, now: u64) {
+        self.tick(now);
+        self.jobs.insert(handle.to_string(), Job { command: command.to_string(), started: now, warned: false });
+    }
+
+    pub fn poll_running(&mut self, handle: &str, now: u64) -> Option<String> {
+        self.tick(now);
+        let slow = self.limits.slow_secs;
+        let job = self.jobs.get_mut(handle)?;
+        let secs = now.saturating_sub(job.started);
+        if job.warned || secs <= slow || classify(&job.command) == Weight::Other {
+            return None;
+        }
+        job.warned = true;
+        Some(format!("[slow: {handle} is still running after {secs}s. Do the rest of the edits first and read it once at the end.]"))
+    }
+
+    pub fn finish_job(&mut self, handle: &str, now: u64) -> Vec<String> {
+        let Some(job) = self.jobs.remove(handle) else { return Vec::new() };
+        let took = now.saturating_sub(job.started);
+        self.account(&job.command, took, now, !job.warned)
+    }
+}
+
+pub fn shares(split: &ToolSplit) -> Option<(u32, u32, u32)> {
+    if split.active_secs == 0 {
+        return None;
+    }
+    let pct = |n: u64| (n * 100 / split.active_secs) as u32;
+    Some((pct(split.broad_cycle_secs), pct(split.narrow_secs), pct(split.other_secs)))
+}
+
+#[cfg(test)]
+#[path = "commands_tests.rs"]
+mod tests;

@@ -73,6 +73,22 @@ pub struct ToolSplit {
     pub shell_ms: i64,
     #[serde(default)]
     pub other_ms: i64,
+    #[serde(default)]
+    pub slow_commands: u32,
+    #[serde(default)]
+    pub slow_secs: u64,
+    #[serde(default)]
+    pub broad_runs: u32,
+    #[serde(default)]
+    pub broad_cycle_secs: u64,
+    #[serde(default)]
+    pub narrow_secs: u64,
+    #[serde(default)]
+    pub other_secs: u64,
+    #[serde(default)]
+    pub active_secs: u64,
+    #[serde(default)]
+    pub counted: Vec<String>,
 }
 
 impl Phases {
@@ -85,6 +101,14 @@ impl Phases {
         self.tools.build_ms += o.tools.build_ms;
         self.tools.shell_ms += o.tools.shell_ms;
         self.tools.other_ms += o.tools.other_ms;
+        self.tools.slow_commands += o.tools.slow_commands;
+        self.tools.slow_secs += o.tools.slow_secs;
+        self.tools.broad_runs += o.tools.broad_runs;
+        self.tools.broad_cycle_secs += o.tools.broad_cycle_secs;
+        self.tools.narrow_secs += o.tools.narrow_secs;
+        self.tools.other_secs += o.tools.other_secs;
+        self.tools.active_secs += o.tools.active_secs;
+        self.tools.counted.extend(o.tools.counted.iter().cloned());
         self.review_wait_ms += o.review_wait_ms;
         self.provider_wait_ms += o.provider_wait_ms;
         self.harness_wait_ms += o.harness_wait_ms;
