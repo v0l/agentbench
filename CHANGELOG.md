@@ -9,17 +9,17 @@ All notable changes to Agentbench are listed here. The format follows
 ## [0.14.4] - 2026-12-15
 
 ### Added
-- Slow command warning. A worker is told when a command runs over 60 seconds, and when too much of the session goes on re-running broad build and test commands after edits. The lines are the settings `slow_secs` and `cycle_share_pct`, and the work record shows each session's command shares with a `command-heavy` label.
-- Finish gate. A DONE report that misses the gate summary, has no red then green run for a bug fix, has no clean duplicate check, or admits a gate was not run is sent back to the worker without a supervisor round. Set it per project with the `finish_gate` setting.
-- The autopilot picks the medium or high model by issue size and kind, and moves a worker to high on the second follow up or after three identical failures.
+- Slow command warning. A worker is told when a command runs over 60 seconds, and when too much of the session goes on re-running broad build and test commands after edits. The 60 seconds and the 50 percent share are settings (`slow_secs`, `cycle_share_pct`), the label `command-heavy` on an issue turns the share warning off, and the work record shows the command shares.
+- `agentbench issue work` shows three command shares for a session (check cycles, narrow runs, other commands) with the slow command count, and `--recompute` rebuilds the phase times from the stored messages of sessions that still exist (`--all` redoes rows that already have them).
+- Finish gate. When a worker's reply ends in a DONE line (BLOCKED is not gated), the harness checks for the gate summary, a red then green run for a bug fix, a clean duplicate check, and no admitted skipped gate. A reply that misses one goes back to the worker without a supervisor round. The gate command is the project's `finish_gate` setting, or `cargo test` when the repo has a Cargo.toml.
+- The autopilot starts a worker on the high model for design, review and release issues and for long bodies or many named files (the cuts come from the record of finished issues), and on medium otherwise. It moves a worker to high on the second follow up or after three identical failures.
 - `agentbench issue work` names more phases: queued, idle between turns, judge wait, merge wait and no live session, so time no longer goes unaccounted.
 - `agentbench issue work --summary` groups by `--by kind` and `--by model`.
 - A worker with open todo items is continued instead of being judged.
 
 ### Fixed
 - The issues API pages past 500 issues with `offset`.
-- The phone header chips have a proper tap target, and the quota row taps land on the right chip.
-- The remote git test pins its git identity, so it passes on a machine with none set.
+- The quota chip and the cost button on the phone header have a larger tap area, the quota row has more space above it, and the phone header is 6 px taller.
 - The first paint now waits for fonts to settle, and a dead font scan no longer holds it.
 
 ### Changed
