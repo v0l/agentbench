@@ -407,6 +407,53 @@ fn the_summary_shows_the_phase_table_with_the_unattributed_remainder() {
 }
 
 #[test]
+fn an_old_store_without_waits_gets_the_table_and_column_and_old_rows_still_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let steps = crate::store::schema_steps();
+        for (n, step) in steps[..steps.len() - 1].iter().enumerate() {
+            conn.execute_batch(step).unwrap();
+            conn.pragma_update(None, "user_version", n as i64 + 1).unwrap();
+        }
+        conn.execute("INSERT INTO issue_work (issue_id, session_id, started_at, active_ms) VALUES (5, 'abc', 1000, 777)", []).unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    let db = s.db_for_test();
+    let tables: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('issue_waits')", [], |r| r.get(0)).unwrap();
+    let column: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('issues') WHERE name = 'todo_at'", [], |r| r.get(0)).unwrap();
+    drop(db);
+    assert_eq!((tables, column), (6, 1));
+    assert_eq!(s.work_rows(5).unwrap()[0].active_ms, 777);
+}
+
+#[test]
+fn time_with_no_session_and_gone_sessions_are_named_from_the_row_intervals_and_the_judge_ledger() {
+    let (s, p, tree) = rig();
+    let i = issue(&s, p, &[], "");
+    let a = worker(&s, tree, i, "first");
+    let b = worker(&s, tree, i, "second");
+    s.delete_session(a).unwrap();
+    s.delete_session(b).unwrap();
+    {
+        let db = s.db_for_test();
+        db.execute("UPDATE issue_work SET started_at = 0, ended_at = 100000, active_ms = 40000 WHERE session_id = ?1", [a]).unwrap();
+        db.execute("UPDATE issue_work SET started_at = 300000, ended_at = 400000, active_ms = 50000 WHERE session_id = ?1", [b]).unwrap();
+        db.execute(
+            "INSERT INTO supervisor_log (kind, issue_id, arrived_at, closed_at, action) VALUES ('judge', ?1, 400000, 430000, 'judge_session')",
+            [i],
+        )
+        .unwrap();
+    }
+    let rows = s.work_rows(i).unwrap();
+    let w = s.compute_waits(i, &rows, Some(500_000), 500_000);
+    assert_eq!(w.no_session_ms, Some(300_000));
+    assert_eq!(w.judge_wait_ms, Some(30_000));
+    assert_eq!(w.idle_between_turns_ms, Some(80_000));
+}
+
+#[test]
 fn slow_planning_needs_eight_samples_and_then_the_quartile_range() {
     let history: Vec<i64> = (1..=8).map(|n| n * 60_000).collect();
     let text = work::slow_planning(22 * 60_000, &history).unwrap();

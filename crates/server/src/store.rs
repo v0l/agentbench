@@ -370,7 +370,8 @@ CREATE TABLE issue_waits (
     queued_reason TEXT NOT NULL DEFAULT '',
     idle_ms INTEGER,
     judge_ms INTEGER,
-    merge_ms INTEGER
+    merge_ms INTEGER,
+    nosession_ms INTEGER
 );
 "#,
 ];
