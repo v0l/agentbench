@@ -92,8 +92,25 @@ fn is_test_run(run: &Run) -> bool {
     weight(run) >= Weight::Narrow && summary_of(run).is_some()
 }
 
+fn clippy_part(gate: &str) -> Option<&str> {
+    gate.split("&&").map(str::trim).find(|p| p.contains("clippy"))
+}
+
+fn clippy_check(gate: &str, runs: &[Run]) -> Option<Check> {
+    let part = clippy_part(gate)?;
+    let last = runs.iter().rfind(|r| r.command.contains("clippy") && weight(r) >= Weight::Narrow);
+    match last {
+        Some(r) if !r.failed => None,
+        Some(_) => Some(Check::Missing(format!("the last clippy run failed; fix the warnings and run `{part}` again until it passes"))),
+        None => Some(Check::Missing(format!("no clippy run appears in your transcript; the project gate includes `{part}`, run it and show it passing"))),
+    }
+}
+
 fn summary_check(gate: Option<&str>, runs: &[Run]) -> Check {
     let Some(gate) = gate else { return Check::NotRequired("the project defines no gate command".into()) };
+    if let Some(missing) = clippy_check(gate, runs) {
+        return missing;
+    }
     let mine: Vec<&Run> = runs.iter().filter(|r| weight(r) == Weight::Broad && summary_of(r).is_some()).collect();
     let Some(last) = mine.last() else {
         return Check::Missing(format!("no whole project gate run (`{gate}`) with a summary line appears in your transcript; run it and quote its summary line"));

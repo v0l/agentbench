@@ -1052,17 +1052,25 @@ mod tests {
         let spec = "Change crates/server/src/work.rs.\n1. add the field\n2. print it\nCheck: run the work tests.";
         let long = format!("{spec} {}", "x".repeat(500));
         let many = "Touch a.rs b.rs c.rs d.rs.\n1. edit\nVerify with a test.";
-        let rows: [(&str, &str, &[&str], Option<&Cuts>, crate::ModelLevel); 8] = [
-            ("Add a column", spec, &[], Some(&cuts), Med),
-            ("Fix the crash", spec, &["bug"], Some(&cuts), Med),
-            ("Add a column", "make it nicer", &[], Some(&cuts), Med),
-            ("Add a column", spec, &["design"], Some(&cuts), High),
-            ("Review PR 4", spec, &[], Some(&cuts), High),
-            ("Add a column", &long, &[], Some(&cuts), High),
-            ("Add a column", many, &[], Some(&cuts), High),
-            ("Add a column", spec, &[], None, High),
+        struct Case<'a> {
+            title: &'a str,
+            body: &'a str,
+            labels: &'a [&'a str],
+            cuts: Option<&'a Cuts>,
+            expect: crate::ModelLevel,
+        }
+        let case = |title, body, labels, cuts, expect| Case { title, body, labels, cuts, expect };
+        let rows = [
+            case("Add a column", spec, &[][..], Some(&cuts), Med),
+            case("Fix the crash", spec, &["bug"][..], Some(&cuts), Med),
+            case("Add a column", "make it nicer", &[][..], Some(&cuts), Med),
+            case("Add a column", spec, &["design"][..], Some(&cuts), High),
+            case("Review PR 4", spec, &[][..], Some(&cuts), High),
+            case("Add a column", &long, &[][..], Some(&cuts), High),
+            case("Add a column", many, &[][..], Some(&cuts), High),
+            case("Add a column", spec, &[][..], None, High),
         ];
-        for (title, body, labels, cuts, want) in rows {
+        for Case { title, body, labels, cuts, expect: want } in rows {
             let labels: Vec<String> = labels.iter().map(|l| l.to_string()).collect();
             let got = choose_level(title, body, &labels, cuts);
             assert_eq!(got.level, want, "{title} {body:?}: {}", got.reason);

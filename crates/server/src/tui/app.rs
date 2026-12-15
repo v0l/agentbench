@@ -77,7 +77,7 @@ pub enum Reply {
     Changed(Result<Id, String>),
     Usage(agentbench_core::UsageReport),
     Pressure(Option<agentbench_core::HostPressure>),
-    Work(Option<agentbench_core::work::IssueWork>),
+    Work(Option<Box<agentbench_core::work::IssueWork>>),
     Base(Option<String>),
     Sent(String),
     SendFailed(String, String, bool),
@@ -354,7 +354,7 @@ impl App {
                 }
             }
             Reply::Work(w) => {
-                self.work = w;
+                self.work = w.map(|w| *w);
                 self.dirty = true;
             }
             Reply::Base(b) => {

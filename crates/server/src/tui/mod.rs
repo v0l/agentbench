@@ -286,7 +286,7 @@ impl Backend for Loop {
                     }
                     if let Some(issue) = app.session.as_ref().and_then(|s| s.issue_id) {
                         let net = self.net.clone();
-                        self.spawn(async move { Ok(Some(Reply::Work(net.issue_work(issue).await.ok()))) });
+                        self.spawn(async move { Ok(Some(Reply::Work(net.issue_work(issue).await.ok().map(Box::new)))) });
                     }
                 }
             }

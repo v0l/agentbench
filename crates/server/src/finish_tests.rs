@@ -14,6 +14,23 @@ fn input<'a>(runs: &'a [Run], reply: &'a str) -> Input<'a> {
 }
 
 #[test]
+fn a_gate_with_clippy_needs_a_green_clippy_run() {
+    let gate = "cargo test && cargo clippy --locked --workspace --all-targets -- -D warnings";
+    let clippy = "cargo clippy --locked --workspace --all-targets -- -D warnings";
+    let mut i = input(&[], "DONE #1");
+    i.gate = Some(gate);
+    let only_tests = [green()];
+    i.runs = &only_tests;
+    assert!(evaluate(&i).summary.missing().unwrap().contains("clippy"));
+    let red = [green(), run(clippy, "error: very complex type used", true)];
+    i.runs = &red;
+    assert!(evaluate(&i).summary.missing().unwrap().contains("failed"));
+    let both = [run(clippy, "Finished dev profile", false), green()];
+    i.runs = &both;
+    assert!(evaluate(&i).summary.missing().is_none());
+}
+
+#[test]
 fn a_clean_transcript_passes() {
     let runs = [green()];
     let f = evaluate(&input(&runs, "All done.\nDONE #1 tests:pass ok"));
