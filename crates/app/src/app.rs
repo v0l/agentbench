@@ -2792,6 +2792,10 @@ impl App {
         self.tray.ready()
     }
 
+    pub fn fonts_settled(&self) -> bool {
+        self.font_scan.is_none() && self.font_load.is_none()
+    }
+
     pub fn text_size(&self) -> f32 {
         self.face.size
     }

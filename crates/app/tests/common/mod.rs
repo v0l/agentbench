@@ -347,6 +347,13 @@ pub fn harness_cfg(storage: Vec<(String, String)>, cfg: Cfg) -> Harness<'static,
         h.input_mut().safe_area_insets =
             Some(egui::SafeAreaInsets(egui::epaint::MarginF32 { left, right, top, bottom }));
     }
+    let start = Instant::now();
+    while !h.state().fonts_settled() {
+        assert!(start.elapsed() < wait_ceiling(), "the fonts never settled");
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.run_steps(3);
     h
 }
 
