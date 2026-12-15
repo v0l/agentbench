@@ -134,7 +134,11 @@ jobs:
         run: |
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdkmanager" --licenses >/dev/null || true
-          "$sdkmanager" "platforms;android-34" "build-tools;34.0.0" "ndk;28.2.13676358"
+          for try in 1 2 3; do
+            "$sdkmanager" "platforms;android-34" "build-tools;34.0.0" "ndk;28.2.13676358" && break
+            [ "$try" = 3 ] && exit 1
+            sleep 20
+          done
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - run: cargo install cargo-ndk --locked
       - name: Debug keystore
