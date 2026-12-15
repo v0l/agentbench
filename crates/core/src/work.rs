@@ -190,6 +190,174 @@ pub struct WorkTimes {
     pub phases: Phases,
     #[serde(default)]
     pub slow_planning: Option<String>,
+    #[serde(default)]
+    pub waits: Waits,
+    #[serde(default)]
+    pub unattributed_ms: Option<i64>,
+    #[serde(default)]
+    pub flag: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Waits {
+    #[serde(default)]
+    pub queued_ms: Option<i64>,
+    #[serde(default)]
+    pub queued_reason: String,
+    #[serde(default)]
+    pub idle_between_turns_ms: Option<i64>,
+    #[serde(default)]
+    pub judge_wait_ms: Option<i64>,
+    #[serde(default)]
+    pub merge_wait_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PhaseTotals {
+    #[serde(default)]
+    pub issues: usize,
+    #[serde(default)]
+    pub elapsed_ms: i64,
+    #[serde(default)]
+    pub active_ms: i64,
+    #[serde(default)]
+    pub provider_wait_ms: i64,
+    #[serde(default)]
+    pub harness_wait_ms: i64,
+    #[serde(default)]
+    pub queued_ms: i64,
+    #[serde(default)]
+    pub idle_between_turns_ms: i64,
+    #[serde(default)]
+    pub judge_wait_ms: i64,
+    #[serde(default)]
+    pub merge_wait_ms: i64,
+    #[serde(default)]
+    pub unattributed_ms: i64,
+    #[serde(default)]
+    pub unknown_queued: usize,
+    #[serde(default)]
+    pub unknown_idle: usize,
+    #[serde(default)]
+    pub unknown_judge: usize,
+    #[serde(default)]
+    pub unknown_merge: usize,
+    #[serde(default)]
+    pub flagged: usize,
+}
+
+pub fn split_waits(gaps: &[(i64, i64)], verdicts: &[(i64, bool)]) -> (i64, i64, i64) {
+    let (mut idle, mut judge, mut merge) = (0, 0, 0);
+    for &(s, e) in gaps {
+        let e = e.max(s);
+        let pass = verdicts.iter().filter(|(v, p)| *p && *v >= s && *v <= e).map(|(v, _)| *v).min();
+        let any = verdicts.iter().filter(|(v, _)| *v >= s && *v <= e).map(|(v, _)| *v).min();
+        match (pass, any) {
+            (Some(v), _) => {
+                judge += v - s;
+                merge += e - v;
+            }
+            (None, Some(v)) => {
+                judge += v - s;
+                idle += e - v;
+            }
+            _ => idle += e - s,
+        }
+    }
+    (idle, judge, merge)
+}
+
+pub fn busy_union(rows: &[WorkRow], end: i64) -> i64 {
+    let mut spans: Vec<(i64, i64)> = rows
+        .iter()
+        .map(|r| {
+            let stop = r.ended_at.unwrap_or(end).min(end).max(r.started_at);
+            (r.started_at, (r.started_at + r.active_ms.max(0)).min(stop))
+        })
+        .filter(|(s, e)| e > s)
+        .collect();
+    spans.sort();
+    let mut total = 0;
+    let mut reach = i64::MIN;
+    for (s, e) in spans {
+        let s = s.max(reach);
+        if e > s {
+            total += e - s;
+        }
+        reach = reach.max(e);
+    }
+    total
+}
+
+pub fn explain(times: &mut WorkTimes, waits: Waits) {
+    let t = &times.phases;
+    let known = times.active_ms
+        + t.provider_wait_ms
+        + t.harness_wait_ms
+        + waits.idle_between_turns_ms.unwrap_or(0)
+        + waits.judge_wait_ms.unwrap_or(0)
+        + waits.merge_wait_ms.unwrap_or(0);
+    let complete = waits.idle_between_turns_ms.is_some() && waits.judge_wait_ms.is_some();
+    times.unattributed_ms = complete.then_some(times.elapsed_ms - known);
+    if let Some(rest) = times.unattributed_ms
+        && rest < 0
+        && times.flag.is_none()
+    {
+        times.flag = Some(format!("phases add up to {} more than elapsed", fmt_ms((-rest) as f64)));
+    }
+    times.waits = waits;
+}
+
+pub fn phase_totals(samples: &[Sample]) -> PhaseTotals {
+    let mut t = PhaseTotals { issues: samples.len(), ..Default::default() };
+    for s in samples {
+        t.elapsed_ms += s.elapsed_ms;
+        t.active_ms += s.active_ms;
+        t.provider_wait_ms += s.provider_wait_ms;
+        t.harness_wait_ms += s.harness_wait_ms;
+        let w = &s.waits;
+        for (value, sum, unknown) in [
+            (w.queued_ms, &mut t.queued_ms, &mut t.unknown_queued),
+            (w.idle_between_turns_ms, &mut t.idle_between_turns_ms, &mut t.unknown_idle),
+            (w.judge_wait_ms, &mut t.judge_wait_ms, &mut t.unknown_judge),
+            (w.merge_wait_ms, &mut t.merge_wait_ms, &mut t.unknown_merge),
+        ] {
+            match value {
+                Some(v) => *sum += v,
+                None => *unknown += 1,
+            }
+        }
+        match s.unattributed_ms {
+            Some(u) => t.unattributed_ms += u.max(0),
+            None => t.unattributed_ms += (s.elapsed_ms - s.active_ms - s.provider_wait_ms - s.harness_wait_ms).max(0),
+        }
+        if s.flag.is_some() {
+            t.flagged += 1;
+        }
+    }
+    t
+}
+
+pub fn phase_table(t: &PhaseTotals) -> String {
+    let pct = |ms: i64| if t.elapsed_ms > 0 { format!("{:.0}%", ms as f64 * 100.0 / t.elapsed_ms as f64) } else { "0%".into() };
+    let row = |name: &str, ms: i64, unknown: usize| {
+        let note = if unknown > 0 { format!(" ({unknown} unknown)") } else { String::new() };
+        format!("  {name:<22}{:>10} {:>5}{note}\n", fmt_ms(ms as f64), pct(ms))
+    };
+    let mut out = format!("time over {} issues\n", t.issues);
+    out.push_str(&row("elapsed", t.elapsed_ms, 0));
+    out.push_str(&row("active", t.active_ms, 0));
+    out.push_str(&row("provider wait", t.provider_wait_ms, 0));
+    out.push_str(&row("harness wait", t.harness_wait_ms, 0));
+    out.push_str(&row("idle between turns", t.idle_between_turns_ms, t.unknown_idle));
+    out.push_str(&row("judge wait", t.judge_wait_ms, t.unknown_judge));
+    out.push_str(&row("merge wait", t.merge_wait_ms, t.unknown_merge));
+    out.push_str(&row("unattributed", t.unattributed_ms, 0));
+    out.push_str(&format!("  queued before the first session (not in elapsed): {}{}\n", fmt_ms(t.queued_ms as f64), if t.unknown_queued > 0 { format!(" ({} unknown)", t.unknown_queued) } else { String::new() }));
+    if t.flagged > 0 {
+        out.push_str(&format!("  {} rows flagged as not trusted\n", t.flagged));
+    }
+    out
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -307,6 +475,16 @@ pub struct Sample {
     pub narrow_pct: f64,
     #[serde(default)]
     pub other_pct: f64,
+    #[serde(default)]
+    pub provider_wait_ms: i64,
+    #[serde(default)]
+    pub harness_wait_ms: i64,
+    #[serde(default)]
+    pub waits: Waits,
+    #[serde(default)]
+    pub unattributed_ms: Option<i64>,
+    #[serde(default)]
+    pub flag: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -355,6 +533,8 @@ pub struct WorkSummary {
     pub by: String,
     #[serde(default)]
     pub groups: Vec<WorkGroup>,
+    #[serde(default)]
+    pub phases: PhaseTotals,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -436,7 +616,13 @@ pub fn times(rows: &[WorkRow], judge_rounds: usize, completed_at: Option<i64>, n
     for r in rows {
         phases.add(&r.phases);
     }
-    let active_ms: i64 = rows.iter().map(|r| (r.active_ms - r.phases.provider_wait_ms - r.phases.harness_wait_ms).max(0)).sum();
+    let mut active_ms: i64 = rows.iter().map(|r| (r.active_ms - r.phases.provider_wait_ms - r.phases.harness_wait_ms).max(0)).sum();
+    let mut flag = None;
+    if active_ms > elapsed_ms {
+        let recorded = active_ms;
+        active_ms = busy_union(rows, end).min(elapsed_ms);
+        flag = Some(format!("active time {} is above elapsed {}, recomputed from the session intervals as {}", fmt_ms(recorded as f64), fmt_ms(elapsed_ms as f64), fmt_ms(active_ms as f64)));
+    }
     let takeovers = rows.iter().filter(|r| r.outcome == "takeover").count();
     WorkTimes {
         elapsed_ms,
@@ -448,6 +634,9 @@ pub fn times(rows: &[WorkRow], judge_rounds: usize, completed_at: Option<i64>, n
         finished: completed_at.is_some(),
         phases,
         slow_planning: None,
+        waits: Waits::default(),
+        unattributed_ms: None,
+        flag,
     }
 }
 
@@ -617,7 +806,7 @@ pub fn summarise(samples: &[Sample], by: &str) -> WorkSummary {
         })
         .collect();
     groups.sort_by(|a, b| a.key.cmp(&b.key));
-    WorkSummary { by: by.into(), groups }
+    WorkSummary { by: by.into(), groups, phases: phase_totals(samples) }
 }
 
 pub const CSV_HEADER: &str = "group,count,elapsed_p25_ms,elapsed_median_ms,elapsed_p75_ms,elapsed_max_ms,active_p25_ms,active_median_ms,active_p75_ms,active_max_ms,tokens_in_p25,tokens_in_median,tokens_in_p75,tokens_in_max,tokens_out_p25,tokens_out_median,tokens_out_p75,tokens_out_max,cost_p25_usd,cost_median_usd,cost_p75_usd,cost_max_usd,judge_rounds_p25,judge_rounds_median,judge_rounds_p75,judge_rounds_max";
@@ -756,6 +945,53 @@ mod tests {
         let open = times(&rows, 0, None, 11_000);
         assert_eq!((open.elapsed_ms, open.waiting_ms, open.finished), (10_000, 4_000, false));
         assert_eq!(times(&[], 3, None, 5).judge_rounds, 3);
+    }
+
+    #[test]
+    fn a_row_shaped_like_2436_is_recomputed_from_the_union_of_session_intervals_and_flagged() {
+        let hour = 3_600_000;
+        let rows = vec![
+            WorkRow { session_id: "a".into(), started_at: 0, ended_at: Some(2 * hour), active_ms: 90 * hour, ..Default::default() },
+            WorkRow { session_id: "b".into(), started_at: hour, ended_at: Some(155 * 60_000), active_ms: 5_500 * 60_000, ..Default::default() },
+        ];
+        let t = times(&rows, 0, Some(155 * 60_000), 0);
+        assert_eq!(t.elapsed_ms, 155 * 60_000);
+        assert!(t.active_ms <= t.elapsed_ms, "{t:?}");
+        assert_eq!(t.active_ms, 155 * 60_000);
+        assert!(t.flag.as_deref().unwrap().contains("above elapsed"));
+    }
+
+    #[test]
+    fn overlapping_sessions_are_not_summed_twice() {
+        let rows = vec![
+            WorkRow { started_at: 0, ended_at: Some(10_000), active_ms: 10_000, ..Default::default() },
+            WorkRow { started_at: 5_000, ended_at: Some(15_000), active_ms: 10_000, ..Default::default() },
+        ];
+        assert_eq!(busy_union(&rows, 20_000), 15_000);
+    }
+
+    #[test]
+    fn waits_split_a_gap_at_the_verdict_and_leave_unknown_unknown() {
+        let (idle, judge, merge) = split_waits(&[(0, 100), (200, 300)], &[(40, true), (250, false)]);
+        assert_eq!((idle, judge, merge), (50, 90, 60));
+        let mut t = WorkTimes { elapsed_ms: 1_000, active_ms: 400, ..Default::default() };
+        explain(&mut t, Waits { idle_between_turns_ms: Some(100), judge_wait_ms: Some(200), merge_wait_ms: Some(100), ..Default::default() });
+        assert_eq!(t.unattributed_ms, Some(200));
+        let mut u = WorkTimes { elapsed_ms: 1_000, active_ms: 400, ..Default::default() };
+        explain(&mut u, Waits::default());
+        assert_eq!(u.unattributed_ms, None);
+    }
+
+    #[test]
+    fn the_phase_table_names_unknown_rows_and_the_remainder() {
+        let mut s = sample(1, 100, 1.0);
+        s.waits = Waits { idle_between_turns_ms: Some(50), judge_wait_ms: Some(50), merge_wait_ms: Some(0), queued_ms: Some(10), ..Default::default() };
+        s.unattributed_ms = Some(100);
+        let other = sample(2, 100, 1.0);
+        let t = phase_totals(&[s, other]);
+        assert_eq!((t.unknown_idle, t.unknown_queued), (1, 1));
+        let text = phase_table(&t);
+        assert!(text.contains("unattributed") && text.contains("1 unknown"), "{text}");
     }
 
     #[test]

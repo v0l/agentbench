@@ -362,6 +362,17 @@ ALTER TABLE issue_work ADD COLUMN provider_wait_ms INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE issue_work ADD COLUMN harness_wait_ms INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE issue_work ADD COLUMN first_edit_at INTEGER;
 "#,
+    r#"
+ALTER TABLE issues ADD COLUMN todo_at INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE issue_waits (
+    issue_id INTEGER PRIMARY KEY,
+    queued_ms INTEGER,
+    queued_reason TEXT NOT NULL DEFAULT '',
+    idle_ms INTEGER,
+    judge_ms INTEGER,
+    merge_ms INTEGER
+);
+"#,
 ];
 
 #[cfg(test)]
@@ -881,6 +892,7 @@ pub struct IssuePage {
     pub project: Option<Id>,
     pub cursor: Option<Id>,
     pub limit: usize,
+    pub offset: usize,
     pub summary: bool,
 }
 
@@ -1835,12 +1847,12 @@ impl Store {
         let db = self.db();
         let columns = if page.summary { ISSUE_SUMMARY } else { "*" };
         let sql = format!(
-            "SELECT {columns} FROM issues WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR project_id = ?2) AND (?3 IS NULL OR id < ?3) ORDER BY id DESC LIMIT ?4"
+            "SELECT {columns} FROM issues WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR project_id = ?2) AND (?3 IS NULL OR id < ?3) ORDER BY id DESC LIMIT ?4 OFFSET ?5"
         );
         let mut stmt = db.prepare(&sql)?;
         let mut issues: Vec<Issue> = stmt
             .query_map(
-                params![page.state.map(|s| s.as_str()), page.project, page.cursor, page.limit as i64],
+                params![page.state.map(|s| s.as_str()), page.project, page.cursor, page.limit as i64, page.offset as i64],
                 issue_row,
             )?
             .collect::<rusqlite::Result<_>>()?;
@@ -2034,6 +2046,7 @@ impl Store {
         }
         self.sync_waiting_gpu(id)?;
         if new.state.unwrap_or(IssueState::Todo) == IssueState::Todo {
+            self.db().execute("UPDATE issues SET todo_at = ?2 WHERE id = ?1", params![id, t])?;
             self.resume_project(new.project_id, &format!("todo issue #{id} filed"))?;
         }
         self.issue(id)
@@ -2116,6 +2129,9 @@ impl Store {
         }
         if was_done && issue.state != IssueState::Done {
             let _ = self.work_reopen(id);
+        }
+        if issue.state == IssueState::Todo && (before.state != IssueState::Todo || (before.goal.is_none() && issue.goal.is_some())) {
+            self.db().execute("UPDATE issues SET todo_at = ?2 WHERE id = ?1", params![id, now()])?;
         }
         if patch.depends_on.is_some() || patch.body.is_some() || patch.title.is_some() {
             self.sync_waiting_gpu(id)?;
