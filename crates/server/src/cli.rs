@@ -278,6 +278,12 @@ pub enum IssueAction {
         recompute: bool,
         #[arg(long, requires = "recompute", help = "Recompute rows that already have phase times too.")]
         all: bool,
+        #[arg(long, help = "Show the time table over all finished issues.")]
+        summary: bool,
+        #[arg(long, requires = "summary", help = "Only this project, by name or id.")]
+        project: Option<String>,
+        #[arg(long, requires = "summary", help = "Only issues completed since a span (30m, 2h, 1d, 1w) or a time in ms.")]
+        since: Option<String>,
     },
     List {
         #[arg(long)]
@@ -1483,11 +1489,19 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
-    if let Some(Command::Issue { action: IssueAction::Work { id, recompute, all } }) = &cli.command {
+    if let Some(Command::Issue { action: IssueAction::Work { id, recompute, all, summary, project, since } }) = &cli.command {
+        if *summary {
+            let action = WorkAction::Summary { project: project.clone(), label: None, model: None, since: since.clone(), goal: None, by: "all".into(), csv: false };
+            let out = work_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), action).await?;
+            println!("{out}");
+            return Ok(());
+        }
         if *recompute {
             let store = Store::open_with_memory(&home.join("agentbench.db"), crate::memory::default_root()).map_err(|e| e.0)?;
             let (done, gone) = store.work_recompute(*all).map_err(|e| e.0)?;
+            let (known, unknown) = store.work_recompute_waits().map_err(|e| e.0)?;
             println!("recomputed {done} sessions; {gone} have no stored messages left, so their totals stay as recorded");
+            println!("waits named for {known} issues; {unknown} cannot be backfilled and stay unknown");
             return Ok(());
         }
         let id = id.ok_or("give an issue id")?;

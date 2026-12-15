@@ -1400,19 +1400,21 @@ struct IssuesQuery {
     #[serde(default)]
     limit: Option<usize>,
     #[serde(default)]
+    offset: Option<usize>,
+    #[serde(default)]
     summary: bool,
 }
 
-const ISSUE_PAGE_MAX: usize = 500;
-
 impl IssuesQuery {
     fn page(&self) -> Option<crate::store::IssuePage> {
-        let paged = self.state.is_some() || self.project.is_some() || self.cursor.is_some() || self.limit.is_some() || self.summary;
+        let paged = self.state.is_some() || self.project.is_some() || self.cursor.is_some() || self.limit.is_some() || self.offset.is_some() || self.summary;
+        let default_limit = if self.offset.is_some() { i64::MAX as usize } else { agentbench_core::DONE_PAGE };
         paged.then(|| crate::store::IssuePage {
             state: self.state.as_deref().map(|s| agentbench_core::IssueState::parse(s).unwrap_or(agentbench_core::IssueState::Unknown)),
             project: self.project,
             cursor: self.cursor,
-            limit: self.limit.unwrap_or(agentbench_core::DONE_PAGE).clamp(1, ISSUE_PAGE_MAX),
+            limit: self.limit.unwrap_or(default_limit).clamp(1, i64::MAX as usize),
+            offset: self.offset.unwrap_or(0),
             summary: self.summary,
         })
     }
@@ -4745,6 +4747,27 @@ mod tests {
         assert_eq!(deps["blocks"], json!([theirs["id"]]));
         assert!(!deps.to_string().contains("theirs"));
         assert_eq!(call(&f.app, "GET", &format!("/api/issues/{}/comments", theirs["id"]), None, tok).await.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn the_issues_api_pages_past_500_with_offset_and_a_big_limit() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let store = f.api.runner.store();
+        for k in 0..650 {
+            store.add_issue(&agentbench_core::NewIssue { project_id: pid, title: format!("n{k}"), ..Default::default() }).unwrap();
+        }
+        let (_, all) = call(&f.app, "GET", "/api/issues?limit=100000", None, T).await;
+        assert_eq!(all.as_array().unwrap().len(), 650);
+        let (_, first) = call(&f.app, "GET", "/api/issues?limit=500", None, T).await;
+        assert_eq!(first.as_array().unwrap().len(), 500);
+        let (_, rest) = call(&f.app, "GET", "/api/issues?limit=500&offset=500", None, T).await;
+        assert_eq!(rest.as_array().unwrap().len(), 150);
+        let (_, tail) = call(&f.app, "GET", "/api/issues?offset=600", None, T).await;
+        assert_eq!(tail.as_array().unwrap().len(), 50);
+        let last = rest.as_array().unwrap().last().unwrap()["id"].as_i64().unwrap();
+        let smallest = all.as_array().unwrap().iter().map(|i| i["id"].as_i64().unwrap()).min().unwrap();
+        assert_eq!(last, smallest);
     }
 
     #[tokio::test]

@@ -282,7 +282,9 @@ impl Store {
             let Some((at, rounds, facts)) = self.record_of(id)? else { continue };
             let rows = self.work_rows(id)?;
             let t = work::totals(&rows);
-            let times = work::times(&rows, rounds as usize, Some(at), at);
+            let mut times = work::times(&rows, rounds as usize, Some(at), at);
+            let waits = self.waits_for(id, &rows, Some(at), at);
+            work::explain(&mut times, waits);
             let (broad, narrow, other) = agentbench_core::commands::shares(&times.phases.tools).map_or((0.0, 0.0, 0.0), |(a, b, c)| (a as f64, b as f64, c as f64));
             let title = self.issue(id).map(|i| i.title).unwrap_or_default();
             out.push(Sample {
@@ -304,6 +306,11 @@ impl Store {
                 cost_usd: t.cost_usd,
                 judge_rounds: rounds as usize,
                 completed_at: at,
+                provider_wait_ms: times.phases.provider_wait_ms,
+                harness_wait_ms: times.phases.harness_wait_ms,
+                waits: times.waits.clone(),
+                unattributed_ms: times.unattributed_ms,
+                flag: times.flag.clone(),
             });
         }
         Ok(out)
@@ -360,6 +367,8 @@ impl Store {
         }
         let estimate = self.work_estimate(&self.work_query_for(&issue))?;
         let mut times = work::times(&rows_now, rounds, completed, now);
+        let waits = self.waits_for(id, &rows_now, completed, now);
+        work::explain(&mut times, waits);
         times.slow_planning = work::slow_planning(times.phases.planning_ms, &self.planning_history(issue.project_id, id)?);
         Ok(IssueWork {
             issue_id: id,
@@ -593,7 +602,31 @@ pub fn summary_text(s: &WorkSummary) -> String {
             cell(&g.other_pct, |p| format!("{p:.0}%")),
         ));
     }
-    out.push_str("Each figure is the median, then the 25 to 75 percent range and the max.");
+    out.push_str("Each figure is the median, then the 25 to 75 percent range and the max.\n");
+    out.push_str(work::phase_table(&s.phases).trim_end());
+    out
+}
+
+pub fn wait_lines(t: &agentbench_core::work::WorkTimes) -> String {
+    let m = |v: Option<i64>| v.map_or_else(|| "unknown".to_string(), |v| work::fmt_ms(v as f64));
+    let w = &t.waits;
+    let reason = if w.queued_reason.is_empty() { String::new() } else { format!(" ({})", w.queued_reason) };
+    let mut out = format!(
+        "time: elapsed {}, active {}, provider wait {}, harness wait {}, idle between turns {}, judge wait {}, merge wait {}, unattributed {}; queued before the first session {}{}\n",
+        work::fmt_ms(t.elapsed_ms as f64),
+        work::fmt_ms(t.active_ms as f64),
+        work::fmt_ms(t.phases.provider_wait_ms as f64),
+        work::fmt_ms(t.phases.harness_wait_ms as f64),
+        m(w.idle_between_turns_ms),
+        m(w.judge_wait_ms),
+        m(w.merge_wait_ms),
+        m(t.unattributed_ms),
+        m(w.queued_ms),
+        reason,
+    );
+    if let Some(f) = &t.flag {
+        out.push_str(&format!("not trusted: {f}\n"));
+    }
     out
 }
 
@@ -616,12 +649,13 @@ pub fn issue_text(w: &IssueWork) -> String {
         w.times.judge_rounds,
         if w.times.finished { "" } else { " (still open)" },
     ));
-    if w.times.phases.recorded() {
+    if w.times.phases.recorded() || w.times.unattributed_ms.is_some() {
         out.push_str(&format!("{}\n", work::phase_line(&w.times.phases)));
         if let Some(line) = work::command_line(&w.times.phases.tools) {
             out.push_str(&format!("{line}\n"));
         }
     }
+    out.push_str(&wait_lines(&w.times));
     if let Some(s) = &w.times.slow_planning {
         out.push_str(&format!("{s}\n"));
     }

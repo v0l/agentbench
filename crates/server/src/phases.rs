@@ -66,6 +66,22 @@ fn is_user(entry: &Entry) -> bool {
     matches!(entry, Entry::User { .. })
 }
 
+pub fn turn_gaps(rows: &[Message], end: i64) -> Vec<(i64, i64)> {
+    let mut gaps = Vec::new();
+    for (i, m) in rows.iter().enumerate() {
+        match rows.get(i + 1) {
+            Some(n) if is_user(&n.entry) && i > 0 && !matches!(kind_of(&m.entry), Kind::Provider | Kind::Harness) => {
+                gaps.push((m.created_at, n.created_at.max(m.created_at)));
+            }
+            None if i > 0 && !matches!(kind_of(&m.entry), Kind::Provider | Kind::Harness) && end > m.created_at => {
+                gaps.push((m.created_at, end));
+            }
+            _ => {}
+        }
+    }
+    gaps
+}
+
 pub fn phase_times(rows: &[Message], now: i64) -> Phases {
     phase_times_with(rows, now, agentbench_core::commands::Limits::default())
 }

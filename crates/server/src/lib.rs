@@ -81,6 +81,7 @@ pub mod web_search;
 pub mod worktree_sweep;
 pub mod work;
 pub mod phases;
+pub mod waits;
 pub mod engine;
 pub mod audio;
 

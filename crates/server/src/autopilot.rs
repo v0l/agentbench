@@ -441,6 +441,7 @@ pub struct Picked {
     pub skipped: Vec<(Id, &'static str)>,
     pub no_vision: Vec<Id>,
     pub waiting: Vec<(Id, Vec<Id>)>,
+    pub capped: Vec<Id>,
 }
 
 pub struct Room<'a> {
@@ -469,7 +470,7 @@ pub fn pick(issues: &[Issue], room: &Room) -> Picked {
     });
     let mut by_project = room.running_by_project.clone();
     let mut running = room.running;
-    let mut out = Picked { issues: Vec::new(), skipped: Vec::new(), no_vision: Vec::new(), waiting: Vec::new() };
+    let mut out = Picked { issues: Vec::new(), skipped: Vec::new(), no_vision: Vec::new(), waiting: Vec::new(), capped: Vec::new() };
     for i in todo {
         let vision = (room.vision)(i.project_id);
         let mirrored = i.source == agentbench_core::IssueSource::Github;
@@ -486,6 +487,7 @@ pub fn pick(issues: &[Issue], room: &Room) -> Picked {
             } else if !(room.git_repo)(i.project_id) {
                 out.skipped.push((i.id, "its project is not a git repo"));
             } else if running >= room.cap || *by_project.get(&i.project_id).unwrap_or(&0) >= room.project_cap {
+                out.capped.push(i.id);
                 continue;
             } else {
                 running += 1;
@@ -514,6 +516,7 @@ pub fn pick(issues: &[Issue], room: &Room) -> Picked {
             out.skipped.push((i.id, "its project is not a git repo"));
         } else if running >= room.cap || *by_project.get(&i.project_id).unwrap_or(&0) >= room.project_cap
         {
+            out.capped.push(i.id);
             continue;
         } else {
             running += 1;
@@ -2151,6 +2154,9 @@ impl Autopilot {
         let configured = number(store, CAP, DEFAULT_CAP);
         let cap = self.effective_cap(configured);
         if cap == 0 {
+            for i in store.issues().unwrap_or_default().iter().filter(|i| i.state == IssueState::Todo && i.goal.is_some()) {
+                self.log_once(Some(i.project_id), Some(i.id), &format!("queued #{}: host pressure holds the worker cap at 0", i.id));
+            }
             return;
         }
         let workers = store.workers().unwrap_or_default();
@@ -2197,6 +2203,10 @@ impl Autopilot {
         for (id, why) in &picked.skipped {
             let project = issues.iter().find(|i| i.id == *id).map(|i| i.project_id);
             self.log_once(project, Some(*id), &format!("skipped #{id}: {why}"));
+        }
+        for id in &picked.capped {
+            let project = issues.iter().find(|i| i.id == *id).map(|i| i.project_id);
+            self.log_once(project, Some(*id), &format!("queued #{id}: worker cap reached"));
         }
         for (id, on) in &picked.waiting {
             let project = issues.iter().find(|i| i.id == *id).map(|i| i.project_id);

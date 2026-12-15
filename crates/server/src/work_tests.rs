@@ -294,7 +294,7 @@ fn provider_wait_is_stored_and_left_out_of_active_time() {
     assert_eq!(row.phases.first_edit_at, Some(20_000));
     {
         let db = s.db_for_test();
-        db.execute("UPDATE issue_work SET active_ms = 3700000", []).unwrap();
+        db.execute("UPDATE issue_work SET active_ms = 3700000, started_at = 0", []).unwrap();
     }
     let report = s.issue_work(i).unwrap();
     assert_eq!(report.times.active_ms, 100_000);
@@ -350,6 +350,107 @@ fn an_old_database_gets_the_phase_columns_with_zero_defaults() {
     let rows = s.work_rows(5).unwrap();
     assert_eq!(rows[0].active_ms, 777);
     assert_eq!(rows[0].phases, Default::default());
+}
+
+#[test]
+fn waits_name_judge_idle_and_merge_time_from_messages_and_verdicts_and_leave_gone_sessions_unknown() {
+    let (s, p, tree) = rig();
+    let i = issue(&s, p, &[], "");
+    let w = quota_session(&s, tree, i);
+    s.set_status(w, SessionStatus::Idle).unwrap();
+    s.add_verdict(w, Some(i), None, "concluded_pass", "r", None, "x", w).unwrap();
+    {
+        let db = s.db_for_test();
+        db.execute("UPDATE verdicts SET created_at = 3_680_000", []).unwrap();
+        db.execute("UPDATE issue_work SET started_at = 0, ended_at = 4_000_000", []).unwrap();
+    }
+    let rows = s.work_rows(i).unwrap();
+    let waits = s.compute_waits(i, &rows, Some(4_000_000), 4_000_000);
+    assert_eq!((waits.idle_between_turns_ms, waits.judge_wait_ms, waits.merge_wait_ms), (Some(290_000), Some(40_000), Some(20_000)));
+    s.delete_session(w).unwrap();
+    let rows = s.work_rows(i).unwrap();
+    let gone = s.compute_waits(i, &rows, Some(4_000_000), 4_000_000);
+    assert!(gone.idle_between_turns_ms.is_some() && gone.no_session_ms.is_some());
+}
+
+#[test]
+fn queued_time_runs_from_todo_to_the_first_session_with_the_autopilot_reason() {
+    let (s, p, tree) = rig();
+    let i = issue(&s, p, &[], "");
+    {
+        let db = s.db_for_test();
+        db.execute("UPDATE issues SET todo_at = 1000 WHERE id = ?1", [i]).unwrap();
+    }
+    let w = worker(&s, tree, i, "worker");
+    {
+        let db = s.db_for_test();
+        db.execute("UPDATE issue_work SET started_at = 61000", []).unwrap();
+        db.execute("INSERT INTO autopilot_log (project_id, issue_id, text, created_at) VALUES (?1, ?2, 'queued: worker cap reached', 5000)", params![p, i]).unwrap();
+    }
+    let _ = w;
+    let waits = s.compute_waits(i, &s.work_rows(i).unwrap(), None, 70_000);
+    assert_eq!((waits.queued_ms, waits.queued_reason.as_str()), (Some(60_000), "cap"));
+    for (line, reason) in [("quota paused", "quota"), ("skipped #1: waiting on #2", "dependency"), ("host pressure on the primary", "memory pressure")] {
+        assert_eq!(crate::waits::reason_of(line), Some(reason));
+    }
+}
+
+#[test]
+fn the_summary_shows_the_phase_table_with_the_unattributed_remainder() {
+    let (s, p, tree) = rig();
+    let i = issue(&s, p, &[], "");
+    let w = quota_session(&s, tree, i);
+    s.set_status(w, SessionStatus::Idle).unwrap();
+    complete(&s, i);
+    let text = crate::work::summary_text(&s.work_summary(&SummaryFilter::default(), "all").unwrap());
+    assert!(text.contains("unattributed") && text.contains("judge wait") && text.contains("idle between turns"), "{text}");
+}
+
+#[test]
+fn an_old_store_without_waits_gets_the_table_and_column_and_old_rows_still_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let steps = crate::store::schema_steps();
+        for (n, step) in steps[..steps.len() - 1].iter().enumerate() {
+            conn.execute_batch(step).unwrap();
+            conn.pragma_update(None, "user_version", n as i64 + 1).unwrap();
+        }
+        conn.execute("INSERT INTO issue_work (issue_id, session_id, started_at, active_ms) VALUES (5, 'abc', 1000, 777)", []).unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    let db = s.db_for_test();
+    let tables: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('issue_waits')", [], |r| r.get(0)).unwrap();
+    let column: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('issues') WHERE name = 'todo_at'", [], |r| r.get(0)).unwrap();
+    drop(db);
+    assert_eq!((tables, column), (7, 1));
+    assert_eq!(s.work_rows(5).unwrap()[0].active_ms, 777);
+}
+
+#[test]
+fn time_with_no_session_and_gone_sessions_are_named_from_the_row_intervals_and_the_judge_ledger() {
+    let (s, p, tree) = rig();
+    let i = issue(&s, p, &[], "");
+    let a = worker(&s, tree, i, "first");
+    let b = worker(&s, tree, i, "second");
+    s.delete_session(a).unwrap();
+    s.delete_session(b).unwrap();
+    {
+        let db = s.db_for_test();
+        db.execute("UPDATE issue_work SET started_at = 0, ended_at = 100000, active_ms = 40000 WHERE session_id = ?1", [a]).unwrap();
+        db.execute("UPDATE issue_work SET started_at = 300000, ended_at = 400000, active_ms = 50000 WHERE session_id = ?1", [b]).unwrap();
+        db.execute(
+            "INSERT INTO supervisor_log (kind, issue_id, arrived_at, closed_at, action) VALUES ('judge', ?1, 400000, 430000, 'judge_session')",
+            [i],
+        )
+        .unwrap();
+    }
+    let rows = s.work_rows(i).unwrap();
+    let w = s.compute_waits(i, &rows, Some(500_000), 500_000);
+    assert_eq!(w.no_session_ms, Some(300_000));
+    assert_eq!(w.judge_wait_ms, Some(30_000));
+    assert_eq!(w.idle_between_turns_ms, Some(80_000));
 }
 
 #[test]
