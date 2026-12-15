@@ -939,6 +939,7 @@ impl Api for StoreApi {
                 match crate::process::report(s, &r, &me)? {
                     crate::process::Filed::New(i) => json!({ "filed": i }),
                     crate::process::Filed::Bumped(i, n) => json!({ "bumped": i, "count": n, "note": "an open report already covers this; your occurrence was added to it" }),
+                    crate::process::Filed::Covered(why) => json!({ "not_filed": why, "note": "nothing was filed" }),
                 }
             }
             "guard_rules" => {

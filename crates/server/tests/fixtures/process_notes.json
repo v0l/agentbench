@@ -1,0 +1,347 @@
+[
+ {
+  "id": 1,
+  "group": null,
+  "text": "Pending question for a user driven session cannot be closed by any supervisor tool The supervisor chat's open items ledger kept a question from user driven worker session SESSION (proj issue N) pending for 15+ minutes and repeated it after every turn. answer_session and escalate_question both reply 'that session is not one of yours', reply_to says 'message 1 is not in this chat', and judge_session and send_message refuse because the user is driving the session. The user had already answered "
+ },
+ {
+  "id": 2,
+  "group": null,
+  "text": "User correction: i see /mnt/vol very busy causing system tag for /tmp why was that not triggerin Dropped by the user, 11 Dec: \"drop bench disk gate asks\". No stall based disk line will be added to the autopilot gate for now; the gate stays as is (device busy time against the 80 percent setting). Closed as dropped; reopen only if the user asks again."
+ },
+ {
+  "id": 3,
+  "group": null,
+  "text": "User correction: why did you stop, and how its possible that proj is half the speed of gstream The user wrote: \"why did you stop, and how its possible that proj is half the speed of gstreamer\""
+ },
+ {
+  "id": 4,
+  "group": null,
+  "text": "bare `systemd-run` needed sudo here and a root-run unit hit the sccache root cac bare `systemd-run` needed sudo here and a root-run unit hit the sccache root cache mismatch, so units need `--unit` unique names with `User=kieran`; wasm-bindgen-cli on this host was 0.2.129 against a 0.2.130 lock, forced 0.2.130 to run web-test.sh."
+ },
+ {
+  "id": 5,
+  "group": 2,
+  "text": "Agents keep sleeping in bash after the harness refusal bash refused a sleep 6 times in one session and the agent kept trying."
+ },
+ {
+  "id": 6,
+  "group": null,
+  "text": "User correction: why is this not fixed, its still selected at bottom screen User correction, 11 Dec: \"why is this not fixed, its still selected at bottom screen\". Outcome (supervisor): the standing supervisor note `install-fixes-for-the-user` (when a fix for something the user reported in an app they run on this desktop merges, build the exact main and install it in the same turn, then say restart the app), followed again on 11 Dec 20:50 (proj main c789b3d installed with a config backup). Not a "
+ },
+ {
+  "id": 7,
+  "group": 1,
+  "text": "Agents keep editing files from bash after the harness note The \"that command edited a file from bash, use edit_file\" note fired 3 times in one session and the agent kept doing it."
+ },
+ {
+  "id": 8,
+  "group": 3,
+  "text": "Server restarts stop running agent turns A server restart stopped 2 running turn(s); they were resumed with a restart prompt."
+ },
+ {
+  "id": 9,
+  "group": 3,
+  "text": "Server restarts stop running agent turns A server restart stopped 1 running turn(s); they were resumed with a restart prompt."
+ },
+ {
+  "id": 10,
+  "group": null,
+  "text": "User correction: why are you making backups of installed binaries... delete the *bak installed bi User correction, 10 Dec: \"why are you making backups of installed binaries... delete the *bak installed binaries\". Outcome (supervisor): the 39 `*.bak-*` binaries (2.2 GB) in ~/path and ~/path were deleted, the live binaries were checked intact (agentbench, agentbench-server 0.14.0, inference-bench-ui, proj), and the supervisor note `no-binary-backups` plus a rewritten `install-fixes-for"
+ },
+ {
+  "id": 11,
+  "group": null,
+  "text": "tv-app tests (App::new and the Live view jobs) open the real ~/path w tv-app tests (App::new and the Live view jobs) open the real ~/path when proj_CONFIG_DIR and HOME are not set, so a worker's cargo test ran a new library.db migration on the user's live file; I restored it by hand from a backup. Same pattern as the N mishap."
+ },
+ {
+  "id": 12,
+  "group": 4,
+  "text": "Session stuck: no commit for Nh Nm and no file edited or tool run for Nh Nm A check_in found the session stuck: no commit for 2h 50m and no file edited or tool run for 2h 49m while the dirty files grew to 11."
+ },
+ {
+  "id": 13,
+  "group": null,
+  "text": "User correction: stop that, i asked SESSION to rebase wait for it to The user wrote: \"stop that, i asked SESSION to rebase wait for it to finish then merge it\""
+ },
+ {
+  "id": 14,
+  "group": null,
+  "text": "User correction: stop those 2 pids The user wrote: \"stop those 2 pids\""
+ },
+ {
+  "id": 15,
+  "group": null,
+  "text": "User correction: always push when youre done The user wrote: \"always push when youre done\""
+ },
+ {
+  "id": 16,
+  "group": 0,
+  "text": "The brief from the supervisor and the user says the host load comes from a miner The brief from the supervisor and the user says the host load comes from a miner the user runs on purpose and the worker must never wait for the load to drop. The harness then sent a pressure notice telling the worker to hold heavy build and test commands until the load recovers, naming the same miner (proj-idle)."
+ },
+ {
+  "id": 17,
+  "group": 0,
+  "text": "The issue N brief says the miner load is on purpose: run builds niced under t The issue N brief says the miner load is on purpose: run builds niced under the memory cap, never wait for the load and never invent a load gate. A harness pressure message then said to hold heavy build and test commands until the load recovers. I followed the brief."
+ },
+ {
+  "id": 18,
+  "group": 4,
+  "text": "Session stuck: no commit for Nh Nm and no file edited or tool run for Nh Nm A check_in found the session stuck: no commit for 2h 55m and no file edited or tool run for 2h 52m while the dirty files grew to 22."
+ },
+ {
+  "id": 19,
+  "group": 0,
+  "text": "Issue N and the parent say the miner (proj-idle, idle priority, load 50 to Issue N and the parent say the miner (proj-idle, idle priority, load 50 to 70 permanently) must never be waited for and no load gate invented. The harness pressure notice in the same session says to hold heavy build and test commands on the primary until the CPU numbers recover; they have been above 96 percent for over an hour and will not recover while the miner runs. Following the notice would block the issue fore"
+ },
+ {
+  "id": 20,
+  "group": 0,
+  "text": "harness load-hold notice conflicted with the brief's never-wait-for-the-miner ru harness load-hold notice conflicted with the brief's never-wait-for-the-miner rule; held 15 min then followed the brief (report N)"
+ },
+ {
+  "id": 21,
+  "group": 0,
+  "text": "harness pressure notices told me to hold builds and tests until the miner's CPU harness pressure notices told me to hold builds and tests until the miner's CPU load dropped, which conflicts with the brief's \"never wait for it\" (filed as process issue N)"
+ },
+ {
+  "id": 22,
+  "group": null,
+  "text": "User correction: stop modelsrv The user wrote: \"stop modelsrv\""
+ },
+ {
+  "id": 23,
+  "group": 4,
+  "text": "Session stuck: no commit for Nh Nm and no file edited or tool run for Nh Nm A check_in found the session stuck: no commit for 3h 40m and no file edited or tool run for 3h 36m while the dirty files grew to 3."
+ },
+ {
+  "id": 24,
+  "group": 0,
+  "text": "Pressure notices tell workers to wait for the user's miner, which the brief forbids Harness notices told me to hold build and test commands while proj-idle (the user's miner, idle priority) kept 45 of 48 cores busy for 1235 s and longer. The proj brief from the parent and the user says to never wait for the miner and to run around it. Notices to hold and to carry on arrived in alternation all session. This is the same conflict as process issue N."
+ },
+ {
+  "id": 25,
+  "group": null,
+  "text": "the run was stopped once mid gates by a \"stop\" aimed at another session, and the the run was stopped once mid gates by a \"stop\" aimed at another session, and the long cargo test calls were killed by the tool time limit, so the suites were run as detached jobs"
+ },
+ {
+  "id": 26,
+  "group": 0,
+  "text": "pressure notices told me to hold builds while the user's idle priority miner kep pressure notices told me to hold builds while the user's idle priority miner kept 45 of 48 cores busy, which the brief forbids (filed as process issue N)"
+ },
+ {
+  "id": 27,
+  "group": null,
+  "text": "the TV was offline for the whole run, so step 5 and the C4 decode timing could n the TV was offline for the whole run, so step 5 and the C4 decode timing could not be done"
+ },
+ {
+  "id": 28,
+  "group": 1,
+  "text": "Agents keep editing files from bash after the harness note The \"that command edited a file from bash, use edit_file\" note fired 3 times in one session and the agent kept doing it."
+ },
+ {
+  "id": 29,
+  "group": 0,
+  "text": "The parent brief for N says the miner load is intentional and to never wait f The parent brief for N says the miner load is intentional and to never wait for it or invent a load gate. A harness message then told me to hold heavy build and test commands on the primary until the CPU numbers recover from proj-idle. Following both is not possible."
+ },
+ {
+  "id": 30,
+  "group": 0,
+  "text": "a mid-task CPU pressure hold conflicted with the brief's \"run around the miner\" a mid-task CPU pressure hold conflicted with the brief's \"run around the miner\" rule (filed as N)"
+ },
+ {
+  "id": 31,
+  "group": 1,
+  "text": "Agents keep editing files from bash after the harness note The \"that command edited a file from bash, use edit_file\" note fired 3 times in one session and the agent kept doing it."
+ },
+ {
+  "id": 32,
+  "group": null,
+  "text": "I ran cargo fmt --all on a workspace that is not fmt clean, which dirtied 282 fi I ran cargo fmt --all on a workspace that is not fmt clean, which dirtied 282 files; about 15 min to put back"
+ },
+ {
+  "id": 33,
+  "group": null,
+  "text": "Brief named an mpv-hdr wrapper that does not exist; worktree started on an old branch The brief said to reuse the user's `mpv-hdr` wrapper and its revert. It does not exist: not in ~/path, ~/path, /usr/local/bin, the dotfiles repo, PATH, shell rc or history. Only a comment in hyprland.conf mentions it. Also, the worktree was created from an old branch (issue-1962...) instead of local main and needed a reset, and the HYPRLAND_INSTANCE_SIGNATURE in the session env was stale."
+ },
+ {
+  "id": 34,
+  "group": 4,
+  "text": "Session stuck: no commit for Nm and no file edited or tool run for Nm while A check_in found the session stuck: no commit for 46m and no file edited or tool run for 46m while the dirty files grew to 1."
+ },
+ {
+  "id": 35,
+  "group": 3,
+  "text": "Server restarts stop running agent turns A server restart stopped 2 running turn(s); they were resumed with a restart prompt."
+ },
+ {
+  "id": 36,
+  "group": null,
+  "text": "Two workers (N and N) share the C4. N installed its own build over the Two workers (N and N) share the C4. N installed its own build over the N build about 3 minutes after N installed, and the user then tested 65 on the wrong build and reported stutter. The brief's rule of checking the foreground app and log mtime does not catch an install that happens between our install and the user's test."
+ },
+ {
+  "id": 37,
+  "group": null,
+  "text": "a bench run with an empty config dir hangs on first run setup unless proj_SKI a bench run with an empty config dir hangs on first run setup unless proj_SKIP_SETUP=1 is set, and the bench file source scans the clip's whole folder; both cost about 10 minutes and neither is in docs/benchmark.md"
+ },
+ {
+  "id": 38,
+  "group": null,
+  "text": "ssh box points at 203.0.113.10, which is gone (No route to host). The router list ssh box points at 203.0.113.10, which is gone (No route to host). The router lists a host bench at 203.0.113.20 (MAC AA-BB, ARP stale). It answers ping at about 600 ms but times out on port 22 for the whole session (about 3 hours). The user was notified early on."
+ },
+ {
+  "id": 39,
+  "group": null,
+  "text": "User correction: why are you so wrong all the time The user wrote: \"why are you so wrong all the time\""
+ },
+ {
+  "id": 40,
+  "group": null,
+  "text": "User correction: how many times did i ask about HDR not working now The user wrote: \"how many times did i ask about HDR not working now\""
+ },
+ {
+  "id": 41,
+  "group": null,
+  "text": "User correction: obviously we need a readme, i said docs are for humans, bare minimum is short re The user wrote: \"obviously we need a readme, i said docs are for humans, bare minimum is short readme for humans\""
+ },
+ {
+  "id": 42,
+  "group": null,
+  "text": "User correction: stop using remember, how many memory entries do you have, distill them into agen The user wrote: \"stop using remember, how many memory entries do you have, distill them into agents.md\""
+ },
+ {
+  "id": 43,
+  "group": null,
+  "text": "User correction: stop leaving stuff like that you closed the session without any completion you;r The user wrote: \"stop leaving stuff like that you closed the session without any completion you;re just relying on me to remember what was pending\""
+ },
+ {
+  "id": 44,
+  "group": 1,
+  "text": "Agents keep editing files from bash after the harness note The \"that command edited a file from bash, use edit_file\" note fired 3 times in one session and the agent kept doing it."
+ },
+ {
+  "id": 45,
+  "group": null,
+  "text": "User said \"you go\" to push v0l/apt-publish main plus tags and merge six apt-publ User said \"you go\" to push v0l/apt-publish main plus tags and merge six apt-publish branches. Guard worker-git-push-main refused pushing main of a brand new repo (no other branch exists), and gh writes are guarded too. Created the repo, pushed the six feature branches only."
+ },
+ {
+  "id": 46,
+  "group": 3,
+  "text": "Server restarts stop running agent turns A server restart stopped 1 running turn(s); they were resumed with a restart prompt."
+ },
+ {
+  "id": 47,
+  "group": 2,
+  "text": "Agents keep sleeping in bash after the harness refusal bash refused a sleep 7 times in one session and the agent kept trying."
+ },
+ {
+  "id": 48,
+  "group": null,
+  "text": "User correction: huh? why is it not just under /admin path The user wrote: \"huh? why is it not just under /admin path\""
+ },
+ {
+  "id": 49,
+  "group": null,
+  "text": "shared target dir plus a scratch worktree at the same paths made cargo reuse the shared target dir plus a scratch worktree at the same paths made cargo reuse the old kir build; a separate target dir per worktree fixed it (about 10 min lost)"
+ },
+ {
+  "id": 50,
+  "group": 5,
+  "text": "A git worktree I created with `git worktree add -b issue-N-ws-byte-liveness ~ A git worktree I created with `git worktree add -b issue-N-ws-byte-liveness ~/path origin/master` in ~/path (a different repo from my session's project) disappeared twice within minutes, branch included, with no commits on it yet. Something (likely agentbench worktree cleanup scanning ~/path) removes unknown worktrees under that folder. Recreated it at ~/path"
+ },
+ {
+  "id": 51,
+  "group": null,
+  "text": "User correction: stop using code-x-high i cant afford that The user wrote: \"stop using code-x-high i cant afford that\""
+ },
+ {
+  "id": 52,
+  "group": 5,
+  "text": "worktree created under ~/path vanished twice with its branch worktree created under ~/path vanished twice with its branch "
+ },
+ {
+  "id": 53,
+  "group": null,
+  "text": "I cancelled a build and killed a stale `cargo install` that held the target-dir I cancelled a build and killed a stale `cargo install` that held the target-dir lock on my own, so builds ran blind for about 30 minutes; the harness gave no hint about the lock."
+ },
+ {
+  "id": 54,
+  "group": 2,
+  "text": "Agents keep sleeping in bash after the harness refusal bash refused a sleep 3 times in one session and the agent kept trying."
+ },
+ {
+  "id": 55,
+  "group": 1,
+  "text": "Agents keep editing files from bash after the harness note The \"that command edited a file from bash, use edit_file\" note fired 3 times in one session and the agent kept doing it."
+ },
+ {
+  "id": 56,
+  "group": null,
+  "text": "User correction: why didnt you use the exact same code from the proj node The user wrote: \"why didnt you use the exact same code from the proj node\""
+ },
+ {
+  "id": 57,
+  "group": null,
+  "text": "User correction: why are you just inventing problems all the time haha get it working right and c The user wrote: \"why are you just inventing problems all the time haha get it working right and continue with the os repo\""
+ },
+ {
+  "id": 58,
+  "group": null,
+  "text": "User correction: lol why did you write a pool from scratch, why not just use proj The user wrote: \"lol why did you write a pool from scratch, why not just use proj\""
+ },
+ {
+  "id": 59,
+  "group": 3,
+  "text": "Server restarts stop running agent turns A server restart stopped 1 running turn(s); they were resumed with a restart prompt."
+ },
+ {
+  "id": 60,
+  "group": 1,
+  "text": "Agents keep editing files from bash after the harness note The \"that command edited a file from bash, use edit_file\" note fired 3 times in one session and the agent kept doing it."
+ },
+ {
+  "id": 61,
+  "group": null,
+  "text": "User correction: dont ever hardcode shit like that The user wrote: \"dont ever hardcode shit like that\""
+ },
+ {
+  "id": 62,
+  "group": null,
+  "text": "User correction: stop building with the config now i want to test the new user flow The user wrote: \"stop building with the config now i want to test the new user flow\""
+ },
+ {
+  "id": 63,
+  "group": null,
+  "text": "User correction: stop building and testing after every tiny change wtf The user wrote: \"stop building and testing after every tiny change wtf\""
+ },
+ {
+  "id": 64,
+  "group": null,
+  "text": "edit_file returned success with a replacement count that did not match the file edit_file returned success with a replacement count that did not match the file. In proj-uefi, crates/proj-uefi/src/dash.rs, a three edit call reported \"3 replacements\", but the third edit (deleting a block of helper functions) had not applied. The build then failed with E0255 duplicate definitions, and I had to redo the deletion. The diff in the reply was cut off (\"... 83 more diff lines\"), so it did not show which "
+ },
+ {
+  "id": 65,
+  "group": null,
+  "text": "Long test runs. The full QEMU matrix takes 15 to 25 minutes, and I ran it after Long test runs. The full QEMU matrix takes 15 to 25 minutes, and I ran it after small changes more than once, which the user objected to (\"stop building and testing after every tiny change\"). bash_output with until also stops after 10 minutes with an error, so a matrix run needed several re-reads. Both the tool limit and my habit cost time."
+ },
+ {
+  "id": 66,
+  "group": null,
+  "text": "Fold duplicate process notes into the existing issue or rule instead of filing 52 of 69 that end as duplicates Source: the supervisor's analysis of recorded work stats, 15 Dec."
+ },
+ {
+  "id": 67,
+  "group": null,
+  "text": "Every bash call, including `echo hi`, fails with \"Failed to start transient scop Every bash call, including `echo hi`, fails with \"Failed to start transient scope unit ... agentbench-workers-<session>.slice has 'stop' job queued, but 'start' is included in transaction\". It began after I started a throwaway agentbench-server (nohup, from an earlier bash call) and then ran several short commands. Memory cap 0 and background:true fail the same way, so I cannot run anything."
+ },
+ {
+  "id": 68,
+  "group": null,
+  "text": "User correction: what? why didnt you put it at the end this is rolled back completly?? The user wrote: \"what? why didnt you put it at the end this is rolled back completly??\""
+ },
+ {
+  "id": 69,
+  "group": 1,
+  "text": "Agents keep editing files from bash after the harness note The \"that command edited a file from bash, use edit_file\" note fired 6 times in one session and the agent kept doing it."
+ }
+]

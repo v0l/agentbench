@@ -10,6 +10,10 @@ pub const PER_TURN: u32 = 3;
 pub const REPEATS: u32 = 3;
 pub const DIGEST_LAST: &str = "process_digest_last";
 pub const DAY_MS: i64 = 86_400_000;
+pub const FOLDED: &str = "process_folded";
+pub const FOLD_DAYS: i64 = 30;
+pub const FOLD_CUT: f64 = 0.35;
+const NOTE_CUT: f64 = 0.5;
 const STALE_NOTE_DAYS: u64 = 30;
 const AUTHOR: &str = "process";
 
@@ -80,12 +84,14 @@ struct Meta {
 pub enum Filed {
     New(Id),
     Bumped(Id, u32),
+    Covered(String),
 }
 
 impl Filed {
     pub fn id(&self) -> Id {
         match self {
             Filed::New(i) | Filed::Bumped(i, _) => *i,
+            Filed::Covered(_) => 0,
         }
     }
 }
@@ -103,7 +109,7 @@ fn meta(store: &Store, issue: &Issue) -> Meta {
         .unwrap_or_else(|| Meta {
             category: String::new(),
             key: String::new(),
-            text: format!("{} {}", bare_title(&issue.title), issue.body),
+            text: format!("{} {}", bare_title(&issue.title), reported_text(&issue.body)),
             count: count_in(&issue.title),
             minutes: 0.0,
         })
@@ -161,6 +167,8 @@ const STOP: [&str; 40] = [
     "did", "does", "they", "them", "there", "their",
 ];
 
+const REPORT_NOISE: [&str; 5] = ["user", "session", "correction", "wrote", "harness"];
+
 fn stem(w: &str) -> String {
     for suffix in ["ing", "ed", "es", "s"] {
         if let Some(s) = w.strip_suffix(suffix)
@@ -175,19 +183,33 @@ fn stem(w: &str) -> String {
 fn words(text: &str) -> HashSet<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|w| w.len() >= 3 && !STOP.contains(w))
+        .filter(|w| w.len() >= 3 && !STOP.contains(w) && !REPORT_NOISE.contains(w))
         .map(stem)
         .collect()
 }
 
-pub fn similar(a: &str, b: &str) -> bool {
+fn reported_text(body: &str) -> &str {
+    let mut parts = body.split("\n\n");
+    let first = parts.next().unwrap_or_default();
+    if first.starts_with("Category:") { parts.next().unwrap_or_default() } else { first }
+}
+
+pub fn folded_count(store: &Store) -> u32 {
+    store.setting(FOLDED).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
+fn note_folded(store: &Store) {
+    let _ = store.set_setting(FOLDED, &(folded_count(store) + 1).to_string());
+}
+
+pub fn similarity(a: &str, b: &str) -> f64 {
     let (a, b) = (words(a), words(b));
-    let shared = a.intersection(&b).count() as f64;
-    let (small, all) = (a.len().min(b.len()) as f64, a.union(&b).count() as f64);
-    if small < 2.0 {
-        return false;
-    }
-    shared / all >= 0.5 || (small >= 4.0 && shared / small >= 0.7)
+    let all = a.union(&b).count();
+    if all == 0 { 0.0 } else { a.intersection(&b).count() as f64 / all as f64 }
+}
+
+pub fn similar(a: &str, b: &str) -> bool {
+    similarity(a, b) >= FOLD_CUT
 }
 
 pub fn queue_project(store: &Store, fallback: Option<Id>) -> Option<Id> {
@@ -236,6 +258,20 @@ fn occurrence(store: &Store, r: &Report, session: Option<&Session>) -> String {
     out
 }
 
+pub fn recent_reports(store: &Store, project: Id, now_ms: i64) -> Vec<Issue> {
+    let since = now_ms - FOLD_DAYS * DAY_MS;
+    store
+        .issues()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| {
+            i.project_id == project
+                && i.labels.iter().any(|l| l.eq_ignore_ascii_case(LABEL))
+                && (i.state.is_open() || i.updated_at.max(i.created_at) >= since)
+        })
+        .collect()
+}
+
 pub fn file(store: &Store, r: &Report, session: Option<&Session>) -> Result<Filed, String> {
     let what = r.what_happened.trim();
     if what.is_empty() {
@@ -249,10 +285,12 @@ pub fn file(store: &Store, r: &Report, session: Option<&Session>) -> Result<File
         clipped.trim_end_matches('.').to_string()
     });
     let text = format!("{title} {what}");
-    let found = open_reports(store, project).into_iter().find(|i| {
+    let candidates = recent_reports(store, project, now());
+    let found = candidates.into_iter().find(|i| {
         let m = meta(store, i);
+        let same_kind = m.category.is_empty() || m.category == cat;
         (!r.key.is_empty() && m.key == r.key)
-            || ((m.category.is_empty() || m.category == cat) && (similar(&text, &m.text) || similar(&title, &bare_title(&i.title))))
+            || (same_kind && similar(&text, &m.text))
     });
     let body = occurrence(store, r, session);
     if let Some(issue) = found {
@@ -272,6 +310,7 @@ pub fn file(store: &Store, r: &Report, session: Option<&Session>) -> Result<File
             .add_comment(issue.id, &NewComment { author: Some(AUTHOR.into()), body: format!("Seen again (x{}).\n\n{body}", m.count) })
             .map_err(|e| e.0)?;
         save_meta(store, issue.id, &m);
+        note_folded(store);
         return Ok(Filed::Bumped(issue.id, m.count));
     }
     let label = CATEGORIES.iter().find(|(k, _)| *k == cat).map_or(cat, |(_, l)| l);
@@ -460,12 +499,27 @@ pub fn is_correction(text: &str) -> bool {
     CORRECTION.is_match(text)
 }
 
+static ONE_TIME: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)\b(stop|wait|hold|pause|leave|don'?t touch|do not touch)\b[^.!?\n]*\b(now|until|for now|right now|for me|while i|so i can|i want to test|i'?ll test)\b|\bnow\s*[.!?]*$|\bfor now\b|\bwait for me\b",
+    )
+    .unwrap()
+});
+
+pub fn is_one_time(text: &str) -> bool {
+    ONE_TIME.is_match(text)
+}
+
 pub fn correction(store: &Store, session: &Session, text: &str) -> Option<Filed> {
     let text = text.trim();
     if text.starts_with('/') || !is_correction(text) {
         return None;
     }
     let clipped: String = text.chars().take(600).collect();
+    if is_one_time(text) {
+        let _ = store.add_message(session.id, &agentbench_core::Entry::Notice { text: format!("one time instruction, not filed as a process note: {clipped}") });
+        return Some(Filed::Covered("one time instruction for this session".into()));
+    }
     let title: String = text.lines().next().unwrap_or(text).chars().take(80).collect();
     let r = Report {
         category: "user_correction".into(),
@@ -541,7 +595,7 @@ pub fn note_suggestions(store: &Store, now_ms: i64) -> Vec<String> {
     }
     for (i, (a, body_a, _)) in notes.iter().enumerate() {
         for (b, body_b, _) in &notes[i + 1..] {
-            if similar(body_a, body_b) {
+            if similarity(body_a, body_b) >= NOTE_CUT {
                 out.push(format!("{a} and {b} look like the same rule; merge them"));
             }
         }
@@ -558,13 +612,17 @@ pub fn digest(store: &Store, now_ms: i64) -> Option<String> {
     let since = store.setting(DIGEST_LAST).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0);
     let items = ranked(store, project, since);
     let notes = note_suggestions(store, now_ms);
-    if items.is_empty() && notes.is_empty() {
+    let folded = folded_count(store);
+    if items.is_empty() && notes.is_empty() && folded == 0 {
         return None;
     }
     let mut lines = vec![format!(
         "Daily process digest: {} new or bumped process report(s), ranked by count then cost.",
         items.len()
     )];
+    if folded > 0 {
+        lines.push(folded_line(folded));
+    }
     for r in &items {
         let cost = if r.minutes > 0.0 { format!(", about {:.0} min lost", r.minutes) } else { String::new() };
         let guard = if r.count >= 2 { " Make it a guard." } else { "" };
@@ -582,6 +640,10 @@ pub fn digest(store: &Store, now_ms: i64) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+pub fn folded_line(n: u32) -> String {
+    format!("{n} process note{} folded into existing issues", if n == 1 { "" } else { "s" })
+}
+
 pub fn due(store: &Store, now_ms: i64) -> bool {
     let last: i64 = store.setting(DIGEST_LAST).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0);
     now_ms - last >= DAY_MS
@@ -595,6 +657,7 @@ pub fn send_digest(runner: &crate::runner::Runner, now_ms: i64) -> bool {
     let Some(sup) = runner.supervisor_session() else { return false };
     let text = digest(store, now_ms);
     let _ = store.set_setting(DIGEST_LAST, &now_ms.to_string());
+    let _ = store.delete_setting(FOLDED);
     match text {
         Some(t) => {
             if let Err(e) = runner.tell(&sup, &t, crate::runner::Origin::new("process", None)) {
@@ -779,6 +842,111 @@ mod tests {
         let told = s.deferred(boss.id).unwrap();
         assert_eq!(told.len(), 1);
         assert!(told[0].text.starts_with("Daily process digest"), "{}", told[0].text);
+    }
+
+    #[test]
+    fn the_recorded_notes_fixture_names_nothing_private() {
+        let raw = include_str!("../tests/fixtures/process_notes.json");
+        let patterns = [
+            r"\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b",
+            r"\b192\.168\.\d{1,3}\.\d{1,3}\b",
+            r"\b172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b",
+            r"#\d{3,}",
+            r"/home/",
+            r"@",
+            r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+            r"(?i)\b[0-9a-f]{8}\b",
+            r"(?i)\b([0-9a-f]{2}:){5}[0-9a-f]{2}\b",
+        ];
+        for p in patterns {
+            let found = regex::Regex::new(p).unwrap().find(raw).map(|m| m.as_str().to_string());
+            assert_eq!(found, None, "the fixture matches the private pattern {p}");
+        }
+    }
+
+    #[test]
+    fn the_recorded_process_notes_fold_with_no_false_merge() {
+        let notes: Vec<serde_json::Value> = serde_json::from_str(include_str!("../tests/fixtures/process_notes.json")).unwrap();
+        assert_eq!(notes.len(), 69);
+        let mut anchors: Vec<(i64, Option<i64>, String)> = Vec::new();
+        let (mut folded, mut false_merges, mut missed) = (0, 0, 0);
+        for n in &notes {
+            let (id, group, text) = (n["id"].as_i64().unwrap(), n["group"].as_i64(), n["text"].as_str().unwrap().to_string());
+            let hit = anchors.iter().find(|(_, _, t)| similar(&text, t));
+            match hit {
+                Some((_, g, _)) if group.is_some() && *g == group => folded += 1,
+                Some(_) => false_merges += 1,
+                None => {
+                    if group.is_some() && anchors.iter().any(|(_, g, _)| *g == group) {
+                        missed += 1;
+                    }
+                    anchors.push((id, group, text));
+                }
+            }
+        }
+        println!("cut {FOLD_CUT}: folded {folded}, false merges {false_merges}, missed {missed}");
+        assert_eq!(false_merges, 0);
+        assert_eq!(folded, 19);
+        assert_eq!(missed, 5);
+    }
+
+    #[test]
+    fn the_fold_cut_is_the_lowest_with_no_false_merge_on_the_recorded_notes() {
+        let notes: Vec<serde_json::Value> = serde_json::from_str(include_str!("../tests/fixtures/process_notes.json")).unwrap();
+        let pairs = |cut: f64| {
+            let mut wrong = 0;
+            for (i, a) in notes.iter().enumerate() {
+                for b in &notes[i + 1..] {
+                    let same = a["group"].as_i64().is_some() && a["group"] == b["group"];
+                    if !same && similarity(a["text"].as_str().unwrap(), b["text"].as_str().unwrap()) >= cut {
+                        wrong += 1;
+                    }
+                }
+            }
+            wrong
+        };
+        let sweep: Vec<(f64, usize)> = [0.2, 0.25, 0.3, 0.35, 0.4, 0.5].iter().map(|c| (*c, pairs(*c))).collect();
+        println!("false pairs by cut: {sweep:?}");
+        assert_eq!(pairs(FOLD_CUT), 0);
+        assert!(pairs(0.25) > 0, "a lower cut would merge unrelated notes");
+    }
+
+    #[test]
+    fn a_new_report_matches_a_closed_one_from_the_last_thirty_days_only() {
+        let (s, w) = setup();
+        let first = file(&s, &rep("send_message DONE to the parent came back not delivered", ""), Some(&w)).unwrap();
+        s.update_issue(first.id(), &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+        let again = file(&s, &rep("The DONE send_message to the parent was not delivered", ""), Some(&w)).unwrap();
+        assert_eq!(again, Filed::Bumped(first.id(), 2));
+        assert_eq!(folded_count(&s), 1);
+        let old = recent_reports(&s, agentbench(&s), now() + 31 * DAY_MS);
+        assert_eq!(old.len(), 0, "a closed report older than 30 days is not matched");
+    }
+
+    #[test]
+    fn a_one_time_instruction_is_logged_on_the_session_and_not_filed() {
+        let (s, w) = setup();
+        for t in ["stop building with the config now i want to test the new user flow", "stop that, wait for me to test it", "stop the build for now"] {
+            assert!(is_one_time(t), "{t}");
+            assert!(matches!(correction(&s, &w, t), Some(Filed::Covered(_))), "{t}");
+        }
+        assert!(open_reports(&s, agentbench(&s)).is_empty());
+        let notices = s.messages(w.id, 0).unwrap().into_iter().filter(|m| matches!(&m.entry, agentbench_core::Entry::Notice { text } if text.contains("one time"))).count();
+        assert_eq!(notices, 3);
+        assert!(!is_one_time("dont ever hardcode shit like that"));
+        assert!(!is_one_time("Always push when youre done"));
+        assert!(!is_one_time("stop using code-x-high i cant afford that"));
+        assert!(matches!(correction(&s, &w, "stop using code-x-high i cant afford that"), Some(Filed::New(_))));
+    }
+
+    #[test]
+    fn the_digest_says_how_many_notes_were_folded() {
+        let (s, w) = setup();
+        file(&s, &rep("send_message DONE to the parent came back not delivered", ""), Some(&w)).unwrap();
+        file(&s, &rep("The DONE send_message to the parent was not delivered", ""), Some(&w)).unwrap();
+        let d = digest(&s, now()).unwrap();
+        assert!(d.contains(&folded_line(1)), "{d}");
+        assert_eq!(folded_line(3), "3 process notes folded into existing issues");
     }
 
     #[test]
