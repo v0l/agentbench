@@ -903,6 +903,10 @@ pub struct App {
     found: Option<agentbench_core::SearchResults>,
     /// How many times the fonts were swapped, so measured transcript heights are dropped.
     fonts_loaded: u32,
+    frames_held: u32,
+    fonts_arrived: bool,
+    header_bottoms: [f32; 2],
+    started: Instant,
     /// Whether a phone tells you in the background when a chat needs you or finishes.
     alerts: bool,
     alerts_managed: bool,
@@ -1185,6 +1189,10 @@ impl App {
             heard: HashMap::new(),
             hearing: false,
             fonts_loaded: 0,
+            frames_held: 0,
+            fonts_arrived: false,
+            header_bottoms: [0.0; 2],
+            started: Instant::now(),
             thinking: storage.and_then(|s| s.get_string("thinking")).as_deref() != Some("false"),
             frame_stats: storage.and_then(|s| s.get_string("frame_stats")).as_deref() == Some("true"),
             views: find::load_filters(storage.and_then(|s| s.get_string("chat_filters"))),
@@ -2790,6 +2798,10 @@ impl App {
 
     pub fn thumbnails_ready(&self) -> usize {
         self.tray.ready()
+    }
+
+    pub fn header_bottoms(&self) -> [f32; 2] {
+        self.header_bottoms
     }
 
     pub fn fonts_settled(&self) -> bool {
@@ -5045,6 +5057,18 @@ impl App {
         self.own_server();
         self.poll_own();
         self.tick(&ctx);
+        if !self.fonts_arrived && !self.fonts_settled() {
+            egui::CentralPanel::no_frame().show(ui, |ui| {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, CHASSIS);
+            });
+            self.frames_held += 1;
+            return;
+        }
+        self.fonts_arrived = true;
+        if self.frames_held > 0 {
+            log::info!("agentbench fonts settled after {} frames, {} ms", self.frames_held, self.started.elapsed().as_millis());
+            self.frames_held = 0;
+        }
         let narrow = ctx.content_rect().width() < 720.0 || ctx.content_rect().height() < 480.0;
         self.narrow = narrow;
         let want = if narrow { agent_ui::key::TAP } else { 18.0 };
@@ -5083,7 +5107,7 @@ impl App {
                 .frame(egui::Frame::NONE.fill(CHASSIS))
                 .show(ui, |_| {});
         }
-        egui::Panel::top("header")
+        let header = egui::Panel::top("header")
             .frame(egui::Frame::NONE.fill(CHASSIS).inner_margin(Margin {
                 left: 12,
                 right: 12,
@@ -5094,6 +5118,10 @@ impl App {
                 let _t = crate::probe::span(crate::probe::Part::Header);
                 self.header(ui)
             });
+        if !self.fonts_settled() {
+            self.header_bottoms[0] = header.response.rect.bottom();
+        }
+        self.header_bottoms[1] = header.response.rect.bottom();
         if let Some((ok, text)) = self.notice.clone() {
             let tone = if ok { Tone::Ok } else { Tone::Fault };
             if egui_bench::toast::toast(&ctx, "notice", &text, tone) {
@@ -5162,6 +5190,12 @@ impl App {
     }
 }
 
+static SLOW_FONT_SCAN_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn slow_font_scan_for_test(ms: u64) {
+    SLOW_FONT_SCAN_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Scan the installed fonts off the UI thread; the window draws with egui's own until it is done.
 fn scan_fonts(ctx: &egui::Context) -> Option<std::sync::mpsc::Receiver<Installed>> {
     if cfg!(any(target_arch = "wasm32", target_os = "android")) {
@@ -5170,6 +5204,10 @@ fn scan_fonts(ctx: &egui::Context) -> Option<std::sync::mpsc::Receiver<Installed
     let (tx, rx) = std::sync::mpsc::channel();
     let ctx = ctx.clone();
     crate::spawn_blocking(move || {
+        let lag = SLOW_FONT_SCAN_MS.load(std::sync::atomic::Ordering::Relaxed);
+        if lag > 0 {
+            std::thread::sleep(Duration::from_millis(lag));
+        }
         let _ = tx.send(Installed::load());
         ctx.request_repaint();
     });
