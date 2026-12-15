@@ -6,6 +6,25 @@ All notable changes to Agentbench are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.14.4] - 2026-12-15
+
+### Added
+- Slow command warning. A worker is told when a command runs over 60 seconds, and when too much of the session goes on re-running broad build and test commands after edits. The lines are the settings `slow_secs` and `cycle_share_pct`, and the work record shows each session's command shares with a `command-heavy` label.
+- Finish gate. A DONE report that misses the gate summary, has no red then green run for a bug fix, has no clean duplicate check, or admits a gate was not run is sent back to the worker without a supervisor round. Set it per project with the `finish_gate` setting.
+- The autopilot picks the medium or high model by issue size and kind, and moves a worker to high on the second follow up or after three identical failures.
+- `agentbench issue work` names more phases: queued, idle between turns, judge wait, merge wait and no live session, so time no longer goes unaccounted.
+- `agentbench issue work --summary` groups by `--by kind` and `--by model`.
+- A worker with open todo items is continued instead of being judged.
+
+### Fixed
+- The issues API pages past 500 issues with `offset`.
+- The phone header chips have a proper tap target, and the quota row taps land on the right chip.
+- The remote git test pins its git identity, so it passes on a machine with none set.
+- The first paint now waits for fonts to settle, and a dead font scan no longer holds it.
+
+### Changed
+- The API is still v45. The new issue work and settings fields have serde defaults, so the change is additive and the compat fixtures were not re-recorded.
+
 ## [0.14.3] - 2026-12-15
 
 ### Fixed
