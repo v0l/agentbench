@@ -844,9 +844,18 @@ impl Runner {
         (!block.is_empty()).then_some(block)
     }
 
+    fn hold_for_pending_todos(&self, session: &Session, inbox: &Arc<Mutex<Vec<Message>>>) -> bool {
+        if session.issue_id.is_none() || !inbox.lock().unwrap_or_else(|e| e.into_inner()).is_empty() || self.store.deferred_count(session.id).unwrap_or_default() > 0 {
+            return false;
+        }
+        let Some(text) = crate::ledger::todo_continuation(&self.store, session.id) else { return false };
+        inbox.lock().unwrap_or_else(|e| e.into_inner()).push(Message { text, from: vec!["ledger".into()], ..Default::default() });
+        true
+    }
+
     fn hold_for_open_items(&self, session: &Session, inbox: &Arc<Mutex<Vec<Message>>>) -> bool {
         if !self.is_supervisor(session) {
-            return false;
+            return self.hold_for_pending_todos(session, inbox);
         }
         if !inbox.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
             || self.store.deferred_count(session.id).unwrap_or_default() > 0
@@ -5950,6 +5959,28 @@ mod deferred_tests {
         idle(&r.runner, r.boss.id).await;
         let off = log(&r.boss_log);
         assert!(!off[3].contains(VOICE_STYLE), "a typed turn said voice off: {:?}", off[3]);
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_stops_with_open_todo_items_is_sent_the_continuation_once() {
+        let r = rig();
+        let issue = r
+            .store
+            .add_issue(&agentbench_core::NewIssue { project_id: r.worker.project_id, title: "t".into(), ..Default::default() })
+            .unwrap();
+        let tree = r.store.worktree(r.worker.worktree_id).unwrap();
+        let w = r.store.add_session(tree.id, "worker", "issue worker", None, Some(issue.id)).unwrap();
+        let list = serde_json::json!({"items": [{"text": "run the tests", "status": "pending"}]});
+        r.store
+            .add_message(w.id, &Entry::Tool { call_id: "t".into(), name: "todo_write".into(), input: list, output: Some(String::new()), error: false })
+            .unwrap();
+        r.runner.send(&w, "go").unwrap();
+        idle(&r.runner, w.id).await;
+        let seen = log(&r.worker_log);
+        let nudges = seen.iter().filter(|l| l.contains("Do not stop with items you can do yourself")).count();
+        assert_eq!(nudges, 1, "{seen:?}");
+        assert!(seen.iter().any(|l| l.contains("- run the tests")), "{seen:?}");
+        assert_eq!(r.store.session(w.id).unwrap().status, SessionStatus::Idle);
     }
 
     #[tokio::test]

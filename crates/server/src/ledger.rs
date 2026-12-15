@@ -612,6 +612,43 @@ fn holds(kind: &str) -> bool {
     matches!(kind, "judge" | "check_in" | "main_dirty" | "question" | "user")
 }
 
+pub const TODO_CONTINUE: &str = "Your todo list still has items that are not done. Do not stop with items you can do yourself: do them now, then run the tests once and end with a conclusion. If an item cannot be done by you, say why in the list and end the turn.";
+
+fn todo_key(session: SessionId) -> String {
+    format!("todo_nudged_{session}")
+}
+
+pub fn pending_todos(store: &Store, session: SessionId) -> Vec<String> {
+    let rows = agentbench_core::shown(&store.messages(session, 0).unwrap_or_default());
+    let last = rows.into_iter().rev().find_map(|m| match m.entry {
+        Entry::Tool { name, input, .. } if matches!(name.as_str(), "todo_write" | "TodoWrite") => Some(input),
+        _ => None,
+    });
+    let Some(input) = last else { return Vec::new() };
+    agent_core::todo::items(&input)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| i.check != agent_core::todo::Check::Done)
+        .map(|i| i.text)
+        .collect()
+}
+
+pub fn todo_continuation(store: &Store, session: SessionId) -> Option<String> {
+    let key = todo_key(session);
+    let pending = pending_todos(store, session);
+    if pending.is_empty() {
+        let _ = store.set_setting(&key, "");
+        return None;
+    }
+    let signature = pending.join("\n");
+    if store.setting(&key).ok().flatten().as_deref() == Some(signature.as_str()) {
+        return None;
+    }
+    let _ = store.set_setting(&key, &signature);
+    let list: Vec<String> = pending.iter().map(|p| format!("- {p}")).collect();
+    Some(format!("{TODO_CONTINUE}\n{}", list.join("\n")))
+}
+
 pub fn at_turn_end(store: &Store, supervisor: SessionId, now: i64) -> Hold {
     close_replied(store, supervisor);
     sweep(store, supervisor);

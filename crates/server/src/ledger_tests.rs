@@ -618,3 +618,25 @@ fn a_refused_closing_call_does_not_leave_the_item_pending() {
     let log = w.store.log_items(&Default::default()).unwrap().items;
     assert!(log.iter().all(|l| l.action == "refused"), "{log:?}");
 }
+
+fn todo_list(w: &World, items: &[(&str, &str)]) {
+    let list: Vec<serde_json::Value> = items.iter().map(|(t, s)| serde_json::json!({"text": t, "status": s})).collect();
+    let entry = Entry::Tool { call_id: "t".into(), name: "todo_write".into(), input: serde_json::json!({"items": list}), output: Some(String::new()), error: false };
+    w.store.add_message(w.worker.id, &entry).unwrap();
+}
+
+#[test]
+fn a_todo_list_with_open_items_gets_the_continuation_once_per_list() {
+    let w = world();
+    assert!(todo_continuation(&w.store, w.worker.id).is_none(), "no list, no nudge");
+    todo_list(&w, &[("edit", "done"), ("run tests", "pending"), ("report", "in_progress")]);
+    let text = todo_continuation(&w.store, w.worker.id).expect("open items");
+    assert!(text.contains("Do not stop with items you can do yourself") && text.contains("- run tests") && text.contains("- report") && !text.contains("- edit"), "{text}");
+    assert!(todo_continuation(&w.store, w.worker.id).is_none(), "the same list is not nudged twice");
+    todo_list(&w, &[("run tests", "pending")]);
+    assert!(todo_continuation(&w.store, w.worker.id).is_some(), "a changed list is nudged once more");
+    todo_list(&w, &[("run tests", "done")]);
+    assert!(todo_continuation(&w.store, w.worker.id).is_none());
+    todo_list(&w, &[("run tests", "pending")]);
+    assert!(todo_continuation(&w.store, w.worker.id).is_some(), "a finished list resets the memory");
+}
