@@ -6146,6 +6146,52 @@ for line in sys.stdin:
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_slow_check_rerun_after_an_edit_is_warned_and_a_fast_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("check.sh"), "sleep 2\n").unwrap();
+        std::fs::write(dir.path().join("ls.sh"), "true\n").unwrap();
+        let io = TestIo::new(Arc::new(FakeApi));
+        let native = Native::new(Model { slow_secs: 1, ..Model::default() });
+        let ws = Workspace::open(dir.path()).unwrap();
+        let c = context();
+        let bash = |cmd: &'static str| json!({"command": cmd});
+        let first = native.tool("bash", &bash("bash check.sh"), &ws, &c, &io).await.unwrap();
+        assert!(first.contains("[slow: this took 2s") && !first.contains("after each change"), "{first}");
+        let quick = native.tool("bash", &bash("bash ls.sh"), &ws, &c, &io).await.unwrap();
+        assert!(!quick.contains("[slow"), "{quick}");
+        native.tool("write_file", &json!({"path": "a.txt", "content": "x"}), &ws, &c, &io).await.unwrap();
+        let again = native.tool("bash", &bash("bash check.sh"), &ws, &c, &io).await.unwrap();
+        assert!(again.contains("[slow: this took 2s. Do the rest of the edits first and run this once at the end, not after each change.]"), "{again}");
+        let exit_then_line = again.find("[exit 0").unwrap() < again.find("[slow").unwrap();
+        assert!(exit_then_line, "{again}");
+        let mut heavy = c.clone();
+        heavy.command_heavy = true;
+        let tool = native.tool("bash", &json!({"command": "bash ls.sh"}), &ws, &heavy, &io).await.unwrap();
+        assert!(tool.contains("[exit 0"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_slow_background_check_is_warned_once_while_running_and_once_at_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("check.sh"), "sleep 3\n").unwrap();
+        let io = TestIo::new(Arc::new(FakeApi));
+        let native = Native::new(Model { slow_secs: 1, ..Model::default() });
+        let ws = Workspace::open(dir.path()).unwrap();
+        let c = context();
+        native.tool("bash", &json!({"command": "bash check.sh", "background": true}), &ws, &c, &io).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        let args = json!({"handle": "job-1", "wait_s": 0});
+        let running = native.tool("bash_output", &args, &ws, &c, &io).await.unwrap();
+        assert!(running.contains("still running") && running.contains("[slow: job-1 is still running after"), "{running}");
+        let again = native.tool("bash_output", &args, &ws, &c, &io).await.unwrap();
+        assert!(!again.contains("[slow"), "{again}");
+        let done = native.tool("bash_output", &json!({"handle": "job-1", "until": "exit", "wait_s": 30}), &ws, &c, &io).await.unwrap();
+        assert!(done.contains("exited 0") && !done.contains("[slow"), "{done}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn bash_output_until_exit_waits_past_the_plain_cap_and_wakes_on_exit() {
         let dir = tempfile::tempdir().unwrap();
         let io = TestIo::new(Arc::new(FakeApi));
