@@ -74,6 +74,20 @@ pub fn phase_times(rows: &[Message], now: i64) -> Phases {
     }
     let first_edit = rows.iter().find(|m| is_edit_row(&m.entry)).map(|m| m.created_at);
     p.first_edit_at = first_edit;
+    let origin = rows[0].created_at;
+    let mut watch = agentbench_core::commands::Watch::default();
+    for (i, m) in rows.iter().enumerate() {
+        let gap_secs = rows.get(i + 1).map_or(0, |n| ((n.created_at - m.created_at).max(0) / 1000) as u64);
+        let at = ((m.created_at - origin).max(0) / 1000) as u64;
+        match &m.entry {
+            Entry::Tool { name, .. } if is_edit_tool(name) => watch.edit(at),
+            Entry::Tool { name, input, .. } if name.eq_ignore_ascii_case("bash") => {
+                watch.run(command_of(input), gap_secs, at + gap_secs);
+            }
+            _ => {}
+        }
+    }
+    p.tools = watch.split;
     for (i, m) in rows.iter().enumerate() {
         let (gap, next_is_user) = match rows.get(i + 1) {
             Some(n) => ((n.created_at - m.created_at).max(0), is_user(&n.entry)),
@@ -110,6 +124,7 @@ pub fn phase_times(rows: &[Message], now: i64) -> Phases {
             }
         }
     }
+    p.tools.active_secs = ((p.planning_ms + p.working_ms) / 1000).max(0) as u64;
     p
 }
 

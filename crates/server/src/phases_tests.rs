@@ -92,3 +92,55 @@ fn an_open_provider_wait_runs_to_now() {
 fn no_rows_is_nothing() {
     assert_eq!(phase_times(&[], 5), Phases::default());
 }
+
+fn cycle_rows(rounds: i64, step: i64, command: &str) -> Vec<Message> {
+    let mut rows = vec![user(0), assistant(1)];
+    let mut at = 1;
+    for _ in 0..rounds {
+        at += step;
+        rows.push(tool(at, "edit_file", json!({})));
+        at += 1;
+        rows.push(bash(at, command));
+        at += 10;
+        rows.push(assistant(at));
+    }
+    rows
+}
+
+#[test]
+fn the_transcript_records_broad_cycle_narrow_and_other_seconds_and_the_slow_count() {
+    let mut rows = cycle_rows(5, 4, "cargo test --workspace");
+    rows.push(bash(200, "ssh box uptime"));
+    rows.push(assistant(230));
+    rows.push(bash(231, "cargo test -p core -- one"));
+    rows.push(assistant(241));
+    rows.push(tool(242, "edit_file", json!({})));
+    rows.push(bash(243, "cargo build --release"));
+    rows.push(assistant(343));
+    let p = phase_times(&rows, 343_000);
+    let t = &p.tools;
+    assert_eq!((t.broad_runs, t.broad_cycle_secs), (6, 150));
+    assert_eq!((t.narrow_secs, t.other_secs), (10, 30));
+    assert_eq!((t.slow_commands, t.slow_secs), (1, 100));
+    assert!(t.counted.iter().any(|c| c.contains("cargo build --release")), "{:?}", t.counted);
+    assert_eq!(t.active_secs, 343);
+    assert_eq!(agentbench_core::commands::shares(t), Some((43, 2, 8)));
+}
+
+#[test]
+fn review_and_provider_waits_are_not_session_time_for_the_share() {
+    let mut rows = cycle_rows(2, 4, "cargo test --workspace");
+    rows.push(warning(100, "provider unreachable, retrying (1), next at 10:01 UTC"));
+    rows.push(notice(900, "quota available again, resuming"));
+    rows.push(assistant(910));
+    let p = phase_times(&rows, 910_000);
+    assert_eq!(p.tools.active_secs, 110);
+}
+
+#[test]
+fn a_label_free_transcript_of_other_commands_never_counts_a_cycle() {
+    let rows = cycle_rows(20, 4, "git status -sb");
+    let p = phase_times(&rows, 600_000);
+    assert_eq!((p.tools.broad_runs, p.tools.broad_cycle_secs), (0, 0));
+    assert_eq!(p.tools.other_secs, 200);
+}
