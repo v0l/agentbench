@@ -4,6 +4,12 @@ use egui_bench::key::{Key as Inner, KEY_H};
 pub const PHONE_WIDTH: f32 = 720.0;
 pub const TAP: f32 = 44.0;
 pub const SLOP: f32 = 8.0;
+pub const TAP_SHORT: f32 = 30.0;
+pub const CHIP_H: f32 = 18.0;
+
+pub fn chip_hit_pad() -> f32 {
+    (TAP_SHORT - CHIP_H) / 2.0
+}
 
 pub fn phone(ctx: &egui::Context) -> bool {
     ctx.content_rect().width() < PHONE_WIDTH || ctx.content_rect().height() < 480.0
