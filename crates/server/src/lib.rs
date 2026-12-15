@@ -10,6 +10,7 @@ pub mod cli;
 pub mod compact;
 pub mod connect;
 pub mod devices;
+pub mod finish;
 pub mod git;
 pub mod gitfs;
 pub mod heap;

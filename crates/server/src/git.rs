@@ -823,6 +823,11 @@ pub fn diff_patch(dir: &Path, base: &str, tip: &str) -> Result<String, String> {
     git(dir, &["diff", "--no-color", "--no-ext-diff", "-U0", &format!("{}..{tip}", mb.trim())])
 }
 
+pub fn new_file_lines(dir: &Path, base: &str) -> Result<u64, String> {
+    let out = git(dir, &["diff", "--numstat", "--diff-filter=A", &format!("{base}...HEAD")])?;
+    Ok(out.lines().filter_map(|l| l.split('\t').next()?.parse::<u64>().ok()).sum())
+}
+
 pub fn diff_stat(dir: &Path, base: &str) -> Result<String, String> {
     git(dir, &["diff", "--stat", &format!("{base}...HEAD")])
 }
