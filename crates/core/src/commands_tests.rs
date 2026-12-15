@@ -52,6 +52,43 @@ const WRAPPED: [(&str, Weight); 10] = [
     (r#"if cargo check -p one 2>&1 | grep -q error; then echo bad; fi"#, Weight::Narrow),
 ];
 
+const VERBATIM: [(&str, Weight); 24] = [
+    (r#"$R cargo test --locked -p vehiclebench-app --test ui no_car_answering 2>&1 | grep -B2 -A6 'panicked'"#, Weight::Narrow),
+    (r#"cd os-poc && cargo rustc --release --target x86_64-unknown-none -Z build-std=core,alloc,panic_abort -- --edition 2021 -C link-arg=-Tlinker.ld -C link-arg=-nostartfiles -C link-arg=-no-pie -C link-arg=-static 2>&1 | tail -40"#, Weight::Broad),
+    (r#"cd /tmp/t2605/redpool && systemd-run --user --scope -q -p MemoryMax=12G env CARGO_TARGET_DIR=/tmp/t2605/pool CARGO_BUILD_JOBS=3 LINK_SOAK_SECS=10 nice -n 19 cargo test --release --test link_liveness 2>&1 | grep -E "^test |test result|panicked|dropped|saw|error" | head -30"#, Weight::Narrow),
+    (r#"bun test src/element/image-sinks.test.tsx 2>&1 | tail -20"#, Weight::Narrow),
+    (r#"bun test --seed 4 src 2>&1 | grep -B2 -A8 -E '\(fail\)|^error' | head -40"#, Weight::Broad),
+    (r#"for s in 1 2 3 4 5 6; do bun test --seed $s src 2>&1 | grep -E '^ *[0-9]+ fail|error: Export'; done; bun test --help 2>&1 | grep -iE 'isolat|random|seed'"#, Weight::Broad),
+    (r#"cd os-poc && cargo build --release 2>&1 | tail -60"#, Weight::Broad),
+    (r#"cd /tmp/rtls && RUSTC_WRAPPER= RUSTC_BOOTSTRAP=1 cargo +nightly build --release --target x86_64-uefi-sse.json -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem -Zjson-target-spec > build.log 2>&1; grep -E "^error" -A10 build.log | head -60; tail -3 build.log; ls target/*/release/*.efi"#, Weight::Broad),
+    (r#"cd /tmp/rtls && RUSTC_WRAPPER= cargo +nightly tree -e features -i getrandom --target x86_64-unknown-linux-gnu 2>&1 | head -30; RUSTC_WRAPPER= cargo +nightly tree -e features -i rustls-pki-types --target x86_64-unknown-linux-gnu 2>&1 | head -20"#, Weight::Other),
+    (r#"systemd-run --user --scope -q -p MemoryMax=12G env CARGO_TARGET_DIR=/tmp/t2605/pool nice -n 19 cargo test --release --lib liveness disconnects 2>&1 | grep -E "^test |test result""#, Weight::Narrow),
+    (r#"systemd-run --user --scope -q -p MemoryMax=12G env CARGO_TARGET_DIR=/tmp/t2605/pool CARGO_BUILD_JOBS=3 nice -n 19 cargo test --release --lib 2>&1 | grep -E "test result|FAILED|panicked|failed|error" | head -20"#, Weight::Broad),
+    (r#"cd os-poc && timeout 300 cargo build --release 2>&1 | tail -40"#, Weight::Broad),
+    (r#"git diff --stat; cargo fmt --check 2>&1 | grep "^Diff in" | head -20"#, Weight::Other),
+    (r#"pkill -f "cargo build" 2>/dev/null; sleep 1; ps aux | grep cargo | grep -v grep | head -3; echo done"#, Weight::Other),
+    (r#"ps -eo pid,etimes,pcpu,args | grep -E "agentbench-2444|node_loss|cargo test" | grep -v grep | cut -c1-200 | head"#, Weight::Other),
+    (r#"cd /tmp/t2605/redminer && grep -n "tungstenite\|serde_json" Cargo.toml | head -3; systemd-run --user --scope -q -p MemoryMax=12G env CARGO_TARGET_DIR=/tmp/t2605/miner CARGO_BUILD_JOBS=3 nice -n 19 cargo test --release --test pool_link_liveness 2>&1 | grep -E "^(error|warning)|^test |test result|panicked|dropped|Some" | head -20"#, Weight::Narrow),
+    (r#"cd /tmp/zs-pw && timeout 100 bun login.ts"#, Weight::Other),
+    (r#"timeout 100 bun e2etmp.ts http://localhost:5171 2>&1 | head -12"#, Weight::Other),
+    (r#"gh pr checkout 102 --repo v0l/zap.stream -b pr-102 -f >/dev/null 2>&1; git log --oneline -1; docker build --target web -f Dockerfile.ssr -t zs-ssr-web:pr102 . 2>&1 | tail -4"#, Weight::Broad),
+    (r#"bunx biome check $(git diff --name-only HEAD~1) 2>&1 | tail -25; bun run test 2>&1 | tail -5"#, Weight::Broad),
+    (r#"cd os-poc && cargo build --release --target x86_64-unknown-none.json -Z build-std=core,alloc,panic_abort -Z json-target-spec 2>&1 | tail -80"#, Weight::Broad),
+    (r#"sed -n 113,118p tests/payout_settlement.rs; systemd-run --user --scope -q -p MemoryMax=12G env CARGO_TARGET_DIR=/tmp/t2605/pool CARGO_BUILD_JOBS=3 nice -n 19 cargo build --release --all-targets 2>&1 | grep -E "^(error|warning)" -A8 | head -80"#, Weight::Broad),
+    (r#"bun test --randomize --seed 7 src 2>&1 | grep -E 'Export named|\(fail\)|^src/(pages/link-handler|hooks/stream-link|.*\.test)' | grep -nE 'Export|link-handler|stream-link|fail' | head; echo; for s in $(seq 1 40); do bun test --randomize --seed $s src 2>&1 | grep -qE 'Export named' && echo -n "$s "; done; echo"#, Weight::Broad),
+    (r#"sleep 2; timeout 100 bun e2etmp.ts http://localhost:5171 2>&1 | grep -E "^[a-z]+\s+imgs""#, Weight::Other),
+];
+
+#[test]
+fn lines_taken_verbatim_from_stored_tool_calls_land_in_their_class() {
+    let wrong: Vec<String> = VERBATIM
+        .iter()
+        .filter(|(c, want)| classify(c) != *want)
+        .map(|(c, want)| format!("{want:?} expected, got {:?}: {c}", classify(c)))
+        .collect();
+    assert!(wrong.is_empty(), "{} of {} wrong:\n{}", wrong.len(), VERBATIM.len(), wrong.join("\n"));
+}
+
 #[test]
 fn every_real_command_line_lands_in_its_class() {
     let mut wrong = Vec::new();

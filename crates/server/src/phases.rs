@@ -2,7 +2,6 @@ use agentbench_core::work::{Phases, ToolSplit};
 use agentbench_core::{Entry, Message};
 
 pub const READ_TOOLS: [&str; 6] = ["read_file", "search_files", "code_find", "code_outline", "list_files", "code_diagnostics"];
-pub const BUILD_WORDS: [&str; 9] = ["cargo", "nextest", "clippy", "gradle", "bun", "npm", "make", "pytest", "go test"];
 pub const PROVIDER_WORDS: [&str; 6] = ["quota exhausted", "rate limit", "provider unreachable", "the stream broke", "retrying in", "resumes at"];
 pub const HARNESS_WORDS: [&str; 5] = ["server restart", "the server restarted", "node lost", "under heavy", "pressure"];
 
@@ -40,7 +39,7 @@ fn kind_of(entry: &Entry) -> Kind {
                 Kind::Read
             } else if name.eq_ignore_ascii_case("bash") {
                 let c = command_of(input);
-                if BUILD_WORDS.iter().any(|w| c.contains(w)) { Kind::Build } else { Kind::Shell }
+                if matches!(agentbench_core::commands::classify(c), agentbench_core::commands::Weight::Other) { Kind::Shell } else { Kind::Build }
             } else {
                 Kind::Other
             }
@@ -68,6 +67,24 @@ fn is_user(entry: &Entry) -> bool {
 }
 
 pub fn phase_times(rows: &[Message], now: i64) -> Phases {
+    phase_times_with(rows, now, agentbench_core::commands::Limits::default())
+}
+
+pub fn command_limits(store: &crate::store::Store) -> agentbench_core::commands::Limits {
+    let saved = store.setting("model").ok().flatten().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let mut limits = agentbench_core::commands::Limits::default();
+    if let Some(v) = saved {
+        if let Some(n) = v.get("slow_secs").and_then(|n| n.as_u64()) {
+            limits.slow_secs = n.max(1);
+        }
+        if let Some(n) = v.get("cycle_share_pct").and_then(|n| n.as_u64()) {
+            limits.share_pct = (n as u32).clamp(1, 100);
+        }
+    }
+    limits
+}
+
+pub fn phase_times_with(rows: &[Message], now: i64, limits: agentbench_core::commands::Limits) -> Phases {
     let mut p = Phases::default();
     if rows.is_empty() {
         return p;
@@ -75,7 +92,7 @@ pub fn phase_times(rows: &[Message], now: i64) -> Phases {
     let first_edit = rows.iter().find(|m| is_edit_row(&m.entry)).map(|m| m.created_at);
     p.first_edit_at = first_edit;
     let origin = rows[0].created_at;
-    let mut watch = agentbench_core::commands::Watch::default();
+    let mut watch = agentbench_core::commands::Watch::new(limits);
     for (i, m) in rows.iter().enumerate() {
         let gap_secs = rows.get(i + 1).map_or(0, |n| ((n.created_at - m.created_at).max(0) / 1000) as u64);
         let at = ((m.created_at - origin).max(0) / 1000) as u64;
@@ -127,6 +144,10 @@ pub fn phase_times(rows: &[Message], now: i64) -> Phases {
     p.tools.active_secs = ((p.planning_ms + p.working_ms) / 1000).max(0) as u64;
     p
 }
+
+#[cfg(test)]
+#[path = "phases_compare.rs"]
+mod compare;
 
 #[cfg(test)]
 #[path = "phases_tests.rs"]

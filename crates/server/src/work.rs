@@ -58,7 +58,7 @@ impl Store {
     pub fn work_sync_at(&self, id: SessionId, now: i64) -> Result<()> {
         let Ok(session) = self.session(id) else { return Ok(()) };
         let Some(issue) = session.issue_id else { return Ok(()) };
-        let phases = self.messages(id, 0).ok().filter(|m| !m.is_empty()).filter(|_| session.status != SessionStatus::Running).map(|m| crate::phases::phase_times(&agentbench_core::shown(&m), now));
+        let phases = self.messages(id, 0).ok().filter(|m| !m.is_empty()).filter(|_| session.status != SessionStatus::Running).map(|m| crate::phases::phase_times_with(&agentbench_core::shown(&m), now, crate::phases::command_limits(self)));
         let db = self.db();
         db.execute(
             "INSERT OR IGNORE INTO issue_work (issue_id, session_id, started_at) VALUES (?1, ?2, ?3)",
@@ -355,7 +355,7 @@ impl Store {
                 && let Ok(m) = self.messages(sid, 0)
                 && !m.is_empty()
             {
-                r.phases = crate::phases::phase_times(&agentbench_core::shown(&m), now);
+                r.phases = crate::phases::phase_times_with(&agentbench_core::shown(&m), now, crate::phases::command_limits(self));
             }
         }
         let estimate = self.work_estimate(&self.work_query_for(&issue))?;
@@ -439,7 +439,7 @@ impl Store {
                 continue;
             }
             let at = m.last().map_or(0, |l| l.created_at);
-            let p = crate::phases::phase_times(&agentbench_core::shown(&m), at);
+            let p = crate::phases::phase_times_with(&agentbench_core::shown(&m), at, crate::phases::command_limits(self));
             self.work_store_phases(issue, session, &p)?;
             done += 1;
         }

@@ -103,7 +103,7 @@ pub enum WorkAction {
         since: Option<String>,
         #[arg(long)]
         goal: Option<String>,
-        #[arg(long, default_value = "label", help = "Group by label, model, goal, project or all.")]
+        #[arg(long, default_value = "label", help = "Group by label, model, goal, project, kind or all.")]
         by: String,
         #[arg(long, help = "Print CSV.")]
         csv: bool,

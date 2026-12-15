@@ -1572,8 +1572,8 @@ async fn work_summary(State(api): State<Api>, Query(p): Query<WorkParams>) -> Re
         None => None,
     };
     let by = p.by.as_deref().unwrap_or("label");
-    if !matches!(by, "label" | "model" | "goal" | "project" | "all") {
-        return Err(bad(format!("by is label, model, goal, project or all, not {by}")));
+    if !matches!(by, "label" | "model" | "goal" | "project" | "kind" | "all") {
+        return Err(bad(format!("by is label, model, goal, project, kind or all, not {by}")));
     }
     let filter = crate::work::SummaryFilter { project: p.project, label: p.label, model: p.model, since, goal: p.goal };
     let summary = api.runner.store().work_summary(&filter, by)?;
