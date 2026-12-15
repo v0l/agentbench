@@ -11,7 +11,22 @@ fn session() -> agentbench_core::SessionId {
     "00000000-0000-4000-8000-0000000000aa".parse().unwrap()
 }
 
+fn pin_primary_identity() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let home = tempfile::tempdir().unwrap().keep();
+        let config = home.join("gitconfig");
+        std::fs::write(&config, "[user]\n\tname = Primary User\n\temail = primary@example.org\n").unwrap();
+        unsafe {
+            std::env::set_var("GIT_CONFIG_GLOBAL", &config);
+            std::env::set_var("GIT_CONFIG_SYSTEM", "/dev/null");
+            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        }
+    });
+}
+
 fn node() -> RemoteHost {
+    pin_primary_identity();
     let (primary, far) = loopback();
     tokio::spawn(Node::default().serve(far));
     RemoteHost::new("loopback", primary)
