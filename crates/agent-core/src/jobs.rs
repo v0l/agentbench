@@ -106,68 +106,53 @@ pub mod scope {
         false
     }
 
-    const STOP_QUEUED: &str = "has 'stop' job queued";
-    const RETRY_DELAYS_MS: [u64; 6] = [20, 40, 80, 160, 320, 640];
-
-    fn probe(program: &str, slice: &str, delays: &[std::time::Duration]) -> Result<usize, String> {
-        let mut tries = 0;
-        loop {
-            let out = std::process::Command::new(program)
-                .args(["--user", "--scope", "--quiet"])
-                .arg(format!("--slice={slice}"))
-                .args(["--", "true"])
-                .stdin(std::process::Stdio::null())
-                .output()
-                .map_err(|e| e.to_string())?;
-            let text = String::from_utf8_lossy(&out.stderr).into_owned();
-            if out.status.success() || !text.contains(STOP_QUEUED) {
-                return Ok(tries);
-            }
-            match delays.get(tries) {
-                Some(d) => std::thread::sleep(*d),
-                None => return Err(text.trim().to_string()),
-            }
-            tries += 1;
-        }
-    }
-
-    pub(super) fn usable_slice_with(program: &str, slice: Option<&str>, delays: &[std::time::Duration]) -> Option<String> {
-        let name = slice?;
-        match probe(program, name, delays) {
-            Ok(0) => Some(name.to_string()),
-            Ok(tries) => {
-                tracing::info!("worker slice {name} was stopping, started after {tries} retries");
-                Some(name.to_string())
-            }
-            Err(e) => {
-                tracing::warn!("worker slice {name} kept a stop job queued, running without it: {e}");
-                None
-            }
-        }
-    }
-
-    fn usable_slice(slice: Option<&str>) -> Option<String> {
-        let delays: Vec<_> = RETRY_DELAYS_MS.iter().map(|ms| std::time::Duration::from_millis(*ms)).collect();
-        usable_slice_with("systemd-run", slice, &delays)
-    }
-
     pub fn wrap(cmd: Command, mb: u64) -> Command {
         wrap_in(cmd, mb, None)
     }
 
+    const STOP_QUEUED: &str = "stop' job queued";
+    const RETRY_DELAYS: &str = "0.01 0.02 0.04 0.08 0.16 0.32";
+
+    fn retry_script() -> String {
+        format!(
+            "p=$1; s=$2; shift 2; e=$(mktemp) || exit 1; \
+             for d in {RETRY_DELAYS}; do \
+             \"$p\" --user --scope --quiet --slice=\"$s\" \"$@\" 2>\"$e\" 3>&2; rc=$?; \
+             if [ $rc -eq 0 ]; then rm -f \"$e\"; exit 0; fi; \
+             if [ $rc -gt 128 ]; then rm -f \"$e\"; kill -$((rc-128)) $$; fi; \
+             if ! grep -q \"{STOP_QUEUED}\" \"$e\"; then cat \"$e\" >&2; rm -f \"$e\"; exit $rc; fi; \
+             sleep $d; done; rm -f \"$e\"; \
+             echo \"agentbench: worker slice $s kept a stop job queued, running without it\" >&2; \
+             exec 3>&2 \"$p\" --user --scope --quiet \"$@\""
+        )
+    }
+
     pub fn wrap_in(cmd: Command, mb: u64, slice: Option<&str>) -> Command {
+        wrap_program("systemd-run", cmd, mb, slice)
+    }
+
+    pub(super) fn wrap_program(program: &str, cmd: Command, mb: u64, slice: Option<&str>) -> Command {
         let inner = cmd.as_std();
-        let mut wrapped = Command::new("systemd-run");
-        wrapped.args(["--user", "--scope", "--quiet"]);
-        if let Some(slice) = usable_slice(slice).as_deref() {
-            wrapped.arg(format!("--slice={slice}"));
-        }
+        let mut wrapped = match slice {
+            Some(slice) => {
+                let mut w = Command::new("sh");
+                w.args(["-c", &retry_script(), "sh", program, slice]);
+                w
+            }
+            None => {
+                let mut w = Command::new(program);
+                w.args(["--user", "--scope", "--quiet"]);
+                w
+            }
+        };
         wrapped
             .arg("-p")
             .arg(format!("MemoryMax={mb}M"))
-            .args(["-p", "MemorySwapMax=0", "-p", "CPUWeight=30", "-p", "IOWeight=30", "--"])
-            .arg(inner.get_program())
-            .args(inner.get_args());
+            .args(["-p", "MemorySwapMax=0", "-p", "CPUWeight=30", "-p", "IOWeight=30", "--"]);
+        if slice.is_some() {
+            wrapped.args(["sh", "-c", "exec 2>&3 3>&-; exec \"$@\"", "sh"]);
+        }
+        wrapped.arg(inner.get_program()).args(inner.get_args());
         for (k, v) in inner.get_envs() {
             match v {
                 Some(v) => wrapped.env(k, v),
@@ -539,7 +524,7 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nn=$(cat {c})\necho $((n+1)) > {c}\nif [ \"$n\" -lt {failures} ]; then echo \"Failed to start transient scope unit: Transaction is destructive (x.slice has 'stop' job queued, but 'start' is included in transaction).\" >&2; exit 1; fi\nexit 0\n",
+                "#!/bin/sh\nn=$(cat {c})\necho $((n+1)) > {c}\nif [ \"$n\" -lt {failures} ]; then echo \"Failed to start transient scope unit: Transaction is destructive (x.slice has 'stop' job queued, but 'start' is included in transaction).\" >&2; exit 1; fi\nwhile [ \"$1\" != -- ]; do shift; done; shift\nexec \"$@\"\n",
                 c = counter.display()
             ),
         )
@@ -548,32 +533,62 @@ mod tests {
         script.display().to_string()
     }
 
-    const NO_WAIT: [Duration; 4] = [Duration::ZERO; 4];
+    async fn run_wrapped(program: &str, slice: Option<&str>, script: &str) -> (Option<i32>, String, String) {
+        let mut inner = tokio::process::Command::new("sh");
+        inner.args(["-c", script]);
+        let out = scope::wrap_program(program, inner, 64, slice).output().await.unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into(), String::from_utf8_lossy(&out.stderr).into())
+    }
 
-    #[test]
-    fn a_slice_with_a_stop_job_queued_is_retried_until_it_starts() {
+    fn starts(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("count")).unwrap().trim().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_start_refused_by_a_queued_stop_job_is_retried_and_the_command_runs_once() {
         let dir = tempfile::tempdir().unwrap();
         let program = fake_systemd_run(dir.path(), 3);
-        let got = scope::usable_slice_with(&program, Some("agentbench-workers-t2680.slice"), &NO_WAIT);
-        assert_eq!(got.as_deref(), Some("agentbench-workers-t2680.slice"));
-        assert_eq!(std::fs::read_to_string(dir.path().join("count")).unwrap().trim(), "4");
+        let (code, out, err) = run_wrapped(&program, Some("agentbench-workers-t2680.slice"), "echo hi; echo oops >&2; exit 7").await;
+        assert_eq!((code, out.as_str(), err.as_str()), (Some(7), "hi\n", "oops\n"));
+        assert_eq!(starts(dir.path()), "4");
     }
 
-    #[test]
-    fn a_slice_that_keeps_its_stop_job_is_dropped_after_the_retries() {
+    #[tokio::test]
+    async fn a_slice_that_keeps_its_stop_job_runs_the_command_without_the_slice() {
         let dir = tempfile::tempdir().unwrap();
-        let program = fake_systemd_run(dir.path(), 100);
-        let got = scope::usable_slice_with(&program, Some("agentbench-workers-t2680.slice"), &NO_WAIT);
-        assert_eq!(got, None);
-        assert_eq!(std::fs::read_to_string(dir.path().join("count")).unwrap().trim(), "5");
+        let program = fake_systemd_run(dir.path(), 6);
+        let (code, out, err) = run_wrapped(&program, Some("agentbench-workers-t2680.slice"), "echo hi").await;
+        assert_eq!((code, out.as_str()), (Some(0), "hi\n"));
+        assert!(err.contains("running without it"), "{err}");
+        assert_eq!(starts(dir.path()), "7");
     }
 
-    #[test]
-    fn no_slice_means_no_probe() {
+    #[tokio::test]
+    async fn real_starts_racing_a_slice_stop_all_run_their_command() {
+        if !scope::available() {
+            return;
+        }
+        let slice = format!("agentbench-t2680-{}.slice", std::process::id());
+        let mut failed = 0;
+        let mut ran = 0;
+        for _ in 0..200 {
+            let stopper = tokio::process::Command::new("systemctl").args(["--user", "stop", &slice]).output();
+            let (_, (_, out, err)) = tokio::join!(stopper, run_wrapped("systemd-run", Some(&slice), "echo hi"));
+            failed += usize::from(err.contains("Failed to start") || err.contains("job queued"));
+            ran += usize::from(out == "hi\n");
+        }
+        let _ = std::process::Command::new("systemctl").args(["--user", "stop", &slice]).output();
+        assert_eq!(failed, 0);
+        assert!(ran > 0);
+    }
+
+    #[tokio::test]
+    async fn another_start_error_is_not_retried() {
         let dir = tempfile::tempdir().unwrap();
         let program = fake_systemd_run(dir.path(), 0);
-        assert_eq!(scope::usable_slice_with(&program, None, &NO_WAIT), None);
-        assert_eq!(std::fs::read_to_string(dir.path().join("count")).unwrap().trim(), "0");
+        let (code, out, _) = run_wrapped(&program, Some("agentbench-workers-t2680.slice"), "echo hi").await;
+        assert_eq!((code, out.as_str()), (Some(0), "hi\n"));
+        assert_eq!(starts(dir.path()), "1");
     }
 
     const SID: &str = "chat-1";
