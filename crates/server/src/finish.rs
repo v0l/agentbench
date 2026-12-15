@@ -1,4 +1,5 @@
 use crate::store::Store;
+use agentbench_core::commands::Weight;
 use agentbench_core::work::{self, Sample};
 use agentbench_core::{Entry, Id, Issue, Session};
 use std::path::Path;
@@ -83,22 +84,26 @@ fn summary_of(run: &Run) -> Option<String> {
     run.output.lines().rev().find(|l| is_summary(l)).map(|l| l.trim().chars().take(160).collect())
 }
 
-fn is_test_command(command: &str) -> bool {
-    command.contains("test")
+fn weight(run: &Run) -> Weight {
+    agentbench_core::commands::classify(&run.command)
+}
+
+fn is_test_run(run: &Run) -> bool {
+    weight(run) >= Weight::Narrow && summary_of(run).is_some()
 }
 
 fn summary_check(gate: Option<&str>, runs: &[Run]) -> Check {
     let Some(gate) = gate else { return Check::NotRequired("the project defines no gate command".into()) };
-    let mine: Vec<&Run> = runs.iter().filter(|r| r.command.contains(gate)).collect();
+    let mine: Vec<&Run> = runs.iter().filter(|r| weight(r) == Weight::Broad && summary_of(r).is_some()).collect();
     let Some(last) = mine.last() else {
-        return Check::Missing(format!("the gate command `{gate}` does not appear in your transcript; run it and quote its summary line"));
+        return Check::Missing(format!("no whole project gate run (`{gate}`) with a summary line appears in your transcript; run it and quote its summary line"));
     };
     if last.failed {
-        return Check::Missing(format!("the last run of `{gate}` failed; fix it and run it again until it passes"));
+        return Check::Missing(format!("the last whole project run failed; fix it and run `{gate}` again until it passes"));
     }
     match summary_of(last) {
-        Some(line) => Check::Passed(format!("`{gate}`: {line}")),
-        None => Check::Missing(format!("the last run of `{gate}` printed no summary line; run it so the summary shows")),
+        Some(line) => Check::Passed(format!("`{}`: {line}", last.command.chars().take(100).collect::<String>())),
+        None => Check::Missing(format!("run `{gate}` so the summary shows")),
     }
 }
 
@@ -106,7 +111,7 @@ fn red_then_green_check(bug_fix: bool, runs: &[Run]) -> Check {
     if !bug_fix {
         return Check::NotRequired("not a bug fix".into());
     }
-    let tests: Vec<&Run> = runs.iter().filter(|r| is_test_command(&r.command)).collect();
+    let tests: Vec<&Run> = runs.iter().filter(|r| is_test_run(r)).collect();
     for (i, red) in tests.iter().enumerate().filter(|(_, r)| r.failed) {
         if tests.iter().skip(i + 1).any(|g| !g.failed && g.command == red.command) {
             return Check::Passed(format!("`{}` failed first, then passed", red.command.chars().take(120).collect::<String>()));
@@ -117,9 +122,13 @@ fn red_then_green_check(bug_fix: bool, runs: &[Run]) -> Check {
 
 fn skipped_check(gate: Option<&str>, reply: &str) -> Check {
     let Some(gate) = gate else { return Check::NotRequired("the project defines no gate command".into()) };
+    let gate_words = [gate.to_lowercase(), "suite".into(), "full run".into(), "all tests".into(), "the tests".into(), "gates were".into()];
     let lower = reply.to_lowercase();
-    match NOT_RUN.iter().find(|p| lower.contains(*p)) {
-        Some(p) => Check::Missing(format!("your reply says \"{p}\" for a gate the project defines (`{gate}`); run it and report it, then finish")),
+    let found = lower
+        .split(['\n', '.', ';'])
+        .find_map(|part| NOT_RUN.iter().find(|p| part.contains(*p)).filter(|_| gate_words.iter().any(|g| part.contains(g.as_str()))));
+    match found {
+        Some(p) => Check::Missing(format!("your reply says \"{p}\" about the project gate (`{gate}`); run it and report it, then finish")),
         None => Check::Passed("the reply claims no gate was left unrun".into()),
     }
 }

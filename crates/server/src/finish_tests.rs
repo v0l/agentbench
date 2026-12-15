@@ -50,6 +50,18 @@ fn a_reply_that_says_a_gate_did_not_run_is_sent_back() {
 }
 
 #[test]
+fn a_not_run_note_about_something_else_is_not_the_gate() {
+    let runs = [green()];
+    for reply in [
+        "qemu guest dpkg --audit not run (no arm64 kernel here)\nDONE #1 tests:pass",
+        "- **Not run:** the workflow has no dry-run mode, so the full workflow was not run.\nDONE #1 tests:pass",
+        "Pi, iOS and a repeat of the held comparison not run. DONE #1 tests:pass",
+    ] {
+        assert!(evaluate(&input(&runs, reply)).no_skipped_gate.missing().is_none(), "{reply}");
+    }
+}
+
+#[test]
 fn a_bug_fix_needs_the_same_test_red_then_green() {
     let mut i = input(&[], "DONE #1");
     let only_green = [green(), run("cargo test fixes_it", "test result: ok. 1 passed", false)];
@@ -131,4 +143,47 @@ fn a_small_issue_or_thin_history_gets_no_warning() {
     let samples: Vec<Sample> = (0..12).map(|n| sample(100 + n, 200 + n as usize, 50 + 10 * n)).collect();
     assert!(size_warning(&samples, 1, &issue(1, "short")).is_none());
     assert!(size_warning(&samples[..3], 1, &issue(1, &"x".repeat(9000))).is_none());
+}
+
+#[test]
+#[ignore]
+fn replay_recorded_issues() {
+    let Ok(path) = std::env::var("AB_REPLAY_DB") else { return };
+    let store = crate::store::Store::open(std::path::Path::new(&path)).unwrap();
+    let db = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let mut stmt = db
+        .prepare("SELECT v.issue, v.reply FROM verdicts v WHERE v.id IN (SELECT max(id) FROM verdicts WHERE issue IN (SELECT issue_id FROM issue_record ORDER BY completed_at DESC LIMIT 100) GROUP BY issue)")
+        .unwrap();
+    let replies: Vec<(i64, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect();
+    let mut d_back = 0;
+    for (id, reply) in &replies {
+        if let Some(m) = skipped_check(Some("cargo test"), reply).missing() {
+            d_back += 1;
+            println!("REPLAY_D #{id} {m}\n   TAIL {:?}", reply.chars().rev().take(260).collect::<String>().chars().rev().collect::<String>());
+        }
+    }
+    println!("REPLAY_D replies {} sent back {d_back}", replies.len());
+    let sessions = store.sessions().unwrap();
+    let (mut seen, mut back) = (0, 0);
+    for s in sessions.iter().filter(|s| s.issue_id.is_some()) {
+        let id = s.issue_id.unwrap();
+        let reply = crate::autopilot::last_reply(&store, s.id);
+        let runs = runs_of(&store, s.id);
+        let bug = store.issue(id).map(|i| is_bug_fix(&i)).unwrap_or(false);
+        let gate = store.project(s.project_id).ok().and_then(|p| gate_command(&store, p.id, std::path::Path::new(&p.path)));
+        let f = evaluate(&Input { gate: gate.as_deref(), bug_fix: bug, runs: &runs, reply: &reply, duplicate_script: false, new_file_lines: 0 });
+        seen += 1;
+        if !ends_with_done(&reply) {
+            println!("REPLAY #{id} nodone runs={}", runs.len());
+            continue;
+        }
+        let m = f.missing();
+        if !m.is_empty() {
+            back += 1;
+            println!("REPLAY #{id} BACK runs={} {:?}", runs.len(), m);
+        } else {
+            println!("REPLAY #{id} ok");
+        }
+    }
+    println!("REPLAY seen {seen} back {back}");
 }

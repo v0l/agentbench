@@ -1893,11 +1893,8 @@ impl Autopilot {
 
     fn send_back_unfinished(&self, w: &Worker, session: &Session) -> bool {
         let store = self.store();
-        if w.reworks >= MAX_REWORKS {
-            return false;
-        }
         let reply = last_reply(store, w.session);
-        if !crate::finish::ends_with_done(&reply) {
+        if w.reworks >= MAX_REWORKS || !crate::finish::ends_with_done(&reply) {
             return false;
         }
         let Some(finish) = crate::finish::for_session(store, session, &reply) else { return false };
@@ -4624,6 +4621,74 @@ mod tests {
         assert!(!is_pressure_pause("BLOCKED #1 needs credentials"));
         assert!(!is_pressure_pause("pressure paused\nDONE #1 tests:pass ok"));
         assert!(!is_pressure_pause("unblocked, memory fine"));
+    }
+
+    fn require_gate(r: &Rig) {
+        r.store.set_setting(&format!("{}{}", crate::finish::GATE_SETTING_PREFIX, r.project), "cargo test").unwrap();
+    }
+
+    fn gate_run(r: &Rig, sid: agentbench_core::SessionId) {
+        r.store
+            .add_message(
+                sid,
+                &Entry::Tool {
+                    call_id: "gate".into(),
+                    name: "bash".into(),
+                    input: serde_json::json!({"command": "cargo test --workspace"}),
+                    output: Some("test result: ok. 12 passed; 0 failed".into()),
+                    error: false,
+                },
+            )
+            .unwrap();
+    }
+
+    fn finish_gate_lines(r: &Rig) -> usize {
+        feed(r).iter().filter(|l| l.contains("finish gate sent")).count()
+    }
+
+    #[tokio::test]
+    async fn a_done_without_the_gate_goes_back_to_the_worker_and_not_to_the_supervisor() {
+        let (r, _a, sid) = finished_worker(DONE).await;
+        require_gate(&r);
+        r.ap.tick();
+        settle(&r).await;
+        let sent = agentbench_core::shown(&r.store.messages(sid, 0).unwrap());
+        assert!(
+            sent.iter().any(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("Finish gate from the harness") && text.contains("cargo test"))),
+            "the worker is told what is missing"
+        );
+        assert!(said_to_boss(&r).is_empty(), "the supervisor is not told: {:?}", said_to_boss(&r));
+        assert_eq!(r.store.workers().unwrap()[0].reworks, 1);
+        assert_eq!(finish_gate_lines(&r), 1, "{:?}", feed(&r));
+    }
+
+    #[tokio::test]
+    async fn after_the_rework_cap_an_unfinished_done_goes_to_the_supervisor_as_before() {
+        let (r, _a, sid) = finished_worker(DONE).await;
+        require_gate(&r);
+        for _ in 0..MAX_REWORKS {
+            r.ap.tick();
+            settle(&r).await;
+        }
+        assert!(said_to_boss(&r).is_empty(), "{:?}", said_to_boss(&r));
+        assert_eq!(r.store.workers().unwrap()[0].reworks, MAX_REWORKS);
+        r.ap.tick();
+        let told = boss_told(&r).await;
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains(&sid.to_string()) && told[0].contains("MISSING"), "the judge sees what was missing: {}", told[0]);
+    }
+
+    #[tokio::test]
+    async fn a_done_with_the_gate_run_reaches_the_supervisor_with_the_gate_checked() {
+        let (r, _a, sid) = finished_worker(DONE).await;
+        require_gate(&r);
+        gate_run(&r, sid);
+        r.ap.tick();
+        let told = boss_told(&r).await;
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("verified, `cargo test --workspace`: test result: ok. 12 passed"), "{}", told[0]);
+        assert_eq!(r.store.workers().unwrap()[0].reworks, 0);
+        assert_eq!(finish_gate_lines(&r), 0);
     }
 
     #[tokio::test]
