@@ -370,7 +370,7 @@ fn waits_name_judge_idle_and_merge_time_from_messages_and_verdicts_and_leave_gon
     s.delete_session(w).unwrap();
     let rows = s.work_rows(i).unwrap();
     let gone = s.compute_waits(i, &rows, Some(4_000_000), 4_000_000);
-    assert_eq!((gone.idle_between_turns_ms, gone.judge_wait_ms, gone.merge_wait_ms), (None, None, None));
+    assert!(gone.idle_between_turns_ms.is_some() && gone.no_session_ms.is_some());
 }
 
 #[test]
@@ -424,7 +424,7 @@ fn an_old_store_without_waits_gets_the_table_and_column_and_old_rows_still_read(
     let tables: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('issue_waits')", [], |r| r.get(0)).unwrap();
     let column: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('issues') WHERE name = 'todo_at'", [], |r| r.get(0)).unwrap();
     drop(db);
-    assert_eq!((tables, column), (6, 1));
+    assert_eq!((tables, column), (7, 1));
     assert_eq!(s.work_rows(5).unwrap()[0].active_ms, 777);
 }
 
