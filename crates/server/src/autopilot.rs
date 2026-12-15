@@ -1949,6 +1949,9 @@ impl Autopilot {
             }
             Verdict::NeedsFollowup => {
                 let followup = v.followup.clone().filter(|f| !f.trim().is_empty()).unwrap_or_else(|| v.reason.clone());
+                if w.reworks >= 1 && self.is_medium(session) && self.escalate_to_high(w, session, &followup, &line) {
+                    return;
+                }
                 self.rework(w, session, &followup, &line);
             }
             Verdict::WaitingOnUser => {
@@ -2224,8 +2227,35 @@ impl Autopilot {
         }
         let mut started = 0;
         let mut started_on: HashMap<Id, u32> = HashMap::new();
+        let cuts = if picked.issues.iter().any(|i| i.wanted_level().is_none()) {
+            agentbench_core::work::derive_cuts(&store.work_samples().unwrap_or_default())
+        } else {
+            None
+        };
         for issue in &picked.issues {
-            let level = issue.wanted_level();
+            let mut level = issue.wanted_level();
+            let mut chosen_model: Option<String> = None;
+            if level.is_none() {
+                let choice = agentbench_core::work::choose_level(&issue.title, &issue.body, &issue.labels, cuts.as_ref());
+                match self.runner.level_choice(&agent, issue.project_id, choice.level) {
+                    Ok(c) => {
+                        chosen_model = c.session;
+                        level = Some(choice.level);
+                        self.log_once(
+                            Some(issue.project_id),
+                            Some(issue.id),
+                            &format!("chose the {} model for #{}: {}", choice.level.as_str(), issue.id, choice.reason),
+                        );
+                    }
+                    Err(_) => {
+                        self.log_once(
+                            Some(issue.project_id),
+                            Some(issue.id),
+                            &format!("chose the default model for #{}: the {} level has no model set; {}", issue.id, choice.level.as_str(), choice.reason),
+                        );
+                    }
+                }
+            }
             if let Some(level) = level {
                 match self.runner.level_choice(&agent, issue.project_id, level) {
                     Err(why) => {
@@ -2264,6 +2294,7 @@ impl Autopilot {
                 place: place.0,
                 issue_id: Some(issue.id),
                 prompt: Some(worker_prompt(store, issue, &comments)),
+                model: chosen_model,
                 ..Default::default()
             };
             match self.runner.start_worker(new, false) {
@@ -2274,7 +2305,10 @@ impl Autopilot {
                         &format!("skipped #{}: session {other} already works on it", issue.id),
                     );
                 }
-                Ok(crate::runner::Claim::Started(_)) => {
+                Ok(crate::runner::Claim::Started(s)) => {
+                    if level == Some(agentbench_core::ModelLevel::Med) {
+                        let _ = store.set_setting(&crate::checkin::level_key(s.id), "med");
+                    }
                     started += 1;
                     crate::placing::record_placed(store, place.1);
                     *started_on.entry(place.1).or_default() += 1;
@@ -6433,6 +6467,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_medium_session_with_a_second_followup_restarts_on_high_in_the_same_worktree() {
+        let (r, _a, sid) = finished_worker(r#"read p; echo '{"text":"Pushed. Let me know if you want X."}'"#).await;
+        r.store.set_setting(&crate::checkin::level_key(sid), "med").unwrap();
+        let before = r.store.session(sid).unwrap();
+        r.ap.tick();
+        judge(&r, sid, "needs_followup", Some("do X")).unwrap();
+        r.ap.tick();
+        settle(&r).await;
+        assert!(r.ap.runner.is_running(sid) || r.store.sessions().unwrap().iter().all(|s| s.title != format!("takeover: {}", before.title)));
+        assert_eq!(r.store.workers().unwrap()[0].reworks, 1);
+        r.ap.tick();
+        judge(&r, sid, "needs_followup", Some("do Y")).unwrap();
+        r.ap.tick();
+        let taken = r.store.sessions().unwrap().into_iter().find(|s| s.title.starts_with("takeover")).expect("takeover");
+        assert_eq!(taken.model.as_deref(), Some("high"));
+        assert_eq!(taken.worktree_id, before.worktree_id);
+        assert_eq!(taken.issue_id, before.issue_id);
+        assert!(feed(&r).iter().any(|l| l.contains("from the medium to the high model")));
+    }
+
+    #[tokio::test]
     async fn escalate_starts_a_takeover_in_the_same_worktree_on_the_top_model() {
         let r = rig(LONG);
         let (sid, _) = running_worker(&r).await;
@@ -7119,11 +7174,22 @@ mod tests {
     #[tokio::test]
     async fn an_untagged_issue_uses_the_default_model() {
         let r = rig(DONE);
-        with_levels(&r);
         let a = todo(&r, "a", 0, &[]);
         on(&r);
         r.ap.tick();
         assert_eq!(model_of(&r, a), Some(None));
+    }
+
+    #[tokio::test]
+    async fn an_untagged_issue_with_no_medium_record_goes_high_and_the_feed_says_why() {
+        let r = rig(DONE);
+        with_levels(&r);
+        let a = todo(&r, "a", 0, &[]);
+        on(&r);
+        r.ap.tick();
+        assert_eq!(model_of(&r, a), Some(Some("high".into())));
+        assert!(feed(&r).iter().any(|l| l.contains("chose the high model for #") && l.contains("no medium record")), "{:?}", feed(&r));
+        assert!(!feed(&r).iter().any(|l| l.contains("code-x-high")));
     }
 
     #[tokio::test]
@@ -7164,6 +7230,7 @@ mod tests {
         let a = todo(&r, "a", 5, &[]);
         level_of_issue(&r, a, agentbench_core::ModelLevel::High);
         let b = todo(&r, "b", 0, &[]);
+        level_of_issue(&r, b, agentbench_core::ModelLevel::Low);
         on(&r);
         r.ap.runner.quotas.block("code-x-high", crate::quota::now() + 3_600_000);
         r.ap.tick();

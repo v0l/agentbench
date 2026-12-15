@@ -320,7 +320,7 @@ mod tests {
 
     #[test]
     fn groups_sort_by_the_chosen_column_in_either_direction() {
-        let s = WorkSummary { by: "label".into(), groups: vec![group("b", 2, 3.0), group("a", 5, 1.0), group("c", 1, 2.0)] };
+        let s = WorkSummary { by: "label".into(), groups: vec![group("b", 2, 3.0), group("a", 5, 1.0), group("c", 1, 2.0)], ..Default::default() };
         let keys = |sort, down| sorted_groups(&s, sort, down).iter().map(|g| g.key.clone()).collect::<Vec<_>>();
         assert_eq!(keys(WorkSort::Group, false), ["a", "b", "c"]);
         assert_eq!(keys(WorkSort::Cost, true), ["b", "c", "a"]);

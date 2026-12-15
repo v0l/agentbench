@@ -518,6 +518,12 @@ pub struct Sample {
     pub unattributed_ms: Option<i64>,
     #[serde(default)]
     pub flag: Option<String>,
+    #[serde(default)]
+    pub level: String,
+    #[serde(default)]
+    pub lines_added: u64,
+    #[serde(default)]
+    pub files_touched: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -558,6 +564,20 @@ pub struct WorkGroup {
     pub narrow_pct: Spread,
     #[serde(default)]
     pub other_pct: Spread,
+    #[serde(default)]
+    pub first_pass_pct: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cuts {
+    #[serde(default)]
+    pub sample: usize,
+    #[serde(default)]
+    pub body_len: usize,
+    #[serde(default)]
+    pub files: u64,
+    #[serde(default)]
+    pub lines_added: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -568,6 +588,8 @@ pub struct WorkSummary {
     pub groups: Vec<WorkGroup>,
     #[serde(default)]
     pub phases: PhaseTotals,
+    #[serde(default)]
+    pub cuts: Option<Cuts>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -796,7 +818,11 @@ pub fn group_key(s: &Sample, by: &str) -> Vec<String> {
                 s.labels.clone()
             }
         }
-        "model" => vec![if s.model.is_empty() { "(unknown)".into() } else { s.model.clone() }],
+        "model" => vec![match (s.level.is_empty(), s.model.is_empty()) {
+            (false, _) => s.level.clone(),
+            (true, false) => s.model.clone(),
+            (true, true) => "(unknown)".into(),
+        }],
         "goal" => vec![s.goal.clone().unwrap_or_else(|| "(none)".into())],
         "kind" => vec![if s.kind.is_empty() { "(unknown)".into() } else { s.kind.clone() }],
         "project" => vec![s.project_id.to_string()],
@@ -835,11 +861,85 @@ pub fn summarise(samples: &[Sample], by: &str) -> WorkSummary {
                 broad_cycle_pct: spread(&col(|s| s.broad_cycle_pct)),
                 narrow_pct: spread(&col(|s| s.narrow_pct)),
                 other_pct: spread(&col(|s| s.other_pct)),
+                first_pass_pct: m.iter().filter(|s| s.judge_rounds == 0).count() as f64 * 100.0 / m.len() as f64,
             }
         })
         .collect();
     groups.sort_by(|a, b| a.key.cmp(&b.key));
-    WorkSummary { by: by.into(), groups, phases: phase_totals(samples) }
+    WorkSummary { by: by.into(), groups, phases: phase_totals(samples), cuts: derive_cuts(samples) }
+}
+
+pub fn derive_cuts(samples: &[Sample]) -> Option<Cuts> {
+    let clean: Vec<&Sample> = samples.iter().filter(|s| s.level == "med" && s.judge_rounds == 0 && s.diff_size.is_some()).collect();
+    if clean.len() < ESTIMATE_MIN {
+        return None;
+    }
+    let median = |f: fn(&Sample) -> f64| spread(&clean.iter().map(|s| f(s)).collect::<Vec<_>>()).median.round();
+    Some(Cuts {
+        sample: clean.len(),
+        body_len: median(|s| s.body_len as f64) as usize,
+        files: median(|s| s.files_touched as f64) as u64,
+        lines_added: median(|s| s.lines_added as f64) as u64,
+    })
+}
+
+pub fn cuts_text(c: &Option<Cuts>) -> String {
+    match c {
+        Some(c) => format!(
+            "model rule: medium is chosen for a bug or feature that names files, steps and a check, with a body up to {} characters and at most {} files; the cuts are the medians of the {} medium issues that finished with no follow-up round (median {} lines added)",
+            c.body_len, c.files, c.sample, c.lines_added
+        ),
+        None => format!("model rule: fewer than {ESTIMATE_MIN} medium issues finished with no follow-up round, so there is no cut and nothing is chosen medium"),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub level: crate::ModelLevel,
+    pub reason: String,
+}
+
+const HIGH_PHRASES: [&str; 8] = ["unknown cause", "root cause", "redesign", "design the", "design of", "pull request", "review pr", "takeover"];
+
+fn named_files(text: &str) -> usize {
+    let mut seen: Vec<String> = Vec::new();
+    for token in text.split_whitespace() {
+        let t = token.trim_matches(|c: char| !(c.is_alphanumeric() || c == '/' || c == '.' || c == '_' || c == '-')).trim_end_matches('.');
+        if (is_source_path(t) || t.contains("crates/") || t.contains("src/")) && !seen.iter().any(|s| s == t) {
+            seen.push(t.to_string());
+        }
+    }
+    seen.len()
+}
+
+pub fn choose_level(title: &str, body: &str, labels: &[String], cuts: Option<&Cuts>) -> Choice {
+    use crate::ModelLevel::{High, Med};
+    let high = |reason: String| Choice { level: High, reason };
+    let kind = kind_of(labels, title);
+    if matches!(kind, "design" | "review" | "release") {
+        return high(format!("kind {kind}"));
+    }
+    let text = format!("{title}\n{body}").to_ascii_lowercase();
+    if let Some(p) = HIGH_PHRASES.iter().find(|p| text.contains(*p)) {
+        return high(format!("the text says \"{p}\""));
+    }
+    let Some(cuts) = cuts else {
+        return high("no medium record to derive a cut from".into());
+    };
+    let files = named_files(body) as u64;
+    if files > cuts.files {
+        return high(format!("names {files} files, over the {} file cut", cuts.files));
+    }
+    let len = body.chars().count();
+    if len > cuts.body_len {
+        return high(format!("body is {len} characters, over the {} cut", cuts.body_len));
+    }
+    let lower = body.to_ascii_lowercase();
+    let checks = ["test", "check", "verify"].iter().any(|w| lower.contains(w));
+    if files == 0 || acceptance_steps(body) == 0 || !checks {
+        return high("the body does not name files, steps and a check".into());
+    }
+    Choice { level: Med, reason: format!("kind {kind}, {files} files, {} steps, {len} characters, within the cuts", acceptance_steps(body)) }
 }
 
 pub const CSV_HEADER: &str = "group,count,elapsed_p25_ms,elapsed_median_ms,elapsed_p75_ms,elapsed_max_ms,active_p25_ms,active_median_ms,active_p75_ms,active_max_ms,tokens_in_p25,tokens_in_median,tokens_in_p75,tokens_in_max,tokens_out_p25,tokens_out_median,tokens_out_p75,tokens_out_max,cost_p25_usd,cost_median_usd,cost_p75_usd,cost_max_usd,judge_rounds_p25,judge_rounds_median,judge_rounds_p75,judge_rounds_max";
@@ -953,6 +1053,54 @@ mod tests {
 
     fn sample(id: Id, active: i64, cost: f64) -> Sample {
         Sample { issue_id: id, project_id: 1, labels: vec!["bug".into()], active_ms: active, elapsed_ms: active * 3, cost_usd: cost, body_len: id as usize * 10, ..Default::default() }
+    }
+
+    #[test]
+    fn the_model_level_follows_recorded_issue_facts() {
+        use crate::ModelLevel::{High, Med};
+        let cuts = Cuts { sample: 9, body_len: 400, files: 3, lines_added: 120 };
+        let spec = "Change crates/server/src/work.rs.\n1. add the field\n2. print it\nCheck: run the work tests.";
+        let long = format!("{spec} {}", "x".repeat(500));
+        let many = "Touch a.rs b.rs c.rs d.rs.\n1. edit\nVerify with a test.";
+        let rows: [(&str, &str, &[&str], Option<&Cuts>, crate::ModelLevel); 10] = [
+            ("Add a column", spec, &[], Some(&cuts), Med),
+            ("Fix the crash", spec, &["bug"], Some(&cuts), Med),
+            ("Add a column", spec, &["design"], Some(&cuts), High),
+            ("Review PR 4", spec, &[], Some(&cuts), High),
+            ("Add a column", &long, &[], Some(&cuts), High),
+            ("Add a column", many, &[], Some(&cuts), High),
+            ("Add a column", "Unknown cause, find it. crates/a.rs\n1. look\ntest", &[], Some(&cuts), High),
+            ("Redesign the panel", spec, &[], Some(&cuts), High),
+            ("Add a column", "make it nicer", &[], Some(&cuts), High),
+            ("Add a column", spec, &[], None, High),
+        ];
+        for (title, body, labels, cuts, want) in rows {
+            let labels: Vec<String> = labels.iter().map(|l| l.to_string()).collect();
+            let got = choose_level(title, body, &labels, cuts);
+            assert_eq!(got.level, want, "{title} {body:?}: {}", got.reason);
+            assert!(!got.reason.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_cuts_are_medians_of_clean_medium_issues() {
+        let s = |level: &str, rounds, body, files, lines| Sample {
+            level: level.into(),
+            judge_rounds: rounds,
+            body_len: body,
+            files_touched: files,
+            lines_added: lines,
+            diff_size: Some(lines),
+            ..Default::default()
+        };
+        let all = [s("med", 0, 100, 1, 10), s("med", 0, 300, 3, 50), s("med", 0, 200, 2, 30), s("med", 2, 9000, 40, 900), s("high", 0, 9000, 40, 900)];
+        let c = derive_cuts(&all).unwrap();
+        assert_eq!((c.sample, c.body_len, c.files, c.lines_added), (3, 200, 2, 30));
+        assert_eq!(derive_cuts(&all[..2]), None);
+        let summary = summarise(&all, "model");
+        let med = summary.groups.iter().find(|g| g.key == "med").unwrap();
+        assert_eq!((med.count, med.first_pass_pct.round()), (4, 75.0));
+        assert!(cuts_text(&summary.cuts).contains("3 medium issues"));
     }
 
     #[test]

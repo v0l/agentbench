@@ -157,6 +157,10 @@ pub struct StuckSignal {
 
 pub type StuckHook = Arc<dyn Fn(&StuckSignal) + Send + Sync>;
 
+pub fn level_key(id: SessionId) -> String {
+    format!("session_level_{id}")
+}
+
 fn stuck_key(id: SessionId) -> String {
     format!("check_in_stuck_{id}")
 }
@@ -310,8 +314,46 @@ pub fn escalate(runner: &Runner, session: &Session, brief: &str) -> Result<Sessi
 }
 
 impl Autopilot {
+    pub(crate) fn escalate_to_high(&self, w: &Worker, session: &Session, followup: &str, line: &str) -> bool {
+        let store = self.store();
+        let t = read_session(store, session);
+        let tried: Vec<String> = t.runs.iter().rev().take(5).map(|r| format!("- `{}` {}", clip(&r.command, 100), if r.failed { "failed" } else { "passed" })).collect();
+        let brief = format!(
+            "The medium model session was sent back {} time(s) and the judge still wanted more: {}\nJudge: {line}\nLast commands it ran:\n{}",
+            w.reworks + 1,
+            followup.trim(),
+            tried.join("\n")
+        );
+        match escalate(&self.runner, session, &brief) {
+            Ok(new) => {
+                self.log(Some(w.project), Some(w.issue), &format!("auto-escalated #{} from the medium to the high model after a second follow-up, in session {}", w.issue, new.id));
+                true
+            }
+            Err(e) => {
+                self.log(Some(w.project), Some(w.issue), &format!("could not escalate #{}: {}", w.issue, clip(&e.0, 160)));
+                false
+            }
+        }
+    }
+}
+
+impl Autopilot {
     pub fn on_stuck(&self, hook: StuckHook) {
         *self.stuck_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
+    pub(crate) fn is_medium(&self, session: &Session) -> bool {
+        if self.store().setting(&level_key(session.id)).ok().flatten().as_deref() == Some("med") {
+            return true;
+        }
+        let Some(model) = session.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) else {
+            return false;
+        };
+        model.eq_ignore_ascii_case("medium")
+            || model.eq_ignore_ascii_case("med")
+            || self.runner.quotas.level_model("medium").as_deref() == Some(model)
+            || crate::providers::level_model(self.store(), &session.agent, "medium").as_deref() == Some(model)
+            || self.store().project(session.project_id).is_ok_and(|p| !p.model_levels.med.is_empty() && p.model_levels.med == model)
     }
 
     fn is_top(&self, session: &Session) -> bool {
@@ -428,7 +470,9 @@ impl Autopilot {
                 store.sessions().ok()?.iter().filter(|s| s.issue_id == Some(i)).map(|s| s.created_at).min()
             })
             .unwrap_or(session.created_at);
-        let escalating = stuck && !fresh.is_empty() && flag(store, autopilot::AUTO_ESCALATE);
+        let escalating = stuck
+            && !fresh.is_empty()
+            && (flag(store, autopilot::AUTO_ESCALATE) || (fresh.contains(&"failed_runs") && self.is_medium(session)));
         let note = if escalating { "Auto-escalate is on: the session was stopped and a takeover started on the top model." } else { "" };
         let mut hints: Vec<String> = Vec::new();
         if let Some(h) = model_route_wait(store, session.id) {

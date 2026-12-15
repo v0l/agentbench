@@ -287,7 +287,11 @@ impl Store {
             work::explain(&mut times, waits);
             let (broad, narrow, other) = agentbench_core::commands::shares(&times.phases.tools).map_or((0.0, 0.0, 0.0), |(a, b, c)| (a as f64, b as f64, c as f64));
             let title = self.issue(id).map(|i| i.title).unwrap_or_default();
+            let model = dominant_model(&rows);
             out.push(Sample {
+                level: self.level_of(&facts, &model),
+                lines_added: facts.lines_added,
+                files_touched: facts.files_touched,
                 kind: work::kind_of(&facts.labels, &title).to_string(),
                 broad_cycle_pct: broad,
                 narrow_pct: narrow,
@@ -296,7 +300,7 @@ impl Store {
                 project_id: facts.project_id,
                 labels: facts.labels.clone(),
                 goal: facts.goal.clone(),
-                model: dominant_model(&rows),
+                model,
                 body_len: facts.body_len,
                 diff_size: facts.has_diff.then_some(facts.lines_added + facts.lines_removed),
                 active_ms: times.active_ms,
@@ -314,6 +318,24 @@ impl Store {
             });
         }
         Ok(out)
+    }
+
+    fn level_of(&self, facts: &IssueFacts, model: &str) -> String {
+        if let Some(l) = facts.model_level.as_deref().and_then(agentbench_core::ModelLevel::parse) {
+            return l.as_str().into();
+        }
+        let table: Option<crate::agent::native::Model> = self.setting("model").ok().flatten().and_then(|t| serde_json::from_str(&t).ok());
+        let Some(table) = table else { return String::new() };
+        let named = |l: &crate::agent::native::Level| !l.model.is_empty() && l.model == model;
+        if named(&table.high) {
+            "high".into()
+        } else if named(&table.medium) {
+            "med".into()
+        } else if named(&table.low) {
+            "low".into()
+        } else {
+            String::new()
+        }
     }
 
     pub fn work_summary(&self, filter: &SummaryFilter, by: &str) -> Result<WorkSummary> {
@@ -588,7 +610,7 @@ pub fn summary_text(s: &WorkSummary) -> String {
     let mut out = String::new();
     for g in &s.groups {
         out.push_str(&format!(
-            "{} ({} issues)\n  elapsed {}\n  active {}\n  tokens in {}\n  tokens out {}\n  cost {}\n  judge rounds {}\n  share of active time: check cycles {}, narrow runs {}, other commands {}\n",
+            "{} ({} issues)\n  elapsed {}\n  active {}\n  tokens in {}\n  tokens out {}\n  cost {}\n  judge rounds {}\n  first pass clean {:.0}%\n  share of active time: check cycles {}, narrow runs {}, other commands {}\n",
             g.key,
             g.count,
             cell(&g.elapsed_ms, work::fmt_ms),
@@ -597,12 +619,17 @@ pub fn summary_text(s: &WorkSummary) -> String {
             cell(&g.output_tokens, tokens),
             cell(&g.cost_usd, |c| format!("${c:.2}")),
             cell(&g.judge_rounds, |r| format!("{r:.0}")),
+            g.first_pass_pct,
             cell(&g.broad_cycle_pct, |p| format!("{p:.0}%")),
             cell(&g.narrow_pct, |p| format!("{p:.0}%")),
             cell(&g.other_pct, |p| format!("{p:.0}%")),
         ));
     }
     out.push_str("Each figure is the median, then the 25 to 75 percent range and the max.\n");
+    if s.by == "model" {
+        out.push_str(&work::cuts_text(&s.cuts));
+        out.push('\n');
+    }
     out.push_str(work::phase_table(&s.phases).trim_end());
     out
 }
