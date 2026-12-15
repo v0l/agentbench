@@ -6470,6 +6470,7 @@ mod tests {
     async fn a_medium_session_with_a_second_followup_restarts_on_high_in_the_same_worktree() {
         let (r, _a, sid) = finished_worker(r#"read p; echo '{"text":"Pushed. Let me know if you want X."}'"#).await;
         r.store.set_setting(&crate::checkin::level_key(sid), "med").unwrap();
+        ran(&r, sid, "cargo test -p thing", BAD, true);
         let before = r.store.session(sid).unwrap();
         r.ap.tick();
         judge(&r, sid, "needs_followup", Some("do X")).unwrap();
@@ -6484,7 +6485,15 @@ mod tests {
         assert_eq!(taken.model.as_deref(), Some("high"));
         assert_eq!(taken.worktree_id, before.worktree_id);
         assert_eq!(taken.issue_id, before.issue_id);
-        assert!(feed(&r).iter().any(|l| l.contains("from the medium to the high model")));
+        idle(&r, taken.id).await;
+        let brief = agentbench_core::shown(&r.store.messages(taken.id, 0).unwrap())
+            .iter()
+            .find_map(|m| match &m.entry {
+                Entry::User { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        assert!(brief.contains("cargo test -p thing") && brief.contains("failed") && brief.contains("do Y"), "{brief}");
     }
 
     #[tokio::test]
