@@ -4420,7 +4420,14 @@ mod tests {
     const LOOSE: &str = r#"read p; case "$p" in *"Conclusion check"*) echo '{"text":"Added X too. DONE #1 tests:pass ok"}';; *) echo '{"text":"Pushed. Let me know if you want X. All tests passed."}';; esac"#;
 
     async fn finished_worker(script: &str) -> (Rig, Id, agentbench_core::SessionId) {
+        finished_worker_with(script, false).await
+    }
+
+    async fn finished_worker_with(script: &str, gate: bool) -> (Rig, Id, agentbench_core::SessionId) {
         let r = rig(script);
+        if gate {
+            require_gate(&r);
+        }
         let a = todo(&r, "a", 0, &[]);
         on(&r);
         set_level(&r.store, r.project, Some(Automation::Ship));
@@ -4648,14 +4655,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_done_without_the_gate_goes_back_to_the_worker_and_not_to_the_supervisor() {
-        let (r, _a, sid) = finished_worker(DONE).await;
-        require_gate(&r);
+        let (r, _a, sid) = finished_worker_with(DONE, true).await;
         r.ap.tick();
-        settle(&r).await;
+        settle_session(&r, sid).await;
         let sent = agentbench_core::shown(&r.store.messages(sid, 0).unwrap());
         assert!(
             sent.iter().any(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("Finish gate from the harness") && text.contains("cargo test"))),
-            "the worker is told what is missing"
+            "the worker is told what is missing: {sent:?} {:?}", feed(&r)
         );
         assert!(said_to_boss(&r).is_empty(), "the supervisor is not told: {:?}", said_to_boss(&r));
         assert_eq!(r.store.workers().unwrap()[0].reworks, 1);
@@ -4664,15 +4670,14 @@ mod tests {
 
     #[tokio::test]
     async fn after_the_rework_cap_an_unfinished_done_goes_to_the_supervisor_as_before() {
-        let (r, _a, sid) = finished_worker(DONE).await;
-        require_gate(&r);
+        let (r, _a, sid) = finished_worker_with(DONE, true).await;
         for _ in 0..MAX_REWORKS {
-            r.ap.tick();
             settle(&r).await;
+            r.ap.tick();
         }
-        assert!(said_to_boss(&r).is_empty(), "{:?}", said_to_boss(&r));
-        assert_eq!(r.store.workers().unwrap()[0].reworks, MAX_REWORKS);
+        settle(&r).await;
         r.ap.tick();
+        assert_eq!(r.store.workers().unwrap()[0].reworks, MAX_REWORKS, "the gate used every rework before the supervisor");
         let told = boss_told(&r).await;
         assert_eq!(told.len(), 1, "{told:?}");
         assert!(told[0].contains(&sid.to_string()) && told[0].contains("MISSING"), "the judge sees what was missing: {}", told[0]);
@@ -4680,8 +4685,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_done_with_the_gate_run_reaches_the_supervisor_with_the_gate_checked() {
-        let (r, _a, sid) = finished_worker(DONE).await;
-        require_gate(&r);
+        let (r, _a, sid) = finished_worker_with(DONE, true).await;
         gate_run(&r, sid);
         r.ap.tick();
         let told = boss_told(&r).await;

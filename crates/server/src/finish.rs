@@ -180,7 +180,7 @@ pub fn runs_of(store: &Store, session: agentbench_core::SessionId) -> Vec<Run> {
 }
 
 pub fn ends_with_done(reply: &str) -> bool {
-    reply.lines().map(str::trim).rfind(|l| !l.is_empty()).is_some_and(|l| l.starts_with("DONE"))
+    reply.lines().map(str::trim).rfind(|l| !l.is_empty()).is_some_and(|l| l.starts_with("DONE") || l.contains(" DONE #"))
 }
 
 pub fn for_session(store: &Store, session: &Session, reply: &str) -> Option<Finish> {
