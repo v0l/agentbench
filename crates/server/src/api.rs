@@ -459,12 +459,15 @@ struct OverviewQuery {
     issues: Option<String>,
     #[serde(default)]
     list: Option<String>,
+    #[serde(default)]
+    bodies: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct OverviewKey {
     listing: bool,
     open_only: bool,
+    bodies: bool,
     cursor: Id,
 }
 
@@ -486,7 +489,7 @@ async fn overview(State(api): State<Api>, Query(q): Query<OverviewQuery>) -> Rep
     let open_only = q.issues.as_deref() == Some("open");
     let live = api.runner.agents_disabled().is_none();
     let cursor = store.cursor()?;
-    let key = OverviewKey { listing, open_only, cursor };
+    let key = OverviewKey { listing, open_only, bodies: q.bodies.as_deref() == Some("1"), cursor };
     let held = api.overview.lock().await;
     let hit = held
         .as_ref()
@@ -514,6 +517,12 @@ fn build_overview(api: &Api, store: &crate::store::Store, key: &OverviewKey) -> 
         let rows: Vec<agentbench_core::IssueList> = issues.iter().map(agentbench_core::IssueList::from).collect();
         (issues, rows)
     };
+    let mut issues = issues;
+    if key.bodies {
+        for i in issues.iter_mut() {
+            i.body = store.issue(i.id).map(|full| full.body).unwrap_or_default();
+        }
+    }
     let issue_tally = if key.open_only || key.listing { store.issue_tally()? } else { Vec::new() };
     Ok(Overview {
         version: env!("CARGO_PKG_VERSION").to_string(),

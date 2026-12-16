@@ -233,7 +233,7 @@ fn the_board_pages_done_issues_and_an_opened_issue_loads_its_body() {
     let closed: Vec<String> = o
         .list_issues
         .iter()
-        .filter(|i| i.state != agentbench_core::IssueState::Done)
+        .filter(|i| i.state != agentbench_core::IssueState::Todo && i.state != agentbench_core::IssueState::Doing && i.state != agentbench_core::IssueState::Review)
         .map(|i| i.title.clone())
         .collect();
     assert!(closed.is_empty(), "the first load has open rows only: {closed:?}");
