@@ -634,10 +634,6 @@ impl Runner {
             }
             (None, _, false) if choice.model.is_empty() => Ok(choice),
             (None, _, _) => Err(self.unknown_model(agent, &table, &default, &choice)),
-            (Some(model), false, true) => {
-                choice.model = model.clone();
-                Ok(choice)
-            }
             (Some(model), _, false) => {
                 choice.model = model.clone();
                 Ok(choice)

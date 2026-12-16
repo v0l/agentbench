@@ -1527,7 +1527,7 @@ impl Api for StoreApi {
                         choice.model
                     ));
                 }
-                let started = match runner.start_worker(new, force).map_err(|e| e.0)? { {
+                let started = match runner.start_worker(new, force).map_err(|e| e.0)? {
                     crate::runner::Claim::Started(s) => s,
                     crate::runner::Claim::Taken(other) => {
                         return Err(format!(
