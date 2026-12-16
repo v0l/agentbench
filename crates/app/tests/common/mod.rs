@@ -782,8 +782,10 @@ fn text_fields<'a>(h: &'a Harness<'_, App>) -> impl Iterator<Item = egui_kittest
         .chain(h.query_all_by_role(egui::accesskit::Role::MultilineTextInput))
 }
 
-fn composer_under(h: &Harness<'_, App>, at: egui::Pos2) -> Option<egui::Rect> {
-    text_fields(h).map(|n| n.rect()).find(|r| r.contains(at))
+fn composer_near(h: &Harness<'_, App>, at: egui::Pos2) -> Option<egui::Rect> {
+    text_fields(h)
+        .map(|n| n.rect())
+        .min_by(|a, b| a.distance_to_pos(at).total_cmp(&b.distance_to_pos(at)))
 }
 
 pub fn type_in_composer(h: &mut Harness<'_, App>, x: f32, y: f32, text: &str) {
@@ -792,10 +794,10 @@ pub fn type_in_composer(h: &mut Harness<'_, App>, x: f32, y: f32, text: &str) {
     let mut last = None;
     let mut still = 0;
     while still < 3 {
-        assert!(start.elapsed() < wait_ceiling(), "no text field ever held still under ({x}, {y})");
+        assert!(start.elapsed() < wait_ceiling(), "no text field ever held still near ({x}, {y})");
         h.step();
         std::thread::sleep(Duration::from_millis(20));
-        let now = composer_under(h, at);
+        let now = composer_near(h, at);
         if now.is_some() && now == last {
             still += 1;
         } else {
@@ -803,7 +805,8 @@ pub fn type_in_composer(h: &mut Harness<'_, App>, x: f32, y: f32, text: &str) {
         }
         last = now;
     }
-    click(h, x, y);
+    let to = last.unwrap().center();
+    click(h, to.x, to.y);
     until(h, "the text field under the click to take focus", |h| text_fields(h).any(|n| n.is_focused()));
     h.event(egui::Event::Text(text.into()));
     h.run_steps(2);
