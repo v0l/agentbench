@@ -6985,6 +6985,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_needs_followup_verdict_moves_the_issue_to_doing_and_only_the_next_verdict_to_review() {
+        let (r, a, sid) = finished_worker(LOOSE).await;
+        r.ap.tick();
+        judge(&r, sid, "needs_followup", Some("Add X yourself, it is in scope.")).unwrap();
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "the verdict moves it to doing");
+        r.ap.tick();
+        settle(&r).await;
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "while the worker reworks");
+        r.ap.tick();
+        judge(&r, sid, "concluded_fail", None).unwrap();
+        r.ap.tick();
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review, "only after the next verdict");
+    }
+
+    #[tokio::test]
     async fn a_takeover_session_and_an_issue_in_review_are_not_idle() {
         let r = rig(LONG);
         on(&r);
