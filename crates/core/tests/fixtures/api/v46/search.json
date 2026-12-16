@@ -1,0 +1,22 @@
+{
+  "hits": [
+    {
+      "at": 1797449946789,
+      "message_id": 512,
+      "session_id": "be9bb6f7-def3-4485-9437-5642643253bf",
+      "snippet": "echo: hello in demo",
+      "title": "hello"
+    },
+    {
+      "at": 1797449946787,
+      "message_id": 256,
+      "session_id": "be9bb6f7-def3-4485-9437-5642643253bf",
+      "snippet": "hello",
+      "title": "hello"
+    }
+  ],
+  "more": false,
+  "ms": 0,
+  "query": "hello",
+  "scanned": 2
+}

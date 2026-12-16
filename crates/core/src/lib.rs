@@ -3554,11 +3554,16 @@ pub struct ChangesFeed {
     pub cursor: Id,
     #[serde(default)]
     pub changes: Vec<Value>,
+    /// One entry per changed thing, oldest first. A server before this field answers an empty list, which
+    /// a client that reads `changes` ignores.
+    #[serde(default)]
+    pub entries: Vec<ChangeEntry>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChangeEntry {
     pub kind: String,
+    #[serde(rename = "ref")]
     pub r#ref: String,
     pub last_id: Id,
     /// How many change rows this one thing accounts for. A chat with five new messages is one entry of

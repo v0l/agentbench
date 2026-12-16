@@ -243,7 +243,7 @@ fn fixtures() -> Vec<(u32, String, Value)> {
 
 fn check(name: &str, json: &Value) -> Result<(), String> {
     match name {
-        "overview" | "overview_open" => response_still_holds::<Overview>(name, json),
+        "overview" | "overview_open" | "overview_list" => response_still_holds::<Overview>(name, json),
         "sessions" => response_still_holds::<Vec<Session>>(name, json),
         "issues" | "issue_page" => response_still_holds::<Vec<Issue>>(name, json),
         "messages" => response_still_holds::<Vec<Message>>(name, json),
