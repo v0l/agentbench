@@ -3180,9 +3180,6 @@ impl App {
         self.overview.as_ref()
     }
 
-    /// The issues the server listed, with the bodies it left out filled in from what this app has
-    /// already fetched. A server before the list shape answers in `issues` and those are returned as they
-    /// are.
     pub fn listed_issues(&self) -> Vec<Issue> {
         let Some(o) = self.overview.as_ref() else { return Vec::new() };
         if o.list_issues.is_empty() {
@@ -3191,8 +3188,16 @@ impl App {
         o.list_issues.iter().map(|row| self.issue_with_body(row)).collect()
     }
 
-    /// The word list a search box would read an issue by: what is listed, and the body when this app has
-    /// it. A row whose body was never fetched matches on its words and its length only.
+    pub fn issues_tagged(&self) -> Vec<Issue> {
+        let Some(o) = self.overview.as_ref() else { return Vec::new() };
+        let mut out = self.listed_issues();
+        if !o.list_issues.is_empty() {
+            let listed: std::collections::HashSet<Id> = out.iter().map(|i| i.id).collect();
+            out.extend(self.issue_store.done_values().into_iter().filter(|i| !listed.contains(&i.id)));
+        }
+        out
+    }
+
     pub fn wants_bodies(&self) -> bool {
         let words = ["body", "description", "details"];
         self.query.split_whitespace().any(|w| words.contains(&w))
@@ -3206,7 +3211,7 @@ impl App {
         let wanted: Vec<Id> = o
             .list_issues
             .iter()
-            .filter(|row| self.body_of(row).is_none())
+            .filter(|row| self.issue_store.body_of(row).is_none())
             .map(|row| row.id)
             .collect();
         for id in wanted {
@@ -3222,7 +3227,7 @@ impl App {
 
     fn issue_with_body(&self, row: &agentbench_core::IssueList) -> Issue {
         let mut issue = row.clone().into_issue();
-        if let Some(body) = self.body_of(row) {
+        if let Some(body) = self.issue_store.body_of(row) {
             issue.body = body.to_string();
         }
         issue
@@ -4603,11 +4608,7 @@ impl App {
     }
 
     pub fn move_issue(&mut self, id: Id, state: IssueState) {
-        let current = self
-            .overview
-            .as_ref()
-            .and_then(|o| o.issues.iter().find(|i| i.id == id))
-            .map(|i| i.state);
+        let current = self.issues_tagged().into_iter().find(|i| i.id == id).map(|i| i.state);
         if current.is_some_and(|c| c != state)
             && let Some(c) = &mut self.client
         {
@@ -5017,11 +5018,7 @@ impl App {
         if !self.server_has(issue.id, agentbench_core::API_ISSUE_DEPS) {
             return;
         }
-        let states: HashMap<Id, IssueState> = self
-            .overview
-            .as_ref()
-            .map(|o| o.issues.iter().map(|i| (i.id, i.state)).collect())
-            .unwrap_or_default();
+        let states: HashMap<Id, IssueState> = self.issues_tagged().into_iter().map(|i| (i.id, i.state)).collect();
         let word = |id: &Id| match states.get(id) {
             Some(s) => format!("#{} ({})", crate::hub::untag(*id), s.as_str()),
             None => format!("#{} (done)", crate::hub::untag(*id)),
@@ -5051,10 +5048,10 @@ impl App {
                 .show_ui(ui, |ui| {
                     for id in shown.iter().take(200) {
                         let title = self
-                            .overview
-                            .as_ref()
-                            .and_then(|o| o.issues.iter().find(|i| i.id == *id))
-                            .map(|i| i.title.clone())
+                            .issues_tagged()
+                            .into_iter()
+                            .find(|i| i.id == *id)
+                            .map(|i| i.title)
                             .unwrap_or_default();
                         let label = format!("#{} {}", crate::hub::untag(*id), title);
                         if ui.selectable_label(false, label).clicked() {

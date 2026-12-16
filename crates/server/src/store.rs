@@ -849,9 +849,7 @@ pub struct SeenTree {
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
     memory: Arc<Memory>,
-    /// The file the connection is open on, when it is a file and not memory.
     path: Option<std::path::PathBuf>,
-    /// Settings a read has already seen, dropped when that key is written.
     cached_settings: Arc<Mutex<HashMap<String, String>>>,
 }
 
@@ -912,8 +910,6 @@ fn proposal_row(row: &Row) -> rusqlite::Result<Option<agentbench_core::Proposal>
 const ISSUE_SUMMARY: &str = "id, project_id, title, '' AS body, state, priority, labels, goal, off_vision, source, external_number, external_url, external_author, external_updated_at, trust, ready_by, held, model_level, created_at, updated_at";
 const ISSUE_LIST: &str = "id, project_id, title, '' AS body, state, priority, labels, goal, off_vision, source, external_number, external_url, external_author, external_updated_at, trust, ready_by, held, model_level, created_at, updated_at, length(body) AS body_length";
 
-/// The select a plan is asked for: the same columns the read asks for, so the plan is the plan of that
-/// read and not of a cheaper one.
 pub const ISSUE_LIST_PROBE: &str = ISSUE_LIST;
 pub const SESSION_PROBE: &str = SESSION_SELECT;
 
@@ -1174,7 +1170,6 @@ fn grouped_rows(db: &Connection, cursor: Id, limit: usize) -> Result<(Id, Vec<Ch
     Ok((next, out))
 }
 
-/// What the database connection is set to, and why each number is what it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectionSettings {
     pub cache_kib: i64,
@@ -1182,16 +1177,6 @@ pub struct ConnectionSettings {
     pub reason: String,
 }
 
-/// The cache and the mapping are both a share of what the store costs and what this host can give it.
-/// The cache takes a quarter of the available memory, never more than the database itself, and never
-/// less than the 4 MiB SQLite works with when nothing is said. The mapping takes what the database
-/// costs, so a read of a page the cache does not hold is a page fault and not a read. The share of the
-/// database is a quarter: SQLite keeps hot pages in the cache and maps the rest, and a fourth of the
-/// file covers the whole of a typical working set of an overview read.
-///
-/// `db_bytes` is the size of the database file, `available` the memory the host says is free now. A
-/// reading that is missing makes the number smaller, never larger: no free memory read means the 4 MiB
-/// floor.
 pub fn connection_settings(db_bytes: u64, available: Option<u64>) -> ConnectionSettings {
     const FLOOR_KIB: i64 = 4 * 1024;
     const SHARE: u64 = 4;
@@ -1209,8 +1194,6 @@ pub fn connection_settings(db_bytes: u64, available: Option<u64>) -> ConnectionS
     ConnectionSettings { cache_kib, mmap_bytes, reason }
 }
 
-/// Every setting the store puts on a connection at open, in the order it puts them, each with the reason
-/// for it. WAL stays: a reader never waits for the writer to finish.
 pub fn pragmas(s: &ConnectionSettings) -> Vec<(String, String, String)> {
     vec![
         ("journal_mode".into(), "WAL".into(), "a read never waits for the writer".into()),
@@ -1273,6 +1256,18 @@ impl Store {
 
     pub fn memory() -> Result<Store> {
         Store::setup(Connection::open_in_memory()?, Memory::temporary(), None)
+    }
+
+    pub fn open_read_only(path: &Path) -> Result<Store> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        let store = Store {
+            conn: Arc::new(Mutex::new(conn)),
+            memory: Arc::new(Memory::temporary()),
+            path: Some(path.to_path_buf()),
+            cached_settings: Arc::new(Mutex::new(HashMap::new())),
+        };
+        Ok(store)
     }
 
     fn archive_legacy_notes(conn: &Connection, dir: Option<&Path>) -> Result<()> {
@@ -1472,7 +1467,6 @@ impl Store {
         Ok(self.db().query_row("SELECT COALESCE(MAX(id), 0) FROM changes", [], |r| r.get(0))?)
     }
 
-    /// The file this store is open on, when it is a file.
     pub fn db_path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -1510,9 +1504,6 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// One entry per thing that changed since `cursor`, oldest first, each with the largest change id
-    /// that belongs to it. The cursor handed back is the smallest of those, so a client that reads at
-    /// it again sees every row still above it, of any kind, and nothing is missed.
     pub fn changes_grouped(&self, cursor: Id, limit: usize) -> Result<(Id, Vec<ChangeEntry>)> {
         let db = self.db();
         let mut out: Vec<ChangeEntry> = Vec::new();
@@ -1538,8 +1529,6 @@ impl Store {
             .optional()?)
     }
 
-    /// Every one of these keys in one pass over the index, so a list of things each with a setting of
-    /// its own costs one read instead of one per thing.
     pub fn settings(&self, keys: &[String]) -> Result<HashMap<String, String>> {
         if keys.is_empty() {
             return Ok(HashMap::new());
@@ -1577,7 +1566,6 @@ impl Store {
         Ok(())
     }
 
-    /// What SQLite would do with this query, one line per step, so a plan can be checked from a test.
     pub fn query_plan(&self, sql: &str) -> Result<String> {
         let db = self.db();
         let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;

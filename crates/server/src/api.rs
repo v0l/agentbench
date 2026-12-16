@@ -23,7 +23,6 @@ pub struct Api {
     pub token: String,
     pub model: Option<crate::agent::native::Shared>,
     pub engines: crate::engine::Engines,
-    /// The overview answer held for the last poll, with the question and cursor it was built for.
     pub overview: std::sync::Arc<tokio::sync::Mutex<Option<CachedOverview>>>,
 }
 
@@ -462,8 +461,6 @@ struct OverviewQuery {
     list: Option<String>,
 }
 
-/// What a cached overview was built for. Two polls ask the same question when their issue shape and
-/// their change cursor match, and then the answer is sent again without reading the store.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct OverviewKey {
     listing: bool,
@@ -471,8 +468,6 @@ pub struct OverviewKey {
     cursor: Id,
 }
 
-/// Whether a cached overview can answer this poll: it was built for the same question and at the same
-/// change cursor, and no change of a kind that moves a listed thing arrived since.
 pub fn overview_cached(key: &OverviewKey, held: Option<&CachedOverview>) -> bool {
     match held {
         Some(cached) => &cached.key == key,
@@ -561,8 +556,6 @@ struct Since {
 
 const ATTENTION_SETTLE: Duration = Duration::from_millis(400);
 
-/// How many changed things one feed answers with, so a first read on a store that has been busy for a
-/// year stays small. What is left above the cursor is read on the next poll.
 const CHANGE_GROUP_LIMIT: usize = 1000;
 
 async fn attention_feed(api: &Api, q: &Since) -> Result<serde_json::Value, StoreError> {
@@ -1706,9 +1699,6 @@ async fn get_spawns() -> Json<serde_json::Value> {
     Json(json!({ "total": crate::git::spawn_total(), "by_call": by_call }))
 }
 
-/// What the connection this process opened the store on is set to, with the reason for each number and
-/// the query plans the three heavy reads use. Anything that depends on the device is read here, not
-/// guessed: the database size and the memory the host says it can give.
 async fn get_connection(State(api): State<Api>) -> Reply<serde_json::Value> {
     let store = api.runner.store();
     let db = store.db_path().map(|p| std::fs::metadata(p).ok()).flatten().map(|m| m.len()).unwrap_or(0);

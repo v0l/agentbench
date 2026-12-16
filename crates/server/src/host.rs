@@ -5,10 +5,6 @@ use sysinfo::System;
 #[cfg(not(unix))]
 use sysinfo::Disks;
 
-/// How much memory the host says it can give now, in bytes, or none when it cannot say.
-///
-/// Linux reads MemAvailable, which is what the kernel says a program could start without swapping.
-/// Elsewhere the same figure comes from sysinfo, which reads the platform's own facility.
 pub fn mem_available() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {

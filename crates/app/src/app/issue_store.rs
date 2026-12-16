@@ -77,20 +77,19 @@ impl IssueStore {
         self.pages.get(key).is_some_and(|p| p.end)
     }
 
-    /// The body already fetched for this row, when it is the version the row describes.
     pub(super) fn body_of(&self, row: &agentbench_core::IssueList) -> Option<&str> {
         let full = self.bodies.get(&row.id)?;
         (full.updated_at == row.updated_at).then_some(full.body.as_str())
     }
+
+    pub(super) fn done_values(&self) -> Vec<Issue> {
+        let mut out: Vec<Issue> = self.done.values().cloned().collect();
+        out.sort_by_key(|i| std::cmp::Reverse(i.id));
+        out
+    }
 }
 
 impl App {
-    /// The body the app has already fetched for this issue, when it is the one it still lists.
-    pub(super) fn body_of(&self, issue: &agentbench_core::IssueList) -> Option<&str> {
-        let full = self.issue_store.bodies.get(&issue.id)?;
-        (full.updated_at == issue.updated_at).then_some(full.body.as_str())
-    }
-
     pub(super) fn issue_reply(&mut self, reply: Reply) {
         match reply {
             Reply::Issue(issue) => self.issue_store.take_body(issue),

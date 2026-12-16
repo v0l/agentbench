@@ -2727,7 +2727,6 @@ pub struct Overview {
     pub projects: Vec<Project>,
     pub worktrees: Vec<Worktree>,
     pub issues: Vec<Issue>,
-    /// The issues the server listed, without bodies and with how long each body is.
     #[serde(default)]
     pub list_issues: Vec<IssueList>,
     pub sessions: Vec<Session>,
@@ -2775,7 +2774,6 @@ pub fn overview_list_path() -> String {
     overview_path(true)
 }
 
-/// An issue as a list row: what a list needs and not its body, with how long the body is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct IssueList {
     pub id: Id,
@@ -3554,8 +3552,6 @@ pub struct ChangesFeed {
     pub cursor: Id,
     #[serde(default)]
     pub changes: Vec<Value>,
-    /// One entry per changed thing, oldest first. A server before this field answers an empty list, which
-    /// a client that reads `changes` ignores.
     #[serde(default)]
     pub entries: Vec<ChangeEntry>,
 }
@@ -3566,8 +3562,6 @@ pub struct ChangeEntry {
     #[serde(rename = "ref")]
     pub r#ref: String,
     pub last_id: Id,
-    /// How many change rows this one thing accounts for. A chat with five new messages is one entry of
-    /// five, so a client can see what it is being told about without a second read.
     pub rows: usize,
 }
 

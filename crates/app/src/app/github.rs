@@ -201,10 +201,7 @@ impl App {
         let pulls = self.pulls_of(pid);
         let waiting = items.iter().filter(|i| i.waiting()).count();
         let open_prs = pulls.iter().filter(|p| p.state == "open").count();
-        let issues_n = self
-            .overview
-            .as_ref()
-            .map_or(0, |o| o.issues.iter().filter(|i| i.project_id == pid && i.source == IssueSource::Github && i.state.is_open()).count());
+        let issues_n = self.issues_tagged().into_iter().filter(|i| i.project_id == pid && i.source == IssueSource::Github && i.state.is_open()).count();
         ui.horizontal_wrapped(|ui| {
             chip(ui, "github", VALUE, true).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "github project"));
             let repo = self.repo_of(pid);
@@ -270,12 +267,13 @@ impl App {
         if everything {
             self.want_done_issues(Some(pid));
         }
-        let mine: Vec<&Issue> = o.issues.iter().filter(|i| i.project_id == pid).filter(|i| everything || i.state.is_open()).collect();
+        let all_issues = self.issues_tagged();
+        let mine: Vec<&Issue> = all_issues.iter().filter(|i| i.project_id == pid).filter(|i| everything || i.state.is_open()).collect();
         let (mut gh, mut internal): (Vec<&Issue>, Vec<&Issue>) = mine.into_iter().partition(|i| i.source == IssueSource::Github);
         gh.sort_by_key(|i| std::cmp::Reverse(i.external_number.unwrap_or(0)));
         sort_issues(&mut internal, self.sort);
-        let all_n = o.issue_total(pid).max(o.issues.iter().filter(|i| i.project_id == pid).count());
-        let open_n = o.issues.iter().filter(|i| i.project_id == pid && i.state.is_open()).count();
+        let all_n = o.issue_total(pid).max(all_issues.iter().filter(|i| i.project_id == pid).count());
+        let open_n = all_issues.iter().filter(|i| i.project_id == pid && i.state.is_open()).count();
         segments(ui, &mut self.filter, &[(Filter::Open, "open", Some(open_n)), (Filter::All, "all", Some(all_n))]);
         if self.filter == Filter::Process {
             self.filter = Filter::Open;

@@ -144,7 +144,7 @@ impl App {
             .filter(|p| !p.supervisor)
             .filter(|p| project_matches(p, &self.project_query))
             .collect();
-        sort_projects(&mut list, &o.issues, &o.sessions, self.project_sort);
+        sort_projects(&mut list, &self.issues_tagged(), &o.sessions, self.project_sort);
         list.into_iter().map(|p| p.id).collect()
     }
 
@@ -181,7 +181,7 @@ impl App {
             });
         }
         let ids = self.listed_projects();
-        let waiting_gpu = self.overview.as_ref().map_or(0, |o| waiting_gpu_count(&o.issues));
+        let waiting_gpu = waiting_gpu_count(&self.issues_tagged());
         if let Some(text) = waiting_gpu_header(waiting_gpu) {
             let c = chip(ui, &text, WARN, true).on_hover_text("issues labelled waiting-gpu");
             c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
@@ -412,10 +412,10 @@ impl App {
         });
 
         let counts = o.issue_counts(id, None);
+        let listed = self.issues_tagged();
         section(ui, "issues", "counts by state", |ui| {
             count_chips(ui, &counts, false);
-            let mut top: Vec<&Issue> = o
-                .issues
+            let mut top: Vec<&Issue> = listed
                 .iter()
                 .filter(|i| i.project_id == id && matches!(i.state, IssueState::Todo | IssueState::Doing | IssueState::Review))
                 .collect();
@@ -466,7 +466,7 @@ impl App {
             .collect();
         let mut feed = feed;
         feed.sort_by_key(|a| std::cmp::Reverse(a.at));
-        let mut done: Vec<&Issue> = o.issues.iter().filter(|i| i.project_id == id && i.state == IssueState::Done).collect();
+        let mut done: Vec<&Issue> = listed.iter().filter(|i| i.project_id == id && i.state == IssueState::Done).collect();
         done.sort_by_key(|i| std::cmp::Reverse(i.updated_at));
         section(ui, "recent activity", "autopilot and finished issues", |ui| {
             if feed.is_empty() && done.is_empty() {
