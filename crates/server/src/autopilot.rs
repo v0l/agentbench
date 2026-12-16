@@ -2644,6 +2644,22 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     if crate::git::is_dirty(Path::new(&tree.path)).unwrap_or(false) {
         return Err(Unshipped::WorktreeDirty(format!("{branch} has uncommitted changes")));
     }
+    if project.tracker.is_github()
+        && project.merge_mode == agentbench_core::MergeMode::Direct
+        && project.open_pull_requests == agentbench_core::OpenPullRequests::Always
+    {
+        let Some(remote) = ship_remote(&project, main) else {
+            return Err(fail(format!("{branch} cannot become a pull request: the project has no git remote")));
+        };
+        crate::git::push(main, &remote, &branch).map_err(|e| fail(format!("could not push {branch} for a pull request: {}", clip(&e, 200))))?;
+        let subject = crate::git::log_one(main, &["log", "-1", "--format=%s", &branch])
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| branch.clone());
+        let subject = crate::github::outbox::sanitize(&subject);
+        let url = crate::git::open_pull_request(main, &branch, &main_name, &subject, "")
+            .map_err(|e| fail(format!("no pull request could be opened: {}", clip(&e, 200))))?;
+        return Ok(Shipped { branch, pushed: None, deployed: None, pr: Some(PullRequestOpened { url, base: main_name }), already: None });
+    }
     if project.tracker.is_github() && project.merge_mode == agentbench_core::MergeMode::Pr {
         let Some(remote) = ship_remote(&project, main) else {
             return Err(fail(format!("{branch} cannot become a pull request: the project has no git remote")));
@@ -4493,6 +4509,44 @@ mod tests {
         assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
         let comment = r.store.comments(a).unwrap();
         assert!(comment.iter().any(|c| c.body.contains("is protected") && c.body.contains("no pull request")), "{comment:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn always_opens_a_pull_request_on_every_ship_without_pushing_main() {
+        let r = rig(DONE);
+        let bare = bare_remote(&r);
+        let log = r._dir.path().join("gh.log");
+        let gh = stub_gh(r._dir.path(), &log);
+        unsafe { std::env::set_var("AGENTBENCH_GH", &gh) };
+        set_project(
+            &r.store,
+            r.project,
+            &ProjectPatch {
+                tracker: Some(agentbench_core::Tracker::Github { repo: "o/r".into() }),
+                open_pull_requests: Some(agentbench_core::OpenPullRequests::Always),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (a, sid) = worked_on(&r).await;
+        passed(&r, sid).await;
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        r.ap.tick();
+        for _ in 0..10 {
+            r.ap.tick();
+            if std::fs::read_to_string(&log).unwrap_or_default().contains("pr create") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        unsafe { std::env::remove_var("AGENTBENCH_GH") };
+        let called = std::fs::read_to_string(&log).unwrap_or_default();
+        let pr_line = called.lines().find(|l| l.contains("pr create")).unwrap_or_default();
+        assert!(pr_line.contains("--base main"), "{called}");
+        assert!(!remote_has(&bare, "feature.txt"), "main was not pushed");
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
+        assert!(r.store.comments(a).unwrap().iter().any(|c| c.body.contains("/pull/9")));
     }
 
     #[cfg(unix)]
