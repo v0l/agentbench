@@ -3875,6 +3875,29 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn both_hosts_critical_start_nothing_and_the_line_names_both() {
+        use crate::pressure::tests::heavy;
+        let r = rig(LONG);
+        let id = pair_builder(&r);
+        let home = tempfile::tempdir().unwrap();
+        let conn = bring_online(&r, id, home.path());
+        let limits = crate::pressure::limits(&r.store);
+        todo(&r, "a", 0, &[]);
+        apply(&r.store, &AutopilotPatch { enabled: Some(true), cap: Some(4), project_cap: Some(5), ..Default::default() }).unwrap();
+        set_level(&r.store, r.project, Some(Automation::Autowork));
+        let mut t = 0;
+        while t <= 200 * S {
+            r.ap.runner.links.note(id, conn, heavy(), 0, &limits, 4, t);
+            r.ap.observe_pressure(heavy(), t);
+            t += 10 * S;
+        }
+        r.ap.tick();
+        assert!(r.store.workers().unwrap().is_empty());
+        let line = feed(&r).into_iter().find(|l| l.contains("every host holds the worker cap at 0")).expect("line");
+        assert!(line.contains("primary critical") && line.contains("builder critical"), "{line}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_critical_primary_does_not_stop_starts_on_a_free_node() {
         use crate::pressure::tests::{calm, heavy};
         let r = rig(LONG);
