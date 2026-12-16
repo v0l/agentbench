@@ -39,7 +39,7 @@ pub fn retry_next_at(text: &str, at_ms: i64) -> Option<i64> {
     }
     let day = at_ms.div_euclid(86_400_000);
     let next = day * 86_400_000 + (h as i64) * 3_600_000 + (m as i64) * 60_000;
-    Some(if next < at_ms { next + 86_400_000 } else { next })
+    Some(if next + 60_000 <= at_ms { next + 86_400_000 } else { next.max(at_ms) })
 }
 
 pub fn provider_wait(store: &crate::store::Store, id: agentbench_core::SessionId) -> Option<(i64, i64)> {

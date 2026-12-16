@@ -148,6 +148,11 @@ fn a_label_free_transcript_of_other_commands_never_counts_a_cycle() {
 #[test]
 fn retry_next_at_reads_the_notice_time() {
     let midnight = 86_400_000;
+    let ten = 10 * 3_600_000;
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 10:00 UTC", ten + 10_000), Some(ten + 10_000));
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 10:01 UTC", ten + 50_000), Some(ten + 60_000));
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 00:05 UTC", midnight - 5 * 60_000 + 10_000), Some(midnight + 5 * 60_000));
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 23:59 UTC", midnight - 50_000), Some(midnight - 50_000));
     assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 00:05 UTC", midnight - 5 * 60_000), Some(midnight + 5 * 60_000));
     assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 23:59 UTC", midnight - 10 * 60_000), Some(midnight - 10 * 60_000 + 9 * 60_000));
     assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 10:30 UTC", 10 * 3_600_000), Some(10 * 3_600_000 + 30 * 60_000));
