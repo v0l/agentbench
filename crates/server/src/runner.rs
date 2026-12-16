@@ -4637,8 +4637,9 @@ mod tests {
     async fn a_model_change_lands_on_the_next_turn_and_never_cuts_a_running_one() {
         let echo = std::sync::Arc::new(Echo(Mutex::new(Vec::new())));
         ECHO.with(|e| *e.lock().unwrap() = Some(echo.clone()));
-        let (runner, s) = setup(Box::new(EchoShared(echo.clone())));
+        let (runner, s) = setup(Box::new(EchoShared(echo)));
         let store = runner.store().clone();
+        let seen = echo_of(&runner);
         let base = crate::agent::native::Model {
             model: "code".into(),
             medium: crate::agent::native::Level { model: "code-med".into(), ..Default::default() },
@@ -4647,8 +4648,6 @@ mod tests {
         };
         *runner.base.lock().unwrap_or_else(|e| e.into_inner()) = crate::runner::Base { model: Some(base.clone()), ..Default::default() };
         runner.quotas.set_base(&base);
-        ECHO.with(|e| *e.lock().unwrap() = Some(echo.clone()));
-        let seen = echo_of(&runner);
         runner.send(&store.session(s.id).unwrap(), "hello").unwrap();
         wait_idle(&runner, s.id).await;
 
