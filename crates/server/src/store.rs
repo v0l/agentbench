@@ -4475,6 +4475,27 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_finds_the_issue_whose_branch_it_is() {
+        let s = Store::memory().unwrap();
+        let (p, main) = project(&s, "/r");
+        let i = s.add_issue(&NewIssue { project_id: p.id, title: "The idle check".into(), ..Default::default() }).unwrap();
+        let branch = format!("issue-{}-the-idle-check", i.id);
+        let seen = [
+            SeenTree { path: "/r".into(), branch: Some("main".into()), head: None, main: true },
+            SeenTree { path: "/wt".into(), branch: Some(branch), head: None, main: false },
+        ];
+        s.sync_worktrees(p.id, &seen, None).unwrap();
+        let trees = s.worktrees(Some(p.id)).unwrap();
+        let made = trees.iter().find(|w| !w.main).unwrap();
+        assert_eq!(s.issue_of_worktree(made.id).unwrap(), Some(i.id));
+        s.sync_worktrees(p.id, &[seen[0].clone(), SeenTree { path: "/wt".into(), branch: Some("other".into()), head: None, main: false }], None).unwrap();
+        let trees = s.worktrees(Some(p.id)).unwrap();
+        let other = trees.iter().find(|w| !w.main).unwrap();
+        assert_eq!(s.issue_of_worktree(other.id).unwrap(), None);
+        assert_eq!(s.issue_of_worktree(main.id).unwrap(), None, "the main checkout owns no issue");
+    }
+
+    #[test]
     fn issues_round_trip_and_patch() {
         let s = Store::memory().unwrap();
         let (p, _) = project(&s, "/r");

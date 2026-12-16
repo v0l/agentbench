@@ -7011,6 +7011,9 @@ mod tests {
         r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Review), ..Default::default() }).unwrap();
         let tree =
             crate::projects::add_worktree(&r.store, r.project, &crate::runner::issue_branch(&r.store.issue(a).unwrap()), None).unwrap();
+        let stored = r.store.worktree(tree.id).unwrap();
+        assert_eq!(stored.branch.as_deref(), Some(&crate::runner::issue_branch(&r.store.issue(a).unwrap())[..]), "{stored:?}");
+        assert_eq!(r.store.issue_of_worktree(tree.id).unwrap(), Some(a), "the worktree says whose it is");
         let out = sup(&r, "start_session", serde_json::json!({"project": r.project, "worktree": tree.id, "prompt": "carry on", "agent": "echo"})).unwrap();
         let sid: agentbench_core::SessionId = serde_json::from_value(out["session"].clone()).unwrap();
         assert_eq!(out["issue"], a, "{out}");
