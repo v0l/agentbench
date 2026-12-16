@@ -477,7 +477,6 @@ pub fn overview_cached(key: &OverviewKey, held: Option<&CachedOverview>) -> bool
 
 pub struct CachedOverview {
     key: OverviewKey,
-    next: OverviewKey,
     body: serde_json::Value,
 }
 
@@ -487,6 +486,7 @@ async fn overview(State(api): State<Api>, Query(q): Query<OverviewQuery>) -> Rep
     let listing = q.list.as_deref() == Some("1") || q.list.as_deref() == Some("true");
     let open_only = q.issues.as_deref() == Some("open");
     let live = api.runner.agents_disabled().is_none();
+    let cursor = store.cursor()?;
     let key = OverviewKey { listing, open_only, cursor };
     let held = api.overview.lock().await;
     let hit = held
@@ -498,15 +498,15 @@ async fn overview(State(api): State<Api>, Query(q): Query<OverviewQuery>) -> Rep
     if let Some(body) = hit {
         return Ok(Json(body));
     }
-    let (body, next) = build_overview(&api, &store, &key)?;
+    let body = build_overview(&api, &store, &key)?;
     let value = serde_json::to_value(&body).map_err(|e| StoreError(e.to_string()))?;
     if live {
-        *api.overview.lock().await = Some(CachedOverview { key, next, body: value.clone() });
+        *api.overview.lock().await = Some(CachedOverview { key, body: value.clone() });
     }
     Ok(Json(value))
 }
 
-fn build_overview(api: &Api, store: &crate::store::Store, key: &OverviewKey) -> Result<(Overview, OverviewKey), StoreError> {
+fn build_overview(api: &Api, store: &crate::store::Store, key: &OverviewKey) -> Result<Overview, StoreError> {
     let hidden = store.supervisor_project()?.map(|p| p.id);
     let (issues, list_issues) = if key.listing {
         (Vec::new(), store.open_issue_list_rows()?)
@@ -516,8 +516,7 @@ fn build_overview(api: &Api, store: &crate::store::Store, key: &OverviewKey) -> 
         (issues, rows)
     };
     let issue_tally = if key.open_only || key.listing { store.issue_tally()? } else { Vec::new() };
-    let cursor = store.cursor()?;
-    Ok((Overview {
+    Ok(Overview {
         version: env!("CARGO_PKG_VERSION").to_string(),
         api_version: agentbench_core::API_VERSION,
         min_client_api: agentbench_core::MIN_CLIENT_API,
@@ -540,11 +539,11 @@ fn build_overview(api: &Api, store: &crate::store::Store, key: &OverviewKey) -> 
             h.nodes = crate::placing::node_hosts(&api.runner);
             h
         }),
-        cursor,
+        cursor: key.cursor,
         agents_disabled: api.runner.agents_disabled(),
         leases: store.leases()?,
         issue_tally,
-    }, OverviewKey { listing: key.listing, open_only: key.open_only, cursor }))
+    })
 }
 
 #[derive(Deserialize)]
