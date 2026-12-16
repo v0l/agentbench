@@ -1158,18 +1158,6 @@ fn message_row(row: &Row) -> rusqlite::Result<Message> {
     })
 }
 
-fn grouped_rows(db: &Connection, cursor: Id, limit: usize) -> Result<(Id, Vec<ChangeEntry>)> {
-    let mut stmt = db.prepare(
-        "SELECT kind, ref_id, MAX(id), COUNT(*) FROM changes WHERE id > ?1 GROUP BY kind, ref_id ORDER BY MIN(id) LIMIT ?2",
-    )?;
-    let rows = stmt.query_map(params![cursor, limit as i64], |r| {
-        Ok(ChangeEntry { kind: r.get(0)?, r#ref: r.get(1)?, last_id: r.get(2)?, rows: r.get::<_, i64>(3)? as usize })
-    })?;
-    let out: Vec<ChangeEntry> = rows.collect::<rusqlite::Result<_>>()?;
-    let next = out.first().map(|e| e.last_id).unwrap_or(cursor);
-    Ok((next, out))
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectionSettings {
     pub cache_kib: i64,
@@ -1506,18 +1494,21 @@ impl Store {
 
     pub fn changes_grouped(&self, cursor: Id, limit: usize) -> Result<(Id, Vec<ChangeEntry>)> {
         let db = self.db();
+        let mut rows = db.prepare("SELECT id, kind, ref_id FROM changes WHERE id > ?1 ORDER BY id LIMIT ?2")?;
         let mut out: Vec<ChangeEntry> = Vec::new();
-        let mut next = cursor;
-        loop {
-            let (above, more) = grouped_rows(&db, next, limit)?;
-            out.extend(more);
-            if above <= next || out.iter().any(|e| e.last_id >= above) {
-                break;
+        let mut seen: HashMap<(String, String), usize> = HashMap::new();
+        for row in rows.query_map(params![cursor, limit as i64], |r| {
+            Ok((r.get::<_, Id>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })? {
+            let (id, kind, r#ref) = row?;
+            match seen.get_mut(&(kind.clone(), r#ref.clone())) {
+                Some(slot) => out[*slot].rows += 1,
+                None => {
+                    seen.insert((kind.clone(), r#ref.clone()), out.len());
+                    out.push(ChangeEntry { kind, r#ref, last_id: id, rows: 1 });
+                }
             }
-            next = above;
         }
-        out.dedup_by(|a, b| a.kind == b.kind && a.r#ref == b.r#ref);
-        out.sort_by_key(|e| e.last_id);
         let cursor = out.first().map(|e| e.last_id).unwrap_or(cursor);
         Ok((cursor, out))
     }
@@ -5052,10 +5043,6 @@ mod tests {
             (
                 "SELECT id, kind, ref_id FROM changes WHERE id > 5 ORDER BY id LIMIT 1000",
                 "SEARCH changes USING INTEGER PRIMARY KEY",
-            ),
-            (
-                "SELECT kind, ref_id, MAX(id), COUNT(*) FROM changes WHERE id > 5 GROUP BY kind, ref_id ORDER BY MIN(id) LIMIT 1000",
-                "COVERING INDEX changes_kind_ref_id",
             ),
             ("SELECT value FROM settings WHERE key = 'no_plan_1'", "sqlite_autoindex_settings_1"),
             (

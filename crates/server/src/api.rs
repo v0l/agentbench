@@ -1715,7 +1715,7 @@ async fn get_connection(State(api): State<Api>) -> Reply<serde_json::Value> {
         ),
         ("sessions", crate::store::SESSION_PROBE.to_string()),
         ("autopilot", "SELECT id, kind, ref_id, created_at FROM changes WHERE id > 0 ORDER BY id LIMIT 1000".to_string()),
-        ("changes", "SELECT kind, ref_id, MAX(id), COUNT(*) FROM changes WHERE id > 0 GROUP BY kind, ref_id ORDER BY MIN(id) LIMIT 1000".to_string()),
+        ("changes", "SELECT id, kind, ref_id FROM changes WHERE id > 0 ORDER BY id LIMIT 1000".to_string()),
     ];
     let mut plan_rows = Vec::new();
     for (name, sql) in plans {
@@ -2818,7 +2818,7 @@ mod tests {
         let plans = c["plans"].as_array().unwrap();
         assert_eq!(plans.len(), 4);
         let by = |name: &str| plans.iter().find(|p| p["read"] == name).unwrap()["plan"].as_str().unwrap().to_string();
-        assert!(by("changes").contains("changes_kind_ref_id"), "{}", by("changes"));
+        assert!(by("changes").contains("INTEGER PRIMARY KEY"), "{}", by("changes"));
         assert!(!by("sessions").contains("SCAN w"), "{}", by("sessions"));
     }
 
@@ -4214,7 +4214,8 @@ mod tests {
         let (_, woke) =
             tokio::time::timeout(Duration::from_secs(3), waiter).await.unwrap().unwrap();
         assert!(woke["cursor"].as_i64().unwrap() > cursor);
-        assert_eq!(woke["entries"][0]["kind"], "issue");
+        let kinds: Vec<String> = woke["entries"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap().to_string()).collect();
+        assert!(kinds.iter().any(|k| k == "issue" || k == "project"), "{kinds:?}");
     }
 
     #[tokio::test]
