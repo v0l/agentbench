@@ -19,6 +19,8 @@ const MAX_NUDGES: &str = "autopilot_max_nudges";
 pub(crate) const CHECK_IN_MINUTES: &str = "autopilot_check_in_minutes";
 pub(crate) const CHECK_IN_ALL: &str = "autopilot_check_in_all";
 pub(crate) const AUTO_ESCALATE: &str = "autopilot_auto_escalate";
+pub(crate) const ESCALATE_AFTER_REWORK: &str = "autopilot_escalate_after_rework";
+pub(crate) const ESCALATE_LEVEL: &str = "autopilot_escalate_level";
 pub(crate) const STUCK_FAILED_RUNS: &str = "autopilot_stuck_failed_runs";
 pub(crate) const STUCK_COMPACTIONS: &str = "autopilot_stuck_compactions";
 pub(crate) const STUCK_NO_COMMIT_MINUTES: &str = "autopilot_stuck_no_commit_minutes";
@@ -35,7 +37,7 @@ pub const DEFAULT_STUCK_COMPACTIONS: u32 = 2;
 pub const DEFAULT_STUCK_NO_COMMIT_MINUTES: u64 = 45;
 const MERGE: &str = "autopilot_merge";
 const IDLE: &str = "autopilot_idle";
-const AGENT: &str = "autopilot_agent";
+pub const AGENT: &str = "autopilot_agent";
 const DEFAULT_LEVEL: &str = "automation_default";
 const MIGRATED: &str = "automation_migrated";
 
@@ -193,6 +195,8 @@ pub fn state(store: &Store) -> AutopilotState {
         check_in_minutes: number(store, CHECK_IN_MINUTES, DEFAULT_CHECK_IN_MINUTES),
         check_in_all: flag(store, CHECK_IN_ALL),
         auto_escalate: flag(store, AUTO_ESCALATE),
+        escalate_after_rework: flag(store, ESCALATE_AFTER_REWORK),
+        escalate_level: store.setting(ESCALATE_LEVEL).ok().flatten().unwrap_or_default(),
         stuck_failed_runs: number(store, STUCK_FAILED_RUNS, DEFAULT_STUCK_FAILED_RUNS),
         stuck_compactions: number(store, STUCK_COMPACTIONS, DEFAULT_STUCK_COMPACTIONS),
         stuck_no_commit_minutes: number(store, STUCK_NO_COMMIT_MINUTES, DEFAULT_STUCK_NO_COMMIT_MINUTES),
@@ -307,6 +311,17 @@ pub fn apply(store: &Store, patch: &AutopilotPatch) -> Result<AutopilotState, St
     if let Some(on) = patch.auto_escalate {
         store.set_setting(AUTO_ESCALATE, if on { "1" } else { "0" })?;
         store.log_autopilot(None, None, if on { "auto-escalating stuck sessions is on" } else { "auto-escalating stuck sessions is off" })?;
+    }
+    if let Some(on) = patch.escalate_after_rework {
+        store.set_setting(ESCALATE_AFTER_REWORK, if on { "1" } else { "0" })?;
+        store.log_autopilot(None, None, if on { "escalating after a second follow-up is on" } else { "escalating after a second follow-up is off" })?;
+    }
+    if let Some(level) = &patch.escalate_level {
+        let level = level.trim();
+        if !level.is_empty() && !matches!(agentbench_core::ModelLevel::parse(level), Some(agentbench_core::ModelLevel::Low | agentbench_core::ModelLevel::Med)) {
+            return Err(StoreError(format!("escalate_level must be low or med, never the top model, got {level}")));
+        }
+        store.set_setting(ESCALATE_LEVEL, &level.to_lowercase())?;
     }
     if let Some(on) = patch.pressure {
         store.set_setting(crate::pressure::SETTING, if on { "on" } else { "off" })?;
@@ -1988,7 +2003,7 @@ impl Autopilot {
             }
             Verdict::NeedsFollowup => {
                 let followup = v.followup.clone().filter(|f| !f.trim().is_empty()).unwrap_or_else(|| v.reason.clone());
-                if w.reworks >= 1 && self.is_medium(session) && self.escalate_to_high(w, session, &followup, &line) {
+                if w.reworks >= 1 && flag(store, ESCALATE_AFTER_REWORK) && !self.is_top(session) && self.escalate_after_rework(w, session, &followup, &line) {
                     return;
                 }
                 self.rework(w, session, &followup, &line);
@@ -2317,6 +2332,13 @@ impl Autopilot {
                                 ),
                             );
                             continue;
+                        }
+                        if !choice.note.is_empty() {
+                            self.log_once(
+                                Some(issue.project_id),
+                                Some(issue.id),
+                                &format!("#{}: {}", issue.id, choice.note),
+                            );
                         }
                     }
                 }
@@ -6578,11 +6600,12 @@ mod tests {
         )
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_medium_session_with_a_second_followup_restarts_on_high_in_the_same_worktree() {
         let (r, _a, sid) = finished_worker(r#"read p; echo '{"text":"Pushed. Let me know if you want X."}'"#).await;
         r.store.set_setting(&crate::checkin::level_key(sid), "med").unwrap();
         ran(&r, sid, "cargo test -p thing", BAD, true);
+        apply(&r.store, &AutopilotPatch { escalate_after_rework: Some(true), ..Default::default() }).unwrap();
         let before = r.store.session(sid).unwrap();
         r.ap.tick();
         judge(&r, sid, "needs_followup", Some("do X")).unwrap();
@@ -6594,7 +6617,7 @@ mod tests {
         judge(&r, sid, "needs_followup", Some("do Y")).unwrap();
         r.ap.tick();
         let taken = r.store.sessions().unwrap().into_iter().find(|s| s.title.starts_with("takeover")).expect("takeover");
-        assert_eq!(taken.model.as_deref(), Some("high"));
+        assert_ne!(taken.model.as_deref(), Some("high"));
         assert_eq!(taken.worktree_id, before.worktree_id);
         assert_eq!(taken.issue_id, before.issue_id);
         idle(&r, taken.id).await;
@@ -6606,9 +6629,82 @@ mod tests {
             })
             .unwrap_or_default();
         assert!(brief.contains("cargo test -p thing") && brief.contains("failed") && brief.contains("do Y"), "{brief}");
+        assert!(brief.contains("model because") && brief.contains(ESCALATE_AFTER_REWORK), "{brief}");
+        assert!(!r.ap.runner.is_running(sid));
     }
 
     #[tokio::test]
+    async fn a_second_followup_with_the_rework_switch_off_sends_only_the_rework_message() {
+        let (r, _a, sid) = finished_worker(r#"read p; echo '{"text":"Pushed. Let me know if you want X."}'"#).await;
+        r.store.set_setting(&crate::checkin::level_key(sid), "med").unwrap();
+        assert!(!state(&r.store).escalate_after_rework);
+        r.ap.tick();
+        judge(&r, sid, "needs_followup", Some("do X")).unwrap();
+        r.ap.tick();
+        settle(&r).await;
+        r.ap.tick();
+        judge(&r, sid, "needs_followup", Some("do Y")).unwrap();
+        r.ap.tick();
+        settle(&r).await;
+        assert!(r.store.sessions().unwrap().iter().all(|s| !s.title.starts_with("takeover")));
+        assert_eq!(r.store.workers().unwrap()[0].reworks, 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_takeover_is_refused_while_the_original_still_runs() {
+        let r = rig(LONG);
+        todo(&r, "a", 0, &[]);
+        let tree = r.store.main_worktree(r.project).unwrap();
+        let worker = r.store.add_session(tree.id, "echo", "w", None, None).unwrap();
+        r.ap.runner.mark_live(worker.id);
+        r.store.set_setting(crate::restart::DRAIN_SETTING, "1").unwrap();
+        let takeover = crate::checkin::Takeover { level: agentbench_core::ModelLevel::Med, why: "test" };
+        let began = std::time::Instant::now();
+        let err = crate::checkin::escalate(&r.ap.runner, &worker, "brief", &takeover).unwrap_err();
+        assert!(began.elapsed() >= Duration::from_secs(1), "waited only {:?}", began.elapsed());
+        assert!(err.0.contains("still running after 1s"), "{}", err.0);
+        assert!(r.store.sessions().unwrap().iter().all(|s| !s.title.starts_with("takeover")));
+    }
+
+    #[test]
+    fn the_escalation_level_can_never_be_the_top_model() {
+        let store = Store::memory().unwrap();
+        let bad = AutopilotPatch { escalate_level: Some("high".into()), ..Default::default() };
+        assert!(apply(&store, &bad).is_err());
+        let ok = AutopilotPatch { escalate_level: Some("low".into()), escalate_after_rework: Some(true), ..Default::default() };
+        let st = apply(&store, &ok).unwrap();
+        assert_eq!((st.escalate_level.as_str(), st.escalate_after_rework), ("low", true));
+        assert!(!state(&Store::memory().unwrap()).escalate_after_rework);
+    }
+
+    #[tokio::test]
+    async fn three_red_runs_on_a_medium_session_with_the_switch_off_only_check_in() {
+        let r = rig(LONG);
+        let (sid, _) = running_worker(&r).await;
+        r.store.set_setting(&crate::checkin::level_key(sid), "med").unwrap();
+        for _ in 0..3 {
+            ran(&r, sid, "cargo test", BAD, true);
+        }
+        r.ap.tick();
+        let told = check_ins(&r).await;
+        assert_eq!(told.len(), 1);
+        assert!(!told[0].contains("Auto-escalate is on"), "{}", told[0]);
+        assert!(r.ap.runner.is_running(sid));
+        assert!(r.store.sessions().unwrap().iter().all(|s| !s.title.starts_with("takeover")));
+    }
+
+    #[tokio::test]
+    async fn three_red_runs_with_different_failures_each_time_are_not_stuck() {
+        let r = rig(LONG);
+        let (sid, _) = running_worker(&r).await;
+        for n in 0..3 {
+            ran(&r, sid, "cargo test", &format!("test a{n} ... FAILED\ntest result: FAILED. 1 passed; 1 failed\n[exit 101 in 3.0s]"), true);
+        }
+        r.ap.tick();
+        assert!(check_ins(&r).await.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn escalate_starts_a_takeover_in_the_same_worktree_on_the_top_model() {
         let r = rig(LONG);
         let (sid, _) = running_worker(&r).await;
@@ -6626,7 +6722,7 @@ mod tests {
         assert!(workers.iter().any(|w| w.session == taken) && workers.iter().all(|w| w.session != sid));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn auto_escalate_off_only_reports_and_on_takes_over() {
         let r = rig(LONG);
         let (sid, _) = running_worker(&r).await;
@@ -6648,7 +6744,7 @@ mod tests {
         let told = check_ins(&r).await;
         assert!(told[0].contains("Auto-escalate is on"), "{}", told[0]);
         idle(&r, sid).await;
-        assert!(r.store.sessions().unwrap().iter().any(|s| s.model.as_deref() == Some("high") && s.title.starts_with("takeover")));
+        assert!(r.store.sessions().unwrap().iter().any(|s| s.title.starts_with("takeover") && s.model.as_deref() != Some("high")));
         assert!(feed(&r).iter().any(|l| l.contains("auto-escalated")));
     }
 
