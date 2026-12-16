@@ -1485,6 +1485,7 @@ impl Api for StoreApi {
                 if prompt.is_none() && issue.is_none() {
                     return Err("give a `prompt`, or an `issue` to work from".into());
                 }
+                let placed = place;
                 let new = NewSession {
                     parent: Some(session),
                     project_id: project,
@@ -1514,10 +1515,24 @@ impl Api for StoreApi {
                     )
                     .map_err(|e| e.0)?;
                 }
+                let linked = match (placed, issue) {
+                    (Place::Existing { worktree_id }, None) => s.issue_of_worktree(worktree_id).map_err(|e| e.0)?,
+                    _ => None,
+                };
+                if let Some(i) = linked {
+                    if s.session(started.id).map_err(|e| e.0)?.issue_id.is_none() {
+                        s.set_session_issue(started.id, i).map_err(|e| e.0)?;
+                        if own(i)?.state != IssueState::Doing {
+                            s.update_issue(i, &IssuePatch { state: Some(IssueState::Doing), ..Default::default() }).map_err(|e| e.0)?;
+                        }
+                    }
+                    runner.link_worker(started.id, i, project);
+                }
                 json!({
                 "session": started.id,
                 "title": started.title,
                 "agent": started.agent,
+                "issue": s.session(started.id).map_err(|e| e.0)?.issue_id,
                 "worktree": s.worktree(started.worktree_id).ok().map(|w| w.label()),
                 "cwd": started.cwd,
                 "project": other_project,

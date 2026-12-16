@@ -1142,6 +1142,19 @@ impl StoreError {
     }
 }
 
+fn issue_matches_branch(i: &agentbench_core::Issue, branch: &str) -> bool {
+    let external = match (i.source, i.external_number) {
+        (agentbench_core::IssueSource::Github, Some(n)) => n.to_string(),
+        _ => i.id.to_string(),
+    };
+    let head = format!("issue-{external}-");
+    let suffix = format!("-{}", agentbench_core::branch_slug(&i.title));
+    match branch.strip_prefix(&head) {
+        Some(rest) => rest == suffix,
+        None => false,
+    }
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         let memory = path.parent().unwrap_or(Path::new(".")).join("memory");
@@ -2597,6 +2610,28 @@ impl Store {
         db.execute("UPDATE sessions SET parent = ?1 WHERE id = ?2", params![parent, id])?;
         Store::changed(&db, "session", id)?;
         Ok(())
+    }
+
+    pub fn set_session_issue(&self, id: SessionId, issue: Id) -> Result<()> {
+        let db = self.db();
+        db.execute("UPDATE sessions SET issue_id = ?1, updated_at = ?2 WHERE id = ?3", params![issue, now(), id])?;
+        Store::changed(&db, "session", id)?;
+        Ok(())
+    }
+
+    pub fn issue_of_worktree(&self, worktree: Id) -> Result<Option<Id>> {
+        let Ok(tree) = self.worktree(worktree) else { return Ok(None) };
+        if tree.main {
+            return Ok(None);
+        }
+        let Some(branch) = tree.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) else { return Ok(None) };
+        let Ok(issues) = self.issues() else { return Ok(None) };
+        let mut found = issues
+            .iter()
+            .filter(|i| i.project_id == tree.project_id)
+            .filter_map(|i| issue_matches_branch(i, branch).then_some(i.id));
+        let first = found.next();
+        Ok(first.filter(|_| found.next().is_none()))
     }
 
     pub fn set_released(&self, id: SessionId, released: bool) -> Result<()> {

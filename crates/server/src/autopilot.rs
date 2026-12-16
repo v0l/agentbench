@@ -2003,6 +2003,7 @@ impl Autopilot {
             }
             Verdict::NeedsFollowup => {
                 let followup = v.followup.clone().filter(|f| !f.trim().is_empty()).unwrap_or_else(|| v.reason.clone());
+                self.set_state(w.issue, IssueState::Doing);
                 if w.reworks >= 1 && flag(store, ESCALATE_AFTER_REWORK) && !self.is_top(session) && self.escalate_after_rework(w, session, &followup, &line) {
                     return;
                 }
@@ -6957,6 +6958,43 @@ mod tests {
         assert!(r.ap.runner.is_running(r.store.workers().unwrap()[0].session));
         assert_eq!(crate::groom::idle_since(&r.store, r.project), None, "a running worker");
         assert!(idles(&r).await.is_empty(), "running worker");
+    }
+
+    #[tokio::test]
+    async fn a_takeover_session_and_an_issue_in_review_are_not_idle() {
+        let r = rig(LONG);
+        on(&r);
+        with_vision(&r);
+        let t = crate::store::now();
+        let a = todo(&r, "a", 0, &[]);
+        let tree =
+            crate::projects::add_worktree(&r.store, r.project, &crate::runner::issue_branch(&r.store.issue(a).unwrap()), None).unwrap();
+        let takeover = r.store.add_session(tree.id, "echo", "takeover", None, None).unwrap();
+        r.store.set_status(takeover.id, agentbench_core::SessionStatus::Running).unwrap();
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Review), ..Default::default() }).unwrap();
+        r.ap.idle_projects(t);
+        assert_eq!(crate::groom::idle_since(&r.store, r.project), None, "a running session is work in flight");
+        r.ap.idle_projects(t + 3 * IDLE_MS);
+        assert!(idles(&r).await.is_empty());
+        r.store.set_status(takeover.id, agentbench_core::SessionStatus::Stopped).unwrap();
+        r.ap.idle_projects(t + 4 * IDLE_MS);
+        assert!(idles(&r).await.is_empty(), "an issue in review is work in flight");
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+        r.ap.idle_projects(t + 5 * IDLE_MS);
+        assert_eq!(idles(&r).await.len(), 1, "nothing left in flight");
+    }
+
+    #[tokio::test]
+    async fn a_session_reworking_a_review_issue_keeps_the_project_out_of_idle() {
+        let (r, a, sid) = finished_worker(LOOSE).await;
+        r.ap.tick();
+        judge(&r, sid, "needs_followup", Some("Add X yourself, it is in scope.")).unwrap();
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Review), ..Default::default() }).unwrap();
+        let t = crate::store::now();
+        r.ap.idle_projects(t);
+        assert_eq!(crate::groom::idle_since(&r.store, r.project), None, "rework in progress is work in flight");
+        r.ap.idle_projects(t + 3 * IDLE_MS);
+        assert!(idles(&r).await.is_empty());
     }
 
     #[tokio::test]
