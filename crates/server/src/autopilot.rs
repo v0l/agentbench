@@ -3443,6 +3443,18 @@ mod tests {
             .success()
     }
 
+    fn remote_in(bare: &std::path::Path, file: &str) -> bool {
+        let heads = std::process::Command::new("git")
+            .arg("-C")
+            .arg(bare)
+            .args(["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&heads.stdout)
+            .lines()
+            .any(|head| std::process::Command::new("git").arg("-C").arg(bare).args(["cat-file", "-e", &format!("{head}:{file}")]).status().unwrap().success())
+    }
+
     async fn worked_on(r: &Rig) -> (Id, agentbench_core::SessionId) {
         let a = todo(r, "a", 0, &[]);
         on(r);
@@ -4412,6 +4424,28 @@ mod tests {
         assert!(state(&r.store).auto_close, "closing is on by default");
         assert!(r.store.session(sid).is_err(), "session closed by default once merged");
         assert!(r.store.comments(a).unwrap().iter().any(|c| c.body.contains("merged") && c.body.contains("judged concluded_pass")));
+    }
+
+    #[tokio::test]
+    async fn ship_pushes_to_the_projects_ship_remote_and_not_to_origin() {
+        let r = rig(DONE);
+        let bare = bare_remote(&r);
+        let fork = r._dir.path().join("fork.git");
+        assert!(std::process::Command::new("git").args(["init", "-q", "--bare"]).arg(&fork).status().unwrap().success());
+        git_in(&r.repo, &["remote", "add", "fork", fork.to_str().unwrap()]);
+        git_in(&r.repo, &["push", "-q", "origin", "main"]);
+        set_project(
+            &r.store,
+            r.project,
+            &ProjectPatch { ship_remote: Some(Some("fork".into())), ..Default::default() },
+        )
+        .unwrap();
+        let (a, sid) = worked_on(&r).await;
+        passed(&r, sid).await;
+        r.ap.tick();
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Done);
+        assert!(remote_in(&fork, "feature.txt"), "the merged branch landed in the ship remote");
+        assert!(!remote_has(&bare, "feature.txt"), "origin was not pushed to");
     }
 
     #[tokio::test]
