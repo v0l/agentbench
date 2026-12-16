@@ -2789,6 +2789,10 @@ pub struct IssueList {
     #[serde(default)]
     pub source: IssueSource,
     #[serde(default)]
+    pub external_number: Option<i64>,
+    #[serde(default)]
+    pub external_author: Option<String>,
+    #[serde(default)]
     pub trust: Trust,
     #[serde(default)]
     pub model_level: Option<ModelLevel>,
@@ -2810,6 +2814,8 @@ impl From<&Issue> for IssueList {
             goal: i.goal.clone(),
             off_vision: i.off_vision,
             source: i.source.clone(),
+            external_number: i.external_number,
+            external_author: i.external_author.clone(),
             trust: i.trust.clone(),
             model_level: i.model_level,
             body_length: Some(i.body.chars().count()),
@@ -2835,9 +2841,9 @@ impl IssueList {
             waiting_on: Vec::new(),
             blocks: Vec::new(),
             source: self.source,
-            external_number: None,
+            external_number: self.external_number,
             external_url: None,
-            external_author: None,
+            external_author: self.external_author,
             external_updated_at: None,
             trust: self.trust,
             ready_by: None,

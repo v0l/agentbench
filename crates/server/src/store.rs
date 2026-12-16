@@ -2007,6 +2007,8 @@ impl Store {
                 goal: r.get("goal")?,
                 off_vision: r.get::<_, i64>("off_vision")? != 0,
                 source: IssueSource::parse(&r.get::<_, String>("source")?),
+                external_number: r.get("external_number")?,
+                external_author: r.get("external_author")?,
                 trust: Trust::parse(&r.get::<_, String>("trust")?),
                 model_level: r
                     .get::<_, Option<String>>("model_level")?

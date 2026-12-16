@@ -268,10 +268,13 @@ impl App {
             self.want_done_issues(Some(pid));
         }
         let all_issues = self.issues_tagged();
-        let mine: Vec<&Issue> = all_issues.iter().filter(|i| i.project_id == pid).filter(|i| everything || i.state.is_open()).collect();
-        let (mut gh, mut internal): (Vec<&Issue>, Vec<&Issue>) = mine.into_iter().partition(|i| i.source == IssueSource::Github);
+        let listed: Vec<Issue> = all_issues.iter().cloned().collect();
+        let mine: Vec<Issue> = listed.into_iter().filter(|i| i.project_id == pid).filter(|i| everything || i.state.is_open()).collect();
+        let (mut gh, internal): (Vec<Issue>, Vec<Issue>) = mine.into_iter().partition(|i| i.source == IssueSource::Github);
         gh.sort_by_key(|i| std::cmp::Reverse(i.external_number.unwrap_or(0)));
+        let mut internal: Vec<&Issue> = internal.iter().collect();
         sort_issues(&mut internal, self.sort);
+        let internal: Vec<Issue> = internal.into_iter().cloned().collect();
         let all_n = o.issue_total(pid).max(all_issues.iter().filter(|i| i.project_id == pid).count());
         let open_n = all_issues.iter().filter(|i| i.project_id == pid && i.state.is_open()).count();
         segments(ui, &mut self.filter, &[(Filter::Open, "open", Some(open_n)), (Filter::All, "all", Some(all_n))]);
@@ -293,6 +296,7 @@ impl App {
             let n = i.external_number.unwrap_or_default();
             let waiting = items.iter().filter(|x| x.number == n && x.waiting()).count();
             let pr = pulls.iter().find(|p| p.issue_id == Some(i.id) && p.state == "open");
+            let text = format!("github issue #{n} {}", i.title);
             let r = super::projects::clickable_row(ui, ("gh-issue", i.id), |ui| {
                 Line::new().value(format!("#{n}")).tint(LEGEND).size(11.5).gap(8.0).value(&i.title).size(12.5).tint(VALUE).wrapped(ui);
                 ui.horizontal_wrapped(|ui| {
@@ -314,7 +318,7 @@ impl App {
                 let by = i.external_author.clone().unwrap_or_else(|| "unknown".into());
                 Line::new().note(format!("by {by}  updated {}", ago(i.updated_at))).size(10.5).elided(ui);
             });
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("github issue #{n} {}", i.title)));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text.clone()));
             if r.clicked() {
                 open = Some(i.id);
             }
