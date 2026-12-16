@@ -5709,6 +5709,7 @@ mod tests {
             parent: None,
             node: String::new(),
             node_lost: false,
+            stopped_by: None,
         };
         let all = [
             s(SessionStatus::Idle),

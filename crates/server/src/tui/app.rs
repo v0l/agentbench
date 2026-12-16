@@ -1187,6 +1187,7 @@ pub mod tests {
             node_lost: false,
             no_plan_reads: None,
             parent: None,
+            stopped_by: None,
         }
     }
 

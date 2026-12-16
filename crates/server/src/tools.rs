@@ -894,7 +894,7 @@ impl StoreApi {
         }
         let other = self.managed(me, args)?;
         if let Ok(runner) = self.runner.get() {
-            runner.interrupt(other.id);
+            runner.interrupt_by(other.id, crate::runner::StopBy::Supervisor);
             runner.end(other.id);
         }
         self.store.delete_session(other.id).map_err(|e| e.0)?;
@@ -1807,7 +1807,7 @@ impl Api for StoreApi {
             "stop_session" => {
                 let other = self.managed(&me, args)?;
                 let runner = self.runner.get()?;
-                let was_running = runner.interrupt(other.id);
+                let was_running = runner.interrupt_by(other.id, crate::runner::StopBy::Supervisor);
                 json!({ "stopped": other.id, "was_running": was_running })
             }
             "close_session" => self.close_session(args, &me, (!everywhere).then_some(project))?,
@@ -2035,7 +2035,7 @@ impl Api for StoreApi {
                             }
                             let _ = s.remove_worker(other.id);
                             if let Ok(runner) = self.runner.get() {
-                                runner.interrupt(other.id);
+                                runner.interrupt_by(other.id, crate::runner::StopBy::Supervisor);
                                 runner.end(other.id);
                             }
                             s.delete_session(other.id).map_err(|e| e.0)?;
