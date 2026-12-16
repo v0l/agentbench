@@ -2268,7 +2268,7 @@ async fn interrupt(
     Path(id): Path<SessionId>,
 ) -> Reply<agentbench_core::Interrupted> {
     api.runner.store().session(id)?;
-    let queued = api.runner.interrupt_returning_queued(id);
+    let queued = api.runner.interrupt_returning_queued(id, crate::runner::StopBy::User);
     let interrupted = queued.is_some();
     let (queued, queued_ids) = queued.unwrap_or_default();
     Ok(Json(agentbench_core::Interrupted { interrupted, queued, queued_ids }))

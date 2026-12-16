@@ -116,6 +116,7 @@ impl Runner {
             let head = self.store.worktree(s.worktree_id).ok().and_then(|w| w.head);
             if let Some(l) = self.live().get(&s.id) {
                 l.stop.cancel();
+                *l.stopped_by.lock().unwrap_or_else(|e| e.into_inner()) = Some(StopBy::NodeLost);
             }
             for _ in 0..100 {
                 if !self.is_running(s.id) {

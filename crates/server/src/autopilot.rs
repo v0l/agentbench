@@ -1782,7 +1782,7 @@ impl Autopilot {
             );
             return;
         }
-        self.runner.interrupt(w.session);
+        self.runner.interrupt_by(w.session, crate::runner::StopBy::AutopilotStuck);
         let _ = store.remove_worker(w.session);
         let key = format!("autopilot_stuck_{}", w.issue);
         let restarts = number::<u32>(store, &key, 0) + 1;
@@ -1819,6 +1819,15 @@ impl Autopilot {
                 self.release(w);
             }
             SessionStatus::Stopped => {
+                if session.stopped_by.as_deref() == Some("user") {
+                    let _ = store.remove_worker(w.session);
+                    self.log(
+                        Some(w.project),
+                        Some(w.issue),
+                        &format!("session {} was stopped by the user on #{}; the issue keeps its state until the user acts", w.session, w.issue),
+                    );
+                    return;
+                }
                 self.block(w, "the session was stopped before it finished", false);
                 self.release(w);
             }
@@ -5327,6 +5336,47 @@ mod tests {
         assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing);
         assert_eq!(r.store.sessions().unwrap().iter().filter(|s| s.issue_id == Some(a)).count(), 1);
         assert!(r.store.autopilot_log(20).unwrap().iter().any(|l| l.text.contains("took control")));
+    }
+
+    async fn until_s(mut f: impl FnMut() -> bool) -> bool {
+        for _ in 0..400 {
+            if f() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn a_user_stop_of_a_worker_session_tells_nobody_and_starts_no_replacement() {
+        let r = rig(r#"read p; sleep 5; echo '{"text":"late"}'"#);
+        let a = todo(&r, "a", 0, &[]);
+        on(&r);
+        r.ap.tick();
+        let sid = r.store.workers().unwrap()[0].session;
+        assert!(until_s(|| r.store.session(sid).unwrap().status == SessionStatus::Running).await);
+        assert!(r.ap.runner.interrupt(sid));
+        for _ in 0..200 {
+            if !r.ap.runner.is_running(sid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let before = r.store.issue(a).unwrap().state;
+        let comments_before = r.store.comments(a).unwrap().len();
+        let told_before = said_to_boss(&r).len();
+        for _ in 0..10 {
+            r.ap.tick();
+        }
+        assert_eq!(r.store.session(sid).unwrap().status, SessionStatus::Stopped);
+        assert_eq!(r.store.session(sid).unwrap().stopped_by.as_deref(), Some("user"));
+        assert_eq!(r.store.issue(a).unwrap().state, before, "the issue keeps its state");
+        assert_eq!(r.store.comments(a).unwrap().len(), comments_before, "no comment on the issue");
+        assert_eq!(said_to_boss(&r).len(), told_before, "the supervisor is not asked");
+        assert!(r.store.workers().unwrap().is_empty(), "the worker is let go");
+        assert_eq!(r.store.sessions().unwrap().iter().filter(|s| s.issue_id == Some(a)).count(), 1, "no replacement");
+        assert!(feed(&r).iter().any(|l| l.contains("stopped by the user")), "{:?}", feed(&r));
     }
 
     #[tokio::test]

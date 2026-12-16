@@ -1789,7 +1789,7 @@ impl Api for StoreApi {
             "stop_session" => {
                 let other = self.managed(&me, args)?;
                 let runner = self.runner.get()?;
-                let was_running = runner.interrupt(other.id);
+                let was_running = runner.interrupt_by(other.id, crate::runner::StopBy::Supervisor);
                 json!({ "stopped": other.id, "was_running": was_running })
             }
             "close_session" => self.close_session(args, &me, (!everywhere).then_some(project))?,

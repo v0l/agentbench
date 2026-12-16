@@ -433,6 +433,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("worktrees", "base", "TEXT"),
     ("projects", "default_branch", "TEXT"),
     ("projects", "devices", "TEXT NOT NULL DEFAULT '[]'"),
+    ("sessions", "stopped_by", "TEXT"),
 ];
 
 const LATE_COLUMNS: &[(&str, &str, &str)] = &[
@@ -962,6 +963,7 @@ fn session_row(row: &Row) -> rusqlite::Result<Session> {
             node: row.get::<_, Option<String>>("node")?.unwrap_or_default(),
             node_lost: false,
             released: row.get::<_, i64>("released")? != 0,
+            stopped_by: row.get::<_, Option<String>>("stopped_by")?,
     })
 }
 
@@ -2661,6 +2663,9 @@ impl Store {
             "UPDATE sessions SET status = ?1, updated_at = ?2 WHERE id = ?3",
             params![status.as_str(), now(), id],
         )?;
+        if !matches!(status, SessionStatus::Stopped) {
+            db.execute("UPDATE sessions SET stopped_by = NULL WHERE id = ?1", [id])?;
+        }
         Store::changed(&db, "session", id)?;
         if matches!(status, SessionStatus::Stopped | SessionStatus::Failed) {
             db.execute("DELETE FROM device_leases WHERE session = ?1", [id])?;
@@ -2668,6 +2673,15 @@ impl Store {
         drop(db);
         self.work_sync(id);
         Ok(())
+    }
+
+    pub fn set_stopped_by(&self, id: SessionId, by: &str) -> Result<()> {
+        let db = self.db();
+        db.execute(
+            "UPDATE sessions SET stopped_by = ?1, updated_at = ?2 WHERE id = ?3",
+            params![by, now(), id],
+        )?;
+        Store::changed(&db, "session", id)
     }
 
     pub fn touch_session(&self, id: SessionId) -> Result<()> {
@@ -3631,7 +3645,7 @@ impl Store {
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<SessionId>>>()?;
         db.execute(
-            "UPDATE sessions SET status = 'stopped' WHERE status IN ('running', 'waiting')",
+            "UPDATE sessions SET status = 'stopped', stopped_by = 'restart' WHERE status IN ('running', 'waiting')",
             [],
         )?;
         Ok(ids)
