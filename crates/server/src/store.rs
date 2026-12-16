@@ -1148,10 +1148,62 @@ fn issue_matches_branch(i: &agentbench_core::Issue, branch: &str) -> bool {
         _ => i.id.to_string(),
     };
     let head = format!("issue-{external}-");
-    let suffix = format!("-{}", agentbench_core::branch_slug(&i.title));
+    let slug = agentbench_core::branch_slug(&i.title);
     match branch.strip_prefix(&head) {
-        Some(rest) => rest == suffix,
+        Some(rest) => rest == slug,
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod branch_tests {
+    use super::issue_matches_branch;
+    use agentbench_core::{Issue, IssueSource, IssueState};
+
+    fn issue(id: i64, title: &str) -> Issue {
+        issue_at(id, title, IssueSource::Internal, None)
+    }
+
+    fn issue_at(id: i64, title: &str, source: IssueSource, number: Option<i64>) -> Issue {
+        Issue {
+            id,
+            project_id: 1,
+            title: title.into(),
+            body: String::new(),
+            state: IssueState::Todo,
+            priority: 0,
+            labels: vec![],
+            goal: None,
+            off_vision: false,
+            depends_on: vec![],
+            waiting_on: vec![],
+            blocks: vec![],
+            source,
+            external_number: number,
+            external_url: None,
+            external_author: None,
+            external_updated_at: None,
+            trust: Default::default(),
+            ready_by: None,
+            held: None,
+            model_level: None,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn an_issue_branch_matches_only_its_own_issue() {
+        let a = issue(7, "The idle check");
+        let b = issue(8, "Other work");
+        assert!(issue_matches_branch(&a, "issue-7-the-idle-check"), "the branch an issue start makes");
+        assert!(!issue_matches_branch(&a, "issue-8-other-work"));
+        assert!(!issue_matches_branch(&b, "issue-7-the-idle-check"));
+        assert!(!issue_matches_branch(&a, "issue-7-the-idle-check-more"), "a longer branch is another issue");
+        assert!(!issue_matches_branch(&a, "main"));
+        let gh = issue_at(9, "Fix it", IssueSource::Github, Some(212));
+        assert!(issue_matches_branch(&gh, "issue-212-fix-it"), "a github issue uses its number");
+        assert!(!issue_matches_branch(&gh, "issue-9-fix-it"));
     }
 }
 
