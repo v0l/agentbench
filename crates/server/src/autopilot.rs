@@ -6643,16 +6643,19 @@ mod tests {
         assert_eq!(r.store.workers().unwrap()[0].reworks, 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_takeover_is_refused_while_the_original_still_runs() {
         let r = rig(LONG);
         todo(&r, "a", 0, &[]);
         let tree = r.store.main_worktree(r.project).unwrap();
         let worker = r.store.add_session(tree.id, "echo", "w", None, None).unwrap();
         r.ap.runner.mark_live(worker.id);
+        r.store.set_setting(crate::restart::DRAIN_SETTING, "1").unwrap();
         let takeover = crate::checkin::Takeover { level: agentbench_core::ModelLevel::Med, why: "test" };
+        let began = std::time::Instant::now();
         let err = crate::checkin::escalate(&r.ap.runner, &worker, "brief", &takeover).unwrap_err();
-        assert!(err.0.contains("still running"), "{}", err.0);
+        assert!(began.elapsed() >= Duration::from_secs(1), "waited only {:?}", began.elapsed());
+        assert!(err.0.contains("still running after 1s"), "{}", err.0);
         assert!(r.store.sessions().unwrap().iter().all(|s| !s.title.starts_with("takeover")));
     }
 

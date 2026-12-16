@@ -293,14 +293,15 @@ fn report(
     out
 }
 
-const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
-const STOP_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+const STOP_POLLS_PER_LIMIT: u32 = 100;
 
 fn wait_stopped(runner: &Runner, id: SessionId) -> bool {
+    let limit = crate::restart::drain_limit(runner.store(), None);
+    let poll = (limit / STOP_POLLS_PER_LIMIT).max(std::time::Duration::from_millis(1));
     let wait = || {
         let start = std::time::Instant::now();
-        while runner.is_running(id) && start.elapsed() < STOP_WAIT {
-            std::thread::sleep(STOP_POLL);
+        while runner.is_running(id) && start.elapsed() < limit {
+            std::thread::sleep(poll);
         }
         !runner.is_running(id)
     };
@@ -318,12 +319,14 @@ pub struct Takeover<'a> {
 
 pub fn escalate(runner: &Runner, session: &Session, brief: &str, takeover: &Takeover) -> Result<Session, StoreError> {
     let store = runner.store();
+    runner.refuse_lost_node(session.worktree_id)?;
     if runner.is_running(session.id) {
         runner.interrupt(session.id);
         if !wait_stopped(runner, session.id) {
             return Err(StoreError(format!(
-                "session {} is still running after it was told to stop, so no takeover was started in its worktree",
-                session.id
+                "session {} is still running after {}s, the restart drain limit the runner allows a turn to stop in, so no takeover was started in its worktree",
+                session.id,
+                crate::restart::drain_limit(store, None).as_secs()
             )));
         }
     }
