@@ -93,7 +93,7 @@ fn a_spoken_take_reaches_the_supervisor_and_its_reply_is_spoken_back() {
     let ask = said.iter().find(|l| l.starts_with("user: ")).expect("a user turn").clone();
     assert!(ask.to_lowercase().contains("running"), "{ask}");
 
-    until(&mut h, "the reply", |h| {
+    until_quiet(&mut h, "the reply", |h| {
         h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: "))
     });
     let mut spoken: Vec<String> = Vec::new();
@@ -479,7 +479,7 @@ fn hands_free_refuses_speakers_and_asks_once_when_the_output_is_unknown() {
     shot(&mut h, "hands-free-refused-1280");
 
     let (mut h, _) = hands_free_chat(&rig, agentbench::voice::Sink::Unknown, [390.0, 844.0]);
-    until(&mut h, "the question", |h| h.state().asking_headphones());
+    until_quiet(&mut h, "the question", |h| h.state().asking_headphones());
     h.run_steps(4);
     shot(&mut h, "hands-free-ask-390");
     until_label(&mut h, "speakers");
@@ -566,7 +566,7 @@ fn speaking_over_the_reply_drops_the_rest_of_it() {
 
     let ctx = h.ctx.clone();
     h.state_mut().voice_test_send("tell me about every worker running right now, in detail");
-    until(&mut h, "the reply", |h| {
+    until_quiet(&mut h, "the reply", |h| {
         h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: "))
     });
     until(&mut h, "the first sentence being read with more queued", |h| {

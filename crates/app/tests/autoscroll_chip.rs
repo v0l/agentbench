@@ -11,7 +11,7 @@ fn the_autoscroll_paused_chip_follows_the_view_at_phone_and_desktop_width() {
         let mut h = harness_at(rig.url.clone(), size);
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_session(s.id, s.project_id);
-        until(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 60);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 60);
         h.run_steps(6);
         assert!(h.query_by_label("Autoscroll paused").is_none(), "{size:?}: hidden while following");
         assert!(h.query_by_label("latest").is_none());
