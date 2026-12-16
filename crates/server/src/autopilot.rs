@@ -2080,6 +2080,12 @@ impl Autopilot {
                 let why = format!("{}; the issue stays in review until it is pushed", shipped.describe());
                 let _ = store.set_worker(w.session, "merge_failed", true);
                 self.merge_failed_at(w.session, now, true);
+                if let Some(Err(e)) = &shipped.pushed
+                    && e.contains(PROTECTED_PR)
+                {
+                    let session = store.session(w.session).unwrap_or(session.clone());
+                    after_protected_pull_request(store, &session, e);
+                }
                 self.comment_once(w.issue, &format!("autopilot: {why}"));
                 self.log_once(Some(w.project), Some(w.issue), &format!("#{}: {}", w.issue, clip(&why, 200)));
                 self.notify_capped(w.project, &format!("#{} merged but not pushed", w.issue), now);
@@ -2535,6 +2541,13 @@ pub fn after_pr(store: &Store, session: &Session, shipped: &Shipped, target: Opt
     crate::github::flow::pr_opened(store, issue, &pr.url, &shipped.branch, &pr.base, &reply, target);
 }
 
+pub(crate) fn after_protected_pull_request(store: &Store, session: &Session, text: &str) {
+    let Some(issue) = session.issue_id else { return };
+    let Some(url) = text.split_whitespace().find(|w| w.starts_with("http")) else { return };
+    let reply = last_reply(store, session.id);
+    crate::github::flow::pr_opened(store, issue, url, &session.title, "main", &reply, None);
+}
+
 impl Shipped {
     pub fn describe(&self) -> String {
         if let Some(pr) = &self.pr {
@@ -2706,7 +2719,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         }
         drop(temp);
         return Err(Unshipped::Failed(format!(
-            "{main_name} is protected and open_pull_requests is never for this project, so no pull request was opened; the push was refused: {}",
+            "{main_name} is protected, {PROTECTED_NEVER} and this project opens no pull requests, so a human decides; the push was refused: {}",
             clip(e, 300)
         )));
     }
@@ -2717,7 +2730,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
                     let _ = crate::git::reset_hard(work, b);
                 }
                 let remote = ship_remote(&project, main).unwrap_or_default();
-                protected_pull_request(store, session, main, &remote, &branch, &main_name)
+                protected_pull_request(main, &remote, &branch, &main_name)
             } else {
                 e
             }
@@ -2735,6 +2748,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
 }
 
 pub const PROTECTED_PR: &str = "protected, PR opened";
+pub const PROTECTED_NEVER: &str = "protected, no pull request";
 
 pub fn ship_remote(project: &Project, main: &Path) -> Option<String> {
     let Some(asked) = project.ship_remote.as_deref().map(str::trim).filter(|r| !r.is_empty()) else {
@@ -2746,20 +2760,20 @@ pub fn ship_remote(project: &Project, main: &Path) -> Option<String> {
     crate::git::push_remote(main)
 }
 
-fn protected_pull_request(store: &Store, session: &Session, main: &Path, remote: &str, branch: &str, base: &str) -> String {
+fn protected_pull_request(main: &Path, remote: &str, branch: &str, base: &str) -> String {
     if let Err(e) = crate::git::push(main, remote, branch) {
         return format!("{base} is protected and the branch {branch} could not be pushed for a pull request: {}", clip(&e, 200));
     }
-    let (title, body) = match session.issue_id.and_then(|i| store.issue(i).ok()) {
-        Some(i) => (format!("{} (#{})", i.title, i.id), i.body),
-        None => (branch.to_string(), String::new()),
-    };
-    match crate::git::open_pull_request(main, branch, base, &title, &body) {
+    let subject = crate::git::log_one(main, &["log", "-1", "--format=%s", branch])
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| branch.to_string());
+    let subject = crate::github::outbox::sanitize(&subject);
+    let subject = subject.split_once(" (#").map(|(t, _)| t.to_string()).unwrap_or(subject);
+    match crate::git::open_pull_request(main, branch, base, &subject, "") {
         Ok(url) => format!("{base} is protected, PR opened: {url}"),
         Err(e) => format!("{base} is protected and no pull request could be opened: {}", clip(&e, 200)),
     }
 }
-
 pub fn run_deploy(dir: &Path, command: &str, limit: Duration) -> Result<String, String> {
     let mut child = std::process::Command::new("sh")
         .arg("-c")
@@ -3431,6 +3445,13 @@ mod tests {
         assert!(std::process::Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).status().unwrap().success());
         assert!(std::process::Command::new("git").arg("-C").arg(&r.repo).args(["remote", "add", "origin"]).arg(&bare).status().unwrap().success());
         bare
+    }
+
+    fn second_bare(r: &Rig) -> std::path::PathBuf {
+        let fork = r._dir.path().join("fork.git");
+        assert!(std::process::Command::new("git").args(["init", "-q", "--bare"]).arg(&fork).status().unwrap().success());
+        git_in(&r.repo, &["remote", "add", "fork", fork.to_str().unwrap()]);
+        fork
     }
 
     fn remote_has(bare: &std::path::Path, file: &str) -> bool {
@@ -4430,9 +4451,7 @@ mod tests {
     async fn ship_pushes_to_the_projects_ship_remote_and_not_to_origin() {
         let r = rig(DONE);
         let bare = bare_remote(&r);
-        let fork = r._dir.path().join("fork.git");
-        assert!(std::process::Command::new("git").args(["init", "-q", "--bare"]).arg(&fork).status().unwrap().success());
-        git_in(&r.repo, &["remote", "add", "fork", fork.to_str().unwrap()]);
+        let fork = second_bare(&r);
         git_in(&r.repo, &["push", "-q", "origin", "main"]);
         set_project(
             &r.store,
@@ -4449,6 +4468,93 @@ mod tests {
         assert!(!remote_has(&bare, "feature.txt"), "origin was not pushed to");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn never_refuses_a_protected_rejection_without_calling_gh() {
+        let r = rig(DONE);
+        let bare = bare_remote(&r);
+        protect_main(&bare);
+        let log = r._dir.path().join("gh.log");
+        let gh = stub_gh(r._dir.path(), &log);
+        unsafe { std::env::set_var("AGENTBENCH_GH", &gh) };
+        set_project(
+            &r.store,
+            r.project,
+            &ProjectPatch { open_pull_requests: Some(agentbench_core::OpenPullRequests::Never), ..Default::default() },
+        )
+        .unwrap();
+        let (a, sid) = worked_on(&r).await;
+        passed(&r, sid).await;
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        r.ap.tick();
+        unsafe { std::env::remove_var("AGENTBENCH_GH") };
+        assert!(!log.exists(), "gh was never called");
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
+        let comment = r.store.comments(a).unwrap();
+        assert!(comment.iter().any(|c| c.body.contains("is protected") && c.body.contains("no pull request")), "{comment:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_protected_pull_request_names_no_tracker_number_or_issue_body() {
+        let r = rig(DONE);
+        let bare = bare_remote(&r);
+        git_in(&r.repo, &["push", "-q", "origin", "main"]);
+        protect_main(&bare);
+        let log = r._dir.path().join("gh.log");
+        let gh = stub_gh(r._dir.path(), &log);
+        unsafe { std::env::set_var("AGENTBENCH_GH", &gh) };
+        set_project(
+            &r.store,
+            r.project,
+            &ProjectPatch { tracker: Some(agentbench_core::Tracker::Github { repo: "o/r".into() }), ..Default::default() },
+        )
+        .unwrap();
+        let id = r
+            .store
+            .mirror_issue(
+                r.project,
+                &crate::store::MirrorIssue {
+                    number: 61,
+                    title: "Fix login".into(),
+                    body: "it loops".into(),
+                    state: IssueState::Todo,
+                    priority: 0,
+                    labels: vec!["ready".into()],
+                    author: "owner".into(),
+                    url: "https://github.com/o/r/issues/61".into(),
+                    updated_at: 1,
+                    trust: agentbench_core::Trust::Trusted,
+                },
+            )
+            .unwrap();
+        on(&r);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        r.ap.tick();
+        let workers = r.store.workers().unwrap();
+        let sid = workers[0].session;
+        settle(&r).await;
+        let tree = r.store.worktree(r.store.session(sid).unwrap().worktree_id).unwrap();
+        commit_in(&tree.path, "feature.txt");
+        passed(&r, sid).await;
+        for _ in 0..10 {
+            r.ap.tick();
+            if std::fs::read_to_string(&log).unwrap_or_default().contains("pr create") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        unsafe { std::env::remove_var("AGENTBENCH_GH") };
+        let called = std::fs::read_to_string(&log).unwrap_or_default();
+        let pr_line = called.lines().find(|l| l.contains("pr create")).unwrap_or_default();
+        assert!(pr_line.contains("--base main"), "{called}");
+        assert!(!pr_line.contains("(#"), "no tracker number in the title: {pr_line}");
+        assert!(!pr_line.contains("#61") && !pr_line.contains("Closes"), "no tracker number in the body: {pr_line}");
+        let branch = tree.branch.as_deref().unwrap();
+        let subject = git_out(&r.repo, &["log", "-1", "--format=%s", branch]);
+        assert!(pr_line.contains(&subject), "the title is the branch tip's commit subject: {pr_line}");
+        assert_eq!(crate::git::remote_branch_tip(&bare, "origin", branch), crate::git::branch_tip(&r.repo, branch), "the branch was pushed to the remote");
+    }
     #[tokio::test]
     async fn shipping_a_branch_releases_the_backlog_issue_waiting_on_it() {
         let r = rig(DONE);

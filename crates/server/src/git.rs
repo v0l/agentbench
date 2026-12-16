@@ -732,6 +732,10 @@ pub fn remote_branch_tip(main: &Path, remote: &str, branch: &str) -> Option<Stri
     out.split_whitespace().next().map(str::to_string)
 }
 
+pub fn log_one(dir: &Path, args: &[&str]) -> Option<String> {
+    git(dir, args).ok().map(|s| s.trim().to_string())
+}
+
 pub fn dirty_files(path: &Path, limit: usize) -> Vec<String> {
     git(path, &["status", "--short"])
         .map(|o| o.lines().take(limit).map(|l| l.trim().to_string()).collect())
