@@ -116,6 +116,7 @@ impl Runner {
             let head = self.store.worktree(s.worktree_id).ok().and_then(|w| w.head);
             if let Some(l) = self.live().get(&s.id) {
                 l.stop.cancel();
+                *l.stopped_by.lock().unwrap_or_else(|e| e.into_inner()) = Some(StopBy::NodeLost);
             }
             for _ in 0..100 {
                 if !self.is_running(s.id) {
@@ -463,7 +464,7 @@ mod tests {
         };
         let e = r.runner.start_session(new).unwrap_err();
         assert!(e.0.contains("already has a running session"), "{}", e.0);
-        r.runner.interrupt(first.id);
+        r.runner.interrupt_by(first.id, StopBy::User);
     }
 
     #[tokio::test(flavor = "multi_thread")]

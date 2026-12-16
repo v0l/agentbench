@@ -1763,7 +1763,14 @@ impl Autopilot {
         }
         let stuck_ms = number(store, STUCK_MINUTES, DEFAULT_STUCK_MINUTES) as i64 * 60_000;
         let unplanned = number::<u32>(store, &format!("no_plan_{}", w.session), 0) >= crate::agent::progress::ESCALATE_AT;
-        if !unplanned && now - session.updated_at < stuck_ms {
+        let waiting = crate::phases::provider_wait(store, session.id);
+        let last_output = session.updated_at.max(waiting.map(|(a, _)| a).unwrap_or(0));
+        let next = waiting.map(|(_, n)| n).unwrap_or(last_output);
+        if !unplanned && now - next < stuck_ms {
+            return;
+        }
+        if let Some((since, _)) = waiting {
+            self.log_unreachable(since);
             return;
         }
         let minutes = stuck_ms / 60_000;
@@ -1782,7 +1789,7 @@ impl Autopilot {
             );
             return;
         }
-        self.runner.interrupt(w.session);
+        self.runner.interrupt_by(w.session, crate::runner::StopBy::AutopilotStuck);
         let _ = store.remove_worker(w.session);
         let key = format!("autopilot_stuck_{}", w.issue);
         let restarts = number::<u32>(store, &key, 0) + 1;
@@ -1819,6 +1826,15 @@ impl Autopilot {
                 self.release(w);
             }
             SessionStatus::Stopped => {
+                if session.stopped_by.as_deref() == Some("user") {
+                    let _ = store.remove_worker(w.session);
+                    self.log(
+                        Some(w.project),
+                        Some(w.issue),
+                        &format!("session {} was stopped by the user on #{}; the issue keeps its state until the user acts", w.session, w.issue),
+                    );
+                    return;
+                }
                 self.block(w, "the session was stopped before it finished", false);
                 self.release(w);
             }
@@ -1851,7 +1867,7 @@ impl Autopilot {
             crate::placing::record_missing(store, node, cap, &clip(last, 160));
         }
         let _ = store.set_setting(&crate::needs::unplaceable_key(w.issue, node), &missing.join(","));
-        self.runner.interrupt(w.session);
+        self.runner.interrupt_by(w.session, crate::runner::StopBy::AutopilotMissingCap);
         let _ = store.remove_worker(w.session);
         self.set_state(w.issue, IssueState::Todo);
         self.comment(
@@ -1879,6 +1895,24 @@ impl Autopilot {
         self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).swallowed.remove(&session);
         self.resume_one_after_pressure(session);
         true
+    }
+
+    fn log_unreachable(&self, since: i64) {
+        let n = self
+            .store()
+            .workers()
+            .unwrap_or_default()
+            .iter()
+            .filter(|w| crate::phases::provider_wait(self.store(), w.session).is_some())
+            .count();
+        if n == 0 {
+            return;
+        }
+        let text = format!("provider unreachable since {}: {n} session{} waiting", agentbench_core::clock_hm(since), if n == 1 { "" } else { "s" });
+        let key = format!("provider_unreachable {}", agentbench_core::clock_hm(since));
+        if self.said.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            self.log(None, None, &text);
+        }
     }
 
     fn provider_answers(&self, session: &Session) -> bool {
@@ -1916,6 +1950,9 @@ impl Autopilot {
         let missing = finish.missing();
         if missing.is_empty() {
             return false;
+        }
+        if w.reworks < MAX_REWORKS {
+            self.set_state(w.issue, IssueState::Doing);
         }
         let _ = store.bump_worker(w.session, "reworks");
         let _ = store.set_worker(w.session, "working", false);
@@ -2003,6 +2040,7 @@ impl Autopilot {
             }
             Verdict::NeedsFollowup => {
                 let followup = v.followup.clone().filter(|f| !f.trim().is_empty()).unwrap_or_else(|| v.reason.clone());
+                self.set_state(w.issue, IssueState::Doing);
                 if w.reworks >= 1 && flag(store, ESCALATE_AFTER_REWORK) && !self.is_top(session) && self.escalate_after_rework(w, session, &followup, &line) {
                     return;
                 }
@@ -2043,6 +2081,7 @@ impl Autopilot {
             self.release(w);
             return;
         }
+        self.set_state(w.issue, IssueState::Doing);
         let _ = store.bump_worker(w.session, "reworks");
         let _ = store.set_worker(w.session, "working", false);
         let text = format!(
@@ -2089,7 +2128,7 @@ impl Autopilot {
                 let closed = auto_close_on(store);
                 let line = verdict_line(v);
                 if closed {
-                    self.runner.interrupt(w.session);
+                    self.runner.interrupt_by(w.session, crate::runner::StopBy::AutopilotMerge);
                     self.close_finished(session, &format!("merged; {line}"));
                 }
                 let closed = closed && store.session(w.session).is_err();
@@ -3252,6 +3291,40 @@ mod tests {
         }
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(r.store.session(sid).unwrap().status, SessionStatus::Stopped);
+    }
+
+    #[tokio::test]
+    async fn a_session_waiting_on_the_provider_is_neither_nudged_nor_stopped_and_is_resumed_when_it_answers() {
+        let r = rig(r#"read p; sleep 30"#);
+        let a = todo(&r, "a", 0, &[]);
+        on(&r);
+        r.ap.tick();
+        let sid = r.store.workers().unwrap()[0].session;
+        let hm = agentbench_core::clock_hm(r.store.session(sid).unwrap().updated_at + 30 * 60_000);
+        let text = format!("provider unreachable, retrying (1), next at {hm} (host: down)");
+        r.store.add_message(sid, &Entry::Warning { text: text.clone() }).unwrap();
+        let notice_at = r.store.messages(sid, 0).unwrap().last().unwrap().created_at;
+        let later = notice_at + 30 * 60_000 + 16 * 60_000;
+        r.ap.tick_at(later);
+        let w = r.store.workers().unwrap().remove(0);
+        assert_eq!(w.nudges, 0, "no nudge during the provider wait");
+        assert_eq!(r.store.workers().unwrap().len(), 1, "not stopped during the provider wait");
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing);
+        let since = agentbench_core::clock_hm(notice_at);
+        assert!(feed(&r).iter().any(|l| l.contains(&format!("provider unreachable since {since}: 1 session waiting"))), "{text:?} {:?}", feed(&r));
+        r.store.add_message(sid, &Entry::Assistant { text: "the provider answers, carrying on".into() }).unwrap();
+        let notice_at = r.store.messages(sid, 0).unwrap().last().unwrap().created_at;
+        let later = notice_at + 60 * 60_000;
+        r.ap.tick_at(later);
+        let w = r.store.workers().unwrap().remove(0);
+        assert_eq!(w.nudges, 1, "nudged once the provider wait is over");
+        r.store.add_message(sid, &Entry::Warning { text: "provider unreachable, retrying (1), next at 00:00 UTC (host: down)".into() }).unwrap();
+        let notice_at = r.store.messages(sid, 0).unwrap().last().unwrap().created_at;
+        let later = notice_at + 60 * 60_000;
+        r.ap.tick_at(later);
+        let w = r.store.workers().unwrap().remove(0);
+        assert_eq!(w.nudges, 1, "no second nudge during a later provider wait");
+        assert_eq!(r.store.workers().unwrap().len(), 1, "not stopped during a later provider wait");
     }
 
     fn script_agent(script: &str) -> Box<dyn crate::agent::Agent> {
@@ -4964,7 +5037,7 @@ mod tests {
             .filter(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("The user answered your question")))
             .count();
         assert_eq!(told, 0);
-        let _ = r.ap.runner.interrupt(sid);
+        let _ = r.ap.runner.interrupt_by(sid, crate::runner::StopBy::User);
     }
 
     #[tokio::test]
@@ -5336,6 +5409,47 @@ mod tests {
         assert!(r.store.autopilot_log(20).unwrap().iter().any(|l| l.text.contains("took control")));
     }
 
+    async fn until_s(mut f: impl FnMut() -> bool) -> bool {
+        for _ in 0..400 {
+            if f() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn a_user_stop_of_a_worker_session_tells_nobody_and_starts_no_replacement() {
+        let r = rig(r#"read p; sleep 5; echo '{"text":"late"}'"#);
+        let a = todo(&r, "a", 0, &[]);
+        on(&r);
+        r.ap.tick();
+        let sid = r.store.workers().unwrap()[0].session;
+        assert!(until_s(|| r.store.session(sid).unwrap().status == SessionStatus::Running).await);
+        assert!(r.ap.runner.interrupt_by(sid, crate::runner::StopBy::User));
+        for _ in 0..200 {
+            if !r.ap.runner.is_running(sid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let before = r.store.issue(a).unwrap().state;
+        let comments_before = r.store.comments(a).unwrap().len();
+        let told_before = said_to_boss(&r).len();
+        for _ in 0..10 {
+            r.ap.tick();
+        }
+        assert_eq!(r.store.session(sid).unwrap().status, SessionStatus::Stopped);
+        assert_eq!(r.store.session(sid).unwrap().stopped_by.as_deref(), Some("user"));
+        assert_eq!(r.store.issue(a).unwrap().state, before, "the issue keeps its state");
+        assert_eq!(r.store.comments(a).unwrap().len(), comments_before, "no comment on the issue");
+        assert_eq!(said_to_boss(&r).len(), told_before, "the supervisor is not asked");
+        assert!(r.store.workers().unwrap().is_empty(), "the worker is let go");
+        assert_eq!(r.store.sessions().unwrap().iter().filter(|s| s.issue_id == Some(a)).count(), 1, "no replacement");
+        assert!(feed(&r).iter().any(|l| l.contains("stopped by the user")), "{:?}", feed(&r));
+    }
+
     #[tokio::test]
     async fn a_silent_session_is_nudged_then_stopped_and_the_issue_returns_to_todo() {
         let r = rig(r#"read p; sleep 30"#);
@@ -5388,7 +5502,7 @@ mod tests {
         }
         passed(&r, sid).await;
         r.ap.tick();
-        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "sent back to rebase");
         assert_eq!(r.store.workers().unwrap()[0].state, "working");
         assert_eq!(std::fs::read_to_string(r.repo.join("feature.txt")).unwrap(), "other");
         assert!(feed(&r).iter().any(|l| l.contains("not merged") && l.contains("feature.txt") && l.contains("conflicts")), "{:?}", feed(&r));
@@ -5471,7 +5585,7 @@ mod tests {
         assert!(crate::git::conflicts_with(&r.repo, &r.store.worktree(r.store.session(sid).unwrap().worktree_id).unwrap().branch.unwrap()).is_none(), "merge-tree reports it clean");
         passed(&r, sid).await;
         r.ap.tick();
-        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "sent back with the git error");
         settle(&r).await;
         let msg = told(&r, sid).join("\n");
         assert!(msg.contains("blob.bin") && msg.contains("smudge filter blobs failed") && msg.contains("run `git merge"), "{msg}");
@@ -5598,7 +5712,7 @@ mod tests {
         let id = r.store.session(sid).unwrap().worktree_id;
         r.store.db_for_test().execute("UPDATE worktrees SET branch = 'no-such-branch' WHERE id = ?1", [id]).unwrap();
         r.ap.tick();
-        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "sent back because the branch is gone");
         assert!(r.store.comments(a).unwrap().iter().any(|c| c.body.contains("no-such-branch does not exist") || c.body.contains("the branch no-such-branch does not exist")));
         settle(&r).await;
         assert!(told(&r, sid).iter().any(|m| m.contains("does not exist")));
@@ -6963,6 +7077,94 @@ mod tests {
         assert!(r.ap.runner.is_running(r.store.workers().unwrap()[0].session));
         assert_eq!(crate::groom::idle_since(&r.store, r.project), None, "a running worker");
         assert!(idles(&r).await.is_empty(), "running worker");
+    }
+
+    #[tokio::test]
+    async fn a_session_reworking_a_review_issue_keeps_the_project_out_of_idle() {
+        let r = rig(LOOSE);
+        on(&r);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let a = todo(&r, "a", 0, &[]);
+        let session = r
+            .store
+            .add_session(r.store.main_worktree(r.project).unwrap().id, "echo", "w", None, Some(a))
+            .unwrap();
+        r.store.set_status(session.id, agentbench_core::SessionStatus::Idle).unwrap();
+        r.store.add_worker(session.id, a, r.project).unwrap();
+        r.store.bump_worker(session.id, "reworks").unwrap();
+        r.store
+            .add_verdict(session.id, Some(a), None, "needs_followup", "finish it", Some("do it"), "", r.boss.unwrap())
+            .unwrap();
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Review), ..Default::default() }).unwrap();
+        let t = crate::store::now();
+        r.ap.idle_projects(t);
+        assert_eq!(crate::groom::idle_since(&r.store, r.project), None, "rework in progress is work in flight");
+        r.ap.idle_projects(t + 3 * IDLE_MS);
+        assert!(idles(&r).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_needs_followup_verdict_moves_the_issue_to_doing_and_only_the_next_verdict_to_review() {
+        let (r, a, sid) = finished_worker(LOOSE).await;
+        r.ap.tick();
+        judge(&r, sid, "needs_followup", Some("Add X yourself, it is in scope.")).unwrap();
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "the verdict moves it to doing");
+        r.ap.tick();
+        settle(&r).await;
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "while the worker reworks");
+        r.ap.tick();
+        judge(&r, sid, "concluded_fail", None).unwrap();
+        r.ap.tick();
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review, "only after the next verdict");
+    }
+
+    #[tokio::test]
+    async fn a_start_session_on_an_issue_worktree_links_the_session_to_its_issue() {
+        let r = rig(LONG);
+        on(&r);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let a = todo(&r, "the idle check", 0, &[]);
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Review), ..Default::default() }).unwrap();
+        let tree =
+            crate::projects::add_worktree(&r.store, r.project, &crate::runner::issue_branch(&r.store.issue(a).unwrap()), None).unwrap();
+        let stored = r.store.worktree(tree.id).unwrap();
+        assert_eq!(stored.branch.as_deref(), Some(&crate::runner::issue_branch(&r.store.issue(a).unwrap())[..]), "{stored:?}");
+        assert_eq!(r.store.issue_of_worktree(tree.id).unwrap(), Some(a), "the worktree says whose it is");
+        let out = sup(&r, "start_session", serde_json::json!({"project": r.project, "worktree": tree.id, "prompt": "carry on", "agent": "echo"})).unwrap();
+        let sid: agentbench_core::SessionId = serde_json::from_value(out["session"].clone()).unwrap();
+        assert_eq!(out["issue"], a, "{out}");
+        assert_eq!(r.store.session(sid).unwrap().issue_id, Some(a));
+        let workers = r.store.workers().unwrap();
+        assert_eq!(workers.iter().filter(|w| w.issue == a).count(), 1, "{workers:?}");
+        settle_session(&r, sid).await;
+        r.ap.tick();
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "a linked session is doing");
+        let listed = sup(&r, "list_sessions", serde_json::json!({})).unwrap();
+        assert!(listed.to_string().contains(&format!("\"issue\":{a}")), "{listed}");
+    }
+
+    #[tokio::test]
+    async fn a_takeover_session_and_an_issue_in_review_are_not_idle() {
+        let r = rig(LONG);
+        on(&r);
+        with_vision(&r);
+        let t = crate::store::now();
+        let a = todo(&r, "a", 0, &[]);
+        let tree =
+            crate::projects::add_worktree(&r.store, r.project, &crate::runner::issue_branch(&r.store.issue(a).unwrap()), None).unwrap();
+        let takeover = r.store.add_session(tree.id, "echo", "takeover", None, None).unwrap();
+        r.store.set_status(takeover.id, agentbench_core::SessionStatus::Running).unwrap();
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Review), ..Default::default() }).unwrap();
+        r.ap.idle_projects(t);
+        assert_eq!(crate::groom::idle_since(&r.store, r.project), None, "a running session is work in flight");
+        r.ap.idle_projects(t + 3 * IDLE_MS);
+        assert!(idles(&r).await.is_empty());
+        r.store.set_status(takeover.id, agentbench_core::SessionStatus::Stopped).unwrap();
+        r.ap.idle_projects(t + 4 * IDLE_MS);
+        assert!(idles(&r).await.is_empty(), "an issue in review is work in flight");
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+        r.ap.idle_projects(t + 5 * IDLE_MS);
+        assert_eq!(idles(&r).await.len(), 1, "nothing left in flight");
     }
 
     #[tokio::test]
