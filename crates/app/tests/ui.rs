@@ -80,6 +80,11 @@ fn typing_into_the_composer_does_not_depend_on_where_it_sits() {
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    use agentbench::system::{KeyboardCall, keyboard_calls};
+    let ctx = h.ctx.clone();
+    focus_composer(&mut h, 800.0, 735.0);
+    let shown = keyboard_calls(&ctx);
+    assert!(shown.contains(&KeyboardCall::Show), "a tap on the composer shows the keyboard, got {shown:?}");
     type_in_composer(&mut h, 800.0, 735.0, "moved");
     assert_eq!(h.state().draft_of(session.id), "moved");
 }
@@ -2479,8 +2484,7 @@ fn dictation_into_a_composer_whose_keyboard_was_dismissed_never_brings_it_back()
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
     h.run_steps(2);
     let ctx = h.ctx.clone();
-    click(&mut h, 800.0, 735.0);
-    h.run_steps(2);
+    focus_composer(&mut h, 800.0, 735.0);
     let shown = keyboard_calls(&ctx);
     assert!(shown.contains(&KeyboardCall::Show), "a tap on the composer shows it, got {shown:?}");
     agentbench::system::keyboard_visible(&ctx, false);
@@ -2511,8 +2515,7 @@ fn dictation_into_a_composer_whose_keyboard_was_dismissed_never_brings_it_back()
             "speech into an unfocused composer asked for {calls:?}"
         );
     }
-    click(&mut h, 800.0, 735.0);
-    h.run_steps(2);
+    focus_composer(&mut h, 800.0, 735.0);
     assert!(keyboard_calls(&ctx).contains(&KeyboardCall::Show), "tapping it again shows it");
 }
 
@@ -2548,7 +2551,7 @@ fn up_in_an_empty_composer_brings_back_the_last_message_sent() {
             _ => None,
         })
         .unwrap();
-    click(&mut h, 800.0, 735.0);
+    focus_composer(&mut h, 800.0, 735.0);
     h.run_steps(3);
     arrow(&mut h, egui::Key::ArrowUp);
     assert_eq!(h.state().draft_of(session.id), sent, "up on an empty box recalls the last message");
@@ -4342,8 +4345,10 @@ fn the_paste_menu_puts_the_system_clipboard_into_the_composer() {
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
     h.run_steps(2);
     agentbench::system::stand_in_clipboard(Some("from the phone"));
-    type_in_composer(&mut h, 800.0, 735.0, "see ");
-    right_click(&mut h, 800.0, 735.0);
+    let at = focus_composer(&mut h, 800.0, 735.0);
+    h.event(egui::Event::Text("see ".into()));
+    h.run_steps(2);
+    right_click(&mut h, at.x, at.y);
     h.run_steps(2);
     h.get_by_label("PASTE").click();
     h.run_steps(4);
@@ -4361,7 +4366,7 @@ fn text_from_the_keyboard_and_a_paste_event_both_land_in_the_composer() {
     h.state_mut().open_session(session.id, session.project_id);
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
     h.run_steps(2);
-    click(&mut h, 800.0, 735.0);
+    focus_composer(&mut h, 800.0, 735.0);
     h.event(egui::Event::Ime(egui::ImeEvent::Commit("committed ".into())));
     h.run_steps(2);
     h.event(egui::Event::Text("typed ".into()));

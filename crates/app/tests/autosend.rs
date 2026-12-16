@@ -89,7 +89,7 @@ fn typing_cancels_the_countdown() {
 fn a_tap_on_the_draft_cancels_the_countdown() {
     let (_rig, mut h, sid) = chat(true);
     started(&mut h);
-    click(&mut h, 800.0, 735.0);
+    focus_composer(&mut h, 800.0, 735.0);
     h.run_steps(3);
     wait_out(&mut h, 110.0);
     assert!(!h.state().voice_test_countdown());
@@ -101,12 +101,12 @@ fn a_tap_on_the_draft_cancels_the_countdown() {
 fn a_take_sent_unedited_is_tagged_and_a_retyped_draft_is_not() {
     let (_rig, mut h, sid) = chat(false);
     said(&mut h, "fix the parser");
-    click(&mut h, 800.0, 735.0);
+    focus_composer(&mut h, 800.0, 735.0);
     h.key_press(egui::Key::Enter);
     until(&mut h, "the spoken message", |h| sent(h, sid, "SST fix the parser") >= 1);
 
     said(&mut h, "drop the table");
-    click(&mut h, 800.0, 735.0);
+    focus_composer(&mut h, 800.0, 735.0);
     for _ in 0..2 {
         h.event(egui::Event::Key {
             key: egui::Key::A,

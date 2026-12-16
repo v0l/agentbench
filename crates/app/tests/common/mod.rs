@@ -788,7 +788,7 @@ fn composer_near(h: &Harness<'_, App>, at: egui::Pos2) -> Option<egui::Rect> {
         .min_by(|a, b| a.distance_to_pos(at).total_cmp(&b.distance_to_pos(at)))
 }
 
-pub fn type_in_composer(h: &mut Harness<'_, App>, x: f32, y: f32, text: &str) {
+pub fn focus_composer(h: &mut Harness<'_, App>, x: f32, y: f32) -> egui::Pos2 {
     let at = egui::pos2(x, y);
     let start = Instant::now();
     let mut last = None;
@@ -808,6 +808,11 @@ pub fn type_in_composer(h: &mut Harness<'_, App>, x: f32, y: f32, text: &str) {
     let to = last.unwrap().center();
     click(h, to.x, to.y);
     until(h, "the text field under the click to take focus", |h| text_fields(h).any(|n| n.is_focused()));
+    to
+}
+
+pub fn type_in_composer(h: &mut Harness<'_, App>, x: f32, y: f32, text: &str) {
+    focus_composer(h, x, y);
     h.event(egui::Event::Text(text.into()));
     h.run_steps(2);
 }
