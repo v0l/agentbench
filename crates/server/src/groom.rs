@@ -1,7 +1,7 @@
 use crate::autopilot::{self, Autopilot, clip, number};
 use crate::runner::Origin;
-use crate::store::{Store, StoreError};
-use agentbench_core::{Id, Issue, IssueState, Project, Vision, span};
+use crate::store::{Store, StoreError, Worker};
+use agentbench_core::{Id, Issue, IssueState, Project, SessionStatus, Vision, span};
 use std::path::Path;
 
 const BACKLOG_SHOWN: usize = 40;
@@ -33,6 +33,17 @@ fn told_key(project: Id) -> String {
 
 pub fn idle_since(store: &Store, project: Id) -> Option<i64> {
     store.setting(&since_key(project)).ok().flatten().and_then(|v| v.trim().parse().ok())
+}
+
+fn in_flight(workers: &[Worker], issues: &[Issue], sessions: &[agentbench_core::Session]) -> Vec<Id> {
+    let live = |s: &agentbench_core::Session| matches!(s.status, SessionStatus::Running | SessionStatus::Waiting | SessionStatus::Idle);
+    workers
+        .iter()
+        .filter(|w| w.reworks > 0 || matches!(w.state.as_str(), "working" | "asking"))
+        .filter(|w| sessions.iter().any(|s| s.id == w.session && live(s)))
+        .filter(|w| issues.iter().any(|i| i.id == w.issue && matches!(i.state, IssueState::Doing | IssueState::Review)))
+        .map(|w| w.issue)
+        .collect()
 }
 
 fn backlog_of(issues: &[Issue], project: Id) -> Vec<&Issue> {
@@ -168,6 +179,7 @@ impl Autopilot {
         }
         let issues = store.issues().unwrap_or_default();
         let workers = store.workers().unwrap_or_default();
+        let all_sessions = store.sessions().unwrap_or_default();
         let window = idle_minutes(store) as i64 * 60_000;
         let projects = store.projects().unwrap_or_default();
         let mut due: Vec<(&Project, i64)> = Vec::new();
@@ -175,7 +187,17 @@ impl Autopilot {
             if p.builtin() || !autopilot::enabled_for(store, p.id) {
                 continue;
             }
-            let busy = issues.iter().any(|i| i.project_id == p.id && matches!(i.state, IssueState::Todo | IssueState::Doing))
+            let running = all_sessions
+                .iter()
+                .filter(|s| s.project_id == p.id)
+                .any(|s| matches!(s.status, SessionStatus::Running | SessionStatus::Waiting));
+            let reworking = in_flight(&workers, &issues, &all_sessions)
+                .into_iter()
+                .filter(|i| issues.iter().any(|x| x.id == *i && x.project_id == p.id))
+                .count();
+            let busy = running
+                || reworking > 0
+                || issues.iter().any(|i| i.project_id == p.id && matches!(i.state, IssueState::Todo | IssueState::Doing))
                 || workers.iter().any(|w| w.project == p.id && autopilot::is_active(&w.state));
             if busy {
                 if idle_since(store, p.id).is_some() {
