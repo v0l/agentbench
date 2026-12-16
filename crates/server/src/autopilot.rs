@@ -1903,7 +1903,7 @@ impl Autopilot {
             .workers()
             .unwrap_or_default()
             .iter()
-            .filter(|w| crate::phases::provider_wait(&self.store(), w.session).is_some())
+            .filter(|w| crate::phases::provider_wait(self.store(), w.session).is_some())
             .count();
         if n == 0 {
             return;
