@@ -1485,7 +1485,10 @@ impl Api for StoreApi {
                 if prompt.is_none() && issue.is_none() {
                     return Err("give a `prompt`, or an `issue` to work from".into());
                 }
-                let placed = place;
+                let taken = match &place {
+                    Place::Existing { worktree_id } => Some(*worktree_id),
+                    _ => None,
+                };
                 let new = NewSession {
                     parent: Some(session),
                     project_id: project,
@@ -1515,8 +1518,8 @@ impl Api for StoreApi {
                     )
                     .map_err(|e| e.0)?;
                 }
-                let linked = match (placed, issue) {
-                    (Place::Existing { worktree_id }, None) => s.issue_of_worktree(worktree_id).map_err(|e| e.0)?,
+                let linked = match (taken, issue) {
+                    (Some(worktree_id), None) => s.issue_of_worktree(worktree_id).map_err(|e| e.0)?,
                     _ => None,
                 };
                 if let Some(i) = linked {
