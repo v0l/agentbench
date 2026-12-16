@@ -2743,8 +2743,7 @@ fn a_short_tap_on_the_speak_key_says_hold_to_talk_at_both_sizes() {
         assert!(h.query_by_label("Hold to talk").is_none());
         let now = h.ctx.input(|i| i.time);
         h.state_mut().short_tap_on_speak(now);
-        h.run_steps(3);
-        h.get_by_label("Hold to talk");
+        until(&mut h, "the hold to talk hint", |h| h.query_by_label("Hold to talk").is_some());
         shot(&mut h, &format!("hold-hint-{tag}"));
         h.state_mut().blank_chat_in_home();
         h.run_steps(3);
