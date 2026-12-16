@@ -144,3 +144,34 @@ fn a_label_free_transcript_of_other_commands_never_counts_a_cycle() {
     assert_eq!((p.tools.broad_runs, p.tools.broad_cycle_secs), (0, 0));
     assert_eq!(p.tools.other_secs, 200);
 }
+
+#[test]
+fn retry_next_at_reads_the_notice_time() {
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 23:59 UTC (host: x)"), Some(day() * 86_400_000 + 23 * 3_600_000 + 59 * 60_000));
+    assert_eq!(retry_next_at("provider unreachable, retrying (2), next at 00:05 UTC"), Some(day() * 86_400_000 + 5 * 60_000));
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 24:00 UTC"), None);
+    assert_eq!(retry_next_at("provider unreachable, retrying (1)"), None);
+    assert_eq!(retry_next_at("quota exhausted, resumes at 10:00 UTC"), None);
+}
+
+#[test]
+fn provider_wait_reads_the_last_notice_only() {
+    let store = crate::store::Store::memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("demo");
+    crate::git::testing::repo(&repo);
+    let project = crate::projects::add(&store, &repo, None, false).unwrap();
+    let tree = store.main_worktree(project.id).unwrap();
+    let sid = store.add_session(tree.id, "echo", "echo", None, None).unwrap().id;
+    assert_eq!(provider_wait(&store, sid), None);
+    let at = store.add_message(sid, &Entry::User { text: "go".into(), attachments: vec![], from: vec![] }).unwrap().created_at;
+    let next = retry_next_at("provider unreachable, retrying (1), next at 23:59 UTC").unwrap();
+    store.add_message(sid, &Entry::Warning { text: "provider unreachable, retrying (1), next at 23:59 UTC".into() }).unwrap();
+    assert_eq!(provider_wait(&store, sid), Some((at, next)));
+    store.add_message(sid, &Entry::Assistant { text: "carrying on".into() }).unwrap();
+    assert_eq!(provider_wait(&store, sid), None);
+}
+
+fn day() -> i64 {
+    agentbench_core::now_ms().div_euclid(86_400_000)
+}

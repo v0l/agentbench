@@ -29,6 +29,29 @@ pub fn is_provider_text(text: &str) -> bool {
     PROVIDER_WORDS.iter().any(|w| t.contains(w))
 }
 
+pub fn retry_next_at(text: &str) -> Option<i64> {
+    let at = text.find("next at ")? + 8;
+    let hm = text[at..].split_whitespace().next()?;
+    let (h, m) = hm.split_once(':')?;
+    let (h, m) = (h.parse::<u32>().ok()?, m.trim_end_matches("UTC").parse::<u32>().ok()?);
+    if h > 23 || m > 59 {
+        return None;
+    }
+    let day = agentbench_core::now_ms().div_euclid(86_400_000);
+    Some(day * 86_400_000 + h as i64 * 3_600_000 + m as i64 * 60_000)
+}
+
+pub fn provider_wait(store: &crate::store::Store, id: agentbench_core::SessionId) -> Option<(i64, i64)> {
+    let rows = agentbench_core::shown(&store.messages(id, 0).unwrap_or_default());
+    let last = rows.iter().rev().find(|m| !matches!(m.entry, Entry::Diagnostics { .. }))?;
+    let (at, text) = match &last.entry {
+        Entry::Warning { text } | Entry::Notice { text } if is_provider_text(text) => (last.created_at, text.as_str()),
+        _ => return None,
+    };
+    let next = retry_next_at(text).filter(|n| *n > at).unwrap_or(at);
+    Some((at, next))
+}
+
 fn kind_of(entry: &Entry) -> Kind {
     match entry {
         Entry::Assistant { .. } | Entry::Thinking { .. } => Kind::Model,

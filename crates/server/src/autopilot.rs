@@ -1763,7 +1763,14 @@ impl Autopilot {
         }
         let stuck_ms = number(store, STUCK_MINUTES, DEFAULT_STUCK_MINUTES) as i64 * 60_000;
         let unplanned = number::<u32>(store, &format!("no_plan_{}", w.session), 0) >= crate::agent::progress::ESCALATE_AT;
-        if !unplanned && now - session.updated_at < stuck_ms {
+        let waiting = crate::phases::provider_wait(store, session.id);
+        let last_output = session.updated_at.max(waiting.map(|(a, _)| a).unwrap_or(0));
+        let next = waiting.map(|(_, n)| n).unwrap_or(last_output);
+        if !unplanned && now - next < stuck_ms {
+            return;
+        }
+        if let Some((since, _)) = waiting {
+            self.log_unreachable(since);
             return;
         }
         let minutes = stuck_ms / 60_000;
@@ -1888,6 +1895,24 @@ impl Autopilot {
         self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).swallowed.remove(&session);
         self.resume_one_after_pressure(session);
         true
+    }
+
+    fn log_unreachable(&self, since: i64) {
+        let n = self
+            .store()
+            .workers()
+            .unwrap_or_default()
+            .iter()
+            .filter(|w| crate::phases::provider_wait(&self.store(), w.session).is_some())
+            .count();
+        if n == 0 {
+            return;
+        }
+        let text = format!("provider unreachable since {}: {n} session{} waiting", agentbench_core::clock_hm(since), if n == 1 { "" } else { "s" });
+        let key = format!("provider_unreachable {}", agentbench_core::clock_hm(since));
+        if self.said.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            self.log(None, None, &text);
+        }
     }
 
     fn provider_answers(&self, session: &Session) -> bool {
@@ -3259,6 +3284,40 @@ mod tests {
         }
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(r.store.session(sid).unwrap().status, SessionStatus::Stopped);
+    }
+
+    #[tokio::test]
+    async fn a_session_waiting_on_the_provider_is_neither_nudged_nor_stopped_and_is_resumed_when_it_answers() {
+        let r = rig(r#"read p; sleep 30"#);
+        let a = todo(&r, "a", 0, &[]);
+        on(&r);
+        r.ap.tick();
+        let sid = r.store.workers().unwrap()[0].session;
+        let hm = agentbench_core::clock_hm(r.store.session(sid).unwrap().updated_at + 30 * 60_000);
+        let text = format!("provider unreachable, retrying (1), next at {hm} (host: down)");
+        r.store.add_message(sid, &Entry::Warning { text: text.clone() }).unwrap();
+        let notice_at = r.store.messages(sid, 0).unwrap().last().unwrap().created_at;
+        let later = notice_at + 30 * 60_000 + 16 * 60_000;
+        r.ap.tick_at(later);
+        let w = r.store.workers().unwrap().remove(0);
+        assert_eq!(w.nudges, 0, "no nudge during the provider wait");
+        assert_eq!(r.store.workers().unwrap().len(), 1, "not stopped during the provider wait");
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing);
+        let since = agentbench_core::clock_hm(notice_at);
+        assert!(feed(&r).iter().any(|l| l.contains(&format!("provider unreachable since {since}: 1 session waiting"))), "{text:?} {:?}", feed(&r));
+        r.store.add_message(sid, &Entry::Assistant { text: "the provider answers, carrying on".into() }).unwrap();
+        let notice_at = r.store.messages(sid, 0).unwrap().last().unwrap().created_at;
+        let later = notice_at + 60 * 60_000;
+        r.ap.tick_at(later);
+        let w = r.store.workers().unwrap().remove(0);
+        assert_eq!(w.nudges, 1, "nudged once the provider wait is over");
+        r.store.add_message(sid, &Entry::Warning { text: "provider unreachable, retrying (1), next at 00:00 UTC (host: down)".into() }).unwrap();
+        let notice_at = r.store.messages(sid, 0).unwrap().last().unwrap().created_at;
+        let later = notice_at + 60 * 60_000;
+        r.ap.tick_at(later);
+        let w = r.store.workers().unwrap().remove(0);
+        assert_eq!(w.nudges, 1, "no second nudge during a later provider wait");
+        assert_eq!(r.store.workers().unwrap().len(), 1, "not stopped during a later provider wait");
     }
 
     fn script_agent(script: &str) -> Box<dyn crate::agent::Agent> {
