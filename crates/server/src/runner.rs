@@ -229,19 +229,13 @@ struct Routed {
     recommendation: Arc<Mutex<Option<String>>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Base {
     pub url: String,
     pub token: String,
     pub listen: Option<std::net::SocketAddr>,
     pub tls: bool,
     pub model: Option<crate::agent::native::Model>,
-}
-
-impl Default for Base {
-    fn default() -> Self {
-        Base { url: String::new(), token: String::new(), listen: None, tls: false, model: None }
-    }
 }
 
 fn concrete(runner: &Runner, agent: &str, choice: &agentbench_core::ModelChoice) -> Option<String> {
@@ -668,7 +662,7 @@ impl Runner {
             }
             (None, _, true) => Err(self.unknown_model(agent, &table, &default, &choice)),
             (None, _, false) => Ok(choice),
-            (Some(model), _, true) => Err(self.unknown_model(agent, &table, &default, &choice)),
+            (Some(_), _, true) => Err(self.unknown_model(agent, &table, &default, &choice)),
         }
     }
 
