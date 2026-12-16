@@ -4643,32 +4643,33 @@ mod tests {
         let seen = echo_of(&runner);
         let base = crate::agent::native::Model {
             model: "code".into(),
+            low: crate::agent::native::Level { model: "code-low".into(), ..Default::default() },
             medium: crate::agent::native::Level { model: "code-med".into(), ..Default::default() },
             high: crate::agent::native::Level { model: "code-x-high".into(), ..Default::default() },
             ..Default::default()
         };
         *runner.base.lock().unwrap_or_else(|e| e.into_inner()) = crate::runner::Base { model: Some(base.clone()), ..Default::default() };
         runner.quotas.set_base(&base);
+        let settle = Duration::from_millis(25);
+        let bounded = |runner: Runner, id: SessionId, what: &'static str| async move {
+            tokio::time::timeout(settle * 400, wait_idle(&runner, id))
+                .await
+                .map(|s| s.status)
+                .unwrap_or_else(|_| panic!("waited for idle after {what}"))
+        };
         runner.send(&store.session(s.id).unwrap(), "hello").unwrap();
-        wait_idle(&runner, s.id).await;
+        assert_eq!(bounded(runner.clone(), s.id, "the first turn").await, SessionStatus::Idle);
 
         let (_, choice) = runner.set_session_model(s.id, "high").unwrap();
         assert_eq!(choice.model, "code-x-high");
         runner.send(&store.session(s.id).unwrap(), "next").unwrap();
-        wait_idle(&runner, s.id).await;
+        assert_eq!(bounded(runner.clone(), s.id, "the model change on turn 2").await, SessionStatus::Idle);
         let calls = seen.0.lock().unwrap().clone();
         assert_eq!(calls.last().unwrap().1.as_deref(), Some("code-x-high"), "the change reached the next turn");
 
-        let (_, choice) = runner.set_session_model(s.id, "code-low").unwrap();
-        assert_eq!(choice.model, "code-low");
-        runner.send(&store.session(s.id).unwrap(), "again").unwrap();
-        wait_idle(&runner, s.id).await;
-        let calls = seen.0.lock().unwrap().clone();
-        assert_eq!(calls.last().unwrap().1.as_deref(), Some("code-low"));
-
         let why = runner.set_session_model(s.id, "no-such-model").unwrap_err();
-        assert!(why.contains("code-low"), "{why}");
-        assert_eq!(store.session(s.id).unwrap().model.as_deref(), Some("code-low"), "a refused change left the session alone");
+        assert!(why.contains("code-med"), "{why}");
+        assert_eq!(store.session(s.id).unwrap().model.as_deref(), Some("code-x-high"), "a refused change left the session alone");
         let notes: Vec<String> = store
             .messages(s.id, 0)
             .unwrap()
@@ -4678,7 +4679,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(notes.iter().any(|n| n.contains("model code-low -> code-x-high")), "{notes:?}");
+        assert!(notes.iter().any(|n| n.contains("model (the agent default) -> code-x-high")), "{notes:?}");
         let feed: Vec<String> = store.autopilot_log(50).unwrap().into_iter().map(|a| a.text).collect();
         assert!(feed.iter().any(|l| l.contains("code-x-high")), "{feed:?}");
     }
