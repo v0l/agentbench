@@ -162,7 +162,7 @@ fn issue_json(i: &agentbench_core::Issue) -> Value {
     out
 }
 
-const BODY_START: usize = 160;
+const BODY_START: usize = agentbench_core::ROW_TEXT_CHARS;
 const LIST_DEFAULT: usize = 50;
 const LIST_MAX: usize = 200;
 const RESULT_CAP: usize = 50_000;
@@ -2959,6 +2959,36 @@ mod tests {
         assert!(short["messages"][0]["text"].as_str().unwrap().len() < 700);
         let full = api.call("read_session", &json!({"id": me.id.to_string(), "chars": 20000}), me.id).unwrap();
         assert!(full["messages"][0]["text"].as_str().unwrap().len() > 9000);
+    }
+
+    #[test]
+    #[ignore]
+    fn the_size_of_the_supervisor_calls_on_a_copy_of_a_real_store() {
+        let path = std::env::var("CTX_SCAN_DB").expect("CTX_SCAN_DB");
+        let sup = std::env::var("CTX_SUPERVISOR").expect("CTX_SUPERVISOR");
+        let tmp = tempfile::tempdir().unwrap();
+        let copy = tmp.path().join("copy.db");
+        std::fs::copy(&path, &copy).unwrap();
+        let s = Store::open(&copy).unwrap();
+        let me: SessionId = sup.parse().unwrap();
+        let api = StoreApi::new(s.clone());
+        let limit = agent_native::ctx::limit_for(agentbench_core::DEFAULT_CONTEXT, agentbench_core::DEFAULT_COMPACT_AT, &agent_native::ctx::MEASURED, "get_issue");
+        let show = |label: &str, v: &Value| {
+            let text = serde_json::to_string_pretty(v).unwrap();
+            let sent = if text.len() > limit { agent_native::ctx::stub("x", &text, "r1", limit).len() } else { text.len() };
+            println!("CALL {label}: {} bytes returned, {} bytes in the conversation (limit {limit})", text.len(), sent);
+        };
+        show("list_issues default", &api.call("list_issues", &json!({}), me).unwrap());
+        show("list_issues fields id,title,state", &api.call("list_issues", &json!({"fields": ["id", "title", "state"]}), me).unwrap());
+        let biggest = s.issues().unwrap().into_iter().max_by_key(|i| i.body.len()).unwrap();
+        println!("largest issue #{} body {} bytes", biggest.id, biggest.body.len());
+        show("get_issue default", &api.call("get_issue", &json!({"id": biggest.id}), me).unwrap());
+        show("get_issue fields title,state,labels", &api.call("get_issue", &json!({"id": biggest.id, "fields": ["title", "state", "labels"]}), me).unwrap());
+        let worker = s.sessions().unwrap().into_iter().filter(|x| x.id != me).max_by_key(|x| s.messages(x.id, 0).map(|m| m.len()).unwrap_or(0)).unwrap();
+        show("read_session default (last 20, 600 chars each)", &api.call("read_session", &json!({"id": worker.id.to_string()}), me).unwrap());
+        show("read_session chars 2000 (the old clip)", &api.call("read_session", &json!({"id": worker.id.to_string(), "chars": 2000}), me).unwrap());
+        show("list_sessions default", &api.call("list_sessions", &json!({}), me).unwrap());
+        show("list_sessions fields id,title,status", &api.call("list_sessions", &json!({"fields": ["id", "title", "status"]}), me).unwrap());
     }
 
     #[test]

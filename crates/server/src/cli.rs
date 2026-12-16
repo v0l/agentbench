@@ -163,6 +163,11 @@ pub enum CtxAction {
         #[arg(long, help = "First and last line, like 120-180.")]
         range: Option<String>,
     },
+    #[command(about = "Re-measure bytes per token and results per compaction cycle over the stored sessions, the numbers the limit is derived from.")]
+    Measure {
+        #[arg(long, default_value_t = 40, help = "Skip sessions with fewer live messages than this.")]
+        min_messages: usize,
+    },
     #[command(about = "Replay a recorded session through the limit: context and bytes read before and after, and whether search still finds what was stored.")]
     Replay {
         session: String,
@@ -221,6 +226,10 @@ pub fn ctx_command(home: &std::path::Path, action: CtxAction) -> Result<String, 
                 .transpose()?;
             let (text, a, b, total) = store.ctx_get(id, handle, range, usize::MAX).map_err(|e| e.0)?;
             Ok(format!("[{handle} lines {a}-{b} of {total}]\n{text}"))
+        }
+        CtxAction::Measure { min_messages } => {
+            let m = crate::ctx::measure(&store, min_messages).map_err(|e| e.0)?;
+            Ok(crate::ctx::measure_text(&m))
         }
         CtxAction::Replay { session, probes, window, compact_at } => {
             let id = session_of(&session)?;

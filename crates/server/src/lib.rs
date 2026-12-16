@@ -9,6 +9,8 @@ pub mod checkin;
 pub mod cli;
 pub mod compact;
 pub mod ctx;
+#[cfg(test)]
+mod ctx_fixture;
 pub mod connect;
 pub mod devices;
 pub mod finish;

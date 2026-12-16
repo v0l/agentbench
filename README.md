@@ -596,8 +596,18 @@ A native agent tool result longer than a limit is stored whole for the session a
 agentbench ctx stats SESSION
 agentbench ctx search SESSION QUERY [--handle r3]
 agentbench ctx show SESSION:r3 [--range 120-180]
-agentbench ctx replay SESSION     # context and bytes read before and after, and whether search finds the stored lines
+agentbench ctx replay SESSION     # context and bytes read before and after, per tool, and whether search finds the stored lines
+agentbench ctx measure            # re-measures the two numbers below over the stored sessions
 ```
+
+Where each constant comes from:
+
+- `CTX_BYTES_PER_TOKEN` (2.1): bytes of a session's live messages over the context tokens the model server reported for it. `ctx measure` prints min, median and max over all native sessions (1.77 to 9.23 on 35 sessions, median 3.24); 2.1 is the low end, so the derived limit errs on storing more. A test re-measures it on a generated session (`crates/server/src/ctx_fixture.rs`, a deterministic generator of about 90 messages with made up projects, paths and documentation addresses; real recordings are never committed) and fails outside the observed spread. The spread (1.7 to 4.2) is the range seen on the real store by `ctx measure`; the generator's own text lands inside it.
+- `ctx::MEASURED.results_per_fill` (326): tool results in the shortest compaction cycle seen in the stored sessions, printed by `ctx measure`. The limit is window x compaction line (the `compact_at` setting) x bytes per token / results per fill.
+- `ROW_TEXT_CHARS` (160): the existing issue row `body_start` length in `list_issues`, now shared with the snapshot's per-ask clip. It is a display width, not a measurement.
+- `ctx::floor(tool)`: twice the length of the stub frame line for that tool, so a stub is never larger than what it replaces on a tiny window. It is a formula, not a setting.
+- Probes per stored result: the `--probes` flag of `ctx replay` (default 3), spread evenly over the result's lines.
+- `READ_SESSION_CHARS` (600): the old clip was 2000; 600 is the `chars` default and `chars` raises it to 20000.
 
 ## Quota and cost
 

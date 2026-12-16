@@ -202,6 +202,9 @@ pub struct ToolRow {
     pub results: usize,
     pub bytes: u64,
     pub largest: usize,
+    pub after: u64,
+    pub read_before: u64,
+    pub read_after: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -220,6 +223,9 @@ pub struct Replay {
     pub found: usize,
     pub missed: Vec<String>,
     pub tools: Vec<ToolRow>,
+    pub other_before: u64,
+    pub other_after: u64,
+    pub other_parts: Vec<(String, u64)>,
 }
 
 fn wire_messages(store: &Store, session: SessionId) -> Result<Vec<Value>> {
@@ -254,6 +260,10 @@ fn rare_words(line: &str, text: &str, count: usize) -> Vec<String> {
     words
 }
 
+fn tool_of(m: &Value, names: &std::collections::HashMap<String, String>) -> String {
+    m["tool_call_id"].as_str().and_then(|i| names.get(i)).cloned().unwrap_or_else(|| "?".into())
+}
+
 fn scratch_tree(store: &Store) -> Result<agentbench_core::Worktree> {
     let path = "/ctx-replay";
     let p = store.add_project("replay", path, Some("main"), None)?;
@@ -269,6 +279,7 @@ pub fn replay(src: &Store, session: SessionId, window: u64, compact_at: u64, per
     let basis = agent_native::ctx::MEASURED;
     let mut out = Replay { session: session.to_string(), window, ..Default::default() };
     let mut names: std::collections::HashMap<String, String> = Default::default();
+    let mut owner: Vec<Option<String>> = Vec::new();
     let mut before = Vec::new();
     let mut after = Vec::new();
     let mut tools: std::collections::BTreeMap<String, ToolRow> = Default::default();
@@ -289,7 +300,6 @@ pub fn replay(src: &Store, session: SessionId, window: u64, compact_at: u64, per
             out.results += 1;
             let row = tools.entry(tool.clone()).or_insert_with(|| ToolRow { tool: tool.clone(), ..Default::default() });
             row.results += 1;
-            row.bytes += text.len() as u64;
             row.largest = row.largest.max(text.len());
             if text.len() > limit && !agent_native::ctx::exempt(&tool) {
                 let stored = scratch.ctx_keep(probe_session, &tool, &text, agent_native::ctx::chunk_bytes(limit))?;
@@ -303,6 +313,7 @@ pub fn replay(src: &Store, session: SessionId, window: u64, compact_at: u64, per
         }
         before.push(m.to_string().len());
         after.push(kept.to_string().len());
+        owner.push((m["role"] == "tool").then(|| tool_of(m, &names)));
         if m["role"] == "assistant" {
             requests_at.push((before.len(), after.len()));
         }
@@ -315,6 +326,36 @@ pub fn replay(src: &Store, session: SessionId, window: u64, compact_at: u64, per
         out.read_after += after[..*n].iter().sum::<usize>() as u64;
     }
     let budget = out.limit;
+    let assistants: Vec<usize> = messages.iter().enumerate().filter(|(_, m)| m["role"] == "assistant").map(|(i, _)| i).collect();
+    for (i, who) in owner.iter().enumerate() {
+        let Some(who) = who else { continue };
+        let later = assistants.iter().filter(|a| **a > i).count() as u64;
+        if let Some(row) = tools.get_mut(who) {
+            row.bytes += before[i] as u64;
+            row.after += after[i] as u64;
+            row.read_before += before[i] as u64 * later;
+            row.read_after += after[i] as u64 * later;
+        }
+    }
+    let tool_before: usize = owner.iter().zip(&before).filter(|(o, _)| o.is_some()).map(|(_, b)| *b).sum();
+    let tool_after: usize = owner.iter().zip(&after).filter(|(o, _)| o.is_some()).map(|(_, b)| *b).sum();
+    out.other_before = (out.context_before - tool_before) as u64;
+    out.other_after = (out.context_after - tool_after) as u64;
+    let mut parts: std::collections::BTreeMap<String, u64> = Default::default();
+    for (i, m) in messages.iter().enumerate() {
+        if owner[i].is_some() {
+            continue;
+        }
+        let role = m["role"].as_str().unwrap_or("?");
+        let calls = m["tool_calls"].to_string().len() as u64;
+        let calls = if m["tool_calls"].is_null() { 0 } else { calls };
+        let whole = before[i] as u64;
+        *parts.entry(format!("{role} text")).or_default() += whole - calls;
+        if calls > 0 {
+            *parts.entry("assistant tool calls (arguments)".into()).or_default() += calls;
+        }
+    }
+    out.other_parts = parts.into_iter().collect();
     for (handle, text) in &originals {
         let hidden: Vec<(usize, &str)> = text.lines().enumerate().filter(|(_, l)| l.len() >= 24).collect();
         if hidden.is_empty() {
@@ -353,13 +394,76 @@ pub fn replay_text(r: &Replay) -> String {
     for m in r.missed.iter().take(10) {
         s.push_str(&format!("missed {m}\n"));
     }
-    s.push_str("tool | results | bytes | largest\n");
+    s.push_str("tool | results | bytes before | bytes after | read before | read after\n");
     let mut tools = r.tools.clone();
-    tools.sort_by_key(|t| std::cmp::Reverse(t.bytes));
-    for t in tools.iter().take(12) {
-        s.push_str(&format!("{} | {} | {} | {}\n", t.tool, t.results, t.bytes, t.largest));
+    tools.sort_by_key(|t| std::cmp::Reverse(t.read_before));
+    for t in tools.iter().take(14) {
+        s.push_str(&format!("{} | {} | {} | {} | {} | {}\n", t.tool, t.results, t.bytes, t.after, t.read_before, t.read_after));
+    }
+    s.push_str(&format!("not tool results (user, assistant text, calls): {} bytes before, {} after\n", r.other_before, r.other_after));
+    for (name, bytes) in &r.other_parts {
+        s.push_str(&format!("  {name}: {bytes} bytes\n"));
     }
     s
+}
+
+pub fn bytes_per_token(messages: &[Value], context_tokens: u64) -> Option<f64> {
+    let bytes: usize = messages.iter().map(|m| serde_json::to_string(m).map(|s| s.len()).unwrap_or(0)).sum();
+    (context_tokens > 0 && bytes > 0).then(|| bytes as f64 / context_tokens as f64)
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Measure {
+    pub sessions: usize,
+    pub bytes_per_token: Vec<f64>,
+    pub results_per_cycle: Vec<usize>,
+}
+
+pub fn measure(store: &Store, min_messages: usize) -> Result<Measure> {
+    let mut out = Measure::default();
+    for s in store.sessions()?.into_iter().filter(|s| s.agent == "native") {
+        let mut live: Vec<Value> = Vec::new();
+        let mut results = 0usize;
+        for row in store.messages(s.id, 0)? {
+            match row.entry {
+                agentbench_core::Entry::Wire { messages } => {
+                    for m in messages.into_iter().map(|x| x.message) {
+                        results += usize::from(m["role"] == "tool");
+                        live.push(m);
+                    }
+                }
+                agentbench_core::Entry::Summary { .. } => {
+                    out.results_per_cycle.push(results);
+                    results = 0;
+                    live.clear();
+                }
+                _ => {}
+            }
+        }
+        if live.len() >= min_messages
+            && let Some(r) = bytes_per_token(&live, s.usage.context)
+        {
+            out.sessions += 1;
+            out.bytes_per_token.push(r);
+        }
+    }
+    out.bytes_per_token.sort_by(f64::total_cmp);
+    out.results_per_cycle.sort_unstable();
+    Ok(out)
+}
+
+pub fn measure_text(m: &Measure) -> String {
+    let q = |v: &[f64], p: f64| v.get(((v.len().saturating_sub(1)) as f64 * p) as usize).copied().unwrap_or(0.0);
+    format!(
+        "{} sessions with a recorded context\nbytes per token: min {:.2}, median {:.2}, max {:.2} (code uses {:.2})\nresults per compaction cycle, shortest first: {:?} (code uses {})\n",
+        m.sessions,
+        q(&m.bytes_per_token, 0.0),
+        q(&m.bytes_per_token, 0.5),
+        q(&m.bytes_per_token, 1.0),
+        agentbench_core::CTX_BYTES_PER_TOKEN,
+        m.results_per_cycle,
+        agent_native::ctx::MEASURED.results_per_fill
+    )
 }
 
 pub fn passages_json(list: &[Passage]) -> Value {
@@ -450,6 +554,39 @@ mod tests {
         assert!(r.read_after < r.read_before);
         assert_eq!(r.found, r.probes, "{:?}", r.missed);
         assert!(r.probes >= 12);
+    }
+
+    #[test]
+    fn the_bytes_per_token_of_a_recorded_session_sits_inside_the_observed_spread() {
+        let r = crate::ctx_fixture::recorded();
+        let ratio = bytes_per_token(&r.messages, crate::ctx_fixture::tokens_estimate(&r.messages)).unwrap();
+        let (low, high) = (1.7, 4.2);
+        assert!((low..=high).contains(&ratio), "{ratio}");
+        assert!((low..=high).contains(&agentbench_core::CTX_BYTES_PER_TOKEN));
+        assert!(agentbench_core::CTX_BYTES_PER_TOKEN <= ratio * 1.25, "{ratio}");
+    }
+
+    #[test]
+    fn the_recorded_session_replays_with_every_probe_found() {
+        use agentbench_core::{Entry, Said, Sent};
+        let r = crate::ctx_fixture::recorded();
+        let (store, id, _d) = session();
+        let sent = r.messages.iter().map(|m| Sent { message: m.clone(), said: Said::Plain }).collect();
+        store.add_message(id, &Entry::Wire { messages: sent }).unwrap();
+        let out = replay(&store, id, agentbench_core::DEFAULT_CONTEXT, agentbench_core::DEFAULT_COMPACT_AT, 3).unwrap();
+        assert!(out.stored >= 4 && out.context_after < out.context_before);
+        assert_eq!(out.found, out.probes, "{:?}", out.missed);
+        let limit = agent_native::ctx::limit_for(agentbench_core::DEFAULT_CONTEXT, agentbench_core::DEFAULT_COMPACT_AT, &agent_native::ctx::MEASURED, "bash");
+        for m in r.messages.iter().filter(|m| m["role"] == "tool") {
+            let text = content_of(m);
+            if text.len() > limit {
+                store.ctx_keep(id, "x", &text, agent_native::ctx::chunk_bytes(limit)).unwrap();
+            }
+        }
+        for (word, phrase) in &r.needles {
+            let hits = store.ctx_search(id, None, word, limit).unwrap();
+            assert!(hits.iter().any(|p| p.text.contains(phrase)), "{word}");
+        }
     }
 
     #[test]

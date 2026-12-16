@@ -3370,6 +3370,7 @@ pub struct TriagePatch {
 }
 
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
+pub const ROW_TEXT_CHARS: usize = 160;
 pub const API_VERSION: u32 = 45;
 pub const API_SLIM_OVERVIEW: u32 = 45;
 pub const API_PROJECT_PATH: u32 = 44;

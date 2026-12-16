@@ -134,7 +134,15 @@ fn keys(map: &serde_json::Map<String, Value>, max: usize) -> String {
             Value::String(s) => format!("text of {} bytes", s.len()),
             other => short(other, 40),
         };
-        let line = format!("{k}: {what}\n");
+        let line = match v {
+            Value::String(s) if s.len() > max / 2 => {
+                let edge = (max / 8).max(1);
+                let head = clip_to(s, edge).replace('\n', " ");
+                let from = s.ceil_char_boundary(s.len().saturating_sub(edge));
+                format!("{k}: text of {} bytes, starts: {head} ... ends: {}\n", s.len(), s[from..].replace('\n', " "))
+            }
+            _ => format!("{k}: {what}\n"),
+        };
         if out.len() + line.len() > max {
             out.push_str("...\n");
             break;
@@ -290,7 +298,7 @@ fn clip_line(text: &str, max: usize) -> String {
     }
 }
 
-const ASK_CHARS: usize = 160;
+const ASK_CHARS: usize = agentbench_core::ROW_TEXT_CHARS;
 
 const DECISION_WORDS: [&str; 7] = ["decided", "decision", "root cause", "going with", "will use", "chose", "the plan"];
 
@@ -449,6 +457,16 @@ mod tests {
         let out = stub("get_issue", &serde_json::to_string_pretty(&v).unwrap(), "r1", 3000);
         assert!(out.contains("items: 3 items"));
         assert!(out.contains("note: text of 500 bytes"));
+    }
+
+    #[test]
+    fn a_long_text_field_in_json_shows_its_head_and_tail() {
+        let body = format!("START{}END", "m".repeat(20_000));
+        let v = json!({"id": 7, "body": body});
+        let out = stub("get_issue", &serde_json::to_string_pretty(&v).unwrap(), "r4", 6000);
+        assert!(out.contains("body: text of 20008 bytes, starts: START"), "{out}");
+        assert!(out.contains("ends: ") && out.contains("mmmEND"));
+        assert!(out.len() < 6000);
     }
 
     #[test]
