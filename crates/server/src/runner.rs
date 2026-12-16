@@ -246,16 +246,19 @@ fn concrete(runner: &Runner, agent: &str, choice: &agentbench_core::ModelChoice)
         return Some(choice.model.clone());
     }
     let own = crate::providers::level_model(&runner.store, agent, &choice.level).filter(|m| !m.is_empty());
-    let from_base = runner
-        .base
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .model
-        .as_ref()
-        .and_then(|m| m.level(&choice.level))
-        .map(|m| m.model.clone())
-        .filter(|m| !m.is_empty());
-    let named = own.or(from_base);
+    let named = match own {
+        Some(model) => Some(model),
+        None if choice.set_here => Some(choice.model.clone()),
+        None => runner
+            .base
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .model
+            .as_ref()
+            .and_then(|m| m.level(&choice.level))
+            .map(|m| m.model.clone())
+            .filter(|m| !m.is_empty()),
+    };
     match (named, choice.set_here) {
         (Some(model), _) => Some(model),
         (None, false) => Some(String::new()),
@@ -704,7 +707,9 @@ impl Runner {
             .into_iter()
             .filter_map(|level| {
                 let asked = agentbench_core::resolve_choice(table, default, level);
-                concrete(self, agent, &asked).filter(|m| !m.is_empty()).map(|model| format!("{level} ({model})"))
+                concrete(self, agent, &asked)
+                    .filter(|m| !m.is_empty())
+                    .map(|model| format!("{} ({model})", agentbench_core::ModelLevel::parse(level).map_or(level, |l| l.as_str())))
             })
             .collect();
         names.push(format!("the agent's default ({default})"));

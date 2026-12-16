@@ -1896,7 +1896,7 @@ impl Api for StoreApi {
             }
             "list_models" => {
                 let runner = self.runner.get()?;
-                let agent = text(args, "agent").unwrap_or_else(|| me.agent.clone());
+                let agent = text(args, "agent").map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).unwrap_or_else(|| me.agent.clone());
                 let table = crate::models::table(&runner, &agent, project);
                 serde_json::to_value(&table).map_err(|e| e.to_string())?
             }
@@ -3491,13 +3491,16 @@ mod tests {
     fn list_models_names_the_model_of_every_level_with_its_price() {
         let b = boss();
         let (api, _runner) = with_runner(&b, base_model());
-        let table = api.call("list_models", &json!({}), b.boss).unwrap();
+        let table = api.call("list_models", &json!({"agent": "native"}), b.boss).unwrap();
         let rows = table["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0]["level"], "low");
         assert_eq!(rows[0]["model"], "code-low");
+        assert_eq!(rows[1]["level"], "med");
         assert_eq!(rows[1]["model"], "code-med");
+        assert_eq!(rows[2]["level"], "high");
         assert_eq!(rows[2]["model"], "code-x-high");
+        assert_eq!(table["top_model"], "");
         assert_eq!(table["top_model"], "");
     }
 

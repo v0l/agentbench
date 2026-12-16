@@ -66,10 +66,17 @@ pub fn table(runner: &Runner, agent: &str, project: Id) -> ModelTable {
             let model = runner
                 .concrete(agent, project, word)
                 .filter(|m| !m.is_empty())
-                .or_else(|| set_here.then(|| runner.table_name(project, level).to_string()))
+                .or_else(|| {
+                    let named = runner.table_name(project, level).trim().to_string();
+                    (!named.is_empty()).then_some(named)
+                })
+                .or_else(|| {
+                    let base = runner.base.lock().unwrap_or_else(|e| e.into_inner());
+                    base.model.as_ref().and_then(|m| m.level(word)).map(|m| m.model).filter(|m| !m.is_empty())
+                })
                 .unwrap_or_default();
-            let agent_default = model.is_empty() || model == default;
-            let shown = if agent_default { default.clone() } else { model.clone() };
+            let agent_default = model.is_empty() || (level != ModelLevel::Low && model == default);
+            let shown = if agent_default { default.clone() } else { model };
             ModelRow {
                 level: level.as_str().to_string(),
                 model: shown.clone(),
