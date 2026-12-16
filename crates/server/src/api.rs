@@ -4046,6 +4046,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_quota_reading_after_the_overview_moves_the_changes_cursor() {
+        let f = fixture();
+        let (_, first) = call(&f.app, "GET", "/api/overview", None, T).await;
+        assert!(first["usage"]["quotas"].as_array().unwrap().is_empty());
+        let cursor = first["cursor"].as_i64().unwrap();
+        let app2 = f.app.clone();
+        let waiter = tokio::spawn(async move {
+            call(&app2, "GET", &format!("/api/changes?since={cursor}&wait=10"), None, T).await
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        f.api.runner.observe_quota(agentbench_core::Quota {
+            host: "h".into(),
+            window: "5h".into(),
+            used_pct: 83.0,
+            resets_at: crate::quota::now() + 3_600_000,
+            ..Default::default()
+        });
+        let (_, woke) = tokio::time::timeout(Duration::from_secs(3), waiter).await.unwrap().unwrap();
+        assert!(woke["cursor"].as_i64().unwrap() > cursor, "{woke}");
+        let (_, after) = call(&f.app, "GET", "/api/overview", None, T).await;
+        assert_eq!(after["usage"]["quotas"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn the_attention_feed_for_50_sessions_stays_small() {
         let f = fixture();
         let pid = project(&f).await;
