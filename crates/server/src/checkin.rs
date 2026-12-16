@@ -13,6 +13,7 @@ pub struct Run {
     pub failed: bool,
     pub results: Vec<String>,
     pub edits_before: usize,
+    pub fingerprint: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,7 +65,17 @@ fn run_of(input: &serde_json::Value, output: Option<&str>, error: bool) -> Optio
     let failed = error
         || exit.is_some_and(|c| c != 0)
         || results.iter().any(|l| l.contains("FAILED"));
-    Some(Run { command, exit, failed, results, edits_before: 0 })
+    Some(Run { command, exit, failed, results, edits_before: 0, fingerprint: fingerprint(out) })
+}
+
+fn fingerprint(output: &str) -> String {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.contains("FAILED") || l.contains("panicked") || l.starts_with("error") || l.contains("failed"))
+        .filter(|l| !l.starts_with("[exit "))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn read_session(store: &Store, session: &Session) -> Transcript {
@@ -125,7 +136,7 @@ impl Transcript {
             .iter()
             .rev()
             .filter(|r| r.command == last.command)
-            .take_while(|r| r.failed)
+            .take_while(|r| r.failed && r.fingerprint == last.fingerprint)
             .count() as u32;
         (streak >= times).then(|| last.command.clone())
     }
@@ -282,18 +293,57 @@ fn report(
     out
 }
 
-pub fn escalate(runner: &Runner, session: &Session, brief: &str) -> Result<Session, StoreError> {
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const STOP_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
+fn wait_stopped(runner: &Runner, id: SessionId) -> bool {
+    let wait = || {
+        let start = std::time::Instant::now();
+        while runner.is_running(id) && start.elapsed() < STOP_WAIT {
+            std::thread::sleep(STOP_POLL);
+        }
+        !runner.is_running(id)
+    };
+    match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(wait),
+        Ok(_) => !runner.is_running(id),
+        Err(_) => wait(),
+    }
+}
+
+pub struct Takeover<'a> {
+    pub level: agentbench_core::ModelLevel,
+    pub why: &'a str,
+}
+
+pub fn escalate(runner: &Runner, session: &Session, brief: &str, takeover: &Takeover) -> Result<Session, StoreError> {
     let store = runner.store();
+    if runner.is_running(session.id) {
+        runner.interrupt(session.id);
+        if !wait_stopped(runner, session.id) {
+            return Err(StoreError(format!(
+                "session {} is still running after it was told to stop, so no takeover was started in its worktree",
+                session.id
+            )));
+        }
+    }
+    let (model, model_name) = match runner.level_choice(&session.agent, session.project_id, takeover.level) {
+        Ok(c) => {
+            let name = c.session.clone().unwrap_or(c.quota);
+            (c.session, name)
+        }
+        Err(_) => (Some(takeover.level.as_str().to_string()), takeover.level.as_str().to_string()),
+    };
     let worker: Option<Worker> = store.workers()?.into_iter().find(|w| w.session == session.id);
     if worker.is_some() {
         store.remove_worker(session.id)?;
     }
-    runner.interrupt(session.id);
     store.work_end(session.id, "takeover");
     let parent = session.parent.or_else(|| runner.supervisor_session().map(|s| s.id));
     let prompt = format!(
-        "You take over from session {id} in this worktree on the top model; it was stopped because it was stuck. Run git log and git status first, keep what works, and finish the job. Do not repeat what failed.\n\n{brief}",
-        id = session.id
+        "You take over from session {id} in this worktree. You run on the {model_name} model because {why}. Session {id} was stopped before you started. Run git log and git status first, keep what works, and finish the job. Do not repeat what failed.\n\n{brief}",
+        id = session.id,
+        why = takeover.why
     );
     let new = runner.start_session(NewSession {
         parent,
@@ -301,11 +351,14 @@ pub fn escalate(runner: &Runner, session: &Session, brief: &str) -> Result<Sessi
         agent: session.agent.clone(),
         place: Place::Existing { worktree_id: session.worktree_id },
         title: Some(format!("takeover: {}", session.title)),
-        model: Some("high".into()),
+        model,
         issue_id: session.issue_id,
         prompt: Some(prompt),
         ..Default::default()
     })?;
+    if takeover.level == agentbench_core::ModelLevel::Med {
+        store.set_setting(&level_key(new.id), "med")?;
+    }
     if let Some(w) = worker {
         store.add_worker(new.id, w.issue, w.project)?;
     }
@@ -314,19 +367,29 @@ pub fn escalate(runner: &Runner, session: &Session, brief: &str) -> Result<Sessi
 }
 
 impl Autopilot {
-    pub(crate) fn escalate_to_high(&self, w: &Worker, session: &Session, followup: &str, line: &str) -> bool {
+    pub(crate) fn takeover_level(&self) -> agentbench_core::ModelLevel {
+        use agentbench_core::ModelLevel;
+        match self.store().setting(autopilot::ESCALATE_LEVEL).ok().flatten().as_deref().and_then(ModelLevel::parse) {
+            Some(ModelLevel::Low) => ModelLevel::Low,
+            _ => ModelLevel::Med,
+        }
+    }
+
+    pub(crate) fn escalate_after_rework(&self, w: &Worker, session: &Session, followup: &str, line: &str) -> bool {
         let store = self.store();
         let t = read_session(store, session);
         let tried: Vec<String> = t.runs.iter().rev().take(5).map(|r| format!("- `{}` {}", clip(&r.command, 100), if r.failed { "failed" } else { "passed" })).collect();
         let brief = format!(
-            "The medium model session was sent back {} time(s) and the judge still wanted more: {}\nJudge: {line}\nLast commands it ran:\n{}",
+            "The session was sent back {} time(s) and the judge still wanted more: {}\nJudge: {line}\nLast commands it ran:\n{}",
             w.reworks + 1,
             followup.trim(),
             tried.join("\n")
         );
-        match escalate(&self.runner, session, &brief) {
+        let level = self.takeover_level();
+        let why = format!("the setting {} is on and the judge asked for a second follow-up", autopilot::ESCALATE_AFTER_REWORK);
+        match escalate(&self.runner, session, &brief, &Takeover { level, why: &why }) {
             Ok(new) => {
-                self.log(Some(w.project), Some(w.issue), &format!("auto-escalated #{} from the medium to the high model after a second follow-up, in session {}", w.issue, new.id));
+                self.log(Some(w.project), Some(w.issue), &format!("escalated #{} to the {} level after a second follow-up (setting {}), in session {}", w.issue, level.as_str(), autopilot::ESCALATE_AFTER_REWORK, new.id));
                 true
             }
             Err(e) => {
@@ -356,7 +419,7 @@ impl Autopilot {
             || self.store().project(session.project_id).is_ok_and(|p| !p.model_levels.med.is_empty() && p.model_levels.med == model)
     }
 
-    fn is_top(&self, session: &Session) -> bool {
+    pub(crate) fn is_top(&self, session: &Session) -> bool {
         let Some(model) = session.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) else {
             return false;
         };
@@ -424,7 +487,7 @@ impl Autopilot {
             signals.push(("looping", what));
         }
         if let Some(cmd) = t.repeated_failure(failed_limit) {
-            signals.push(("failed_runs", format!("`{}` failed {failed_limit} or more times in a row", clip(&cmd, 120))));
+            signals.push(("failed_runs", format!("`{}` failed {failed_limit} or more times in a row with the identical output: {}", clip(&cmd, 120), clip(t.runs.iter().rev().find(|r| r.command == cmd).map(|r| r.fingerprint.as_str()).unwrap_or_default(), 160))));
         }
         if let Some(cmd) = t.regression() {
             signals.push(("regression", format!("`{}` passed earlier in this session and now fails", clip(&cmd, 120))));
@@ -470,10 +533,13 @@ impl Autopilot {
                 store.sessions().ok()?.iter().filter(|s| s.issue_id == Some(i)).map(|s| s.created_at).min()
             })
             .unwrap_or(session.created_at);
-        let escalating = stuck
-            && !fresh.is_empty()
-            && (flag(store, autopilot::AUTO_ESCALATE) || (fresh.contains(&"failed_runs") && self.is_medium(session)));
-        let note = if escalating { "Auto-escalate is on: the session was stopped and a takeover started on the top model." } else { "" };
+        let escalating = stuck && !fresh.is_empty() && flag(store, autopilot::AUTO_ESCALATE);
+        let level = self.takeover_level();
+        let note = if escalating {
+            format!("Auto-escalate is on (setting {}): the session was stopped and a takeover started on the {} level because it was stuck: {}.", autopilot::AUTO_ESCALATE, level.as_str(), reasons.join("; "))
+        } else {
+            String::new()
+        };
         let mut hints: Vec<String> = Vec::new();
         if let Some(h) = model_route_wait(store, session.id) {
             hints.push(h);
@@ -481,7 +547,7 @@ impl Autopilot {
         if let Some(h) = planning_hint(store, session) {
             hints.push(h);
         }
-        let note = hints.iter().fold(note.to_string(), |n, h| if n.is_empty() { format!("- {h}") } else { format!("{n}\n- {h}") });
+        let note = hints.iter().fold(note, |n, h| if n.is_empty() { format!("- {h}") } else { format!("{n}\n- {h}") });
         let body = report(session, first_on_issue, &t, &f, now, &reasons, &note);
         if stuck {
             if !fresh.is_empty() {
@@ -505,9 +571,10 @@ impl Autopilot {
             ),
         );
         if escalating {
-            match escalate(&self.runner, session, &body) {
+            let why = format!("the setting {} is on and the session was stuck", autopilot::AUTO_ESCALATE);
+            match escalate(&self.runner, session, &body, &Takeover { level, why: &why }) {
                 Ok(new) => {
-                    self.log(Some(w.project), Some(w.issue), &format!("auto-escalated #{} to the top model in session {}", w.issue, new.id));
+                    self.log(Some(w.project), Some(w.issue), &format!("auto-escalated #{} to the {} level in session {}", w.issue, level.as_str(), new.id));
                     return true;
                 }
                 Err(e) => self.log(Some(w.project), Some(w.issue), &format!("could not escalate #{}: {}", w.issue, clip(&e.0, 160))),

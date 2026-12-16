@@ -908,6 +908,8 @@ fn agentbench_specs() -> Vec<Spec> {
                     "idle_minutes": id("Minutes a project stays idle before the idle message, and between repeats while it stays idle (default 60)"),
                     "judge_unset_goals": json!({ "type": "boolean", "description": "Send you judge_issues messages listing backlog and todo issues with no goal, to judge against the vision with judge_issue (default on; a project can override it with set_automation)" }),
                     "auto_escalate": json!({ "type": "boolean", "description": "Escalate a stuck worker to the top model without waiting for you (default off)" }),
+                    "escalate_after_rework": json!({ "type": "boolean", "description": "Start a takeover after a second needs_followup verdict on a session below the top model (default off)" }),
+                    "escalate_level": json!({ "type": "string", "description": "Level an automatic takeover runs on, low or med, never high (default: one step above the session's level, at most med)" }),
                     "stuck_failed_runs": id("Same test or build command failing this many times in a row marks a check_in stuck"),
                     "stuck_compactions": id("Compactions in one turn that mark a check_in stuck"),
                     "stuck_no_commit_minutes": id("Minutes with no commit while dirty files grow that mark a check_in stuck"),

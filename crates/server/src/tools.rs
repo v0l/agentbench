@@ -1722,7 +1722,8 @@ impl Api for StoreApi {
                     "escalate" => {
                         let why = text(args, "text").unwrap_or_default();
                         let brief = format!("Why the supervisor escalated: {}\n\n{}", why.trim(), crate::autopilot::last_reply(s, worker.id));
-                        let taken = crate::checkin::escalate(&runner, &worker, &brief).map_err(|e| e.0)?;
+                        let takeover = crate::checkin::Takeover { level: agentbench_core::ModelLevel::High, why: "the supervisor chose to escalate it" };
+                        let taken = crate::checkin::escalate(&runner, &worker, &brief, &takeover).map_err(|e| e.0)?;
                         let _ = s.log_autopilot(Some(worker.project_id), worker.issue_id, &format!("session {}: escalated to the top model in session {}", worker.id, taken.id));
                         json!({ "checked_in": worker.id, "action": "escalate", "takeover": taken.id, "model": taken.model })
                     }
@@ -1886,6 +1887,8 @@ impl Api for StoreApi {
                     groom_hours: args.get("groom_hours").and_then(Value::as_u64),
                     idle_minutes: args.get("idle_minutes").and_then(Value::as_u64),
                     auto_escalate: flag("auto_escalate"),
+                    escalate_after_rework: flag("escalate_after_rework"),
+                    escalate_level: args.get("escalate_level").and_then(Value::as_str).map(str::to_string),
                     stuck_failed_runs: num("stuck_failed_runs"),
                     stuck_compactions: num("stuck_compactions"),
                     stuck_no_commit_minutes: args.get("stuck_no_commit_minutes").and_then(Value::as_u64),

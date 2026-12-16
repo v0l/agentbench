@@ -2886,6 +2886,10 @@ pub struct AutopilotState {
     #[serde(default)]
     pub auto_escalate: bool,
     #[serde(default)]
+    pub escalate_after_rework: bool,
+    #[serde(default)]
+    pub escalate_level: String,
+    #[serde(default)]
     pub groom: bool,
     #[serde(default)]
     pub groom_hours: u64,
@@ -3185,6 +3189,10 @@ pub struct AutopilotPatch {
     pub check_in_all: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_escalate: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalate_after_rework: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalate_level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groom: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
