@@ -5,6 +5,26 @@ use sysinfo::System;
 #[cfg(not(unix))]
 use sysinfo::Disks;
 
+/// How much memory the host says it can give now, in bytes, or none when it cannot say.
+///
+/// Linux reads MemAvailable, which is what the kernel says a program could start without swapping.
+/// Elsewhere the same figure comes from sysinfo, which reads the platform's own facility.
+pub fn mem_available() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kb = meminfo(&text);
+        return kb.get("MemAvailable").map(|v| v.saturating_mul(1024));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut sys = System::new();
+        sys.refresh_memory();
+        let available = sys.available_memory();
+        (available > 0).then_some(available)
+    }
+}
+
 pub fn sample() -> Host {
     let mut host = Host {
         load: System::load_average().map(|l| l.one as f32).unwrap_or_default(),

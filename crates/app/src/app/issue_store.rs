@@ -76,6 +76,12 @@ impl IssueStore {
     pub(super) fn done_complete(&self, key: &IssuePageKey) -> bool {
         self.pages.get(key).is_some_and(|p| p.end)
     }
+
+    /// The body already fetched for this row, when it is the version the row describes.
+    pub(super) fn body_of(&self, row: &agentbench_core::IssueList) -> Option<&str> {
+        let full = self.bodies.get(&row.id)?;
+        (full.updated_at == row.updated_at).then_some(full.body.as_str())
+    }
 }
 
 impl App {
@@ -201,8 +207,7 @@ mod tests {
         }))
         .unwrap();
         o.issue_tally = agentbench_core::tally_issues(&issues);
-        o.issues = issues.into_iter().filter(|i| i.state.is_open()).map(Issue::summary).collect();
-        o
+        o.issues = issues.into_iter().filter(|i| i.state.is_open()).map(Issue::summary).collect();        o
     }
 
     #[test]
@@ -215,6 +220,26 @@ mod tests {
         let mut later = slim(vec![issue(1, IssueState::Todo, "new details", 6)]);
         s.fill(&mut later);
         assert_eq!(later.issues[0].body, "", "a stale body is not shown");
+    }
+
+    fn listed(issues: Vec<Issue>) -> Overview {
+        let mut o = slim(issues.clone());
+        o.issues.clear();
+        o.list_issues = issues.iter().map(agentbench_core::IssueList::from).collect();
+        o
+    }
+
+    #[test]
+    fn a_listed_issue_shows_its_body_once_it_has_been_fetched() {
+        let mut s = IssueStore::default();
+        let o = listed(vec![issue(1, IssueState::Todo, "the details", 5)]);
+        assert!(o.list_issues[0].body_length.unwrap_or(0) > 0);
+        s.take_body(issue(1, IssueState::Todo, "the details", 5));
+        s.fill(&mut o.clone());
+        let row = &o.list_issues[0];
+        assert_eq!(s.body_of(row), Some("the details"));
+        s.take_body(issue(1, IssueState::Todo, "new details", 6));
+        assert_eq!(s.body_of(row), None, "a body from an older version of the issue is not shown");
     }
 
     #[test]

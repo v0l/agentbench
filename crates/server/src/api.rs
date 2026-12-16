@@ -214,6 +214,7 @@ pub fn router(api: Api) -> Router {
         .route("/api/global-notes", get(get_global_notes).put(put_global_note))
         .route("/api/autopilot", get(get_autopilot).patch(patch_autopilot))
         .route("/api/disk", get(get_disk))
+        .route("/api/debug/connection", get(get_connection))
         .route("/api/debug/spawns", get(get_spawns))
         .route("/api/disk/sweep", post(post_disk_sweep))
         .route("/api/triage/{id}/accept", post(accept_proposal))
@@ -1705,6 +1706,43 @@ async fn get_spawns() -> Json<serde_json::Value> {
     Json(json!({ "total": crate::git::spawn_total(), "by_call": by_call }))
 }
 
+/// What the connection this process opened the store on is set to, with the reason for each number and
+/// the query plans the three heavy reads use. Anything that depends on the device is read here, not
+/// guessed: the database size and the memory the host says it can give.
+async fn get_connection(State(api): State<Api>) -> Reply<serde_json::Value> {
+    let store = api.runner.store();
+    let db = store.db_path().map(|p| std::fs::metadata(p).ok()).flatten().map(|m| m.len()).unwrap_or(0);
+    let available = crate::host::mem_available();
+    let settings = crate::store::connection_settings(db, available);
+    let pragmas: Vec<serde_json::Value> = crate::store::pragmas(&settings)
+        .into_iter()
+        .map(|(name, value, why)| json!({ "name": name, "value": value, "reason": why }))
+        .collect();
+    let plans = [
+        (
+            "overview",
+            format!("SELECT {} FROM issues WHERE state != 'done' ORDER BY priority DESC, updated_at DESC", crate::store::ISSUE_LIST_PROBE),
+        ),
+        ("sessions", crate::store::SESSION_PROBE.to_string()),
+        ("autopilot", "SELECT id, kind, ref_id, created_at FROM changes WHERE id > 0 ORDER BY id LIMIT 1000".to_string()),
+        ("changes", "SELECT kind, ref_id, MAX(id), COUNT(*) FROM changes WHERE id > 0 GROUP BY kind, ref_id ORDER BY MIN(id) LIMIT 1000".to_string()),
+    ];
+    let mut plan_rows = Vec::new();
+    for (name, sql) in plans {
+        let plan = store.query_plan(&sql).unwrap_or_else(|e| format!("cannot plan: {e}"));
+        plan_rows.push(json!({ "read": name, "sql": sql, "plan": plan }));
+    }
+    Ok(Json(json!({
+        "database_bytes": db,
+        "memory_available": available,
+        "cache_kib": settings.cache_kib,
+        "mmap_bytes": settings.mmap_bytes,
+        "reason": settings.reason,
+        "pragmas": pragmas,
+        "plans": plan_rows,
+    })))
+}
+
 async fn get_disk(State(api): State<Api>) -> Reply<agentbench_core::disk::DiskReport> {
     let store = api.runner.store().clone();
     let sizer = crate::disk::shared_sizer();
@@ -2468,6 +2506,7 @@ mod tests {
     use crate::agent::JsonCommand;
     use crate::git::testing::repo;
     use crate::store::Store;
+    use crate::store::{connection_settings, pragmas};
     use agentbench_core::Entry;
     use axum::body::Body;
     use http_body_util::BodyExt;
@@ -2754,6 +2793,43 @@ mod tests {
         assert!(after["cursor"].as_i64().unwrap() > first["cursor"].as_i64().unwrap(), "{after}");
         let rows = after["list_issues"].as_array().unwrap();
         assert!(rows.iter().any(|r| r["title"].as_str() == Some("new")), "{rows:?}");
+    }
+
+    #[test]
+    fn the_connection_settings_come_from_the_database_and_the_memory() {
+        let meg = 1024 * 1024;
+        let cases: [(&str, u64, Option<u64>, i64, u64); 6] = [
+            ("the measured store and 4 GiB free", 669 * meg, Some(4 * 1024 * meg), (4 * 1024 * meg / 4 / 1024) as i64, 669 * meg / 4),
+            ("a big database and little memory", 8 * 1024 * meg, Some(512 * meg), (512 * meg / 4 / 1024) as i64, 8 * 1024 * meg / 4),
+            ("no memory reading", 100 * meg, None, 4 * 1024, 100 * meg / 4),
+            ("a tiny database", 1024, Some(8 * 1024 * meg), 4 * 1024, 1024 / 4),
+            ("no memory and no database", 0, None, 4 * 1024, 0),
+            ("memory smaller than a kibibyte of share", 10 * 1024 * meg, Some(1024), 4 * 1024, 10 * 1024 * meg / 4),
+        ];
+        for (name, db, available, want_cache, want_mmap) in cases {
+            let s = connection_settings(db, available);
+            assert_eq!(s.cache_kib, want_cache, "{name}: cache");
+            assert_eq!(s.mmap_bytes, want_mmap, "{name}: mapping");
+            assert!(s.reason.contains("quarter"), "{name}: {}", s.reason);
+        }
+        let set = pragmas(&connection_settings(669 * meg, Some(4 * 1024 * meg)));
+        let names: Vec<String> = set.iter().map(|(n, _, _)| n.clone()).collect();
+        assert_eq!(names, ["journal_mode", "foreign_keys", "busy_timeout", "temp_store", "cache_size", "mmap_size"]);
+        assert!(set.iter().all(|(_, _, why)| !why.is_empty()), "every setting says why");
+        assert_eq!(set[0].1, "WAL", "WAL stays");
+    }
+
+    #[tokio::test]
+    async fn the_connection_read_shows_what_was_chosen_and_the_plans() {
+        let f = fixture();
+        let (_, c) = call(&f.app, "GET", "/api/debug/connection", None, T).await;
+        assert!(c["reason"].as_str().unwrap().contains("quarter"), "{c}");
+        assert!(c["pragmas"].as_array().unwrap().iter().any(|p| p["name"] == "journal_mode" && p["value"] == "WAL"), "{c}");
+        let plans = c["plans"].as_array().unwrap();
+        assert_eq!(plans.len(), 4);
+        let by = |name: &str| plans.iter().find(|p| p["read"] == name).unwrap()["plan"].as_str().unwrap().to_string();
+        assert!(by("changes").contains("changes_kind_ref_id"), "{}", by("changes"));
+        assert!(!by("sessions").contains("SCAN w"), "{}", by("sessions"));
     }
 
     async fn project(f: &Fixture) -> Id {

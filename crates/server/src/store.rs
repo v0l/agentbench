@@ -380,6 +380,7 @@ CREATE INDEX IF NOT EXISTS changes_id ON changes(id);
 CREATE INDEX IF NOT EXISTS changes_kind_ref_id ON changes(kind, ref_id, id);
 CREATE INDEX IF NOT EXISTS verdicts_session_id ON verdicts(session, id);
 CREATE INDEX IF NOT EXISTS issues_state ON issues(state, project_id);
+CREATE INDEX IF NOT EXISTS worktrees_path ON worktrees(path);
 "#,
 ];
 
@@ -848,6 +849,8 @@ pub struct SeenTree {
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
     memory: Arc<Memory>,
+    /// The file the connection is open on, when it is a file and not memory.
+    path: Option<std::path::PathBuf>,
     /// Settings a read has already seen, dropped when that key is written.
     cached_settings: Arc<Mutex<HashMap<String, String>>>,
 }
@@ -856,6 +859,7 @@ pub struct Store {
 pub struct WeakStore {
     conn: std::sync::Weak<Mutex<Connection>>,
     memory: std::sync::Weak<Memory>,
+    path: Option<std::path::PathBuf>,
     cached_settings: std::sync::Weak<Mutex<HashMap<String, String>>>,
 }
 
@@ -864,6 +868,7 @@ impl WeakStore {
         Some(Store {
             conn: self.conn.upgrade()?,
             memory: self.memory.upgrade()?,
+            path: self.path.clone(),
             cached_settings: self.cached_settings.upgrade()?,
         })
     }
@@ -874,6 +879,7 @@ impl Store {
         WeakStore {
             conn: Arc::downgrade(&self.conn),
             memory: Arc::downgrade(&self.memory),
+            path: self.path.clone(),
             cached_settings: Arc::downgrade(&self.cached_settings),
         }
     }
@@ -905,6 +911,11 @@ fn proposal_row(row: &Row) -> rusqlite::Result<Option<agentbench_core::Proposal>
 
 const ISSUE_SUMMARY: &str = "id, project_id, title, '' AS body, state, priority, labels, goal, off_vision, source, external_number, external_url, external_author, external_updated_at, trust, ready_by, held, model_level, created_at, updated_at";
 const ISSUE_LIST: &str = "id, project_id, title, '' AS body, state, priority, labels, goal, off_vision, source, external_number, external_url, external_author, external_updated_at, trust, ready_by, held, model_level, created_at, updated_at, length(body) AS body_length";
+
+/// The select a plan is asked for: the same columns the read asks for, so the plan is the plan of that
+/// read and not of a cheaper one.
+pub const ISSUE_LIST_PROBE: &str = ISSUE_LIST;
+pub const SESSION_PROBE: &str = SESSION_SELECT;
 
 #[derive(Clone, Debug, Default)]
 pub struct IssuePage {
@@ -1163,6 +1174,66 @@ fn grouped_rows(db: &Connection, cursor: Id, limit: usize) -> Result<(Id, Vec<Ch
     Ok((next, out))
 }
 
+/// What the database connection is set to, and why each number is what it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionSettings {
+    pub cache_kib: i64,
+    pub mmap_bytes: u64,
+    pub reason: String,
+}
+
+/// The cache and the mapping are both a share of what the store costs and what this host can give it.
+/// The cache takes a quarter of the available memory, never more than the database itself, and never
+/// less than the 4 MiB SQLite works with when nothing is said. The mapping takes what the database
+/// costs, so a read of a page the cache does not hold is a page fault and not a read. The share of the
+/// database is a quarter: SQLite keeps hot pages in the cache and maps the rest, and a fourth of the
+/// file covers the whole of a typical working set of an overview read.
+///
+/// `db_bytes` is the size of the database file, `available` the memory the host says is free now. A
+/// reading that is missing makes the number smaller, never larger: no free memory read means the 4 MiB
+/// floor.
+pub fn connection_settings(db_bytes: u64, available: Option<u64>) -> ConnectionSettings {
+    const FLOOR_KIB: i64 = 4 * 1024;
+    const SHARE: u64 = 4;
+    let give = available.unwrap_or(0) / SHARE;
+    let from_memory = (give / 1024) as i64;
+    let from_file = (db_bytes / SHARE) as i64;
+    let cache_kib = from_memory.min(from_file).max(FLOOR_KIB);
+    let mmap_bytes = db_bytes / SHARE;
+    let reason = format!(
+        "cache {cache_kib} KiB is the smaller of a quarter of {} free memory and a quarter of {} bytes of database, and not under {} KiB; the mapping is a quarter of the database",
+        available.map(|n| n.to_string()).unwrap_or_else(|| "no reading".to_string()),
+        db_bytes,
+        FLOOR_KIB
+    );
+    ConnectionSettings { cache_kib, mmap_bytes, reason }
+}
+
+/// Every setting the store puts on a connection at open, in the order it puts them, each with the reason
+/// for it. WAL stays: a reader never waits for the writer to finish.
+pub fn pragmas(s: &ConnectionSettings) -> Vec<(String, String, String)> {
+    vec![
+        ("journal_mode".into(), "WAL".into(), "a read never waits for the writer".into()),
+        ("foreign_keys".into(), "OFF".into(), "the schema migrates table by table".into()),
+        (
+            "busy_timeout".into(),
+            "5000".into(),
+            "a writer waits for the read lock instead of failing".into(),
+        ),
+        (
+            "temp_store".into(),
+            "MEMORY".into(),
+            "a sort spills to memory, not to the disk of a busy host".into(),
+        ),
+        (
+            "cache_size".into(),
+            format!("{}", -s.cache_kib),
+            format!("a negative number is kibibytes: {}", s.reason),
+        ),
+        ("mmap_size".into(), s.mmap_bytes.to_string(), s.reason.clone()),
+    ]
+}
+
 fn not_found(what: &str, id: impl std::fmt::Display) -> StoreError {
     StoreError(format!("{what} {id} not found"))
 }
@@ -1285,11 +1356,15 @@ impl Store {
     }
 
     fn setup(conn: Connection, memory: Memory, dir: Option<&Path>) -> Result<Store> {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "foreign_keys", "OFF")?;
-        conn.pragma_update(None, "busy_timeout", 5000)?;
-        conn.pragma_update(None, "temp_store", "MEMORY")?;
-        conn.pragma_update(None, "cache_size", -65536)?;
+        let settings = {
+            let bytes = dir.map(|d| d.join("agentbench.db")).and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
+            connection_settings(bytes, crate::host::mem_available())
+        };
+        tracing::info!("store connection: {}", settings.reason);
+        for (name, value, why) in pragmas(&settings) {
+            tracing::debug!("pragma {name} = {value}: {why}");
+            conn.pragma_update(None, &name, &value)?;
+        }
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if (version.max(0) as usize) < SCHEMA.len() {
             Store::archive_legacy_notes(&conn, dir)?;
@@ -1333,6 +1408,7 @@ impl Store {
         let store = Store {
             conn: Arc::new(Mutex::new(conn)),
             memory: Arc::new(memory),
+            path: dir.map(|d| d.join("agentbench.db")),
             cached_settings: Arc::new(Mutex::new(HashMap::new())),
         };
         if store.setting(WIRE_TRANSCRIPTS)?.is_none() {
@@ -1394,6 +1470,11 @@ impl Store {
 
     pub fn cursor(&self) -> Result<Id> {
         Ok(self.db().query_row("SELECT COALESCE(MAX(id), 0) FROM changes", [], |r| r.get(0))?)
+    }
+
+    /// The file this store is open on, when it is a file.
+    pub fn db_path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     pub fn usage_changed(&self) -> Result<()> {
