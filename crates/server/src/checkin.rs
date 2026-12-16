@@ -405,20 +405,6 @@ impl Autopilot {
         *self.stuck_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
     }
 
-    pub(crate) fn is_medium(&self, session: &Session) -> bool {
-        if self.store().setting(&level_key(session.id)).ok().flatten().as_deref() == Some("med") {
-            return true;
-        }
-        let Some(model) = session.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) else {
-            return false;
-        };
-        model.eq_ignore_ascii_case("medium")
-            || model.eq_ignore_ascii_case("med")
-            || self.runner.quotas.level_model("medium").as_deref() == Some(model)
-            || crate::providers::level_model(self.store(), &session.agent, "medium").as_deref() == Some(model)
-            || self.store().project(session.project_id).is_ok_and(|p| !p.model_levels.med.is_empty() && p.model_levels.med == model)
-    }
-
     pub(crate) fn is_top(&self, session: &Session) -> bool {
         let Some(model) = session.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) else {
             return false;
