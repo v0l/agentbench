@@ -628,6 +628,10 @@ impl Runner {
         Ok(Claim::Started(started))
     }
 
+    pub fn link_worker(&self, session: SessionId, issue: Id, project: Id) {
+        let _ = self.store.add_worker(session, issue, project);
+    }
+
     pub fn supervisor_session(&self) -> Option<Session> {
         let project = self.store.supervisor_project().ok().flatten()?;
         self.store

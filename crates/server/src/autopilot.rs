@@ -1917,6 +1917,9 @@ impl Autopilot {
         if missing.is_empty() {
             return false;
         }
+        if w.reworks < MAX_REWORKS {
+            self.set_state(w.issue, IssueState::Doing);
+        }
         let _ = store.bump_worker(w.session, "reworks");
         let _ = store.set_worker(w.session, "working", false);
         let text = crate::finish::send_back_text(&finish, w.issue);
@@ -2003,6 +2006,7 @@ impl Autopilot {
             }
             Verdict::NeedsFollowup => {
                 let followup = v.followup.clone().filter(|f| !f.trim().is_empty()).unwrap_or_else(|| v.reason.clone());
+                self.set_state(w.issue, IssueState::Doing);
                 if w.reworks >= 1 && flag(store, ESCALATE_AFTER_REWORK) && !self.is_top(session) && self.escalate_after_rework(w, session, &followup, &line) {
                     return;
                 }
@@ -2043,6 +2047,7 @@ impl Autopilot {
             self.release(w);
             return;
         }
+        self.set_state(w.issue, IssueState::Doing);
         let _ = store.bump_worker(w.session, "reworks");
         let _ = store.set_worker(w.session, "working", false);
         let text = format!(
@@ -5381,7 +5386,7 @@ mod tests {
         }
         passed(&r, sid).await;
         r.ap.tick();
-        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "sent back to rebase");
         assert_eq!(r.store.workers().unwrap()[0].state, "working");
         assert_eq!(std::fs::read_to_string(r.repo.join("feature.txt")).unwrap(), "other");
         assert!(feed(&r).iter().any(|l| l.contains("not merged") && l.contains("feature.txt") && l.contains("conflicts")), "{:?}", feed(&r));
@@ -5464,7 +5469,7 @@ mod tests {
         assert!(crate::git::conflicts_with(&r.repo, &r.store.worktree(r.store.session(sid).unwrap().worktree_id).unwrap().branch.unwrap()).is_none(), "merge-tree reports it clean");
         passed(&r, sid).await;
         r.ap.tick();
-        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "sent back with the git error");
         settle(&r).await;
         let msg = told(&r, sid).join("\n");
         assert!(msg.contains("blob.bin") && msg.contains("smudge filter blobs failed") && msg.contains("run `git merge"), "{msg}");
@@ -5591,7 +5596,7 @@ mod tests {
         let id = r.store.session(sid).unwrap().worktree_id;
         r.store.db_for_test().execute("UPDATE worktrees SET branch = 'no-such-branch' WHERE id = ?1", [id]).unwrap();
         r.ap.tick();
-        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "sent back because the branch is gone");
         assert!(r.store.comments(a).unwrap().iter().any(|c| c.body.contains("no-such-branch does not exist") || c.body.contains("the branch no-such-branch does not exist")));
         settle(&r).await;
         assert!(told(&r, sid).iter().any(|m| m.contains("does not exist")));
@@ -6956,6 +6961,94 @@ mod tests {
         assert!(r.ap.runner.is_running(r.store.workers().unwrap()[0].session));
         assert_eq!(crate::groom::idle_since(&r.store, r.project), None, "a running worker");
         assert!(idles(&r).await.is_empty(), "running worker");
+    }
+
+    #[tokio::test]
+    async fn a_session_reworking_a_review_issue_keeps_the_project_out_of_idle() {
+        let r = rig(LOOSE);
+        on(&r);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let a = todo(&r, "a", 0, &[]);
+        let session = r
+            .store
+            .add_session(r.store.main_worktree(r.project).unwrap().id, "echo", "w", None, Some(a))
+            .unwrap();
+        r.store.set_status(session.id, agentbench_core::SessionStatus::Idle).unwrap();
+        r.store.add_worker(session.id, a, r.project).unwrap();
+        r.store.bump_worker(session.id, "reworks").unwrap();
+        r.store
+            .add_verdict(session.id, Some(a), None, "needs_followup", "finish it", Some("do it"), "", r.boss.unwrap())
+            .unwrap();
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Review), ..Default::default() }).unwrap();
+        let t = crate::store::now();
+        r.ap.idle_projects(t);
+        assert_eq!(crate::groom::idle_since(&r.store, r.project), None, "rework in progress is work in flight");
+        r.ap.idle_projects(t + 3 * IDLE_MS);
+        assert!(idles(&r).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_needs_followup_verdict_moves_the_issue_to_doing_and_only_the_next_verdict_to_review() {
+        let (r, a, sid) = finished_worker(LOOSE).await;
+        r.ap.tick();
+        judge(&r, sid, "needs_followup", Some("Add X yourself, it is in scope.")).unwrap();
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "the verdict moves it to doing");
+        r.ap.tick();
+        settle(&r).await;
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "while the worker reworks");
+        r.ap.tick();
+        judge(&r, sid, "concluded_fail", None).unwrap();
+        r.ap.tick();
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review, "only after the next verdict");
+    }
+
+    #[tokio::test]
+    async fn a_start_session_on_an_issue_worktree_links_the_session_to_its_issue() {
+        let r = rig(LONG);
+        on(&r);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let a = todo(&r, "the idle check", 0, &[]);
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Review), ..Default::default() }).unwrap();
+        let tree =
+            crate::projects::add_worktree(&r.store, r.project, &crate::runner::issue_branch(&r.store.issue(a).unwrap()), None).unwrap();
+        let stored = r.store.worktree(tree.id).unwrap();
+        assert_eq!(stored.branch.as_deref(), Some(&crate::runner::issue_branch(&r.store.issue(a).unwrap())[..]), "{stored:?}");
+        assert_eq!(r.store.issue_of_worktree(tree.id).unwrap(), Some(a), "the worktree says whose it is");
+        let out = sup(&r, "start_session", serde_json::json!({"project": r.project, "worktree": tree.id, "prompt": "carry on", "agent": "echo"})).unwrap();
+        let sid: agentbench_core::SessionId = serde_json::from_value(out["session"].clone()).unwrap();
+        assert_eq!(out["issue"], a, "{out}");
+        assert_eq!(r.store.session(sid).unwrap().issue_id, Some(a));
+        let workers = r.store.workers().unwrap();
+        assert_eq!(workers.iter().filter(|w| w.issue == a).count(), 1, "{workers:?}");
+        settle_session(&r, sid).await;
+        r.ap.tick();
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "a linked session is doing");
+        let listed = sup(&r, "list_sessions", serde_json::json!({})).unwrap();
+        assert!(listed.to_string().contains(&format!("\"issue\":{a}")), "{listed}");
+    }
+
+    #[tokio::test]
+    async fn a_takeover_session_and_an_issue_in_review_are_not_idle() {
+        let r = rig(LONG);
+        on(&r);
+        with_vision(&r);
+        let t = crate::store::now();
+        let a = todo(&r, "a", 0, &[]);
+        let tree =
+            crate::projects::add_worktree(&r.store, r.project, &crate::runner::issue_branch(&r.store.issue(a).unwrap()), None).unwrap();
+        let takeover = r.store.add_session(tree.id, "echo", "takeover", None, None).unwrap();
+        r.store.set_status(takeover.id, agentbench_core::SessionStatus::Running).unwrap();
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Review), ..Default::default() }).unwrap();
+        r.ap.idle_projects(t);
+        assert_eq!(crate::groom::idle_since(&r.store, r.project), None, "a running session is work in flight");
+        r.ap.idle_projects(t + 3 * IDLE_MS);
+        assert!(idles(&r).await.is_empty());
+        r.store.set_status(takeover.id, agentbench_core::SessionStatus::Stopped).unwrap();
+        r.ap.idle_projects(t + 4 * IDLE_MS);
+        assert!(idles(&r).await.is_empty(), "an issue in review is work in flight");
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+        r.ap.idle_projects(t + 5 * IDLE_MS);
+        assert_eq!(idles(&r).await.len(), 1, "nothing left in flight");
     }
 
     #[tokio::test]
