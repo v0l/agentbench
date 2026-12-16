@@ -5051,6 +5051,48 @@ mod tests {
         assert!(ran.contains("over memory_mb 100"), "{ran}");
     }
 
+    struct Keeper(std::sync::Mutex<Vec<(String, Value)>>);
+
+    impl Api for Keeper {
+        fn call(&self, tool: &str, args: &Value, _s: agentbench_core::SessionId) -> Result<Value, String> {
+            self.0.lock().unwrap().push((tool.to_string(), args.clone()));
+            Ok(json!({ "handle": "r1", "bytes": 0, "lines": 0 }))
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_result_over_the_derived_limit_is_stored_and_the_model_gets_a_short_stub() {
+        let dir = tempfile::tempdir().unwrap();
+        let limit = crate::ctx::limit_for(agentbench_core::DEFAULT_CONTEXT, agentbench_core::DEFAULT_COMPACT_AT, &crate::ctx::MEASURED, "bash");
+        let lines = limit / 8 + 50;
+        let command = format!("seq 1 {lines} | sed 's/^/row /'; echo needle_end");
+        let (url, asked) = stub(vec![
+            vec![call("c1", "bash", json!({"command": command}))],
+            vec![call("c2", "bash", json!({"command": "echo small"}))],
+            vec![say("done")],
+        ]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let keeper = Arc::new(Keeper(Default::default()));
+        let io = TestIo::new(keeper.clone());
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let first = asked.recv().unwrap();
+        assert!(first["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "result_search"));
+        let second = asked.recv().unwrap();
+        let third = asked.recv().unwrap();
+        let sent = tool_results(&third);
+        assert!(sent[0].starts_with("[result stored as r1: "), "{}", &sent[0][..80.min(sent[0].len())]);
+        assert!(sent[0].contains("needle_end"));
+        assert!(sent[0].len() < limit, "{} {limit}", sent[0].len());
+        assert!(sent[1].starts_with("small"));
+        assert_eq!(tool_results(&second).len(), 1);
+        let calls = keeper.0.lock().unwrap();
+        let stored: Vec<_> = calls.iter().filter(|(t, _)| t == "ctx_store").collect();
+        assert_eq!(stored.len(), 1);
+        assert!(stored[0].1["text"].as_str().unwrap().contains(&format!("row {lines}")));
+        assert!(calls.iter().any(|(t, a)| t == "ctx_shown" && a["handle"] == "r1"));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_command_can_run_in_the_background_and_be_read_and_stopped() {
