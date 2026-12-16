@@ -57,7 +57,7 @@ fn open_long(size: [f32; 2], turns: usize) -> (Rig, Harness<'static, App>) {
     let mut h = harness_at(rig.url.clone(), size);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= (turns * 5).min(150));
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= (turns * 5).min(150));
     h.run_steps(6);
     (rig, h)
 }

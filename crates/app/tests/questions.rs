@@ -138,7 +138,7 @@ fn done_closes_a_message_by_hand() {
 fn a_reply_shows_as_a_quote_that_jumps_and_the_original_shows_its_status() {
     let s = seeded();
     let mut h = open_chat(&s.rig, [1280.0, 800.0]);
-    until(&mut h, "the transcript", |h| h.state().transcript_len(s.boss) > 30);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.boss) > 30);
     h.run_steps(5);
     let quoted = h.query_by_label_contains("jump to quoted message");
     if quoted.is_none() {
@@ -161,7 +161,7 @@ fn a_long_press_on_a_message_under_touch_starts_a_reply() {
     let s = seeded();
     let size = [390.0, 844.0];
     let mut h = open_chat(&s.rig, size);
-    until(&mut h, "the transcript", |h| h.state().transcript_len(s.boss) > 30);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.boss) > 30);
     h.state_mut().seek_message_for_test(s.boss, s.open[0]);
     h.run_steps(10);
     let at = h.get_by_label_contains("is the app build number 0").rect().center();

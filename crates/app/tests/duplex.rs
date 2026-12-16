@@ -278,7 +278,7 @@ fn in_relay_mode_replies_are_read_by_text_to_speech_while_the_model_listens() {
     assert_eq!(start["mode"], "relay");
     assert!(start["card"]["relationship"].as_str().unwrap().contains("relay"));
     h.state_mut().voice_test_send("what are the workers doing");
-    until(&mut h, "the reply", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: ")));
+    until_quiet(&mut h, "the reply", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: ")));
     let mut spoken = Vec::new();
     let t = Instant::now();
     while spoken.is_empty() && t.elapsed() < Duration::from_secs(20) {
@@ -298,7 +298,7 @@ fn in_free_mode_the_reply_is_shown_but_neither_said_nor_read_aloud() {
     let fake = Fake::start();
     let (mut h, sid) = duplex_chat_with(&rig, &fake, [1280.0, 800.0], &[("voice_duplex_says", "1")]);
     h.state_mut().voice_test_send("what are the workers doing");
-    until(&mut h, "the reply", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: ")));
+    until_quiet(&mut h, "the reply", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: ")));
     let mut spoken = Vec::new();
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(4) {
@@ -322,7 +322,7 @@ fn in_free_mode_what_haru_says_is_shown_in_the_chat_as_the_voice_model() {
         let fake = Fake::start();
         let (mut h, sid) = duplex_chat(&rig, &fake, size);
         h.state_mut().voice_test_send("what are the workers doing");
-        until(&mut h, "the reply", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: ")));
+        until_quiet(&mut h, "the reply", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: ")));
         for w in [" Sure,", " I can", " help with", " that."] {
             fake.text(w);
         }
@@ -511,7 +511,7 @@ fn with_haru_only_the_supervisor_reply_to_typed_text_is_not_read_aloud() {
     let start = fake.seen.lock().unwrap().start.clone().unwrap();
     assert_eq!(start["mode"], "free");
     h.state_mut().voice_test_send("what are the workers doing");
-    until(&mut h, "the reply", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: ")));
+    until_quiet(&mut h, "the reply", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: ")));
     let mut spoken = Vec::new();
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(3) {
@@ -654,7 +654,7 @@ fn a_supervisor_reply_goes_to_the_engine_as_say_messages_and_the_indicator_follo
         until(&mut h, "the supervisor to think", |h| h.state().talk_state() == Some("supervisor thinking"));
         shot(&mut h, &format!("duplex-thinking-{tag}"));
         chip_fits(&h, size, "thinking");
-        until(&mut h, "the reply", |h| {
+        until_quiet(&mut h, "the reply", |h| {
             h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: "))
         });
         until(&mut h, "three says", |_| fake.says().len() >= 3);
@@ -725,7 +725,7 @@ fn in_free_mode_an_utterance_still_becomes_a_supervisor_turn() {
     until(&mut h, "the spoken turn", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("user: ")));
     let turn = h.state().transcript_talk(sid).into_iter().find(|l| l.starts_with("user: ")).unwrap();
     assert!(turn.to_lowercase().contains("running"), "{turn}");
-    until(&mut h, "the reply", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: ")));
+    until_quiet(&mut h, "the reply", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: ")));
     h.run_steps(20);
     assert!(fake.says().is_empty(), "{:?}", fake.says());
 }
@@ -833,7 +833,7 @@ fn a_real_duplex_server_takes_the_start_frames_say_and_interrupt() {
     assert!(heard > 0, "the server sent audio back");
     let sid = h.state().supervisor_chat().unwrap();
     h.state_mut().voice_test_send("what are the workers doing");
-    until(&mut h, "the reply", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: ")));
+    until_quiet(&mut h, "the reply", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: ")));
     until(&mut h, "the says", |h| h.state().voice_test_duplex_says().len() >= 3);
     assert!(h.state().voice_test_notice().is_none_or(|n| !n.contains("duplex")), "{:?}", h.state().voice_test_notice());
 }
@@ -858,7 +858,7 @@ fn with_no_duplex_model_hands_free_keeps_text_to_speech() {
     until(&mut h, "the microphone to open", |h| h.state().hands_free_on());
     let sid = h.state().supervisor_chat().unwrap();
     h.state_mut().voice_test_send("what are the workers doing");
-    until(&mut h, "the reply", |h| {
+    until_quiet(&mut h, "the reply", |h| {
         h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: "))
     });
     let mut spoken = Vec::new();

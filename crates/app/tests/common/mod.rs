@@ -394,6 +394,24 @@ pub fn until(h: &mut Harness<'_, App>, what: &str, ok: impl Fn(&Harness<'_, App>
     h.run_steps(3);
 }
 
+pub fn until_quiet(h: &mut Harness<'_, App>, what: &str, ok: impl Fn(&Harness<'_, App>) -> bool) {
+    let start = Instant::now();
+    let mut quiet = 0;
+    while !ok(h) {
+        assert!(start.elapsed() < wait_ceiling(), "timed out waiting for {what}");
+        h.step();
+        if h.state().requests_outstanding() == 0 {
+            quiet += 1;
+        } else {
+            quiet = 0;
+        }
+        if quiet < 3 {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+    h.run_steps(3);
+}
+
 pub fn until_refreshing(
     h: &mut Harness<'_, App>,
     what: &str,
