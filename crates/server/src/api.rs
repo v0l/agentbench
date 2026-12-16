@@ -4249,14 +4249,14 @@ mod tests {
         }
         let (_, a) = call(&f.app, "GET", "/api/autopilot", None, T).await;
         let p = &a["pressure"];
-        assert_eq!((p["state"].as_str(), p["effective_cap"].as_u64(), p["configured_cap"].as_u64()), (Some("pressure"), Some(4), Some(8)), "{a}");
+        assert_eq!((p["state"].as_str(), p["effective_cap"].as_u64(), p["configured_cap"].as_u64()), (Some("pressure"), Some(7), Some(8)), "{a}");
         assert!(p["reason"].as_str().unwrap().starts_with("disk nvme0n1 (/) busy 90 percent"), "{a}");
         assert_eq!(p["since"], 60_000);
         assert_eq!(p["lines"]["disk"], 80.0);
         assert_eq!(p["measures"][0]["ten"], 90.0);
         assert!(a["activity"].as_array().unwrap().iter().any(|l| l["text"].as_str().unwrap().contains("host pressure ok to pressure on the primary: disk nvme0n1")), "{a}");
         let (_, o) = call(&f.app, "GET", "/api/overview", None, T).await;
-        assert_eq!(o["autopilot"]["pressure"]["effective_cap"], 4);
+        assert_eq!(o["autopilot"]["pressure"]["effective_cap"], 7);
     }
 
     #[tokio::test]

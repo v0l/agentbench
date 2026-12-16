@@ -120,7 +120,7 @@ fn a_host_that_reports_only_memory_still_admits_and_says_what_it_cannot_measure(
     let r = Readings { ram: Some((40.0, 40.0)), ..Readings::default() };
     let l = Limits::default();
     let mut h = History::default();
-    h.observe(&r, &l, 8, 0);
+    h.observe(&r, &l, 0);
     let d = admission(&r, &l, 0, 8, &h);
     assert!(d.admit && d.effective_cap == 8);
     assert!(
