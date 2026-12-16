@@ -5386,7 +5386,7 @@ mod tests {
         }
         passed(&r, sid).await;
         r.ap.tick();
-        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "sent back to rebase");
         assert_eq!(r.store.workers().unwrap()[0].state, "working");
         assert_eq!(std::fs::read_to_string(r.repo.join("feature.txt")).unwrap(), "other");
         assert!(feed(&r).iter().any(|l| l.contains("not merged") && l.contains("feature.txt") && l.contains("conflicts")), "{:?}", feed(&r));
@@ -5469,7 +5469,7 @@ mod tests {
         assert!(crate::git::conflicts_with(&r.repo, &r.store.worktree(r.store.session(sid).unwrap().worktree_id).unwrap().branch.unwrap()).is_none(), "merge-tree reports it clean");
         passed(&r, sid).await;
         r.ap.tick();
-        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "sent back with the git error");
         settle(&r).await;
         let msg = told(&r, sid).join("\n");
         assert!(msg.contains("blob.bin") && msg.contains("smudge filter blobs failed") && msg.contains("run `git merge"), "{msg}");
@@ -5596,7 +5596,7 @@ mod tests {
         let id = r.store.session(sid).unwrap().worktree_id;
         r.store.db_for_test().execute("UPDATE worktrees SET branch = 'no-such-branch' WHERE id = ?1", [id]).unwrap();
         r.ap.tick();
-        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "sent back because the branch is gone");
         assert!(r.store.comments(a).unwrap().iter().any(|c| c.body.contains("no-such-branch does not exist") || c.body.contains("the branch no-such-branch does not exist")));
         settle(&r).await;
         assert!(told(&r, sid).iter().any(|m| m.contains("does not exist")));
