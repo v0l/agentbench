@@ -633,33 +633,33 @@ impl Runner {
         let concrete = concrete(self, agent, &choice);
         let levelled = !choice.level.is_empty();
         let named = self.known(agent, &choice);
-        match (&concrete, levelled, named) {
-            (Some(model), _, true) => {
-                choice.model = model.clone();
-                Ok(choice)
-            }
-            (None, _, false) if choice.model.is_empty() => Ok(choice),
-            (None, _, _) => Err(self.unknown_model(agent, &table, &default, &choice)),
+        let unknown = choice.model.is_empty() || !named;
+        match (&concrete, levelled, unknown) {
             (Some(model), _, false) => {
                 choice.model = model.clone();
                 Ok(choice)
             }
+            (None, _, true) => Err(self.unknown_model(agent, &table, &default, &choice)),
+            (None, _, false) => Ok(choice),
+            (Some(model), _, true) => Err(self.unknown_model(agent, &table, &default, &choice)),
         }
     }
 
     /// Whether this name is one the server can run: a level it has, or a model its list or the
     /// agent's own default names.
     fn known(&self, agent: &str, choice: &agentbench_core::ModelChoice) -> bool {
-        let base = self.base.lock().unwrap_or_else(|e| e.into_inner());
-        let own = |level: &str| base.model.as_ref().and_then(|m| m.level(level)).map(|m| m.model);
+        let base = self.base.lock().unwrap_or_else(|e| e.into_inner()).model.clone();
+        let own = |level: &str| base.as_ref().and_then(|m| m.level(level)).map(|m| m.model);
         if crate::providers::level_model(&self.store, agent, &choice.level).is_some() {
             return true;
         }
         if own(&choice.level).is_some() {
             return true;
         }
+        if choice.model.is_empty() {
+            return true;
+        }
         let names: Vec<String> = base
-            .model
             .as_ref()
             .map(|m| {
                 ["low", "medium", "high"]
@@ -679,17 +679,18 @@ impl Runner {
         default: &str,
         choice: &agentbench_core::ModelChoice,
     ) -> String {
-        let known: Vec<String> = ["low", "medium", "high"]
+        let mut names: Vec<String> = ["low", "medium", "high"]
             .into_iter()
             .filter_map(|level| {
                 let asked = agentbench_core::resolve_choice(table, default, level);
-                concrete(self, agent, &asked).map(|model| format!("{level} ({model})"))
+                concrete(self, agent, &asked).filter(|m| !m.is_empty()).map(|model| format!("{level} ({model})"))
             })
             .collect();
+        names.push(format!("the agent's default ({default})"));
         format!(
             "{} is not a model this server can run for agent {agent}; the models here are {}",
             choice.model,
-            if known.is_empty() { "none set".to_string() } else { known.join(", ") }
+            if names.is_empty() { "none set".to_string() } else { names.join(", ") }
         )
     }
 
@@ -4648,11 +4649,8 @@ mod tests {
         };
         *runner.base.lock().unwrap_or_else(|e| e.into_inner()) = crate::runner::Base { model: Some(base.clone()), ..Default::default() };
         runner.quotas.set_base(&base);
-        eprintln!("model test: sent hello");
         runner.send(&store.session(s.id).unwrap(), "hello").unwrap();
-        eprintln!("model test: waiting idle");
         wait_idle(&runner, s.id).await;
-        eprintln!("model test: idle after hello");
 
         let (_, choice) = runner.set_session_model(s.id, "high").unwrap();
         assert_eq!(choice.model, "code-x-high");
