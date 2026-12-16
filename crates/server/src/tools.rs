@@ -1839,7 +1839,7 @@ impl Api for StoreApi {
                 if other.id != session
                     && other.parent == Some(session)
                     && sup
-                    && crate::autopilot::human_ahead_of_supervisor(s, &other)
+                    && crate::autopilot::user_driven(s, &other)
                 {
                     return Err(format!(
                         "refused: the user wrote to session {} after your last involvement, so they are driving it; its model is theirs to change",
@@ -3481,6 +3481,23 @@ mod tests {
         assert_eq!(rows[1]["model"], "code-med");
         assert_eq!(rows[2]["model"], "code-x-high");
         assert_eq!(table["top_model"], "");
+    }
+
+    #[test]
+    fn set_model_refuses_a_session_the_user_is_driving() {
+        let b = boss();
+        let (api, _runner) = with_runner(&b, base_model());
+        let dir = tempfile::tempdir().unwrap();
+        let sup = crate::projects::ensure_supervisor(&b.s, &dir.path().join("sup")).unwrap();
+        let child = b
+            .s
+            .add_session(b.s.main_worktree(sup.id).unwrap().id, "native", "child", Some(b.boss), None)
+            .unwrap();
+        crate::autopilot::mark_human(&b.s, &b.s.session(child.id).unwrap());
+        let why = api.call("set_model", &json!({"id": child.id.to_string(), "model": "low"}), b.boss).unwrap_err();
+        assert!(why.contains("they are driving it"), "{why}");
+        let own = api.call("set_model", &json!({"id": b.boss.to_string(), "model": "low"}), b.boss).unwrap();
+        assert_eq!(own["model"], "code-low", "the user's own session is never refused");
     }
 
     #[test]
