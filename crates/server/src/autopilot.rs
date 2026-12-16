@@ -2775,7 +2775,6 @@ fn protected_pull_request(main: &Path, remote: &str, branch: &str, base: &str) -
     }
 }
 
-
 pub fn run_deploy(dir: &Path, command: &str, limit: Duration) -> Result<String, String> {
     let mut child = std::process::Command::new("sh")
         .arg("-c")
