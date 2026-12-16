@@ -42,6 +42,7 @@ pub mod loadread;
 pub mod osread;
 pub mod maindirty;
 pub mod memory;
+pub mod models;
 pub mod nodes;
 pub mod node_git;
 #[cfg(test)]
@@ -305,6 +306,7 @@ pub async fn serve_config(
         secure,
         web,
         ownership,
+        config.prices.clone(),
         shutdown,
     )
     .await
@@ -341,7 +343,7 @@ pub async fn serve_with(
     web: Option<PathBuf>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
-    serve_inner(store, agents, None, None, None, bind(listen).await?, None, web, Default::default(), shutdown).await.map(|_| ())
+    serve_inner(store, agents, None, None, None, bind(listen).await?, None, web, Default::default(), Default::default(), shutdown).await.map(|_| ())
 }
 
 /// Serve with these agents, keeping downloaded models in `models` rather than the data folder:
@@ -379,7 +381,7 @@ pub async fn serve_agents_tls(
 ) -> Result<(), String> {
     let audio = Audio::new(engine::Settings::default(), models.clone(), &speech_model(&store), models.join("speech-engine"));
     let secure = Some((tls::acceptor(id)?, allow_plain));
-    serve_inner(store, agents, None, None, Some(audio), listener, secure, None, Default::default(), shutdown).await.map(|_| ())
+    serve_inner(store, agents, None, None, Some(audio), listener, secure, None, Default::default(), Default::default(), shutdown).await.map(|_| ())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -394,7 +396,7 @@ pub async fn serve_agents_with(
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
     let audio = Audio::new(speech, models, &speech_model(&store), engine_dir);
-    serve_inner(store, agents, model, None, Some(audio), listener, None, None, Default::default(), shutdown).await.map(|_| ())
+    serve_inner(store, agents, model, None, Some(audio), listener, None, None, Default::default(), Default::default(), shutdown).await.map(|_| ())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -408,6 +410,7 @@ async fn serve_inner(
     secure: Option<(tokio_rustls::TlsAcceptor, bool)>,
     web: Option<PathBuf>,
     ownership: ownership::Ownership,
+    prices: quota::Prices,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<bool, String> {
     let listen = listener.local_addr().map_err(|e| e.to_string())?;
@@ -432,6 +435,7 @@ async fn serve_inner(
         Audio::new(Default::default(), home().join("models"), &speech_model(&store), home().join("speech-engine"))
     });
     let mut runner = runner::Runner::new(store, agents);
+    runner.prices = prices;
     if let Some(why) = ownership.disabled() {
         runner.disable_agents(why);
     }
@@ -444,7 +448,7 @@ async fn serve_inner(
         runner = runner.with_titles(titles);
     }
     *runner.base.lock().unwrap_or_else(|e| e.into_inner()) =
-        runner::Base { url: local_url(listen), token: token.clone(), listen: Some(listen), tls: secure.is_some() };
+        runner::Base { url: local_url(listen), token: token.clone(), listen: Some(listen), tls: secure.is_some(), model: model.as_ref().map(|m| m.get()) };
     let api = api::Api { runner, token, model, engines };
     let owner = ownership.disabled().is_none();
     web_search::spawn_alerts(api.runner.store().clone());

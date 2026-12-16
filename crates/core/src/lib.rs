@@ -10,6 +10,7 @@ pub mod prompts;
 pub mod reply;
 pub mod supervisor_log;
 pub mod view;
+pub mod models;
 pub mod work;
 pub use approval::{
     API_APPROVALS, Approval, ApprovalChoice, ApprovalDecision, ApprovalKind, ChoiceKind, Decide, Fact, FactList,
@@ -20,6 +21,9 @@ pub use areas::{API_PRESSURE_AREAS, AreaReading, Contributor, ContributorKind, P
 pub use reply::{API_REPLY, MessageClosed, OpenMessage, Reply, ReplyStatus};
 pub use view::{API_SEARCH, ChatFilter, SearchHit, SearchResults};
 pub use supervisor_log::{LogItem, LogQuery, LogSettings, SupervisorLog};
+pub use models::{
+    ModelChoice, ModelPrice, ModelQuota, ModelRow, ModelTable, TOP_MODEL_SETTING, price_of, resolve_choice,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -326,6 +330,10 @@ pub struct Project {
     pub post_mode: PostMode,
     #[serde(default)]
     pub model_levels: ModelLevels,
+    /// The most expensive model this project's workers may not run on without an explicit yes.
+    /// Empty leaves the global `top_model` setting to decide.
+    #[serde(default)]
+    pub top_model: String,
     #[serde(default)]
     pub merge_mode: MergeMode,
     #[serde(default)]
@@ -2225,6 +2233,8 @@ pub struct ProjectPatch {
     pub post_mode: Option<PostMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_levels: Option<ModelLevels>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub top_model: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_mode: Option<MergeMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2249,6 +2259,11 @@ pub struct SessionPatch {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_system: Option<bool>,
+    /// A level name or an exact model name; empty goes back to the agent's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Option<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2886,6 +2901,10 @@ pub struct AutopilotState {
     #[serde(default)]
     pub auto_escalate: bool,
     #[serde(default)]
+    pub escalate_after_rework: bool,
+    #[serde(default)]
+    pub escalate_level: String,
+    #[serde(default)]
     pub groom: bool,
     #[serde(default)]
     pub groom_hours: u64,
@@ -3186,6 +3205,10 @@ pub struct AutopilotPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_escalate: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalate_after_rework: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalate_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groom: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groom_hours: Option<u64>,
@@ -3357,7 +3380,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
-pub const API_VERSION: u32 = 45;
+pub const API_VERSION: u32 = 46;
+pub const API_MODELS: u32 = models::API_MODELS;
 pub const API_SLIM_OVERVIEW: u32 = 45;
 pub const API_PROJECT_PATH: u32 = 44;
 pub const API_DEVICES: u32 = 43;
