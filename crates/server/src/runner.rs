@@ -25,9 +25,35 @@ type Waiting = Arc<Mutex<HashMap<String, oneshot::Sender<Vec<String>>>>>;
 
 type Pauses = Arc<Mutex<HashMap<SessionId, (String, Arc<Notify>)>>>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopBy {
+    User,
+    Supervisor,
+    AutopilotStuck,
+    AutopilotMissingCap,
+    AutopilotMerge,
+    Escalation,
+    NodeLost,
+}
+
+impl StopBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StopBy::User => "user",
+            StopBy::Supervisor => "supervisor",
+            StopBy::AutopilotStuck => "autopilot_silent",
+            StopBy::AutopilotMissingCap => "autopilot_missing_cap",
+            StopBy::AutopilotMerge => "autopilot_merge",
+            StopBy::Escalation => "escalation",
+            StopBy::NodeLost => "node_lost",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Live {
     stop: CancellationToken,
+    stopped_by: Arc<Mutex<Option<StopBy>>>,
     inbox: Arc<Mutex<Vec<Message>>>,
     questions: Waiting,
 }
@@ -36,6 +62,7 @@ pub(crate) struct Live {
 pub(crate) fn live_of(stop: CancellationToken) -> Live {
     Live {
         stop,
+        stopped_by: Arc::new(Mutex::new(None)),
         inbox: Arc::new(Mutex::new(Vec::new())),
         questions: Arc::new(Mutex::new(HashMap::new())),
     }
@@ -628,6 +655,10 @@ impl Runner {
         Ok(Claim::Started(started))
     }
 
+    pub fn link_worker(&self, session: SessionId, issue: Id, project: Id) {
+        let _ = self.store.add_worker(session, issue, project);
+    }
+
     pub fn supervisor_session(&self) -> Option<Session> {
         let project = self.store.supervisor_project().ok().flatten()?;
         self.store
@@ -710,6 +741,7 @@ impl Runner {
             session,
             Live {
                 stop: CancellationToken::new(),
+                stopped_by: Arc::new(Mutex::new(None)),
                 inbox: Arc::new(Mutex::new(Vec::new())),
                 questions: Arc::new(Mutex::new(HashMap::new())),
             },
@@ -939,16 +971,16 @@ impl Runner {
         self.changed.notify_waiters();
     }
 
-    pub fn interrupt(&self, session: SessionId) -> bool {
-        let Some(dropped) = self.stop(session) else {
+    pub fn interrupt_by(&self, session: SessionId, by: StopBy) -> bool {
+        let Some(dropped) = self.stop(session, by) else {
             return false;
         };
         self.not_sent(session, "the agent was stopped first", dropped);
         true
     }
 
-    pub fn interrupt_returning_queued(&self, session: SessionId) -> Option<(Vec<String>, Vec<String>)> {
-        let dropped = self.stop(session)?;
+    pub fn interrupt_returning_queued(&self, session: SessionId, by: StopBy) -> Option<(Vec<String>, Vec<String>)> {
+        let dropped = self.stop(session, by)?;
         let texts = dropped.iter().map(|m| m.text.clone()).collect();
         let ids: Vec<String> = dropped.iter().flat_map(|m| m.client_ids.clone()).collect();
         for m in dropped.iter().filter(|m| !m.client_ids.is_empty()) {
@@ -961,10 +993,11 @@ impl Runner {
         Some((texts, ids))
     }
 
-    fn stop(&self, session: SessionId) -> Option<Vec<Message>> {
+    fn stop(&self, session: SessionId, by: StopBy) -> Option<Vec<Message>> {
         let live = self.live();
         let l = live.get(&session)?;
         l.stop.cancel();
+        *l.stopped_by.lock().unwrap_or_else(|e| e.into_inner()) = Some(by);
         l.questions.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let dropped = l.inbox.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
         Some(dropped)
@@ -1376,7 +1409,7 @@ impl Runner {
         };
         match name {
             "stop" => {
-                if !self.interrupt(session.id) {
+                if !self.interrupt_by(session.id, StopBy::User) {
                     note("nothing to stop".into())?;
                 }
                 Ok(())
@@ -1680,6 +1713,7 @@ impl Runner {
         let epoch = self.begin_turn(session.id)?;
         let live = Live {
             stop: CancellationToken::new(),
+            stopped_by: Arc::new(Mutex::new(None)),
             inbox: Arc::new(Mutex::new(Vec::new())),
             questions: Arc::new(Mutex::new(HashMap::new())),
         };
@@ -1701,7 +1735,7 @@ impl Runner {
         mode: Mode,
     ) {
         let runner = self;
-        let Live { stop, inbox, questions } = live;
+        let Live { stop, stopped_by, inbox, questions } = live;
         let mut gone = false;
         let mut next = first;
         let ran = next.is_some();
@@ -1770,6 +1804,12 @@ impl Runner {
         }
         runner.changed.notify_waiters();
         let parked = runner.parked_turns().contains(&session_id) || runner.node_parked().contains(&session_id);
+        let who = stopped_by.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(by) = who
+            && runner.store.session(session_id).is_ok_and(|s| s.status == SessionStatus::Stopped)
+        {
+            let _ = runner.store.set_stopped_by(session_id, by.as_str());
+        }
         if ran && !parked {
             if let Ok(done) = runner.store.session(session_id)
                 && done.status == SessionStatus::Idle
@@ -1836,6 +1876,7 @@ impl Runner {
             let Ok(epoch) = self.begin_turn(session.id) else { continue };
             let live = Live {
                 stop: CancellationToken::new(),
+                stopped_by: Arc::new(Mutex::new(None)),
                 inbox: Arc::new(Mutex::new(Vec::new())),
                 questions: Arc::new(Mutex::new(HashMap::new())),
             };
@@ -1942,6 +1983,10 @@ impl Runner {
     fn tell_watchers(&self, finished: SessionId) {
         let Ok(mut watchers) = self.store.take_watchers(finished) else { return };
         let Ok(done) = self.store.session(finished) else { return };
+        let quiet = matches!(done.stopped_by.as_deref(), Some("user") | Some("supervisor"));
+        if quiet {
+            return;
+        }
         if let Some(parent) = done.parent {
             if self.store.session(parent).is_ok() && !watchers.contains(&parent) {
                 watchers.push(parent);
@@ -2997,6 +3042,7 @@ mod tests {
                 id,
                 Live {
                     stop: CancellationToken::new(),
+                    stopped_by: Arc::new(Mutex::new(None)),
                     inbox: Arc::new(Mutex::new(Vec::new())),
                     questions: Arc::new(Mutex::new(HashMap::new())),
                 },
@@ -3205,7 +3251,7 @@ mod tests {
         let (runner, s) = setup(script_agent("slow", &script));
         runner.send(&s, "x").unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(runner.interrupt(s.id));
+        assert!(runner.interrupt_by(s.id, StopBy::User));
         let done = wait_idle(&runner, s.id).await;
         assert_eq!(done.status, SessionStatus::Stopped);
         let msgs = runner.store().messages(s.id, 0).unwrap();
@@ -3222,7 +3268,7 @@ mod tests {
         runner.send(&s, "then this").unwrap();
         runner.send(&s, "and that").unwrap();
         assert_eq!(
-            runner.interrupt_returning_queued(s.id).map(|(texts, _)| texts),
+            runner.interrupt_returning_queued(s.id, StopBy::User).map(|(texts, _)| texts),
             Some(vec!["then this".to_string(), "and that".to_string()])
         );
         wait_idle(&runner, s.id).await;
@@ -3237,7 +3283,7 @@ mod tests {
             })
             .collect();
         assert!(notices.is_empty(), "{notices:?}");
-        assert_eq!(runner.interrupt_returning_queued(s.id), None);
+        assert_eq!(runner.interrupt_returning_queued(s.id, StopBy::User), None);
     }
 
     #[tokio::test]
@@ -3247,7 +3293,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         runner.send_reply(&s, "that pve node is hot", &[], false, None, Some("c-1")).unwrap();
         assert!(runner.store().client_send_seen(s.id, "c-1").unwrap());
-        let (texts, ids) = runner.interrupt_returning_queued(s.id).unwrap();
+        let (texts, ids) = runner.interrupt_returning_queued(s.id, StopBy::User).unwrap();
         assert_eq!(texts, vec!["that pve node is hot".to_string()]);
         assert_eq!(ids, vec!["c-1".to_string()]);
         assert!(
@@ -4249,7 +4295,7 @@ mod tests {
         agent.delay = 300;
         let (runner, s) = idle_chat(&agent).await;
         assert_eq!(runner.fold_idle(s.updated_at + 240_000), 1);
-        assert!(runner.interrupt(s.id));
+        assert!(runner.interrupt_by(s.id, StopBy::User));
         wait_idle(&runner, s.id).await;
         assert_eq!(folds(&rows(&runner, s.id)), 0);
     }
@@ -4261,7 +4307,7 @@ mod tests {
         let (runner, s) = idle_chat(&agent).await;
         assert_eq!(runner.fold_idle(s.updated_at + 240_000), 1);
         assert!(runner.is_running(s.id));
-        assert!(runner.interrupt(s.id));
+        assert!(runner.interrupt_by(s.id, StopBy::User));
         wait_idle(&runner, s.id).await;
         assert_eq!(runner.store().session(s.id).unwrap().status, SessionStatus::Idle);
         assert!(!runner.is_running(s.id));
@@ -4992,7 +5038,7 @@ mod tests {
     async fn a_stopped_outage_is_stopped_not_unavailable() {
         let (runner, s) = setup(Box::new(Down));
         runner.send(&s, "go").unwrap();
-        runner.interrupt(s.id);
+        runner.interrupt_by(s.id, StopBy::User);
         let done = wait_idle(&runner, s.id).await;
         assert_ne!(done.status, SessionStatus::Failed);
     }
@@ -5389,6 +5435,76 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_user_stop_of_a_session_tells_no_watchers_and_records_who_stopped_it() {
+        let script = r#"read p; sleep 5; echo '{"text":"late"}'"#;
+        let r = rig(script_agent("echo", script), true);
+        r.store.add_watch(r.worker.id, r.boss.id).unwrap();
+        r.runner.send(&r.worker, "go").unwrap();
+        assert!(until(|| r.store.session(r.worker.id).unwrap().status == SessionStatus::Running).await);
+        assert!(r.runner.interrupt_by(r.worker.id, StopBy::User));
+        wait_idle(&r.runner, r.worker.id).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(r.store.session(r.worker.id).unwrap().status, SessionStatus::Stopped);
+        assert_eq!(r.store.session(r.worker.id).unwrap().stopped_by.as_deref(), Some("user"));
+        assert!(boss_was_told(&r).is_empty(), "{:?}", boss_was_told(&r));
+    }
+
+    #[tokio::test]
+    async fn a_stop_by_the_supervisor_of_a_child_sends_the_supervisor_no_notice() {
+        let script = r#"read p; sleep 5; echo '{"text":"late"}'"#;
+        let r = rig(script_agent("echo", script), true);
+        r.store.add_watch(r.worker.id, r.boss.id).unwrap();
+        r.runner.send(&r.worker, "go").unwrap();
+        assert!(until(|| r.store.session(r.worker.id).unwrap().status == SessionStatus::Running).await);
+        assert!(r.runner.interrupt_by(r.worker.id, StopBy::Supervisor));
+        wait_idle(&r.runner, r.worker.id).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(r.store.session(r.worker.id).unwrap().stopped_by.as_deref(), Some("supervisor"));
+        assert!(boss_was_told(&r).is_empty(), "{:?}", boss_was_told(&r));
+    }
+
+    #[tokio::test]
+    async fn a_stop_by_any_other_actor_is_recorded_and_the_watchers_still_hear_it() {
+        let cases = [
+            (StopBy::AutopilotStuck, "autopilot_silent"),
+            (StopBy::AutopilotMissingCap, "autopilot_missing_cap"),
+            (StopBy::AutopilotMerge, "autopilot_merge"),
+            (StopBy::Escalation, "escalation"),
+            (StopBy::NodeLost, "node_lost"),
+        ];
+        for (by, expected) in cases {
+            let r = rig(script_agent("echo", r#"read p; sleep 5; echo '{"text":"late"}'"#), true);
+            r.store.add_watch(r.worker.id, r.boss.id).unwrap();
+            r.runner.send(&r.worker, "go").unwrap();
+            assert!(until(|| r.store.session(r.worker.id).unwrap().status == SessionStatus::Running).await, "{expected}");
+            assert!(r.runner.interrupt_by(r.worker.id, by), "{expected}");
+            wait_idle(&r.runner, r.worker.id).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(r.store.session(r.worker.id).unwrap().stopped_by.as_deref(), Some(expected));
+            let told = boss_was_told(&r);
+            assert!(told.iter().any(|t| t.contains(&format!("Session {}", r.worker.id))), "{expected}: {told:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_the_user_types_into_after_a_stop_is_no_longer_quiet() {
+        let script = r#"read p; sleep 0.2; echo '{"text":"done"}'"#;
+        let r = rig(script_agent("echo", script), true);
+        r.store.add_watch(r.worker.id, r.boss.id).unwrap();
+        r.runner.send(&r.worker, "go").unwrap();
+        assert!(until(|| r.store.session(r.worker.id).unwrap().status == SessionStatus::Running).await);
+        assert!(r.runner.interrupt_by(r.worker.id, StopBy::User));
+        wait_idle(&r.runner, r.worker.id).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(r.store.session(r.worker.id).unwrap().stopped_by.as_deref(), Some("user"));
+        assert!(boss_was_told(&r).is_empty(), "{:?}", boss_was_told(&r));
+        r.runner.send(&r.worker, "again").unwrap();
+        wait_idle(&r.runner, r.worker.id).await;
+        assert!(until(|| r.store.messages(r.boss.id, 0).unwrap().iter().any(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains(&format!("Judge worker {}", r.worker.id))))).await, "{:?}", boss_was_told(&r));
+        assert_eq!(r.store.session(r.worker.id).unwrap().stopped_by, None, "running again clears it");
     }
 
     #[tokio::test]
@@ -6156,7 +6272,7 @@ mod deferred_tests {
         idle(&r.runner, r.worker.id).await;
         r.runner.tell(&r.boss, "judge worker", Origin::new("judge", Some(r.worker.id))).unwrap();
         assert_eq!(r.store.open_items(r.boss.id).unwrap().len(), 1);
-        r.runner.stop(r.worker.id);
+        r.runner.stop(r.worker.id, StopBy::User);
         r.worker_log.lock().unwrap().clear();
         r.runner.send(&r.worker, "carry on").unwrap();
         started(&r, &r.worker_log).await;
@@ -6340,7 +6456,7 @@ mod deferred_tests {
             r.runner.send(&r.boss, "go").unwrap();
             started(&r, &r.boss_log).await;
             r.runner.tell(&r.boss, "finished while you worked", Origin::new("watch", Some(r.worker.id))).unwrap();
-            r.runner.interrupt(r.boss.id);
+            r.runner.interrupt_by(r.boss.id, StopBy::User);
             idle(&r.runner, r.boss.id).await;
             let _ = keep;
             (r.boss.id, r.worker.id)

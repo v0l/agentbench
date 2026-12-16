@@ -894,7 +894,7 @@ impl StoreApi {
         }
         let other = self.managed(me, args)?;
         if let Ok(runner) = self.runner.get() {
-            runner.interrupt(other.id);
+            runner.interrupt_by(other.id, crate::runner::StopBy::Supervisor);
             runner.end(other.id);
         }
         self.store.delete_session(other.id).map_err(|e| e.0)?;
@@ -1541,6 +1541,10 @@ impl Api for StoreApi {
                 if prompt.is_none() && issue.is_none() {
                     return Err("give a `prompt`, or an `issue` to work from".into());
                 }
+                let taken = match &place {
+                    Place::Existing { worktree_id } => Some(*worktree_id),
+                    _ => None,
+                };
                 let new = NewSession {
                     parent: Some(session),
                     project_id: project,
@@ -1570,10 +1574,24 @@ impl Api for StoreApi {
                     )
                     .map_err(|e| e.0)?;
                 }
+                let linked = match (taken, issue) {
+                    (Some(worktree_id), None) => s.issue_of_worktree(worktree_id).map_err(|e| e.0)?,
+                    _ => None,
+                };
+                if let Some(i) = linked {
+                    if s.session(started.id).map_err(|e| e.0)?.issue_id.is_none() {
+                        s.set_session_issue(started.id, i).map_err(|e| e.0)?;
+                        if own(i)?.state != IssueState::Doing {
+                            s.update_issue(i, &IssuePatch { state: Some(IssueState::Doing), ..Default::default() }).map_err(|e| e.0)?;
+                        }
+                    }
+                    runner.link_worker(started.id, i, project);
+                }
                 json!({
                 "session": started.id,
                 "title": started.title,
                 "agent": started.agent,
+                "issue": s.session(started.id).map_err(|e| e.0)?.issue_id,
                 "worktree": s.worktree(started.worktree_id).ok().map(|w| w.label()),
                 "cwd": started.cwd,
                 "project": other_project,
@@ -1789,7 +1807,7 @@ impl Api for StoreApi {
             "stop_session" => {
                 let other = self.managed(&me, args)?;
                 let runner = self.runner.get()?;
-                let was_running = runner.interrupt(other.id);
+                let was_running = runner.interrupt_by(other.id, crate::runner::StopBy::Supervisor);
                 json!({ "stopped": other.id, "was_running": was_running })
             }
             "close_session" => self.close_session(args, &me, (!everywhere).then_some(project))?,
@@ -2017,7 +2035,7 @@ impl Api for StoreApi {
                             }
                             let _ = s.remove_worker(other.id);
                             if let Ok(runner) = self.runner.get() {
-                                runner.interrupt(other.id);
+                                runner.interrupt_by(other.id, crate::runner::StopBy::Supervisor);
                                 runner.end(other.id);
                             }
                             s.delete_session(other.id).map_err(|e| e.0)?;
