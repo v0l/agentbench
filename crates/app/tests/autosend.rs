@@ -21,7 +21,7 @@ fn chat(on: bool) -> (Rig, Harness<'static, App>, SessionId) {
     let session =
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
-    until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
     h.state_mut().voice_test_clock(100.0);
     h.run_steps(2);
     (rig, h, session.id)

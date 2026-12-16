@@ -32,7 +32,7 @@ fn sending_a_three_line_draft(size: [f32; 2], inertia: f32) -> Vec<String> {
     let mut h = harness_at(rig.url.clone(), size);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 60);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 60);
     h.run_steps(6);
     assert!(h.state().follows(s.id), "following before the draft");
     click(&mut h, size[0] * 0.6, size[1] - 65.0);

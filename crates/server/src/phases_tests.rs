@@ -144,3 +144,38 @@ fn a_label_free_transcript_of_other_commands_never_counts_a_cycle() {
     assert_eq!((p.tools.broad_runs, p.tools.broad_cycle_secs), (0, 0));
     assert_eq!(p.tools.other_secs, 200);
 }
+
+#[test]
+fn retry_next_at_reads_the_notice_time() {
+    let midnight = 86_400_000;
+    let ten = 10 * 3_600_000;
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 10:00 UTC", ten + 10_000), Some(ten + 10_000));
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 10:01 UTC", ten + 50_000), Some(ten + 60_000));
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 00:05 UTC", midnight - 5 * 60_000 + 10_000), Some(midnight + 5 * 60_000));
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 23:59 UTC", midnight - 50_000), Some(midnight - 50_000));
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 00:05 UTC", midnight - 5 * 60_000), Some(midnight + 5 * 60_000));
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 23:59 UTC", midnight - 10 * 60_000), Some(midnight - 10 * 60_000 + 9 * 60_000));
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 10:30 UTC", 10 * 3_600_000), Some(10 * 3_600_000 + 30 * 60_000));
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 10:00 UTC", 10 * 3_600_000), Some(10 * 3_600_000));
+    assert_eq!(retry_next_at("provider unreachable, retrying (1), next at 24:00 UTC", midnight), None);
+    assert_eq!(retry_next_at("provider unreachable, retrying (1)", midnight), None);
+    assert_eq!(retry_next_at("quota exhausted, resumes at 10:00 UTC", midnight), None);
+}
+
+#[test]
+fn provider_wait_reads_the_last_notice_only() {
+    let store = crate::store::Store::memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("demo");
+    crate::git::testing::repo(&repo);
+    let project = crate::projects::add(&store, &repo, None, false).unwrap();
+    let tree = store.main_worktree(project.id).unwrap();
+    let sid = store.add_session(tree.id, "echo", "echo", None, None).unwrap().id;
+    assert_eq!(provider_wait(&store, sid), None);
+    let at = store.add_message(sid, &Entry::User { text: "go".into(), attachments: vec![], from: vec![] }).unwrap().created_at;
+    let next = retry_next_at("provider unreachable, retrying (1), next at 23:59 UTC", at).unwrap();
+    store.add_message(sid, &Entry::Warning { text: "provider unreachable, retrying (1), next at 23:59 UTC".into() }).unwrap();
+    assert_eq!(provider_wait(&store, sid), Some((at, next)));
+    store.add_message(sid, &Entry::Assistant { text: "carrying on".into() }).unwrap();
+    assert_eq!(provider_wait(&store, sid), None);
+}
