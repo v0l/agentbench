@@ -298,6 +298,9 @@ impl App {
                             Step::Finish => finish(ui, &mut ob),
                         }
                     });
+                if matches!(ob.step, Step::Welcome) && ob.working.is_empty() {
+                    note(ui, "Next is off: set up one provider first, or skip for now.", FAULT);
+                }
                 footer(ui, |ui| match ob.step {
                     Step::Welcome => {
                         let ready = !ob.working.is_empty();
@@ -676,6 +679,9 @@ fn endpoint(
         let ready = (!p.url.trim().is_empty() || !kind.default_url().is_empty())
             && (!kind.needs_key() || p.has_key || !p.key.trim().is_empty());
         let testing = busy.contains(&kind);
+        if !ready {
+            note(ui, "Test and save are off: an address and an api key needed.", FAULT);
+        }
         ui.horizontal(|ui| {
             let label = if testing { "testing" } else { "test" };
             if act_key(ui, Key::new(label).solid(READOUT).min_width(100.0).enabled(ready && !testing), "test connection").clicked() {

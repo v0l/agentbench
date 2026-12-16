@@ -49,6 +49,19 @@ fn a_pasted_pairing_link_enables_save_with_an_empty_agent_model() {
 }
 
 #[test]
+fn the_add_workspace_key_says_why_it_is_off_at_every_width() {
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        let rig = rig();
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_add_workspace_form();
+        h.run_steps(3);
+        assert!(h.get_by_label("add").accesskit_node().is_disabled());
+        h.get_by_label_contains("a server address and token needed");
+    }
+}
+
+#[test]
 fn this_machine_saves_with_an_empty_agent_model_and_the_agent_page_says_what_it_needs() {
     let (_rig, mut h) = remote_settings_with_empty_agent([1280.0, 800.0]);
     h.state_mut().settings_use_this_machine();
