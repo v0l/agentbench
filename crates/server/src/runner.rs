@@ -454,6 +454,10 @@ impl Runner {
         &self.store
     }
 
+    pub fn tools_handle(&self) -> crate::tools::Handle {
+        self.me.clone()
+    }
+
     pub fn tools(&self) -> &dyn Api {
         self.api.as_ref()
     }

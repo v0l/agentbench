@@ -3280,6 +3280,86 @@ mod tests {
         assert_eq!(got["comments_total"], 30);
     }
 
+    fn with_runner(b: &Boss, base: crate::agent::native::Model) -> (StoreApi, crate::runner::Runner) {
+        let runner = crate::runner::Runner::new(b.s.clone(), vec![]);
+        *runner.base.lock().unwrap_or_else(|e| e.into_inner()) =
+            crate::runner::Base { model: Some(base), ..Default::default() };
+        let api = StoreApi::notifying(b.s.clone(), Default::default(), runner.tools_handle());
+        (api, runner)
+    }
+
+    fn base_model() -> crate::agent::native::Model {
+        crate::agent::native::Model {
+            model: "code".into(),
+            low: crate::agent::native::Level { model: "code-low".into(), ..Default::default() },
+            medium: crate::agent::native::Level { model: "code-med".into(), ..Default::default() },
+            high: crate::agent::native::Level { model: "code-x-high".into(), ..Default::default() },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn set_model_moves_an_idle_session_and_names_what_it_resolved_to() {
+        let b = boss();
+        let (api, _runner) = with_runner(&b, base_model());
+        b.s.set_setting(agentbench_core::TOP_MODEL_SETTING, "code-x-high").unwrap();
+        let out = api
+            .call("set_model", &json!({"id": b.worker.to_string(), "model": "high", "force": true}), b.boss)
+            .unwrap();
+        assert_eq!(out["model"], "code-x-high");
+        assert_eq!(b.s.session(b.worker).unwrap().model.as_deref(), Some("code-x-high"));
+        assert!(out["note"].as_str().unwrap().contains("most expensive"), "{out}");
+        let feed: Vec<String> = b.s.autopilot_log(20).unwrap().into_iter().map(|a| a.text).collect();
+        assert!(feed.iter().any(|l| l.contains("code-x-high")), "{feed:?}");
+        let low = api.call("set_model", &json!({"id": b.worker.to_string(), "model": "low"}), b.boss).unwrap();
+        assert_eq!(low["model"], "code-low");
+        assert_eq!(low["note"], json!(""));
+    }
+
+    #[test]
+    fn set_model_refuses_a_model_the_server_cannot_name_and_lists_its_own() {
+        let b = boss();
+        let (api, _runner) = with_runner(&b, base_model());
+        let why = api
+            .call("set_model", &json!({"id": b.worker.to_string(), "model": "no-such-model"}), b.boss)
+            .unwrap_err();
+        assert!(why.contains("code-low"), "{why}");
+        assert!(why.contains("code-med") && why.contains("code-x-high"), "{why}");
+        assert_eq!(b.s.session(b.worker).unwrap().model, None, "a refused change left the session alone");
+    }
+
+    #[test]
+    fn the_top_model_blocks_a_start_and_an_explicit_yes_passes_it() {
+        let b = boss();
+        let (api, runner) = with_runner(&b, base_model());
+        b.s.set_setting(agentbench_core::TOP_MODEL_SETTING, "code-x-high").unwrap();
+        assert!(!runner.top_model_allowed(b.project, "code-x-high", false));
+        assert!(runner.top_model_allowed(b.project, "code-x-high", true));
+        assert!(runner.top_model_allowed(b.project, "code-low", false));
+        let why = api
+            .call(
+                "start_session",
+                &json!({"prompt": "go", "model": "high"}),
+                b.boss,
+            )
+            .unwrap_err();
+        assert!(why.contains("most expensive"), "{why}");
+    }
+
+    #[test]
+    fn list_models_names_the_model_of_every_level_with_its_price() {
+        let b = boss();
+        let (api, _runner) = with_runner(&b, base_model());
+        let table = api.call("list_models", &json!({}), b.boss).unwrap();
+        let rows = table["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["level"], "low");
+        assert_eq!(rows[0]["model"], "code-low");
+        assert_eq!(rows[1]["model"], "code-med");
+        assert_eq!(rows[2]["model"], "code-x-high");
+        assert_eq!(table["top_model"], "");
+    }
+
     #[test]
     fn depends_on_round_trips_through_the_tools() {
         let s = Store::memory().unwrap();
