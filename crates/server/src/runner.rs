@@ -315,6 +315,7 @@ impl Runner {
         if let Some(hint) = self.quotas.observe(quota, now) {
             self.notify_model(&hint.model, &hint.text, hint.exhausted, now);
         }
+        let _ = self.store.usage_changed();
         self.changed.notify_waiters();
     }
 
@@ -351,6 +352,7 @@ impl Runner {
     fn expire_quotas_at(&self, now: i64) {
         for q in self.quotas.expire(now) {
             self.notify_model(&q.model, &format!("Quota {} reset", q.window), false, now);
+            let _ = self.store.usage_changed();
         }
         self.quotas.unblock(now);
     }

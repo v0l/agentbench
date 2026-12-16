@@ -1360,6 +1360,10 @@ impl Store {
         Ok(self.db().query_row("SELECT COALESCE(MAX(id), 0) FROM changes", [], |r| r.get(0))?)
     }
 
+    pub fn usage_changed(&self) -> Result<()> {
+        Store::changed(&self.db(), "usage", 0)
+    }
+
     pub fn attention_rows(&self) -> Result<Vec<crate::attention::Row>> {
         let db = self.db();
         let mut stmt = db.prepare(
