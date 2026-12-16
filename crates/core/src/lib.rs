@@ -338,12 +338,8 @@ pub struct Project {
     pub sign_commits: bool,
     #[serde(default)]
     pub default_branch: Option<String>,
-    /// The git remote ship pushes to, for pushes, branch pushes and pull requests. Unset is the
-    /// default rule: `origin` when it exists, otherwise the first remote.
     #[serde(default)]
     pub ship_remote: Option<String>,
-    /// When the main branch push is refused as protected: never makes it a plain error,
-    /// `protected only` opens one pull request, `always` always does.
     #[serde(default)]
     pub open_pull_requests: OpenPullRequests,
     #[serde(default)]
@@ -525,12 +521,8 @@ impl PullRequest {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpenPullRequests {
-    /// Never open one: a protected rejection is a plain unshipped error for a human to decide.
     Never,
-    /// Open a pull request on every ship, protected or not.
     Always,
-    /// The main branch is protected: push the issue branch and open a pull request on the
-    /// remote it lives on.
     #[default]
     #[serde(other)]
     Protected,
