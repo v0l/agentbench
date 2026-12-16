@@ -393,7 +393,28 @@ impl RemoteHost {
     }
 }
 
-pub fn git_identity_env(dir: &Path) -> Vec<(String, String)> {
+type Identity = Vec<(String, String)>;
+
+#[derive(Default)]
+pub struct IdentityByRoot(Mutex<HashMap<PathBuf, Identity>>);
+
+impl IdentityByRoot {
+    pub fn get(&self, root: &Path, read: impl FnOnce(&Path) -> Identity) -> Identity {
+        if let Some(found) = self.0.lock().unwrap().get(root) {
+            return found.clone();
+        }
+        let read_once = read(root);
+        self.0.lock().unwrap().entry(root.to_path_buf()).or_insert(read_once).clone()
+    }
+}
+
+static IDENTITY_FOR_LIFE_OF_PROCESS: std::sync::OnceLock<IdentityByRoot> = std::sync::OnceLock::new();
+
+pub fn git_identity_env(dir: &Path) -> Identity {
+    IDENTITY_FOR_LIFE_OF_PROCESS.get_or_init(IdentityByRoot::default).get(dir, read_git_identity)
+}
+
+pub fn read_git_identity(dir: &Path) -> Identity {
     let read = |key: &str| {
         let mut cmd = std::process::Command::new("git");
         if dir.is_dir() {

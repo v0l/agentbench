@@ -164,6 +164,21 @@ fn the_identity_is_read_from_the_session_root_every_time() {
     assert_eq!(name(b.path()).as_deref(), Some("Repo B"));
 }
 
+#[test]
+fn a_second_read_for_the_same_root_does_not_spawn_again() {
+    let cache = agent_native::remote::IdentityByRoot::default();
+    let reads = std::cell::Cell::new(0);
+    let read = |_: &Path| {
+        reads.set(reads.get() + 1);
+        vec![("GIT_AUTHOR_NAME".to_string(), "X".to_string())]
+    };
+    let root = Path::new("/one");
+    assert_eq!(cache.get(root, read), cache.get(root, read));
+    assert_eq!(reads.get(), 1);
+    cache.get(Path::new("/two"), read);
+    assert_eq!(reads.get(), 2);
+}
+
 #[tokio::test]
 async fn a_call_on_the_primary_has_no_identity_env_added() {
     let dir = tempfile::tempdir().unwrap();
