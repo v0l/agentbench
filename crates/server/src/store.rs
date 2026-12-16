@@ -1294,6 +1294,7 @@ impl Store {
             }
         }
         conn.execute_batch(AFTER_COLUMNS)?;
+        conn.execute_batch(crate::ctx::SCHEMA)?;
         for (table, column, definition) in LATE_COLUMNS {
             let present = conn
                 .prepare(&format!("PRAGMA table_info({table})"))?
@@ -1371,6 +1372,10 @@ impl Store {
 
     pub fn cursor(&self) -> Result<Id> {
         Ok(self.db().query_row("SELECT COALESCE(MAX(id), 0) FROM changes", [], |r| r.get(0))?)
+    }
+
+    pub fn usage_changed(&self) -> Result<()> {
+        Store::changed(&self.db(), "usage", 0)
     }
 
     pub fn attention_rows(&self) -> Result<Vec<crate::attention::Row>> {
@@ -2878,11 +2883,11 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
+        db.execute("DELETE FROM ctx_chunks WHERE session_id = ?1", [id])?;
         if db.execute("DELETE FROM sessions WHERE id = ?1", [id])? == 0 {
             return Err(not_found("session", id));
         }
-        db.execute("DELETE FROM settings WHERE key = ?1", [format!("no_plan_{id}")])?;
-        db.execute("DELETE FROM device_leases WHERE session = ?1", [id])?;
+        db.execute("DELETE FROM settings WHERE key = ?1", [format!("no_plan_{id}")])?;        db.execute("DELETE FROM device_leases WHERE session = ?1", [id])?;
         Store::changed(&db, "session", id)?;
         // A vanished worktree only stays listed so its sessions can be read; once the
         // last one is deleted there is nothing left to show.
