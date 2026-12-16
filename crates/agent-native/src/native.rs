@@ -2373,6 +2373,7 @@ impl Agent for Native {
             super::ctx::limit_for(window, at, &super::ctx::MEASURED, "bash")
         };
         let mut crowded = Usage::default();
+        let mut rolled_in_turn = false;
         for _ in 0..model.steps.max(1) {
             if io.stopped() {
                 return Err("stopped".into());
@@ -2385,6 +2386,7 @@ impl Agent for Native {
                 crowded.window = window;
                 crowded.past(base.compact_at)
             } {
+                rolled_in_turn = true;
                 match roll(&model, &mut messages, window, self.patience, &self.pace, io).await {
                     Ok(()) => crowded.context = 0,
                     Err(e) if io.stopped() => return Err(e),
@@ -2445,23 +2447,24 @@ impl Agent for Native {
                 io.emit(Event::Usage(Usage { model: String::new(), ..u }));
             }
             let watched_usage = Usage { context: crowded.context, window, ..Usage::default() };
-            if base.context_warn_share > 0 && !warned_context && watched_usage.past(base.context_warn_share) {
+            if base.context_warn_share > 0 && !warned_context && base.compact_at > 0 && rolled_in_turn && watched_usage.past(base.context_warn_share) {
                 warned_context = true;
-                let percent = if window == 0 {
-                    base.context_warn_share
-                } else {
-                    watched_usage.context.saturating_mul(100) / window
-                };
+                let percent = watched_usage
+                    .context
+                    .saturating_mul(100)
+                    .checked_div(window)
+                    .unwrap_or(base.context_warn_share);
                 let text = super::ctx::context_notice(percent);
                 io.emit(Event::Notice(text.clone()));
                 messages.push(json!({ "role": "user", "content": text }));
             }
-            if base.context_stop_share > 0 && watched_usage.past(base.context_stop_share) {
-                let percent = if window == 0 {
-                    base.context_stop_share
-                } else {
-                    watched_usage.context.saturating_mul(100) / window
-                };
+            let compaction_has_run = base.compact_at > 0 && rolled_in_turn;
+            if base.context_stop_share > 0 && compaction_has_run && watched_usage.past(base.context_stop_share) {
+                let percent = watched_usage
+                    .context
+                    .saturating_mul(100)
+                    .checked_div(window)
+                    .unwrap_or(base.context_stop_share);
                 let ask = super::ctx::context_stop_notice(percent);
                 io.emit(Event::Notice(ask.clone()));
                 io.emit(Event::NeedsFreshSession);
@@ -2490,7 +2493,7 @@ impl Agent for Native {
             if reply.thought || !reply.text.trim().is_empty() {
                 streak = None;
             }
-            if reply.text.trim().is_empty() {
+            if reply.text.trim().is_empty() && reply.calls.is_empty() {
                 empty_completions += 1;
                 if empty_completions >= base.degenerate_completions as usize {
                     io.emit(Event::RouteMisbehaving(format!(
