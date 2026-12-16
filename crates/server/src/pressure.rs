@@ -147,7 +147,6 @@ pub fn worst_contributor(areas: &[AreaReading]) -> Option<(&AreaReading, &Contri
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Changed { from: PressureState, to: PressureState, reason: String, cap: u32 },
-    Step { cap: u32 },
 }
 
 fn push_window(w: &mut VecDeque<(i64, f32)>, now: i64, v: Option<f32>) {
@@ -344,6 +343,7 @@ impl Monitor {
             swap_space_pct,
             swap_rate,
             mem_available: r.mem_available,
+            mem_total: r.mem_total,
             largest_worker: None,
             memory_stall: r.memory_some10.zip(r.memory_some60),
             owners: BTreeMap::new(),
@@ -365,8 +365,7 @@ impl Monitor {
         raw.owners = self.owners(l);
         raw.largest_worker = self.largest_worker();
         let view = self.without_intentional(&raw, l);
-        let before = self.last_cap.unwrap_or(configured);
-        let changed = self.history.observe(&view, l, configured, now);
+        let changed = self.history.observe(&view, l, now);
         self.view = view;
         self.note_intentional(&raw, l);
         self.readings = r;
@@ -377,13 +376,8 @@ impl Monitor {
         if let Some((from, to)) = changed {
             let reason = if to == PressureState::Ok { format!("calm for {} min", l.cooldown_ms / 60_000) } else { self.reason.clone() };
             events.push(Event::Changed { from, to, reason, cap });
-        } else if self.history.state == PressureState::Ok && self.history.recover.is_some() && cap > before {
-            events.push(Event::Step { cap });
         }
-        if self.history.state == PressureState::Ok && self.history.recover.is_some() && cap >= configured {
-            self.history.recover = None;
-        }
-        if self.history.state == PressureState::Ok && self.history.recover.is_none() {
+        if self.history.state == PressureState::Ok {
             self.notified = false;
         }
         self.last_cap = Some(cap);
@@ -658,10 +652,10 @@ pub(crate) mod tests {
         let l = Limits::default();
         assert!(run(&mut m, &PressureReadings { io_devices: vec![dev("nvme1n1", "/mnt/data", 85.0, false)], ..calm() }, 0, 50 * S).is_empty());
         let ev = run(&mut m, &PressureReadings { io_devices: vec![dev("nvme1n1", "/mnt/data", 85.0, false)], ..calm() }, 60 * S, 60 * S);
-        assert!(matches!(&ev[..], [Event::Changed { to: PressureState::Pressure, cap: 4, .. }]), "{ev:?}");
-        assert_eq!(m.effective_cap(8, 60 * S, &l), 4);
+        assert!(matches!(&ev[..], [Event::Changed { to: PressureState::Pressure, cap: 7, .. }]), "{ev:?}");
+        assert_eq!(m.effective_cap(8, 60 * S, &l), 7);
         assert_eq!(m.effective_cap(1, 60 * S, &l), 1);
-        assert_eq!(m.effective_cap(3, 60 * S, &l), 1);
+        assert_eq!(m.effective_cap(3, 60 * S, &l), 2);
         assert!(m.reason().starts_with("disk nvme1n1 (/mnt/data) busy 85 percent over 10 s and 85 percent over 60 s"), "{}", m.reason());
     }
 
@@ -779,7 +773,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn clearing_waits_five_minutes_then_adds_one_worker_every_two() {
+    fn clearing_waits_five_minutes_then_the_whole_cap_is_back_at_once() {
         let mut m = Monitor::default();
         let l = Limits::default();
         run(&mut m, &busy(), 0, 60 * S);
@@ -787,9 +781,25 @@ pub(crate) mod tests {
         let cleared = 370 * S;
         run(&mut m, &calm(), 70 * S, cleared);
         assert_eq!(m.state(), PressureState::Ok);
-        assert_eq!(m.effective_cap(8, cleared + 110 * S, &l), 4);
-        assert_eq!(m.effective_cap(8, cleared + 120 * S, &l), 5);
-        assert_eq!(m.effective_cap(8, cleared + 359 * S, &l), 6);
+        assert_eq!(m.effective_cap(8, cleared, &l), 8);
+        assert_eq!(m.effective_cap(8, cleared + S, &l), 8);
+    }
+
+    #[test]
+    fn slots_held_back_are_the_excess_over_the_line_in_whole_workers() {
+        let at = |available_gib: u64, worker_gib: u64| PressureReadings {
+            mem_total: Some(200 * GIB),
+            mem_available: Some(available_gib * GIB),
+            worker_resident: Some(worker_gib * GIB),
+            ..calm()
+        };
+        let mut m = Monitor::default();
+        run(&mut m, &at(20, 12), 0, 90 * S);
+        assert_eq!(m.state(), PressureState::Pressure);
+        assert_eq!(m.cap(8, &Limits::default()), 6, "20 GB over the line with 12 GB workers holds exactly 2 back");
+        let mut small = Monitor::default();
+        run(&mut small, &at(38, 12), 0, 90 * S);
+        assert_eq!(small.cap(8, &Limits::default()), 7, "at least one slot, never more than the excess needs");
     }
 
     #[test]
@@ -844,8 +854,8 @@ pub(crate) mod tests {
         let snap = m.snapshot(8, 6, 120 * S, &l);
         assert!(snap.not_workers);
         assert!(snap.reason.contains("transmission-da, not caused by workers"), "{}", snap.reason);
-        assert_eq!(snap.effective_cap, 6, "the six running workers are not cut");
-        assert_eq!(m.decision(8, 0, 120 * S, &l).effective_cap, 4);
+        assert_eq!(snap.effective_cap, 7, "the six running workers are not cut");
+        assert_eq!(m.decision(8, 0, 120 * S, &l).effective_cap, 7);
         for running in 0..8 {
             let d = m.decision(8, running, 120 * S, &l);
             assert!(d.effective_cap >= running.min(8), "running {running} cap {}", d.effective_cap);
@@ -858,11 +868,11 @@ pub(crate) mod tests {
         m.set_culprits(foreign_disk(session_contributor(1, 2043, "Basalt comparison", 0.9, "80MB/s")));
         let l = Limits::default();
         run(&mut m, &busy(), 0, 120 * S);
-        let d = m.decision(8, 6, 120 * S, &l);
-        assert_eq!(d.effective_cap, 4);
+        let d = m.decision(8, 7, 120 * S, &l);
+        assert_eq!(d.effective_cap, 7);
         assert!(!d.admit);
         assert!(d.reason.text.contains("our sessions") && !d.reason.text.contains("not caused"), "{}", d.reason.text);
-        assert!(!m.snapshot(8, 6, 120 * S, &l).not_workers);
+        assert!(!m.snapshot(8, 7, 120 * S, &l).not_workers);
     }
 
     #[test]
