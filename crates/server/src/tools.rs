@@ -3489,10 +3489,8 @@ mod tests {
         let (api, _runner) = with_runner(&b, base_model());
         let dir = tempfile::tempdir().unwrap();
         let sup = crate::projects::ensure_supervisor(&b.s, &dir.path().join("sup")).unwrap();
-        let child = b
-            .s
-            .add_session(b.s.main_worktree(sup.id).unwrap().id, "native", "child", Some(b.boss), None)
-            .unwrap();
+        let child = b.s.add_session(b.s.main_worktree(sup.id).unwrap().id, "native", "child", None, None).unwrap();
+        b.s.set_parent(child.id, Some(b.boss)).unwrap();
         crate::autopilot::mark_human(&b.s, &b.s.session(child.id).unwrap());
         let why = api.call("set_model", &json!({"id": child.id.to_string(), "model": "low"}), b.boss).unwrap_err();
         assert!(why.contains("they are driving it"), "{why}");
