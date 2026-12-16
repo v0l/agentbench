@@ -1,9 +1,10 @@
 use agentbench_core::{
-    AutoMerge, Automation, Comment, Entry, Id, Issue, IssuePatch, IssueSource, IssueState, Message, MergeMethod, MergeMode, PostMode, PrCheck, PullRequest, Tracker, Trust, NewComment, NewIssue,
+    AutoMerge, Automation, ChangeEntry, Comment, Entry, Id, Issue, IssuePatch, IssueSource, IssueState, Message, MergeMethod, MergeMode, PostMode, PrCheck, PullRequest, Tracker, Trust, NewComment, NewIssue,
     Project, ProjectPatch, Risky, Session, SessionId, SessionStatus, Usage, Vision, VisionBody, Worktree,
 };
 use crate::memory::{Memory, Scope};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -373,6 +374,12 @@ CREATE TABLE issue_waits (
     merge_ms INTEGER,
     nosession_ms INTEGER
 );
+"#,
+    r#"
+CREATE INDEX IF NOT EXISTS changes_id ON changes(id);
+CREATE INDEX IF NOT EXISTS changes_kind_ref_id ON changes(kind, ref_id, id);
+CREATE INDEX IF NOT EXISTS verdicts_session_id ON verdicts(session, id);
+CREATE INDEX IF NOT EXISTS issues_state ON issues(state, project_id);
 "#,
 ];
 
@@ -841,23 +848,34 @@ pub struct SeenTree {
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
     memory: Arc<Memory>,
+    /// Settings a read has already seen, dropped when that key is written.
+    cached_settings: Arc<Mutex<HashMap<String, String>>>,
 }
 
 #[derive(Clone)]
 pub struct WeakStore {
     conn: std::sync::Weak<Mutex<Connection>>,
     memory: std::sync::Weak<Memory>,
+    cached_settings: std::sync::Weak<Mutex<HashMap<String, String>>>,
 }
 
 impl WeakStore {
     pub fn upgrade(&self) -> Option<Store> {
-        Some(Store { conn: self.conn.upgrade()?, memory: self.memory.upgrade()? })
+        Some(Store {
+            conn: self.conn.upgrade()?,
+            memory: self.memory.upgrade()?,
+            cached_settings: self.cached_settings.upgrade()?,
+        })
     }
 }
 
 impl Store {
     pub fn downgrade(&self) -> WeakStore {
-        WeakStore { conn: Arc::downgrade(&self.conn), memory: Arc::downgrade(&self.memory) }
+        WeakStore {
+            conn: Arc::downgrade(&self.conn),
+            memory: Arc::downgrade(&self.memory),
+            cached_settings: Arc::downgrade(&self.cached_settings),
+        }
     }
 }
 
@@ -886,6 +904,7 @@ fn proposal_row(row: &Row) -> rusqlite::Result<Option<agentbench_core::Proposal>
 }
 
 const ISSUE_SUMMARY: &str = "id, project_id, title, '' AS body, state, priority, labels, goal, off_vision, source, external_number, external_url, external_author, external_updated_at, trust, ready_by, held, model_level, created_at, updated_at";
+const ISSUE_LIST: &str = "id, project_id, title, '' AS body, state, priority, labels, goal, off_vision, source, external_number, external_url, external_author, external_updated_at, trust, ready_by, held, model_level, created_at, updated_at, length(body) AS body_length";
 
 #[derive(Clone, Debug, Default)]
 pub struct IssuePage {
@@ -1132,6 +1151,18 @@ fn message_row(row: &Row) -> rusqlite::Result<Message> {
     })
 }
 
+fn grouped_rows(db: &Connection, cursor: Id, limit: usize) -> Result<(Id, Vec<ChangeEntry>)> {
+    let mut stmt = db.prepare(
+        "SELECT kind, ref_id, MAX(id), COUNT(*) FROM changes WHERE id > ?1 GROUP BY kind, ref_id ORDER BY MIN(id) LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![cursor, limit as i64], |r| {
+        Ok(ChangeEntry { kind: r.get(0)?, r#ref: r.get(1)?, last_id: r.get(2)?, rows: r.get::<_, i64>(3)? as usize })
+    })?;
+    let out: Vec<ChangeEntry> = rows.collect::<rusqlite::Result<_>>()?;
+    let next = out.first().map(|e| e.last_id).unwrap_or(cursor);
+    Ok((next, out))
+}
+
 fn not_found(what: &str, id: impl std::fmt::Display) -> StoreError {
     StoreError(format!("{what} {id} not found"))
 }
@@ -1299,7 +1330,11 @@ impl Store {
             conn.execute_batch("ALTER TABLE pull_requests ADD COLUMN trust TEXT NOT NULL DEFAULT 'trusted';")?;
         }
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        let store = Store { conn: Arc::new(Mutex::new(conn)), memory: Arc::new(memory) };
+        let store = Store {
+            conn: Arc::new(Mutex::new(conn)),
+            memory: Arc::new(memory),
+            cached_settings: Arc::new(Mutex::new(HashMap::new())),
+        };
         if store.setting(WIRE_TRANSCRIPTS)?.is_none() {
             store.convert_native_transcripts()?;
         }
@@ -1394,11 +1429,61 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// One entry per thing that changed since `cursor`, oldest first, each with the largest change id
+    /// that belongs to it. The cursor handed back is the smallest of those, so a client that reads at
+    /// it again sees every row still above it, of any kind, and nothing is missed.
+    pub fn changes_grouped(&self, cursor: Id, limit: usize) -> Result<(Id, Vec<ChangeEntry>)> {
+        let db = self.db();
+        let mut out: Vec<ChangeEntry> = Vec::new();
+        let mut next = cursor;
+        loop {
+            let (above, more) = grouped_rows(&db, next, limit)?;
+            out.extend(more);
+            if above <= next || out.iter().any(|e| e.last_id >= above) {
+                break;
+            }
+            next = above;
+        }
+        out.dedup_by(|a, b| a.kind == b.kind && a.r#ref == b.r#ref);
+        out.sort_by_key(|e| e.last_id);
+        let cursor = out.first().map(|e| e.last_id).unwrap_or(cursor);
+        Ok((cursor, out))
+    }
+
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .db()
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
             .optional()?)
+    }
+
+    /// Every one of these keys in one pass over the index, so a list of things each with a setting of
+    /// its own costs one read instead of one per thing.
+    pub fn settings(&self, keys: &[String]) -> Result<HashMap<String, String>> {
+        if keys.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let db = self.db();
+        let cached = self.cached_settings.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map: HashMap<String, String> =
+            keys.iter().filter_map(|k| cached.get(k).map(|v| (k.clone(), v.clone()))).collect();
+        let missing: Vec<String> = keys.iter().filter(|k| !map.contains_key(*k)).cloned().collect();
+        drop(cached);
+        if missing.is_empty() {
+            return Ok(map);
+        }
+        let marks = vec!["?"; missing.len()].join(",");
+        let sql = format!("SELECT key, value FROM settings WHERE key IN ({marks})");
+        let mut stmt = db.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(missing.iter()), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut cached = self.cached_settings.lock().unwrap_or_else(|e| e.into_inner());
+        for (key, value) in rows.collect::<rusqlite::Result<Vec<_>>>()? {
+            cached.insert(key.clone(), value.clone());
+            map.insert(key, value);
+        }
+        Ok(map)
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
@@ -1407,11 +1492,21 @@ impl Store {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )?;
+        self.cached_settings.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
         Ok(())
+    }
+
+    /// What SQLite would do with this query, one line per step, so a plan can be checked from a test.
+    pub fn query_plan(&self, sql: &str) -> Result<String> {
+        let db = self.db();
+        let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        let rows = stmt.query_map([], |r| Ok(r.get::<_, String>(3)?))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.join("\n"))
     }
 
     pub fn delete_setting(&self, key: &str) -> Result<()> {
         self.db().execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        self.cached_settings.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
         Ok(())
     }
 
@@ -1835,6 +1930,34 @@ impl Store {
         drop(stmt);
         fill_deps(&db, &mut issues)?;
         Ok(issues)
+    }
+
+    pub fn open_issue_list_rows(&self) -> Result<Vec<agentbench_core::IssueList>> {
+        let db = self.db();
+        let sql = format!("SELECT {ISSUE_LIST} FROM issues WHERE state != 'done' ORDER BY priority DESC, updated_at DESC");
+        let mut stmt = db.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            Ok(agentbench_core::IssueList {
+                id: r.get("id")?,
+                project_id: r.get("project_id")?,
+                title: r.get("title")?,
+                state: IssueState::parse(&r.get::<_, String>("state")?).unwrap_or(IssueState::Backlog),
+                priority: r.get("priority")?,
+                labels: serde_json::from_str(&r.get::<_, String>("labels")?).unwrap_or_default(),
+                goal: r.get("goal")?,
+                off_vision: r.get::<_, i64>("off_vision")? != 0,
+                source: IssueSource::parse(&r.get::<_, String>("source")?),
+                trust: Trust::parse(&r.get::<_, String>("trust")?),
+                model_level: r
+                    .get::<_, Option<String>>("model_level")?
+                    .as_deref()
+                    .and_then(agentbench_core::ModelLevel::parse),
+                body_length: r.get::<_, Option<i64>>("body_length").ok().flatten().map(|n| n as usize),
+                created_at: r.get("created_at")?,
+                updated_at: r.get("updated_at")?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn open_issue_summaries(&self) -> Result<Vec<Issue>> {
@@ -4150,7 +4273,7 @@ mod tests {
 
     fn issue(store: &Store, project_id: Id, title: &str) -> Issue {
         store
-            .add_issue(&NewIssue { project_id, title: title.into(), ..Default::default() })
+            .add_issue(&NewIssue { project_id, title: title.into(), body: "the details".into(), ..Default::default() })
             .unwrap()
     }
 
@@ -4782,6 +4905,105 @@ mod tests {
             s.changes_since(c1).unwrap(),
             vec![(c1 + 1, "issue".to_string(), i.id.to_string())]
         );
+    }
+
+    #[test]
+    fn the_grouped_feed_gives_one_entry_per_thing_and_an_old_cursor_sees_every_row() {
+        let s = Store::memory().unwrap();
+        let (p, _) = project(&s, "/r");
+        let i = issue(&s, p.id, "a");
+        let sess = s.add_session(p.id, "pi", "t", None, None).unwrap();
+        for n in 0..5 {
+            s.add_message(sess.id, &agentbench_core::Entry::user(&format!("row {n}"))).unwrap();
+        }
+        s.add_comment(i.id, &NewComment { author: None, body: "x".into() }).unwrap();
+        let before = s.cursor().unwrap();
+
+        let (cursor, entries) = s.changes_grouped(0, 1000).unwrap();
+        assert!(cursor > 0);
+        assert!(entries.len() < 8, "{} entries for one issue, one chat and one comment", entries.len());
+        let per_thing: std::collections::HashSet<(String, String)> =
+            entries.iter().map(|e| (e.kind.clone(), e.r#ref.clone())).collect();
+        assert_eq!(per_thing.len(), entries.len(), "one entry per thing");
+        let message = entries.iter().find(|e| e.kind == "message").expect("the messages of one chat are one entry");
+        assert_eq!(message.r#ref, sess.id.to_string());
+        assert!(message.rows >= 5, "{} rows for that chat", message.rows);
+
+        let full = s.changes_since(0).unwrap();
+        let covered: std::collections::HashSet<Id> = full.iter().map(|(id, _, _)| *id).collect();
+        let next = s.changes_since(cursor).unwrap();
+        let missed: Vec<Id> = full
+            .iter()
+            .filter(|(id, _, _)| *id <= cursor && !next.iter().any(|(n, _, _)| n == id))
+            .map(|(id, _, _)| *id)
+            .filter(|id| !covered.contains(id))
+            .collect();
+        assert!(missed.is_empty(), "{missed:?} rows below the handed back cursor were not read by anyone");
+        assert!(before > 0);
+    }
+
+    #[test]
+    fn nothing_is_deleted_by_the_new_reads() {
+        let s = Store::memory().unwrap();
+        let (p, _) = project(&s, "/r");
+        let i = issue(&s, p.id, "a");
+        let sess = s.add_session(p.id, "pi", "t", None, None).unwrap();
+        for n in 0..3 {
+            s.add_message(sess.id, &agentbench_core::Entry::user(&format!("row {n}"))).unwrap();
+        }
+        let count = |sql: &str| -> i64 {
+            s.db().query_row(sql, [], |r| r.get(0)).unwrap()
+        };
+        let tables = ["changes", "messages", "issues", "comments", "sessions", "projects", "verdicts"];
+        let before: Vec<i64> = tables.iter().map(|t| count(&format!("SELECT COUNT(*) FROM {t}"))).collect();
+        for _ in 0..3 {
+            s.open_issue_list_rows().unwrap();
+            let listed = s.open_issue_list_rows().unwrap();
+            assert!(listed.iter().all(|r| r.body_length.unwrap_or(0) > 0), "{listed:?}");
+            s.open_issue_summaries().unwrap();
+            s.issues().unwrap();
+            s.issue_tally().unwrap();
+            s.changes_grouped(0, 1000).unwrap();
+            s.changes_since(0).unwrap();
+            s.settings(&[format!("no_plan_{}", sess.id)]).unwrap();
+            s.query_plan("SELECT id, kind, ref_id FROM changes WHERE id > 0 ORDER BY id LIMIT 1000").unwrap();
+        }
+        let after: Vec<i64> = tables.iter().map(|t| count(&format!("SELECT COUNT(*) FROM {t}"))).collect();
+        assert_eq!(before, after);
+        assert_eq!(count(&format!("SELECT COUNT(*) FROM comments WHERE issue_id = {}", i.id)), 0);
+    }
+
+    #[test]
+    fn the_read_queries_use_the_indexes() {
+        let s = Store::memory().unwrap();
+        let (p, _) = project(&s, "/r");
+        let sess = s.add_session(p.id, "pi", "t", None, None).unwrap();
+        s.add_message(sess.id, &agentbench_core::Entry::user("a row")).unwrap();
+        let checked = [
+            (
+                "SELECT id, kind, ref_id FROM changes WHERE id > 5 ORDER BY id LIMIT 1000",
+                "SEARCH changes USING INTEGER PRIMARY KEY",
+            ),
+            (
+                "SELECT kind, ref_id, MAX(id), COUNT(*) FROM changes WHERE id > 5 GROUP BY kind, ref_id ORDER BY MIN(id) LIMIT 1000",
+                "COVERING INDEX changes_kind_ref_id",
+            ),
+            ("SELECT value FROM settings WHERE key = 'no_plan_1'", "sqlite_autoindex_settings_1"),
+            (
+                "SELECT * FROM verdicts WHERE session = '7' ORDER BY id DESC LIMIT 1",
+                "verdicts_session_id",
+            ),
+            ("SELECT * FROM issues WHERE state != 'done' ORDER BY priority DESC", "issues"),
+            ("SELECT * FROM messages WHERE session_id = 1 ORDER BY id", "messages_session"),
+        ];
+        let mut missing = Vec::new();
+        for (sql, want) in checked {
+            let plan = s.query_plan(sql).unwrap();
+            if !plan.contains(want) {
+                missing.push(format!("{sql}\n  wanted {want}, plan: {}", plan.replace('\n', " | ")));
+            }
+        }
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
     }
 
     #[test]

@@ -145,6 +145,7 @@ fn world() -> World {
     store.revoke_node(ids[2]).unwrap();
 
     let api = Api {
+        overview: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
         runner: runner.clone(),
         token: TOKEN.into(),
         model: None,

@@ -1511,8 +1511,8 @@ impl App {
     }
 
     pub fn open_issue_start_form(&mut self, issue: Id) {
-        let issue = self.overview.as_ref().and_then(|o| o.issues.iter().find(|i| i.id == issue).cloned());
-        if let Some(issue) = issue {
+        let found = self.listed_issues().into_iter().find(|i| i.id == issue);
+        if let Some(issue) = found {
             self.open_start(Some(&issue));
         }
     }
@@ -3180,6 +3180,54 @@ impl App {
         self.overview.as_ref()
     }
 
+    /// The issues the server listed, with the bodies it left out filled in from what this app has
+    /// already fetched. A server before the list shape answers in `issues` and those are returned as they
+    /// are.
+    pub fn listed_issues(&self) -> Vec<Issue> {
+        let Some(o) = self.overview.as_ref() else { return Vec::new() };
+        if o.list_issues.is_empty() {
+            return o.issues.clone();
+        }
+        o.list_issues.iter().map(|row| self.issue_with_body(row)).collect()
+    }
+
+    /// The word list a search box would read an issue by: what is listed, and the body when this app has
+    /// it. A row whose body was never fetched matches on its words and its length only.
+    pub fn wants_bodies(&self) -> bool {
+        let words = ["body", "description", "details"];
+        self.query.split_whitespace().any(|w| words.contains(&w))
+    }
+
+    pub fn fetch_missing_bodies(&mut self) {
+        if !self.wants_bodies() {
+            return;
+        }
+        let Some(o) = self.overview.as_ref() else { return };
+        let wanted: Vec<Id> = o
+            .list_issues
+            .iter()
+            .filter(|row| self.body_of(row).is_none())
+            .map(|row| row.id)
+            .collect();
+        for id in wanted {
+            self.want_body_row(id);
+        }
+    }
+
+    fn want_body_row(&mut self, id: Id) {
+        if let Some(c) = &mut self.client {
+            c.issue(id);
+        }
+    }
+
+    fn issue_with_body(&self, row: &agentbench_core::IssueList) -> Issue {
+        let mut issue = row.clone().into_issue();
+        if let Some(body) = self.body_of(row) {
+            issue.body = body.to_string();
+        }
+        issue
+    }
+
     fn current_session(&self) -> Option<&Session> {
         self.session_by_id(self.session?)
     }
@@ -3312,6 +3360,7 @@ impl App {
     }
 
     fn fetch_shown(&mut self) {
+        self.fetch_missing_bodies();
         for sid in self.shown() {
             self.fetch_messages(sid);
         }
@@ -4329,8 +4378,8 @@ impl App {
 
     fn issues(&mut self, ui: &mut Ui) {
         if let Some(id) = self.detail {
-            let found = self.overview.as_ref().and_then(|o| o.issues.iter().find(|i| i.id == id));
-            match found.cloned() {
+            let found = self.listed_issues().into_iter().find(|i| i.id == id);
+            match found {
                 Some(issue) => return self.issue_pane(ui, issue),
                 None if self.awaiting_issue(id) => {
                     hint(ui, "loading the issue");
@@ -4364,13 +4413,12 @@ impl App {
             .filter(|p| self.tag_filter.is_empty() || p.tags.contains(&self.tag_filter))
             .map(|p| p.id)
             .collect();
-        let all: Vec<Issue> = o
-            .issues
-            .iter()
+        let all: Vec<Issue> = self
+            .listed_issues()
+            .into_iter()
             .filter(
                 |i| if everything { tagged.contains(&i.project_id) } else { i.project_id == pid },
             )
-            .cloned()
             .collect();
         ui.push_id("scope", |ui| {
             segments(

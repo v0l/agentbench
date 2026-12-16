@@ -23,6 +23,8 @@ pub struct Api {
     pub token: String,
     pub model: Option<crate::agent::native::Shared>,
     pub engines: crate::engine::Engines,
+    /// The overview answer held for the last poll, with the question and cursor it was built for.
+    pub overview: std::sync::Arc<tokio::sync::Mutex<Option<CachedOverview>>>,
 }
 
 pub struct Failure(StatusCode, String);
@@ -455,16 +457,66 @@ fn pending_cards(store: &crate::store::Store) -> agentbench_core::TriageState {
 struct OverviewQuery {
     #[serde(default)]
     issues: Option<String>,
+    #[serde(default)]
+    list: Option<String>,
 }
 
-async fn overview(State(api): State<Api>, Query(q): Query<OverviewQuery>) -> Reply<Overview> {
+/// What a cached overview was built for. Two polls ask the same question when their issue shape and
+/// their change cursor match, and then the answer is sent again without reading the store.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct OverviewKey {
+    listing: bool,
+    open_only: bool,
+    cursor: Id,
+}
+
+/// Whether a cached overview can answer this poll: it was built for the same question and at the same
+/// change cursor, and no change of a kind that moves a listed thing arrived since.
+pub fn overview_cached(key: &OverviewKey, held: Option<&CachedOverview>) -> bool {
+    match held {
+        Some(cached) => &cached.key == key,
+        None => false,
+    }
+}
+
+pub struct CachedOverview {
+    key: OverviewKey,
+    body: serde_json::Value,
+}
+
+async fn overview(State(api): State<Api>, Query(q): Query<OverviewQuery>) -> Reply<serde_json::Value> {
     let store = api.runner.store();
     let cursor = store.cursor()?;
+    let listing = q.list.as_deref() == Some("1") || q.list.as_deref() == Some("true");
+    let open_only = q.issues.as_deref() == Some("open");
+    let key = OverviewKey { listing, open_only, cursor };
+    let held = api.overview.lock().await;
+    let hit = held
+        .as_ref()
+        .filter(|cached| overview_cached(&key, Some(cached)))
+        .filter(|_| api.runner.agents_disabled().is_none())
+        .map(|cached| cached.body.clone());
+    drop(held);
+    if let Some(body) = hit {
+        return Ok(Json(body));
+    }
+    let body = build_overview(&api, &store, &key)?;
+    let value = serde_json::to_value(&body).map_err(|e| StoreError(e.to_string()))?;
+    *api.overview.lock().await = Some(CachedOverview { key, body: value.clone() });
+    Ok(Json(value))
+}
+
+fn build_overview(api: &Api, store: &crate::store::Store, key: &OverviewKey) -> Result<Overview, StoreError> {
     let hidden = store.supervisor_project()?.map(|p| p.id);
-    let slim = q.issues.as_deref() == Some("open");
-    let issues = if slim { store.open_issue_summaries()? } else { store.issues()? };
-    let issue_tally = if slim { store.issue_tally()? } else { Vec::new() };
-    Ok(Json(Overview {
+    let (issues, list_issues) = if key.listing {
+        (Vec::new(), store.open_issue_list_rows()?)
+    } else {
+        let issues = if key.open_only { store.open_issue_summaries()? } else { store.issues()? };
+        let rows: Vec<agentbench_core::IssueList> = issues.iter().map(agentbench_core::IssueList::from).collect();
+        (issues, rows)
+    };
+    let issue_tally = if key.open_only || key.listing { store.issue_tally()? } else { Vec::new() };
+    Ok(Overview {
         version: env!("CARGO_PKG_VERSION").to_string(),
         api_version: agentbench_core::API_VERSION,
         min_client_api: agentbench_core::MIN_CLIENT_API,
@@ -476,21 +528,22 @@ async fn overview(State(api): State<Api>, Query(q): Query<OverviewQuery>) -> Rep
             .filter(|w| Some(w.project_id) != hidden)
             .collect(),
         issues,
+        list_issues,
         sessions: api.runner.with_queued(store.sessions()?),
         supervisor: api.runner.supervisor_session().map(|s| s.id),
         autopilot: Some(crate::autopilot::state_for(&api.runner)),
         triage: Some(pending_cards(store)),
         visions: store.visions()?,
-        usage: Some(usage_report(&api)?),
+        usage: Some(usage_report(api)?),
         host: Some(crate::host::sample()).map(|mut h| {
             h.nodes = crate::placing::node_hosts(&api.runner);
             h
         }),
-        cursor,
+        cursor: key.cursor,
         agents_disabled: api.runner.agents_disabled(),
         leases: store.leases()?,
         issue_tally,
-    }))
+    })
 }
 
 #[derive(Deserialize)]
@@ -506,6 +559,10 @@ struct Since {
 }
 
 const ATTENTION_SETTLE: Duration = Duration::from_millis(400);
+
+/// How many changed things one feed answers with, so a first read on a store that has been busy for a
+/// year stays small. What is left above the cursor is read on the next poll.
+const CHANGE_GROUP_LIMIT: usize = 1000;
 
 async fn attention_feed(api: &Api, q: &Since) -> Result<serde_json::Value, StoreError> {
     let store = api.runner.store();
@@ -537,6 +594,18 @@ async fn changes(State(api): State<Api>, Query(q): Query<Since>) -> Reply<serde_
         if store.cursor()? <= q.since {
             let _ = tokio::time::timeout(wait, notified).await;
         }
+    }
+    let grouped = agentbench_core::server_has(agentbench_core::API_VERSION, agentbench_core::API_CHANGE_FEED_GROUPED);
+    if grouped {
+        let (cursor, entries) = store.changes_grouped(q.since, CHANGE_GROUP_LIMIT)?;
+        return Ok(Json(json!({
+            "cursor": cursor,
+            "changes": [],
+            "entries": entries
+                .into_iter()
+                .map(|e| json!({ "kind": e.kind, "ref": e.r#ref, "last_id": e.last_id, "rows": e.rows }))
+                .collect::<Vec<_>>(),
+        })));
     }
     let changes = store.changes_since(q.since)?;
     let cursor = changes.last().map(|c| c.0).unwrap_or(q.since);
@@ -2486,6 +2555,7 @@ mod tests {
             plain: false,
         };
         let api = Api {
+            overview: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
             runner: Runner::new(
                 store,
                 vec![
@@ -2609,6 +2679,81 @@ mod tests {
         assert!(one["body"].as_str().unwrap().starts_with("a long description"));
         let (_, other) = call(&f.app, "GET", &agentbench_core::issue_page_path(Some(pid + 1), agentbench_core::IssueState::Done, None, 10), None, T).await;
         assert_eq!(other.as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_list_overview_carries_no_bodies_and_the_issue_route_still_brings_one() {
+        let f = fixture();
+        let pid = project(&f).await;
+        file_issues(&f, pid, 8, agentbench_core::IssueState::Todo);
+        let (_, listed) = call(&f.app, "GET", &agentbench_core::overview_list_path(), None, T).await;
+        let rows = listed["list_issues"].as_array().cloned().unwrap();
+        assert_eq!(rows.len(), 8);
+        assert!(rows.iter().all(|r| r.get("body").is_none()), "{rows:?}");
+        assert!(rows.iter().all(|r| r["body_length"].as_u64().unwrap_or(0) > 0), "{rows:?}");
+        let id = rows[0]["id"].as_i64().unwrap();
+        let (_, one) = call(&f.app, "GET", &format!("/api/issues/{id}"), None, T).await;
+        assert!(one["body"].as_str().unwrap().starts_with("a long description"), "{one}");
+        let (_, full) = call(&f.app, "GET", "/api/overview", None, T).await;
+        let full: Overview = serde_json::from_value(full).unwrap();
+        let body_bytes: usize = full.issues.iter().map(|i| i.body.len()).sum();
+        assert!(body_bytes > 3000, "{} body characters came down with the old path", body_bytes);
+        let listed_bytes = serde_json::to_string(&listed).unwrap().len();
+        let full_bytes = serde_json::to_string(&full).unwrap().len();
+        assert!(listed_bytes * 3 < full_bytes, "the list answer is {listed_bytes} bytes, the full one {full_bytes}");
+    }
+
+    #[tokio::test]
+    async fn an_old_server_answer_without_list_rows_is_still_read() {
+        let mut o: Overview = serde_json::from_value(serde_json::json!({
+            "version": "x", "agents": [], "projects": [], "worktrees": [], "issues": [], "sessions": [], "cursor": 1,
+        }))
+        .unwrap();
+        assert!(o.list_issues.is_empty());
+        o.issues.push(agentbench_core::Issue {
+            id: 4,
+            project_id: 1,
+            title: "old".into(),
+            body: "the text".into(),
+            state: agentbench_core::IssueState::Todo,
+            priority: 0,
+            labels: vec![],
+            goal: None,
+            off_vision: false,
+            depends_on: vec![],
+            waiting_on: vec![],
+            blocks: vec![],
+            source: Default::default(),
+            external_number: None,
+            external_url: None,
+            external_author: None,
+            external_updated_at: None,
+            trust: Default::default(),
+            ready_by: None,
+            held: None,
+            model_level: None,
+            created_at: 0,
+            updated_at: 0,
+        });
+        let json = serde_json::to_value(&o).unwrap();
+        let back: Overview = serde_json::from_value(json).unwrap();
+        assert_eq!(back.issues.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_overview_is_held_until_a_change_arrives() {
+        let f = fixture();
+        let pid = project(&f).await;
+        file_issues(&f, pid, 2, agentbench_core::IssueState::Todo);
+        let path = agentbench_core::overview_list_path();
+        let (_, first) = call(&f.app, "GET", &path, None, T).await;
+        let second = call(&f.app, "GET", &path, None, T).await.1;
+        assert_eq!(first, second, "the same cursor answered twice without a read");
+        call(&f.app, "POST", "/api/issues", Some(json!({"project_id": pid, "title": "new"})), T).await;
+        let (_, after) = call(&f.app, "GET", &path, None, T).await;
+        assert!(after["cursor"].as_i64().unwrap() > first["cursor"].as_i64().unwrap(), "{after}");
+        let rows = after["list_issues"].as_array().unwrap();
+        assert!(rows.iter().any(|r| r["title"].as_str() == Some("new")), "{rows:?}");
     }
 
     async fn project(f: &Fixture) -> Id {
@@ -3814,6 +3959,7 @@ mod tests {
         };
         slow.plain = true;
         let api = Api {
+            overview: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
             runner: Runner::new(f.api.runner.store().clone(), vec![Box::new(slow)]),
             token: "secret".into(),
             model: None,
@@ -4002,7 +4148,7 @@ mod tests {
         let (_, woke) =
             tokio::time::timeout(Duration::from_secs(3), waiter).await.unwrap().unwrap();
         assert!(woke["cursor"].as_i64().unwrap() > cursor);
-        assert_eq!(woke["changes"][0]["kind"], "issue");
+        assert_eq!(woke["entries"][0]["kind"], "issue");
     }
 
     #[tokio::test]
@@ -4516,6 +4662,11 @@ mod tests {
         let (_, slim) = call(&f.app, "GET", agentbench_core::OVERVIEW_PATH, None, T).await;
         assert!(slim["issue_tally"].as_array().is_some_and(|t| !t.is_empty()), "{slim}");
         keep("overview_open", &slim);
+        let (_, listed) = call(&f.app, "GET", &agentbench_core::overview_list_path(), None, T).await;
+        let rows = listed["list_issues"].as_array().cloned().unwrap_or_default();
+        assert!(!rows.is_empty(), "{listed}");
+        assert!(rows.iter().all(|r| r.get("body").is_none() && r["body_length"].is_number()), "{rows:?}");
+        keep("overview_list", &listed);
         let (_, page) = call(&f.app, "GET", &agentbench_core::issue_page_path(Some(pid), agentbench_core::IssueState::Doing, None, 10), None, T).await;
         keep("issue_page", &page);
         let (_, sessions) = call(&f.app, "GET", "/api/sessions", None, T).await;

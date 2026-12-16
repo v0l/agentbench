@@ -417,7 +417,7 @@ impl Client {
     }
 
     pub fn overview(&mut self) {
-        let req = self.request(Method::GET, agentbench_core::OVERVIEW_PATH, None);
+        let req = self.request(Method::GET, &agentbench_core::overview_list_path(), None);
         self.send(req, Reply::Overview);
     }
 

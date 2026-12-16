@@ -2727,6 +2727,9 @@ pub struct Overview {
     pub projects: Vec<Project>,
     pub worktrees: Vec<Worktree>,
     pub issues: Vec<Issue>,
+    /// The issues the server listed, without bodies and with how long each body is.
+    #[serde(default)]
+    pub list_issues: Vec<IssueList>,
     pub sessions: Vec<Session>,
     /// The standing supervisor chat, once it has been opened. It belongs to no listed project.
     #[serde(default)]
@@ -2763,6 +2766,90 @@ pub struct IssueTally {
 
 pub const OVERVIEW_PATH: &str = "/api/overview?issues=open";
 pub const DONE_PAGE: usize = 100;
+
+pub fn overview_path(list: bool) -> String {
+    if list { format!("{OVERVIEW_PATH}&list=1") } else { OVERVIEW_PATH.to_string() }
+}
+
+pub fn overview_list_path() -> String {
+    overview_path(true)
+}
+
+/// An issue as a list row: what a list needs and not its body, with how long the body is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IssueList {
+    pub id: Id,
+    pub project_id: Id,
+    pub title: String,
+    pub state: IssueState,
+    pub priority: i64,
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub goal: Option<String>,
+    #[serde(default)]
+    pub off_vision: bool,
+    #[serde(default)]
+    pub source: IssueSource,
+    #[serde(default)]
+    pub trust: Trust,
+    #[serde(default)]
+    pub model_level: Option<ModelLevel>,
+    #[serde(default)]
+    pub body_length: Option<usize>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl From<&Issue> for IssueList {
+    fn from(i: &Issue) -> IssueList {
+        IssueList {
+            id: i.id,
+            project_id: i.project_id,
+            title: i.title.clone(),
+            state: i.state,
+            priority: i.priority,
+            labels: i.labels.clone(),
+            goal: i.goal.clone(),
+            off_vision: i.off_vision,
+            source: i.source.clone(),
+            trust: i.trust.clone(),
+            model_level: i.model_level,
+            body_length: Some(i.body.chars().count()),
+            created_at: i.created_at,
+            updated_at: i.updated_at,
+        }
+    }
+}
+
+impl IssueList {
+    pub fn into_issue(self) -> Issue {
+        Issue {
+            id: self.id,
+            project_id: self.project_id,
+            title: self.title,
+            body: String::new(),
+            state: self.state,
+            priority: self.priority,
+            labels: self.labels,
+            goal: self.goal,
+            off_vision: self.off_vision,
+            depends_on: Vec::new(),
+            waiting_on: Vec::new(),
+            blocks: Vec::new(),
+            source: self.source,
+            external_number: None,
+            external_url: None,
+            external_author: None,
+            external_updated_at: None,
+            trust: self.trust,
+            ready_by: None,
+            held: None,
+            model_level: self.model_level,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
 
 pub fn issue_page_path(project: Option<Id>, state: IssueState, cursor: Option<Id>, limit: usize) -> String {
     let mut path = format!("/api/issues?state={}&summary=true&limit={limit}", state.as_str());
@@ -3379,7 +3466,9 @@ pub struct TriagePatch {
 
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
 pub const ROW_TEXT_CHARS: usize = 160;
-pub const API_VERSION: u32 = 45;
+pub const API_VERSION: u32 = 46;
+pub const API_OVERVIEW_LIST_ISSUES: u32 = 46;
+pub const API_CHANGE_FEED_GROUPED: u32 = 46;
 pub const API_SLIM_OVERVIEW: u32 = 45;
 pub const API_PROJECT_PATH: u32 = 44;
 pub const API_DEVICES: u32 = 43;
@@ -3465,6 +3554,16 @@ pub struct ChangesFeed {
     pub cursor: Id,
     #[serde(default)]
     pub changes: Vec<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChangeEntry {
+    pub kind: String,
+    pub r#ref: String,
+    pub last_id: Id,
+    /// How many change rows this one thing accounts for. A chat with five new messages is one entry of
+    /// five, so a client can see what it is being told about without a second read.
+    pub rows: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

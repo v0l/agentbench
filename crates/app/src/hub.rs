@@ -117,6 +117,7 @@ fn merge(links: &[Link], focus: Option<u32>, supervisor: u32) -> Option<Overview
     out.projects.clear();
     out.worktrees.clear();
     out.issues.clear();
+    out.list_issues.clear();
     out.issue_tally.clear();
     out.sessions.clear();
     out.visions.clear();
@@ -154,6 +155,11 @@ fn merge(links: &[Link], focus: Option<u32>, supervisor: u32) -> Option<Overview
         out.issues.extend(o.issues.iter().cloned().map(|mut i| {
             retag_issue(&mut i, s);
             i
+        }));
+        out.list_issues.extend(o.list_issues.iter().cloned().map(|mut r| {
+            r.id = tag(s, r.id);
+            r.project_id = tag(s, r.project_id);
+            r
         }));
         out.issue_tally.extend(o.issue_tally.iter().cloned().map(|mut t| {
             t.project_id = tag(s, t.project_id);
