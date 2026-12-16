@@ -243,6 +243,10 @@ impl Hub {
         }
     }
 
+    pub fn requests_outstanding(&self) -> usize {
+        self.links.iter().map(|l| l.client.pending).sum()
+    }
+
     pub fn focus(&self) -> Option<u32> {
         self.focus
     }
