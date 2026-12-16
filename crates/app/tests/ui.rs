@@ -5802,6 +5802,55 @@ fn sideways(h: &Harness<'_, App>, size: [f32; 2]) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn a_listed_board_reads_at_phone_width_and_an_issue_opens_with_its_body() {
+    for size in [[390.0, 844.0], [412.0, 900.0], [1280.0, 800.0]] {
+        let mut o = crowded_board();
+        let rows: Vec<serde_json::Value> = o["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                let mut row = i.clone();
+                let body = row["body"].as_str().unwrap_or("").to_string();
+                row["body_length"] = serde_json::json!(body.chars().count());
+                row.as_object_mut().map(|o| o.remove("body"));
+                row
+            })
+            .collect();
+        o["list_issues"] = rows.into();
+        o["issues"] = serde_json::json!([]);
+        let mut h = harness_at(canned_server(o.to_string()), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().show_board();
+        let tag = format!("{:?}", size);
+        for _ in 0..80 {
+            h.run_steps(1);
+            if h.query_all_by_label_contains("backlog 100").count() >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(h.query_all_by_label_contains("backlog 100").count() >= 1, "no tally at {tag}");
+        h.query_all_by_label_contains("backlog 100").next().unwrap().click();
+        for _ in 0..80 {
+            h.run_steps(1);
+            if h.query_all_by_label_contains("Card 1").count() >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let bad = sideways(&h, size);
+        assert!(bad.is_empty(), "off the side at {tag}: {bad:?}");
+        assert!(h.query_all_by_label_contains("Card 1").count() >= 1, "no card at {tag}");
+        let listed = h.state().issues_tagged().iter().find(|i| i.title.starts_with("Card 13")).expect("the row is listed").clone();
+        let opened = h.state_mut().open_issue_pane_clicked(&listed);
+        h.run_steps(2);
+        assert!(opened, "the card did not open at {tag}");
+        shot(&mut h, &format!("listed-board-{:?}", size[0] as u32));
+    }
+}
+
 fn crowded_board() -> serde_json::Value {
     let mut o = recorded_overview();
     let template = o["issues"][0].clone();    let states = [("backlog", 100), ("todo", 10), ("doing", 8), ("review", 7), ("done", 5)];

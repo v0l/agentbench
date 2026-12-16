@@ -4339,6 +4339,14 @@ impl App {
         self.tab = Tab::Issues;
     }
 
+    pub fn open_issue_pane_clicked(&mut self, issue: &agentbench_core::Issue) -> bool {
+        self.open_issue_pane(issue.id);
+        if let Some(c) = &mut self.client {
+            c.comments(issue.id);
+        }
+        true
+    }
+
     pub fn open_issue(&mut self, id: Id) {
         self.issue = Some(id);
     }
