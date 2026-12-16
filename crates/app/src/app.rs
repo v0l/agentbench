@@ -3195,6 +3195,10 @@ impl App {
             let listed: std::collections::HashSet<Id> = out.iter().map(|i| i.id).collect();
             out.extend(self.issue_store.done_values().into_iter().filter(|i| !listed.contains(&i.id)));
         }
+        let open: std::collections::HashSet<Id> = out.iter().map(|i| i.id).collect();
+        for id in o.issues.iter().map(|i| i.id).filter(|id| !open.contains(id)) {
+            out.push(o.issues.iter().find(|i| i.id == id).expect("the id came from that list").clone());
+        }
         out
     }
 
