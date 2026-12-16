@@ -471,21 +471,34 @@ impl Runner {
         if let Some(i) = issue.as_ref().filter(|i| i.project_id != project.id) {
             return Err(bad(format!("issue #{} belongs to another project", i.id)));
         }
-        let worktree = match new.place.clone() {
-            Place::Main => store.main_worktree(project.id)?,
-            Place::Existing { worktree_id } => {
+        let reused = if matches!(new.place, Place::New { .. }) {
+            issue.as_ref().and_then(|i| {
+                store
+                    .worktrees(Some(project.id))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|t| t.branch.as_deref() == Some(issue_branch(i).as_str()) && !t.missing)
+                    .filter(|t| !self.worktree_busy(t.id))
+            })
+        } else {
+            None
+        };
+        let worktree = match (new.place.clone(), reused) {
+            (Place::New { .. }, Some(t)) => t,
+            (Place::Main, _) => store.main_worktree(project.id)?,
+            (Place::Existing { worktree_id }, _) => {
                 let w = store.worktree(worktree_id)?;
                 if w.project_id != project.id {
                     return Err(bad("that worktree belongs to another project".into()));
                 }
                 w
             }
-            Place::New { .. } if !project.has_worktrees() => {
+            (Place::New { .. }, None) if !project.has_worktrees() => {
                 return Err(
                     bad("this project is not a git repo, so it has no worktrees".into()),
                 );
             }
-            Place::New { branch } => {
+            (Place::New { branch }, None) => {
                 let branch = match branch.trim() {
                     "" => issue
                         .as_ref()
@@ -2243,6 +2256,8 @@ impl Runner {
         sink.flush();
         let errored = sink.state.lock().unwrap_or_else(|e| e.into_inner()).errored;
         let unavailable = sink.lock().unavailable;
+        let needs_fresh = sink.lock().needs_fresh_session;
+        let misbehaving = sink.lock().route_misbehaving;
         if stop.is_cancelled() {
             sink.entry(Entry::Notice { text: "stopped".into() });
             return SessionStatus::Stopped;
@@ -2274,12 +2289,19 @@ impl Runner {
         }
         match result {
             Ok(()) if !errored => SessionStatus::Idle,
+            Ok(()) if misbehaving => SessionStatus::Idle,
             Ok(()) => SessionStatus::Failed,
             Err(e) => {
                 if !e.is_empty() {
                     sink.entry(Entry::Error { text: e });
                 }
-                if unavailable { SessionStatus::Unavailable } else { SessionStatus::Failed }
+                if needs_fresh {
+                    SessionStatus::Stopped
+                } else if unavailable {
+                    SessionStatus::Unavailable
+                } else {
+                    SessionStatus::Failed
+                }
             }
         }
     }
@@ -2380,6 +2402,8 @@ struct SinkState {
     tools: HashMap<String, (Id, serde_json::Value)>,
     errored: bool,
     parked: bool,
+    needs_fresh_session: bool,
+    route_misbehaving: bool,
     outage: Option<Id>,
     unavailable: bool,
     progress: crate::agent::progress::Watchdog,
@@ -2874,6 +2898,15 @@ impl Io for Sink {
             }
             Event::Outage(text) => self.outage(text),
             Event::Unavailable => self.lock().unavailable = true,
+            Event::NeedsFreshSession => self.lock().needs_fresh_session = true,
+            Event::RouteMisbehaving(text) => {
+                self.lock().route_misbehaving = true;
+                if let Ok(me) = self.store.session(self.session) {
+                    let issue = me.issue_id;
+                    let _ = self.store.log_autopilot(Some(me.project_id), issue, &format!("session {} is on a misbehaving route: {}", self.session, text));
+                }
+                self.entry(Entry::Warning { text });
+            }
             Event::PicturesRemoved => self.pictures_removed(),
             Event::Trimmed(trims) => self.trimmed(&trims),
             Event::Diagnostics { text, broken } => {
@@ -3241,6 +3274,78 @@ mod tests {
         let (runner, s) = setup(script_agent("e", r#"echo '{"error":"quota"}'"#));
         runner.send(&s, "x").unwrap();
         assert_eq!(wait_idle(&runner, s.id).await.status, SessionStatus::Failed);
+    }
+
+    struct ContextFull;
+
+    #[async_trait]
+    impl Agent for ContextFull {
+        fn name(&self) -> &str {
+            "contextfull"
+        }
+        fn label(&self) -> &str {
+            "ContextFull"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            "test".into()
+        }
+        fn resumable(&self) -> bool {
+            false
+        }
+        async fn run(&self, _turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
+            io.emit(Event::NeedsFreshSession);
+            Err("the model server refused the request: Provider error: upstream returned an unusable response: context window".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_provider_context_window_error_stops_the_session_cleanly_not_fails_it() {
+        let (runner, s) = setup(Box::new(ContextFull));
+        runner.send(&s, "x").unwrap();
+        assert_eq!(wait_idle(&runner, s.id).await.status, SessionStatus::Stopped);
+        let rows = runner.store().messages(s.id, 0).unwrap();
+        assert!(rows.iter().any(|m| matches!(&m.entry, Entry::Error { text } if text.contains("context window"))));
+    }
+
+    struct ContextStop;
+
+    #[async_trait]
+    impl Agent for ContextStop {
+        fn name(&self) -> &str {
+            "contextstop"
+        }
+        fn label(&self) -> &str {
+            "ContextStop"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            "test".into()
+        }
+        fn resumable(&self) -> bool {
+            false
+        }
+        async fn run(&self, _turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
+            io.emit(Event::Notice(crate::agent::ctx::context_notice(60)));
+            io.emit(Event::NeedsFreshSession);
+            io.emit(Event::Text { delta: crate::agent::ctx::context_stop_ending() });
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_reaches_the_stop_share_ends_with_a_handover_note() {
+        let (runner, s) = setup(Box::new(ContextStop));
+        runner.send(&s, "x").unwrap();
+        let done = wait_idle(&runner, s.id).await;
+        assert_eq!(done.status, SessionStatus::Idle);
+        let rows = runner.store().messages(s.id, 0).unwrap();
+        assert!(rows.iter().any(|m| matches!(&m.entry, Entry::Notice { text } if text.contains("context at 60 percent"))));
+        assert!(rows.iter().any(|m| matches!(&m.entry, Entry::Assistant { text } if text.contains("fresh session"))));
     }
 
     #[tokio::test]

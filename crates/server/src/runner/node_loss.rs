@@ -154,6 +154,15 @@ impl Runner {
         self.is_running(session) || self.node_parked().contains(&session)
     }
 
+    pub fn worktree_busy(&self, worktree_id: Id) -> bool {
+        self.store
+            .sessions()
+            .map(|sessions| {
+                sessions.into_iter().any(|s| s.worktree_id == worktree_id && self.is_busy(s.id))
+            })
+            .unwrap_or(true)
+    }
+
     pub fn refuse_busy_worktree(&self, worktree_id: Id) -> Result<(), StoreError> {
         let busy = self.store.sessions()?.into_iter().any(|s| s.worktree_id == worktree_id && self.is_busy(s.id));
         if busy {

@@ -30,6 +30,9 @@ pub const DEFAULT_GROOM_HOURS: u64 = 24;
 pub const INTAKE_PER_HOUR: &str = "autopilot_intake_per_hour";
 pub const DEFAULT_INTAKE_PER_HOUR: u64 = 20;
 pub const UNTRUSTED_TURNS: &str = "autopilot_untrusted_turns_per_day";
+pub const CONTEXT_WARN_SHARE: &str = "autopilot_context_warn_share";
+pub const CONTEXT_STOP_SHARE: &str = "autopilot_context_stop_share";
+pub const DEGENERATE_COMPLETIONS: &str = "autopilot_degenerate_completions";
 pub const DEFAULT_UNTRUSTED_TURNS: u64 = 50;
 pub const DEFAULT_CHECK_IN_MINUTES: u64 = 30;
 pub const DEFAULT_STUCK_FAILED_RUNS: u32 = 3;
@@ -755,7 +758,7 @@ pub fn judge_request(store: &Store, session: &Session) -> String {
 
 pub(crate) fn worker_prompt(store: &Store, issue: &Issue, comments: &[agentbench_core::Comment]) -> String {
     format!(
-        "{}{}\nThis is an unattended autopilot run. Stay in your worktree and on this issue, commit your work on your branch, and run the tests. \
+        "{}{}{}\nThis is an unattended autopilot run. Stay in your worktree and on this issue, commit your work on your branch, and run the tests. \
          Finish the work: do every test, verification and follow-up you can do yourself before you reply. Your last reply must be a conclusion: \
          either rigid (verified, tests pass, nothing left) or needs more work, listing only what you genuinely could not do \
          (a user decision, credentials, hardware or a real-world action, or out of scope). Never end with a todo list of things you could have done. \
@@ -763,10 +766,59 @@ pub(crate) fn worker_prompt(store: &Store, issue: &Issue, comments: &[agentbench
          End with one line: `DONE #{} tests:<pass|fail> <one-line result>`, or `BLOCKED #{} <reason>` if you cannot go on.",
         issue_prompt(issue, comments),
         crate::ledger::asks_text(store, issue.id),
+        short_output_rule(),
         agentbench_core::API_RULE,
         issue.id,
         issue.id,
     )
+}
+
+pub(crate) fn short_output_rule() -> String {
+    "Short output only: head -30 on every command, never read whole files or whole logs, keep your own replies short."
+        .to_string()
+}
+
+pub fn generated_handover(store: &Store, session: &Session) -> String {
+    let tree = store.worktree(session.worktree_id).ok();
+    let Some(tree) = tree else { return "the worktree is gone; start from the default branch".to_string() };
+    let path = std::path::Path::new(&tree.path);
+    let mut out = Vec::new();
+    if let Some(branch) = &tree.branch {
+        out.push(format!("branch {branch}"));
+    }
+    if let Some(base) = &tree.base {
+        out.push(format!("branched from {base}"));
+    }
+    let commits = crate::git::oneline_log(path, 15, tree.base.as_deref())
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| format!("- {l}"))
+        .collect::<Vec<_>>();
+    if !commits.is_empty() {
+        out.push("recent commits:".to_string());
+        out.extend(commits);
+    }
+    let dirty = crate::git::status_entries(path);
+    if !dirty.is_empty() {
+        out.push(format!("uncommitted changes in {} files:", dirty.len()));
+        for (_, file) in dirty.iter().take(20) {
+            out.push(format!("- {file}"));
+        }
+    }
+    if out.is_empty() {
+        "the branch has no commits and no changes".to_string()
+    } else {
+        out.join("\n")
+    }
+}
+
+pub fn route_misbehaving_key(issue: Id) -> String {
+    format!("route_misbehaving_{issue}")
+}
+
+pub fn route_misbehaving(store: &Store, issue: Id) -> bool {
+    flag(store, &route_misbehaving_key(issue))
 }
 
 pub fn last_reply(store: &Store, session: agentbench_core::SessionId) -> String {
@@ -1050,6 +1102,74 @@ impl Autopilot {
         }
         let _ = self.store().remove_worker(w.session);
     }
+
+    fn needs_fresh_session(&self, w: &Worker, _session: &Session) -> bool {
+        let store = self.store();
+        store.messages(w.session, 0).unwrap_or_default().iter().any(|m| match &m.entry {
+            Entry::Error { text } => {
+                text.contains(agent_native::native::CONTEXT_WINDOW_NOTE) || agentbench_core::context_error(text)
+            }
+            Entry::Notice { text } => text.contains(agent_native::ctx::context_stop_ending().as_str()),
+            Entry::Warning { text } => text.contains("context reached the stop share"),
+            _ => false,
+        })
+    }
+
+    fn route_misbehaving(&self, w: &Worker) -> bool {
+        self.store()
+            .messages(w.session, 0)
+            .unwrap_or_default()
+            .iter()
+            .any(|m| matches!(&m.entry, Entry::Warning { text } if text.contains("route was misbehaving") || (text.contains("completed with") && text.contains("the turn was ended"))))
+    }
+
+    fn handover(&self, w: &Worker, session: &Session, _now: i64, why: &str) {
+        let body = self.handover_body(w, session, why);
+        self.comment(w.issue, &body);
+        self.log(
+            Some(w.project),
+            Some(w.issue),
+            &format!("#{}: {} ended session {}; the issue is back in todo with a handover", w.issue, clip(why, 80), w.session),
+        );
+        self.release(w);
+    }
+
+    fn route_handover(&self, w: &Worker, session: &Session, _now: i64) {
+        let store = self.store();
+        let why = "the model route was misbehaving";
+        let body = self.handover_body(w, session, why);
+        self.comment(w.issue, &body);
+        self.log(
+            Some(w.project),
+            Some(w.issue),
+            &format!("#{}: {} ended session {}; the issue is back in todo with a handover and the next worker starts on another route", w.issue, why, w.session),
+        );
+        let _ = store.set_setting(&route_misbehaving_key(w.issue), "1");
+        self.release(w);
+    }
+
+    fn handover_body(&self, w: &Worker, session: &Session, why: &str) -> String {
+        let store = self.store();
+        let wrote = store
+            .comments(w.issue)
+            .unwrap_or_default()
+            .into_iter()
+            .rev()
+            .find(|c| c.author != AUTHOR && c.body.to_lowercase().contains("handover"))
+            .map(|c| c.body);
+        let generated = generated_handover(store, session);
+        match wrote {
+            Some(note) if !note.trim().is_empty() => format!(
+                "autopilot: {why}; session {sid} ended and the issue is back in todo. Handover from the previous session:\n\n{note}\n\nThe branch and worktree are kept; the next worker continues from them.",
+                sid = w.session
+            ),
+            _ => format!(
+                "autopilot: {why}; session {sid} ended and wrote no handover. Generated from the branch:\n\n{generated}\n\nThe branch and worktree are kept; the next worker continues from them.",
+                sid = w.session
+            ),
+        }
+    }
+
 
     pub fn tick(&self) {
         self.tick_at(crate::store::now());
@@ -1814,9 +1934,18 @@ impl Autopilot {
     fn finished(&self, w: &Worker, session: &Session, now: i64) {
         let store = self.store();
         match session.status {
+            SessionStatus::Failed if self.needs_fresh_session(w, session) => {
+                self.handover(w, session, now, "the model route filled its context window");
+            }
             SessionStatus::Failed => {
                 self.block(w, &last_error(store, w.session), false);
                 self.release(w);
+            }
+            SessionStatus::Stopped if self.needs_fresh_session(w, session) => {
+                self.handover(w, session, now, "the turn reached the context stop share");
+            }
+            SessionStatus::Stopped if self.route_misbehaving(w) => {
+                self.route_handover(w, session, now);
             }
             SessionStatus::Stopped => {
                 if session.stopped_by.as_deref() == Some("user") {
@@ -2303,6 +2432,7 @@ impl Autopilot {
         for issue in &picked.issues {
             let mut level = issue.wanted_level();
             let mut chosen_model: Option<String> = None;
+            let moved_route = route_misbehaving(&store, issue.id);
             if level.is_none() {
                 let choice = agentbench_core::work::choose_level(&issue.title, &issue.body, &issue.labels, cuts.as_ref());
                 match self.runner.level_choice(&agent, issue.project_id, choice.level) {
@@ -2323,6 +2453,29 @@ impl Autopilot {
                         );
                     }
                 }
+            }
+            if moved_route && level.is_none_or(|l| l == agentbench_core::ModelLevel::Low) {
+                match self.runner.level_choice(&agent, issue.project_id, agentbench_core::ModelLevel::Med) {
+                    Ok(c) => {
+                        chosen_model = c.session;
+                        level = Some(agentbench_core::ModelLevel::Med);
+                        self.log_once(
+                            Some(issue.project_id),
+                            Some(issue.id),
+                            &format!("#{}: the last session ended on a degenerate completion, so the next worker starts on another route", issue.id),
+                        );
+                    }
+                    Err(_) => {
+                        self.log_once(
+                            Some(issue.project_id),
+                            Some(issue.id),
+                            &format!("#{}: the last session ended on a degenerate completion, but another route could not be chosen", issue.id),
+                        );
+                    }
+                }
+            }
+            if moved_route {
+                let _ = store.delete_setting(&route_misbehaving_key(issue.id));
             }
             if let Some(level) = level {
                 match self.runner.level_choice(&agent, issue.project_id, level) {
@@ -4480,6 +4633,10 @@ mod tests {
     }
 
     const DONE: &str = r#"read p; sleep 1; echo "{\"text\":\"Done. DONE #1 tests:pass ok\"}""#;
+
+    const CONTEXT_FULL: &str = r#"read p; sleep 1; echo '{"error":"the model server refused the request: Provider error: upstream returned an unusable response: context window"}'"#;
+
+    const DEGENERATE: &str = r#"read p; sleep 1; echo '{"text":"I stopped because the route was misbehaving: it completed with the same text 3 times in a row and the turn was ended"}'"#;
     const LOOSE: &str = r#"read p; case "$p" in *"Conclusion check"*) echo '{"text":"Added X too. DONE #1 tests:pass ok"}';; *) echo '{"text":"Pushed. Let me know if you want X. All tests passed."}';; esac"#;
 
     async fn finished_worker(script: &str) -> (Rig, Id, agentbench_core::SessionId) {
@@ -5030,6 +5187,54 @@ mod tests {
         assert_eq!(crate::ledger::open_asks(&r.store, a).len(), 1);
         r.ap.tick();
         assert!(feed(&r).iter().any(|l| l == &format!("skipped #{a}: {WAITING_ON_USER}")), "{:?}", feed(&r));
+    }
+
+    #[tokio::test]
+    async fn a_context_window_failure_goes_back_to_todo_with_a_generated_handover() {
+        let (r, a, sid) = finished_worker(CONTEXT_FULL).await;
+        let tree = r.store.session(sid).unwrap().worktree_id;
+        r.ap.tick();
+        let issue = r.store.issue(a).unwrap();
+        assert_eq!(issue.state, IssueState::Todo);
+        assert!(r.store.workers().unwrap().is_empty());
+        let notes = r.store.comments(a).unwrap();
+        let handover = notes.iter().find(|c| c.body.contains("handover")).expect("handover comment");
+        assert!(handover.body.contains("context window"), "{}", handover.body);
+        assert!(handover.body.contains("Generated from the branch"), "{}", handover.body);
+        assert!(r.store.worktree(tree).is_ok(), "the worktree is kept");
+        let line = feed(&r).iter().find(|l| l.contains("back in todo with a handover")).cloned().expect("feed line");
+        assert!(!said_to_boss(&r).iter().any(|t| t.contains("Judge worker")), "{:?}", said_to_boss(&r));
+        let _ = line;
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_wrote_a_handover_passes_it_on() {
+        let (r, a, sid) = finished_worker(CONTEXT_FULL).await;
+        r.store
+            .add_comment(
+                a,
+                &agentbench_core::NewComment {
+                    author: Some("worker".into()),
+                    body: "handover: step 1 done, next run cargo test -p x".into(),
+                },
+            )
+            .unwrap();
+        r.ap.tick();
+        let notes = r.store.comments(a).unwrap();
+        let handover = notes.iter().find(|c| c.author == "autopilot" && c.body.contains("Handover from the previous session")).expect("pass on");
+        assert!(handover.body.contains("next run cargo test -p x"), "{}", handover.body);
+        let _ = sid;
+    }
+
+    #[tokio::test]
+    async fn a_degenerate_completion_goes_back_to_todo_and_the_next_worker_moves_route() {
+        let (r, a, _sid) = finished_worker(DEGENERATE).await;
+        r.ap.tick();
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Todo);
+        assert!(crate::autopilot::route_misbehaving(&r.store, a));
+        let notes = r.store.comments(a).unwrap();
+        assert!(notes.iter().any(|c| c.body.contains("misbehaving") && c.body.contains("handover")), "{:?}", notes);
+        assert!(!said_to_boss(&r).iter().any(|t| t.contains("Judge worker")));
     }
 
     #[tokio::test]

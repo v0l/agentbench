@@ -868,6 +868,15 @@ pub fn status_entries(path: &Path) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+pub fn oneline_log(dir: &Path, count: usize, from: Option<&str>) -> Result<String, String> {
+    let mut args = vec!["log".to_string(), "--oneline".to_string(), format!("-{}", count.max(1))];
+    if let Some(from) = from.filter(|b| !b.trim().is_empty()) {
+        args.push(format!("{from}..HEAD"));
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    git(dir, &refs)
+}
+
 pub fn stash_count(main: &Path) -> usize {
     git(main, &["stash", "list"]).map(|o| o.lines().count()).unwrap_or(0)
 }

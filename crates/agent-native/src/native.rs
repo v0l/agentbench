@@ -68,6 +68,12 @@ pub struct Model {
     pub fold_at: u64,
     #[serde(default = "default_fold_keep")]
     pub fold_keep: u64,
+    #[serde(default = "default_context_warn_share")]
+    pub context_warn_share: u64,
+    #[serde(default = "default_context_stop_share")]
+    pub context_stop_share: u64,
+    #[serde(default = "default_degenerate_completions")]
+    pub degenerate_completions: u64,
     /// The models a chat can be switched to, by the agent or by the user.
     #[serde(default)]
     pub low: Level,
@@ -124,6 +130,18 @@ fn default_fold_keep() -> u64 {
     agentbench_core::DEFAULT_FOLD_KEEP
 }
 
+fn default_context_warn_share() -> u64 {
+    agentbench_core::DEFAULT_CONTEXT_WARN_SHARE
+}
+
+fn default_context_stop_share() -> u64 {
+    agentbench_core::DEFAULT_CONTEXT_STOP_SHARE
+}
+
+fn default_degenerate_completions() -> u64 {
+    agentbench_core::DEFAULT_DEGENERATE_COMPLETIONS
+}
+
 fn default_request_budget() -> usize {
     24 << 20
 }
@@ -168,6 +186,8 @@ impl Default for Model {
             fold_idle_secs: default_fold_idle_secs(),
             fold_at: default_fold_at(),
             fold_keep: default_fold_keep(),
+            context_warn_share: default_context_warn_share(),
+            context_stop_share: default_context_stop_share(),
             low: Level::default(),
             medium: Level::default(),
             high: Level::default(),
@@ -176,6 +196,7 @@ impl Default for Model {
             keep_pictures: default_keep_pictures(),
             max_tokens: 0,
             loop_guard: default_loop_guard(),
+            degenerate_completions: default_degenerate_completions(),
             slow_secs: default_slow_secs(),
             cycle_share_pct: default_cycle_share_pct(),
         }
@@ -2323,6 +2344,10 @@ impl Agent for Native {
         let mut repeats: Option<Repeats> = None;
         let mut streak: Option<Streak> = None;
         let mut last_error = String::new();
+        let mut warned_context = false;
+        let mut degenerate = 0usize;
+        let mut empty_completions = 0usize;
+        let mut last_text = String::new();
         if !turn.prompt.is_empty() || !turn.files.is_empty() {
             messages.prompt(Some(user_message(turn.prompt, turn.files).await));
         } else {
@@ -2405,6 +2430,10 @@ impl Agent for Native {
                             "the model server refused the request as too large; replaced {dropped} with a short note and sending it again"
                         )));
                     }
+                    Err(e) if agentbench_core::context_error(&e) => {
+                        io.emit(Event::NeedsFreshSession);
+                        return Err(format!("{CONTEXT_WINDOW_NOTE}\n{e}"));
+                    }
                     Err(e) => return Err(e),
                 }
             };
@@ -2414,6 +2443,31 @@ impl Agent for Native {
                 crowded.context = u.context;
                 u.cache_write_tokens = reply.cache_write;
                 io.emit(Event::Usage(Usage { model: String::new(), ..u }));
+            }
+            let watched_usage = Usage { context: crowded.context, window, ..Usage::default() };
+            if base.context_warn_share > 0 && !warned_context && watched_usage.past(base.context_warn_share) {
+                warned_context = true;
+                let percent = if window == 0 {
+                    base.context_warn_share
+                } else {
+                    watched_usage.context.saturating_mul(100) / window
+                };
+                let text = super::ctx::context_notice(percent);
+                io.emit(Event::Notice(text.clone()));
+                messages.push(json!({ "role": "user", "content": text }));
+            }
+            if base.context_stop_share > 0 && watched_usage.past(base.context_stop_share) {
+                let percent = if window == 0 {
+                    base.context_stop_share
+                } else {
+                    watched_usage.context.saturating_mul(100) / window
+                };
+                let ask = super::ctx::context_stop_notice(percent);
+                io.emit(Event::Notice(ask.clone()));
+                io.emit(Event::NeedsFreshSession);
+                let last = io.steer().map(|s| s.text).unwrap_or_default();
+                io.emit(Event::Text { delta: format!("{}\n\n{last}", super::ctx::context_stop_ending()) });
+                return Ok(());
             }
             if reply.finish.as_deref() == Some("length") {
                 cut_short += 1;
@@ -2436,6 +2490,33 @@ impl Agent for Native {
             if reply.thought || !reply.text.trim().is_empty() {
                 streak = None;
             }
+            if reply.text.trim().is_empty() {
+                empty_completions += 1;
+                if empty_completions >= base.degenerate_completions as usize {
+                    io.emit(Event::RouteMisbehaving(format!(
+                        "the model completed with an empty completion {} times in a row and the turn was ended",
+                        empty_completions
+                    )));
+                    io.emit(Event::Text { delta: degenerate_ending(empty_completions) });
+                    io.emit(Event::Done);
+                    return Ok(());
+                }
+            } else if !reply.text.trim().is_empty() && reply.calls.is_empty() && reply.text == last_text {
+                degenerate += 1;
+                if degenerate >= base.degenerate_completions as usize {
+                    io.emit(Event::RouteMisbehaving(format!(
+                        "the model completed with the same text {} times in a row and the turn was ended",
+                        degenerate
+                    )));
+                    io.emit(Event::Text { delta: degenerate_ending(degenerate) });
+                    io.emit(Event::Done);
+                    return Ok(());
+                }
+            } else {
+                degenerate = 0;
+                empty_completions = 0;
+            }
+            last_text = reply.text.clone();
             let mut message = json!({ "role": "assistant", "content": reply.text });
             if !reply.calls.is_empty() {
                 message["tool_calls"] = Value::Array(
@@ -3403,6 +3484,15 @@ fn nearest_effort(current: &str, accepted: &[String]) -> Option<&'static str> {
 }
 
 const OUTPUT_LIMIT: &str = "the model hit its output limit before it finished, even with less thinking; send /thinking low, ask for the work in parts, or raise max tokens for this model in the settings";
+
+pub const CONTEXT_WINDOW_NOTE: &str =
+    "the turn ended cleanly: the model route filled its context window, so a fresh session continues from the handover note on the issue";
+
+fn degenerate_ending(count: usize) -> String {
+    format!(
+        "I stopped because the route was misbehaving: it completed with the same text {count} times in a row; the turn ended cleanly so a fresh session on another route can continue from the handover note on the issue"
+    )
+}
 
 const MAX_CONTINUES: u32 = 4;
 

@@ -141,6 +141,8 @@ pub enum Event {
     Looping(String),
     Outage(String),
     Unavailable,
+    NeedsFreshSession,
+    RouteMisbehaving(String),
     PicturesRemoved,
     Trimmed(Vec<agentbench_core::Trim>),
     Diagnostics { text: String, broken: Vec<String> },

@@ -572,6 +572,9 @@ fn masked(m: &crate::agent::native::Model) -> agentbench_core::ModelSettings {
         fold_idle_secs: m.fold_idle_secs,
         fold_at: m.fold_at,
         fold_keep: m.fold_keep,
+        context_warn_share: m.context_warn_share,
+        context_stop_share: m.context_stop_share,
+        degenerate_completions: m.degenerate_completions,
         low: level_masked(&m.low),
         medium: level_masked(&m.medium),
         high: level_masked(&m.high),
@@ -637,6 +640,9 @@ async fn put_model(
     m.fold_idle_secs = new.fold_idle_secs.min(3600);
     m.fold_at = new.fold_at.min(100);
     m.fold_keep = new.fold_keep.clamp(10, 90);
+    m.context_warn_share = new.context_warn_share.min(100);
+    m.context_stop_share = new.context_stop_share.min(100);
+    m.degenerate_completions = new.degenerate_completions.clamp(1, 100);
     m.effort = clean_effort(&new.effort);
     m.max_tokens = new.max_tokens.min(10_000_000);
     m.slow_secs = new.slow_secs.clamp(1, 86_400);

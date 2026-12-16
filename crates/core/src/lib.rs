@@ -1873,6 +1873,12 @@ pub struct ModelSettings {
     /// The share of the conversation, in percent, that a fold leaves as it was.
     #[serde(default = "default_fold_keep")]
     pub fold_keep: u64,
+    #[serde(default = "default_context_warn_share")]
+    pub context_warn_share: u64,
+    #[serde(default = "default_context_stop_share")]
+    pub context_stop_share: u64,
+    #[serde(default = "default_degenerate_completions")]
+    pub degenerate_completions: u64,
     /// The models the agent and the user can switch a chat to. Anything left
     /// empty in one uses the native agent's own setting.
     #[serde(default)]
@@ -1927,12 +1933,22 @@ pub fn host_of(url: &str) -> String {
     authority.rsplit('@').next().unwrap_or_default().to_string()
 }
 
+pub fn context_error(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    ["context window", "context length", "maximum context", "too many tokens", "context_length_exceeded"]
+        .iter()
+        .any(|s| e.contains(s))
+}
+
 /// The window assumed for a model whose server does not say.
 pub const DEFAULT_CONTEXT: u64 = 1_000_000;
 pub const DEFAULT_COMPACT_AT: u64 = 80;
 pub const DEFAULT_FOLD_IDLE_SECS: u64 = 240;
 pub const DEFAULT_FOLD_AT: u64 = 50;
 pub const DEFAULT_FOLD_KEEP: u64 = 40;
+pub const DEFAULT_CONTEXT_WARN_SHARE: u64 = 60;
+pub const DEFAULT_CONTEXT_STOP_SHARE: u64 = 85;
+pub const DEFAULT_DEGENERATE_COMPLETIONS: u64 = 3;
 
 fn default_fold_idle_secs() -> u64 {
     DEFAULT_FOLD_IDLE_SECS
@@ -1944,6 +1960,18 @@ fn default_fold_at() -> u64 {
 
 fn default_fold_keep() -> u64 {
     DEFAULT_FOLD_KEEP
+}
+
+fn default_context_warn_share() -> u64 {
+    DEFAULT_CONTEXT_WARN_SHARE
+}
+
+fn default_context_stop_share() -> u64 {
+    DEFAULT_CONTEXT_STOP_SHARE
+}
+
+fn default_degenerate_completions() -> u64 {
+    DEFAULT_DEGENERATE_COMPLETIONS
 }
 
 fn default_compact_at() -> u64 {

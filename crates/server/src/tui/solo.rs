@@ -310,7 +310,7 @@ impl Io for Sink {
             Event::Notice(text) => {
                 chat.entry(Entry::Notice { text });
             }
-            Event::Warning(text) | Event::Looping(text) | Event::Outage(text) => {
+            Event::Warning(text) | Event::Looping(text) | Event::Outage(text) | Event::RouteMisbehaving(text) => {
                 chat.entry(Entry::Warning { text });
             }
             Event::Paused { text, .. } => {
@@ -330,7 +330,7 @@ impl Io for Sink {
             Event::Summary(text) => {
                 chat.entry(Entry::Summary { text });
             }
-            Event::Parked | Event::Unavailable => {}
+            Event::Parked | Event::Unavailable | Event::NeedsFreshSession => {}
             Event::Done => {
                 chat.text = None;
                 chat.thinking = None;

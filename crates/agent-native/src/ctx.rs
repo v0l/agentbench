@@ -2,6 +2,24 @@ use serde_json::Value;
 
 pub const STORED_MARK: &str = "[result stored as ";
 
+pub fn context_notice(percent: u64) -> String {
+    let pct = percent.min(100);
+    format!(
+        "context at {pct} percent of the model window: commit now, write a handover note (what is done, the exact next step, the commands) to the issue as a comment, then continue with short output only (head -30 on every command, no whole file reads)"
+    )
+}
+
+pub fn context_stop_notice(percent: u64) -> String {
+    let pct = percent.min(100);
+    format!(
+        "context at {pct} percent of the model window: this turn is ending so a fresh session can continue from a handover. Write your final report now, starting with the handover note: what is done, the exact next step, the commands."
+    )
+}
+
+pub fn context_stop_ending() -> String {
+    "the turn ended cleanly: the context reached the stop share, so a fresh session continues from the handover note on the issue".to_string()
+}
+
 pub const STORED_RESULTS: &str = "A long tool result is not put in the conversation whole. You get a short reply that starts with `[result stored as rN`: rN is the handle, and the full text is kept for this session. \
 Search it with result_search (handle, query) to get ranked passages with their line numbers, or read an exact slice with result_get (handle, range like 120-180). \
 Do not run the same call again to see more of it.";
