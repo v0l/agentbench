@@ -489,6 +489,22 @@ struct Fields {
     cache: bool,
     /// The word after a language server's name (`indexing`), as well as its colour.
     words: bool,
+    kept: bool,
+    kept_word: bool,
+}
+
+fn steps_for(lean: bool) -> [Fields; 4] {
+    [
+        Fields { server: !lean, cache: !lean, words: !lean, kept: true, kept_word: true },
+        Fields { server: !lean, cache: false, words: !lean, kept: true, kept_word: true },
+        Fields { server: false, cache: false, words: !lean, kept: true, kept_word: true },
+        Fields { server: false, cache: false, words: false, kept: false, kept_word: false },
+    ]
+}
+
+fn chosen_fields(lean: bool, fits: impl Fn(Fields) -> bool) -> Fields {
+    let steps = steps_for(lean);
+    steps.into_iter().find(|f| fits(*f)).unwrap_or(steps[steps.len() - 1])
 }
 
 /// `lean` leaves out the server and the cache, for a tile or a small window; `short` also writes
@@ -497,19 +513,7 @@ struct Fields {
 /// after the language servers, so the model, the context and the servers are always there.
 pub(super) fn status_line(ui: &mut Ui, s: &Session, lean: bool, short: bool) {
     let room = ui.available_width();
-    let steps = [
-        Fields { server: !lean, cache: !lean, words: !lean },
-        Fields { server: !lean, cache: false, words: !lean },
-        Fields { server: false, cache: false, words: !lean },
-        Fields { server: false, cache: false, words: false },
-    ];
-    let mut chosen = steps[steps.len() - 1];
-    for f in steps {
-        if build(s, f, short).0.0.measure(ui).x <= room {
-            chosen = f;
-            break;
-        }
-    }
+    let chosen = chosen_fields(lean, |f| build(s, f, short).0.0.measure(ui).x <= room);
     let (line, tip) = build(s, chosen, short);
     if let Some(line) = line.into_option() {
         let r = ui.scope(|ui| line.elided(ui)).inner;
@@ -580,6 +584,12 @@ fn build(s: &Session, f: Fields, short: bool) -> (Built, String) {
         }
         any = true;
     }
+    if u.ctx_saved_bytes > 0 && f.kept {
+        line = if any { line.gap(if short { 10.0 } else { 14.0 }) } else { line };
+        let saved = tokens((u.ctx_saved_bytes as f64 / agentbench_core::CTX_BYTES_PER_TOKEN) as u64);
+        line = line.legend(if short || !f.kept_word { "k" } else { "kept out" }).gap(if short { 4.0 } else { 6.0 }).measured(saved).size(11.0);
+        any = true;
+    }
     let langs = lsp_summary(&u.lsp);
     if !langs.is_empty() {
         line = if any { line.gap(if short { 10.0 } else { 14.0 }) } else { line };
@@ -612,6 +622,14 @@ fn build(s: &Session, f: Fields, short: bool) -> (Built, String) {
         },
         langs.iter().map(|(_, _, tip)| format!("\n{tip}")).collect::<String>(),
     );
+    let tip = if u.ctx_kept_bytes > 0 {
+        format!(
+            "{tip}\nkept out of context: {} bytes stored, {} saved, {} read back, {} resumed",
+            u.ctx_kept_bytes, u.ctx_saved_bytes, u.ctx_searched_bytes, u.ctx_resumed_bytes
+        )
+    } else {
+        tip
+    };
     (Built(line, any), tip)
 }
 

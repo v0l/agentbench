@@ -425,7 +425,9 @@ impl Native {
 }
 
 /// The tools the tracker answers, through `Api`.
-pub const AGENTBENCH_TOOLS: [&str; 50] = [
+pub const AGENTBENCH_TOOLS: [&str; 52] = [
+    "result_search",
+    "result_get",
     "reply_to",
     "github_post",
     "github_outbox",
@@ -491,10 +493,26 @@ fn agentbench_specs() -> Vec<Spec> {
     let id = |about: &str| json!({ "type": "integer", "description": about });
     vec![
         Spec::new(
+            "result_search",
+            "Search a tool result that was stored instead of shown whole (its reply starts with `[result stored as rN`). Give the handle (or leave it out to search every stored result of this session) and words from what you look for; you get the best passages with their line numbers.",
+            object(
+                json!({ "query": string("Words to look for"), "handle": string("The handle, like r3; omit to search all"), "budget": id("Most bytes of passages to return") }),
+                &["query"],
+            ),
+        ),
+        Spec::new(
+            "result_get",
+            "Read an exact slice of a stored tool result by handle and line range, like 120-180. Without a range it reads from the top.",
+            object(
+                json!({ "handle": string("The handle, like r3"), "range": string("First and last line, like 120-180"), "budget": id("Most bytes to return") }),
+                &["handle"],
+            ),
+        ),
+        Spec::new(
             "list_issues",
             "List this project's issues as compact rows: id, title, state, goal, priority, labels, waiting_on, model, body_start (first 160 characters) and body_length. Read the whole issue with get_issue. Pass state to filter: backlog, todo, doing, review or done. Each issue says its source: internal, or github with its GitHub number, url and author. At most limit rows (default 50, max 200) are returned from offset; a final line says `showing N of M, use offset` when more exist.",
             object(
-                json!({ "state": string("Only issues in this state"), "goal": string("Only issues linked to this goal id"), "project": string("Supervisor chat only: the project by name or id. Without it, list tools cover every project"), "limit": id("Most rows, default 50, max 200"), "offset": id("Rows to skip, to read the next page"), }),
+                json!({ "state": string("Only issues in this state"), "goal": string("Only issues linked to this goal id"), "project": string("Supervisor chat only: the project by name or id. Without it, list tools cover every project"), "limit": id("Most rows, default 50, max 200"), "offset": id("Rows to skip, to read the next page"), "fields": json!({ "type": "array", "items": { "type": "string" }, "description": "Only these keys of each row, like [\"id\",\"title\",\"state\"], to keep the reply short" }) }),
                 &[],
             ),
         ),
@@ -515,7 +533,7 @@ fn agentbench_specs() -> Vec<Spec> {
         Spec::new(
             "get_issue",
             "Read one issue in full: its description, labels, dependencies (depends_on, waiting_on, blocks) and the last 20 comments with the total count. Read it before working on an issue you were given.",
-            object(json!({ "id": id("The issue number") }), &["id"]),
+            object(json!({ "id": id("The issue number"), "fields": json!({ "type": "array", "items": { "type": "string" }, "description": "Only these keys, like [\"title\",\"state\",\"labels\"]; leave out for the whole issue" }) }), &["id"]),
         ),
         Spec::new(
             "file_issue",
@@ -628,7 +646,7 @@ fn agentbench_specs() -> Vec<Spec> {
             "list_sessions",
             "List the agent sessions in this project: which agent, which worktree, which node, what they are doing. At most limit rows (default 50) from offset, with a final line when more exist.",
             object(
-                json!({ "project": string("Supervisor chat only: the project by name or id. Without it, list tools cover every project"), "limit": id("Most rows, default 50, max 200"), "offset": id("Rows to skip"), }),
+                json!({ "project": string("Supervisor chat only: the project by name or id. Without it, list tools cover every project"), "limit": id("Most rows, default 50, max 200"), "offset": id("Rows to skip"), "fields": json!({ "type": "array", "items": { "type": "string" }, "description": "Only these keys of each row, like [\"id\",\"title\",\"status\"]" }) }),
                 &[],
             ),
         ),
@@ -636,7 +654,7 @@ fn agentbench_specs() -> Vec<Spec> {
             "read_session",
             "Read the last messages of another session in this project, to see what it did.",
             object(
-                json!({ "id": string("The session id, as list_sessions gives it"), "last": id("How many messages, default 20") }),
+                json!({ "id": string("The session id, as list_sessions gives it"), "last": id("How many messages, default 20"), "chars": id("Characters kept of each message, default 600; raise it to read a long message whole") }),
                 &["id"],
             ),
         ),
@@ -1628,6 +1646,9 @@ fn system_at(turn: &Turn, base: &Model, files: PromptFiles, scope: Scope, agents
         out.push_str(&section("project_instructions", &text));
     }
     out.push_str(&section("spoken_input", SPOKEN_INPUT));
+    if scope.tracked {
+        out.push_str(&section("stored_results", super::ctx::STORED_RESULTS));
+    }
     out.push_str(&tool_section(&offered_in(base, servers.is_some(), turn.context.supervisor, scope)));
     if !skills.is_empty() {
         out.push_str(&section("skills", &skillset::listing(&skills)));
@@ -2266,6 +2287,9 @@ impl Agent for Native {
             return Err("the model gave no summary".into());
         }
         let before = crate::fold::size(&raw);
+        let kept = crate::ctx::snapshot(&raw[..upto], crate::ctx::limit_for(window_of(&model, self.patience.probe).await, agentbench_core::DEFAULT_COMPACT_AT, &crate::ctx::MEASURED, "bash"));
+        tracing::info!("ctx snapshot before fold: {} bytes from {} messages", kept.len(), upto);
+        let text = crate::ctx::with_snapshot(&kept, &text);
         sections.push(crate::fold::Section { text: text.clone(), covers });
         let after = crate::fold::size(&crate::fold::apply(&raw, &sections));
         Ok(Some(super::Folded { covers, topic, text, before, after }))
@@ -2341,6 +2365,10 @@ impl Agent for Native {
             }
         }
         let window = window_of(&model, self.patience.probe).await;
+        let ctx_limit = {
+            let at = if base.compact_at > 0 { base.compact_at } else { agentbench_core::DEFAULT_COMPACT_AT };
+            super::ctx::limit_for(window, at, &super::ctx::MEASURED, "bash")
+        };
         let mut crowded = Usage::default();
         for _ in 0..model.steps.max(1) {
             if io.stopped() {
@@ -2547,6 +2575,13 @@ impl Agent for Native {
                             attached.extend(ran.parts);
                             ran.text
                         }),
+                        "result_search" | "result_get" => {
+                            let mut args = args.clone();
+                            if args.get("budget").is_none_or(Value::is_null) {
+                                args["budget"] = json!(ctx_limit);
+                            }
+                            gated(name, &args, turn.context, io).await.map(|v| super::ctx::readable(&v))
+                        }
                         _ => self.tool(name, &args, &workspace, turn.context, io).await,
                     } })
                     .await
@@ -2634,6 +2669,11 @@ impl Agent for Native {
                     error,
                 });
                 let content = if error { json!({ "error": output }).to_string() } else { output };
+                let content = if error || super::ctx::exempt(name) || content.len() <= ctx_limit {
+                    content
+                } else {
+                    keep_out(io, turn.context, name, content, ctx_limit)
+                };
                 messages
                     .push(json!({ "role": "tool", "tool_call_id": call.id, "content": content }));
                 if io.stopped() {
@@ -2699,12 +2739,27 @@ const ROLLING_MIN: usize = 4;
 
 const PARKED_CALL: &str = "not run: the server restarted before this call started; run it again if you still need it";
 
+fn keep_out(io: &dyn Io, cx: &Context, tool: &str, content: String, limit: usize) -> String {
+    let args = json!({ "tool": tool, "text": content, "chunk": super::ctx::chunk_bytes(limit) });
+    let stored = match io.api().call("ctx_store", &args, cx.session) {
+        Ok(v) => v,
+        Err(_) => return content,
+    };
+    let Some(handle) = stored["handle"].as_str() else { return content };
+    let stub = super::ctx::stub(tool, &content, handle, limit);
+    if stub.len() >= content.len() {
+        return content;
+    }
+    let _ = io.api().call("ctx_shown", &json!({ "handle": handle, "shown": stub.len() }), cx.session);
+    stub
+}
+
 const ROLLING_PROMPT: &str = "The conversation is nearly out of room, so the older part is being folded into a summary; the most recent messages are kept as they are. Summarise everything above, including any earlier summary, so you can carry on from the summary and the recent messages. \
 Keep: what the user asked for, decisions made and why, what is done, what is left, the state of any work in progress, \
 the results you still need, and what you were about to do next. Be specific with names, ids and paths. \
 Reply with the summary only, as markdown, no preamble.";
 
-const ROLLING_CARRY_ON: &str =
+pub(crate) const ROLLING_CARRY_ON: &str =
     "That was a summary of the earlier conversation. Carry on with what you were doing.";
 
 struct Silent<'a>(&'a dyn Io);
@@ -2813,6 +2868,10 @@ async fn roll(
     if text.is_empty() {
         return Err("the model gave no summary".into());
     }
+    let kept = super::ctx::snapshot(&messages[..cut], super::ctx::limit_for(window, agentbench_core::DEFAULT_COMPACT_AT, &super::ctx::MEASURED, "bash"));
+    io.emit(Event::Usage(Usage { ctx_resumed_bytes: kept.len() as u64, ..Usage::default() }));
+    tracing::info!("ctx snapshot before compaction: {} bytes from {} messages", kept.len(), cut);
+    let text = super::ctx::with_snapshot(&kept, &text);
     let system = messages.first().filter(|m| m["role"] == "system").cloned();
     let tail: Vec<Value> = messages[cut..].to_vec();
     io.emit(Event::Summary(text.clone()));
@@ -5016,6 +5075,48 @@ mod tests {
         assert!(ran.contains("over memory_mb 100"), "{ran}");
     }
 
+    struct Keeper(std::sync::Mutex<Vec<(String, Value)>>);
+
+    impl Api for Keeper {
+        fn call(&self, tool: &str, args: &Value, _s: agentbench_core::SessionId) -> Result<Value, String> {
+            self.0.lock().unwrap().push((tool.to_string(), args.clone()));
+            Ok(json!({ "handle": "r1", "bytes": 0, "lines": 0 }))
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_result_over_the_derived_limit_is_stored_and_the_model_gets_a_short_stub() {
+        let dir = tempfile::tempdir().unwrap();
+        let limit = crate::ctx::limit_for(agentbench_core::DEFAULT_CONTEXT, agentbench_core::DEFAULT_COMPACT_AT, &crate::ctx::MEASURED, "bash");
+        let lines = limit / 8 + 50;
+        let command = format!("seq 1 {lines} | sed 's/^/row /'; echo needle_end");
+        let (url, asked) = stub(vec![
+            vec![call("c1", "bash", json!({"command": command}))],
+            vec![call("c2", "bash", json!({"command": "echo small"}))],
+            vec![say("done")],
+        ]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let keeper = Arc::new(Keeper(Default::default()));
+        let io = TestIo::new(keeper.clone());
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let first = asked.recv().unwrap();
+        assert!(first["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "result_search"));
+        let second = asked.recv().unwrap();
+        let third = asked.recv().unwrap();
+        let sent = tool_results(&third);
+        assert!(sent[0].starts_with("[result stored as r1: "), "{}", &sent[0][..80.min(sent[0].len())]);
+        assert!(sent[0].contains("needle_end"));
+        assert!(sent[0].len() < limit, "{} {limit}", sent[0].len());
+        assert!(sent[1].starts_with("small"));
+        assert_eq!(tool_results(&second).len(), 1);
+        let calls = keeper.0.lock().unwrap();
+        let stored: Vec<_> = calls.iter().filter(|(t, _)| t == "ctx_store").collect();
+        assert_eq!(stored.len(), 1);
+        assert!(stored[0].1["text"].as_str().unwrap().contains(&format!("row {lines}")));
+        assert!(calls.iter().any(|(t, a)| t == "ctx_shown" && a["handle"] == "r1"));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_command_can_run_in_the_background_and_be_read_and_stopped() {
@@ -5995,7 +6096,8 @@ for line in sys.stdin:
         let stop = crate::CancellationToken::new();
         let folded = native.fold(&entries, None, &stop).await.unwrap().unwrap();
         assert_eq!((folded.covers, folded.topic.as_str()), (2, "login"));
-        assert_eq!(folded.text, "We fixed login.");
+        assert!(folded.text.ends_with("We fixed login."));
+        assert!(folded.text.starts_with("What the user asked:\n- about login"));
         assert!(folded.after < folded.before);
         let sent = asked.recv().unwrap();
         let ask = sent["messages"].as_array().unwrap();

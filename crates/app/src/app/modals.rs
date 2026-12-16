@@ -283,6 +283,9 @@ impl App {
                     ui.checkbox(&mut a.folder, "plain folder, no git");
                 });
             });
+            if a.path.trim().is_empty() {
+                note(ui, "Add is off: a folder path needed.", FAULT);
+            }
             footer(ui, |ui| {
                 if ui.add(Key::new(if a.create { "create" } else { "add" }).solid(READOUT).enabled(!a.path.trim().is_empty()).min_width(100.0)).clicked() {
                     go = true;
@@ -349,6 +352,9 @@ impl App {
                         }
                     }
                 });
+                if f.title.trim().is_empty() {
+                    note(ui, "File is off: a title needed.", FAULT);
+                }
                 footer(ui, |ui| {
                     if ui
                         .add(
@@ -564,6 +570,9 @@ impl App {
                     field(ui, branch, "fix-login");
                 });
             });
+            if branch.trim().is_empty() {
+                note(ui, "Make it is off: a branch name needed.", FAULT);
+            }
             footer(ui, |ui| {
                 if ui.add(Key::new("make it").solid(READOUT).enabled(!branch.trim().is_empty()).min_width(100.0)).clicked() {
                     go = true;
@@ -602,6 +611,9 @@ impl App {
                     r.request_focus();
                     go |= r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 });
+                if text.trim().is_empty() {
+                    note(ui, "Rename is off: a title needed.", FAULT);
+                }
                 footer(ui, |ui| {
                     let ready = !text.trim().is_empty();
                     if ui
@@ -644,6 +656,9 @@ impl App {
                     r.request_focus();
                     go |= r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 });
+                if text.trim().is_empty() {
+                    note(ui, "Save name is off: a name needed.", FAULT);
+                }
                 footer(ui, |ui| {
                     let ready = !text.trim().is_empty();
                     let key = ui.add(Key::new("save name").solid(READOUT).enabled(ready).min_width(100.0));

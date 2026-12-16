@@ -1271,6 +1271,14 @@ pub struct Usage {
     /// Calls to write_file, edit_file and replace_in_files. A total.
     #[serde(default)]
     pub file_edits: u64,
+    #[serde(default)]
+    pub ctx_kept_bytes: u64,
+    #[serde(default)]
+    pub ctx_saved_bytes: u64,
+    #[serde(default)]
+    pub ctx_searched_bytes: u64,
+    #[serde(default)]
+    pub ctx_resumed_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<Quota>,
 }
@@ -1318,6 +1326,10 @@ impl Usage {
         self.bash_edits += other.bash_edits;
         self.bash_sleeps += other.bash_sleeps;
         self.file_edits += other.file_edits;
+        self.ctx_kept_bytes += other.ctx_kept_bytes;
+        self.ctx_saved_bytes += other.ctx_saved_bytes;
+        self.ctx_searched_bytes += other.ctx_searched_bytes;
+        self.ctx_resumed_bytes += other.ctx_resumed_bytes;
         if other.context > 0 {
             self.context = other.context;
         }
@@ -3380,6 +3392,8 @@ pub struct TriagePatch {
     pub note: Option<String>,
 }
 
+pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
+pub const ROW_TEXT_CHARS: usize = 160;
 pub const API_VERSION: u32 = 46;
 pub const API_MODELS: u32 = models::API_MODELS;
 pub const API_SLIM_OVERVIEW: u32 = 45;
