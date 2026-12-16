@@ -452,6 +452,9 @@ impl App {
                         note(ui, e, FAULT);
                     }
                 });
+                if w.url.trim().is_empty() || w.token.trim().is_empty() {
+                    note(ui, "Add is off: a server address and token needed. Paste a pairing link to fill both.", FAULT);
+                }
                 footer(ui, |ui| {
                     let ready = !w.url.trim().is_empty() && !w.token.trim().is_empty();
                     if let Some(trust::Trust::Ask(info)) = &self.add_trust {
