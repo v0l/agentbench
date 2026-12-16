@@ -32,6 +32,49 @@ fn the_phone_status_line_expands_to_the_panels() {
 }
 
 #[test]
+fn the_status_line_shows_what_was_kept_out_of_context_and_fits_at_desktop_and_phone_width() {
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        let rig = rig();
+        let session =
+            rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
+        rig.store
+            .add_usage(
+                session.id,
+                &agentbench_core::Usage {
+                    input_tokens: 2_000,
+                    context: 84_000,
+                    window: 128_000,
+                    model: "qwen3-coder".into(),
+                    turns: 1,
+                    ctx_kept_bytes: 400_000,
+                    ctx_saved_bytes: 300_000,
+                    ctx_searched_bytes: 20_000,
+                    ctx_resumed_bytes: 3_000,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let stored = rig.store.session(session.id).unwrap().usage;
+        assert_eq!(stored.ctx_saved_bytes, 300_000);
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_session(session.id, session.project_id);
+        until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+        h.run_steps(4);
+        println!("APP USAGE {:?}", h.state().overview().unwrap().sessions.iter().find(|s| s.id == session.id).map(|s| (s.usage.ctx_saved_bytes, s.usage.context)));
+        shot(&mut h, &format!("status-kept-out-{}", size[0] as u32));
+        let send = h.get_by_label("send").rect();
+        assert!(send.min.x >= 0.0 && send.max.x <= size[0] && send.max.y <= size[1], "{send:?}");
+        if size[0] < 600.0 {
+            h.get_by_label("full status").click();
+            h.run_steps(4);
+            shot(&mut h, "status-kept-out-popup-390");
+            h.get_by_label_contains("kept out of context: 400000 bytes stored, 300000 saved");
+        }
+    }
+}
+
+#[test]
 fn the_phone_composer_row_fits_and_keeps_every_key() {
     for size in [[390.0, 844.0], [412.0, 900.0]] {
         let rig = rig();

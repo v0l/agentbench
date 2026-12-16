@@ -162,11 +162,12 @@ fn issue_json(i: &agentbench_core::Issue) -> Value {
     out
 }
 
-const BODY_START: usize = 160;
+const BODY_START: usize = agentbench_core::ROW_TEXT_CHARS;
 const LIST_DEFAULT: usize = 50;
 const LIST_MAX: usize = 200;
 const RESULT_CAP: usize = 50_000;
 const COMMENTS_SHOWN: usize = 20;
+const READ_SESSION_CHARS: usize = 600;
 
 fn clip_chars(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
@@ -197,7 +198,24 @@ fn issue_row(i: &agentbench_core::Issue) -> Value {
     out
 }
 
+fn fields_of(args: &Value) -> Option<Vec<String>> {
+    let list: Vec<String> = args
+        .get("fields")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    (!list.is_empty()).then_some(list)
+}
+
+fn pick(row: Value, fields: &Option<Vec<String>>) -> Value {
+    let (Some(fields), Value::Object(map)) = (fields, &row) else { return row };
+    Value::Object(map.iter().filter(|(k, _)| fields.iter().any(|f| f == *k)).map(|(k, v)| (k.clone(), v.clone())).collect())
+}
+
 fn paged_rows(rows: Vec<Value>, args: &Value) -> Value {
+    let fields = fields_of(args);
+    let rows: Vec<Value> = rows.into_iter().map(|r| pick(r, &fields)).collect();
     let total = rows.len();
     let limit = args.get("limit").and_then(Value::as_u64).map_or(LIST_DEFAULT, |n| n as usize).clamp(1, LIST_MAX);
     let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -972,6 +990,43 @@ impl Api for StoreApi {
                     None => json!({ "hit": null }),
                 }
             }
+            "ctx_store" => {
+                let body = text(args, "text").ok_or("missing `text`")?;
+                let tool = text(args, "tool").unwrap_or_default();
+                let chunk = args.get("chunk").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
+                let kept = s.ctx_keep(session, &tool, &body, chunk).map_err(|e| e.0)?;
+                json!({ "handle": kept.handle, "bytes": kept.bytes, "lines": kept.lines })
+            }
+            "ctx_shown" => {
+                let handle = text(args, "handle").ok_or("missing `handle`")?;
+                let shown = args.get("shown").and_then(Value::as_u64).unwrap_or(0) as usize;
+                s.ctx_note_kept(session, shown, &handle);
+                json!({ "ok": true })
+            }
+            "result_search" => {
+                let query = text(args, "query").ok_or("missing `query`")?;
+                let budget = args.get("budget").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+                let handle = text(args, "handle");
+                let found = s.ctx_search(session, handle.as_deref(), &query, budget).map_err(|e| e.0)?;
+                if found.is_empty() {
+                    let have: Vec<String> = s.ctx_list(session).map_err(|e| e.0)?.into_iter().map(|r| format!("{} ({}, {} bytes)", r.handle, r.tool, r.bytes)).collect();
+                    return Ok(json!({ "passages": [], "note": "nothing matched; try other words from the text", "stored": have }));
+                }
+                json!({ "passages": crate::ctx::passages_json(&found) })
+            }
+            "result_get" => {
+                let handle = text(args, "handle").ok_or("missing `handle`")?;
+                let range = text(args, "range").map(|r| {
+                    let (a, b) = r.split_once('-').unwrap_or((r.as_str(), r.as_str()));
+                    let a = a.trim().parse::<usize>().map_err(|_| format!("{r} is not a range like 120-180"))?;
+                    let b = b.trim().parse::<usize>().map_err(|_| format!("{r} is not a range like 120-180"))?;
+                    Ok::<_, String>((a, b))
+                }).transpose()?;
+                let budget = args.get("budget").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+                let (body, a, b, total) = s.ctx_get(session, &handle, range, budget).map_err(|e| e.0)?;
+                let more = if b < total && range.is_none_or(|r| b < r.1.min(total)) { format!("lines {a}-{b} of {total}; ask for range {}-{} to go on", b + 1, total) } else { format!("lines {a}-{b} of {total}") };
+                json!({ "handle": handle, "range": more, "text": body })
+            }
             "list_issues" => {
                 let filter = state(args)?;
                 let goal = text(args, "goal").map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
@@ -1102,7 +1157,7 @@ impl Api for StoreApi {
                 if hidden > 0 {
                     out["comments_note"] = json!(format!("showing the last {COMMENTS_SHOWN} of {comments_total} comments"));
                 }
-                out
+                pick(out, &fields_of(args))
             }
             "github_outbox" => {
                 let rows: Vec<Value> = crate::github::outbox::linked(s, if everywhere { None } else { Some(project) })
@@ -1209,6 +1264,7 @@ impl Api for StoreApi {
             "read_session" => {
                 let other = s.session(session_id(args)?).map_err(|e| e.0)?;
                 self.reaches(&me, &other)?;
+                let each = args.get("chars").and_then(Value::as_u64).map_or(READ_SESSION_CHARS, |n| n as usize).clamp(1, 20_000);
                 let last =
                     args.get("last").and_then(Value::as_u64).unwrap_or(20).clamp(1, 200) as usize;
                 let msgs = agentbench_core::shown(&s.messages(other.id, 0).map_err(|e| e.0)?);
@@ -1221,7 +1277,7 @@ impl Api for StoreApi {
                             let input = if raw.len() > 1000 { json!(clip(&raw, 1000)) } else { json!(input) };
                             json!({ "tool": name, "input": input, "error": error })
                         }
-                        e => json!({ "kind": kind(e), "text": clip(e.text(), 2000) }),
+                        e => json!({ "kind": kind(e), "text": clip(e.text(), each) }),
                     })
                     .collect();
                 json!({ "session": other.id, "title": other.title, "status": other.status, "messages": lines })
@@ -1722,7 +1778,8 @@ impl Api for StoreApi {
                     "escalate" => {
                         let why = text(args, "text").unwrap_or_default();
                         let brief = format!("Why the supervisor escalated: {}\n\n{}", why.trim(), crate::autopilot::last_reply(s, worker.id));
-                        let taken = crate::checkin::escalate(&runner, &worker, &brief).map_err(|e| e.0)?;
+                        let takeover = crate::checkin::Takeover { level: agentbench_core::ModelLevel::High, why: "the supervisor chose to escalate it" };
+                        let taken = crate::checkin::escalate(&runner, &worker, &brief, &takeover).map_err(|e| e.0)?;
                         let _ = s.log_autopilot(Some(worker.project_id), worker.issue_id, &format!("session {}: escalated to the top model in session {}", worker.id, taken.id));
                         json!({ "checked_in": worker.id, "action": "escalate", "takeover": taken.id, "model": taken.model })
                     }
@@ -1886,6 +1943,8 @@ impl Api for StoreApi {
                     groom_hours: args.get("groom_hours").and_then(Value::as_u64),
                     idle_minutes: args.get("idle_minutes").and_then(Value::as_u64),
                     auto_escalate: flag("auto_escalate"),
+                    escalate_after_rework: flag("escalate_after_rework"),
+                    escalate_level: args.get("escalate_level").and_then(Value::as_str).map(str::to_string),
                     stuck_failed_runs: num("stuck_failed_runs"),
                     stuck_compactions: num("stuck_compactions"),
                     stuck_no_commit_minutes: args.get("stuck_no_commit_minutes").and_then(Value::as_u64),
@@ -2882,6 +2941,73 @@ mod tests {
         assert_eq!((read["enabled"].clone(), read["cap"].clone()), (json!(false), json!(4)));
         let on = api.call("autopilot", &json!({"enabled": true, "cap": 3}), boss.id).unwrap();
         assert_eq!((on["enabled"].clone(), on["cap"].clone()), (json!(true), json!(3)));
+    }
+
+    #[test]
+    fn fields_and_chars_keep_the_supervisor_tools_short_and_the_full_text_is_one_call_away() {
+        let s = Store::memory().unwrap();
+        let (p, main) = crate::store::testing::project(&s, "/a");
+        let me = s.add_session(main.id, "native", "me", None, None).unwrap();
+        let long = "w ".repeat(5000);
+        let issue = s.add_issue(&NewIssue { project_id: p.id, title: "t".into(), body: long.clone(), ..Default::default() }).unwrap();
+        let api = StoreApi::new(s.clone());
+        let rows = api.call("list_issues", &json!({"fields": ["id", "title"]}), me.id).unwrap();
+        assert_eq!(rows[0], json!({"id": issue.id, "title": "t"}));
+        let one = api.call("get_issue", &json!({"id": issue.id, "fields": ["title", "state"]}), me.id).unwrap();
+        assert_eq!(one.as_object().unwrap().len(), 2);
+        let whole = api.call("get_issue", &json!({"id": issue.id}), me.id).unwrap();
+        assert_eq!(whole["body"], json!(long));
+        s.add_message(me.id, &Entry::Assistant { text: long.clone() }).unwrap();
+        let short = api.call("read_session", &json!({"id": me.id.to_string()}), me.id).unwrap();
+        assert!(short["messages"][0]["text"].as_str().unwrap().len() < 700);
+        let full = api.call("read_session", &json!({"id": me.id.to_string(), "chars": 20000}), me.id).unwrap();
+        assert!(full["messages"][0]["text"].as_str().unwrap().len() > 9000);
+    }
+
+    #[test]
+    #[ignore]
+    fn the_size_of_the_supervisor_calls_on_a_copy_of_a_real_store() {
+        let path = std::env::var("CTX_SCAN_DB").expect("CTX_SCAN_DB");
+        let sup = std::env::var("CTX_SUPERVISOR").expect("CTX_SUPERVISOR");
+        let tmp = tempfile::tempdir().unwrap();
+        let copy = tmp.path().join("copy.db");
+        std::fs::copy(&path, &copy).unwrap();
+        let s = Store::open(&copy).unwrap();
+        let me: SessionId = sup.parse().unwrap();
+        let api = StoreApi::new(s.clone());
+        let limit = agent_native::ctx::limit_for(agentbench_core::DEFAULT_CONTEXT, agentbench_core::DEFAULT_COMPACT_AT, &agent_native::ctx::MEASURED, "get_issue");
+        let show = |label: &str, v: &Value| {
+            let text = serde_json::to_string_pretty(v).unwrap();
+            let sent = if text.len() > limit { agent_native::ctx::stub("x", &text, "r1", limit).len() } else { text.len() };
+            println!("CALL {label}: {} bytes returned, {} bytes in the conversation (limit {limit})", text.len(), sent);
+        };
+        show("list_issues default", &api.call("list_issues", &json!({}), me).unwrap());
+        show("list_issues fields id,title,state", &api.call("list_issues", &json!({"fields": ["id", "title", "state"]}), me).unwrap());
+        let biggest = s.issues().unwrap().into_iter().max_by_key(|i| i.body.len()).unwrap();
+        println!("largest issue #{} body {} bytes", biggest.id, biggest.body.len());
+        show("get_issue default", &api.call("get_issue", &json!({"id": biggest.id}), me).unwrap());
+        show("get_issue fields title,state,labels", &api.call("get_issue", &json!({"id": biggest.id, "fields": ["title", "state", "labels"]}), me).unwrap());
+        let worker = s.sessions().unwrap().into_iter().filter(|x| x.id != me).max_by_key(|x| s.messages(x.id, 0).map(|m| m.len()).unwrap_or(0)).unwrap();
+        show("read_session default (last 20, 600 chars each)", &api.call("read_session", &json!({"id": worker.id.to_string()}), me).unwrap());
+        show("read_session chars 2000 (the old clip)", &api.call("read_session", &json!({"id": worker.id.to_string(), "chars": 2000}), me).unwrap());
+        show("list_sessions default", &api.call("list_sessions", &json!({}), me).unwrap());
+        show("list_sessions fields id,title,status", &api.call("list_sessions", &json!({"fields": ["id", "title", "status"]}), me).unwrap());
+    }
+
+    #[test]
+    fn a_stored_result_is_searched_and_sliced_through_the_tools() {
+        let s = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&s, "/a");
+        let me = s.add_session(main.id, "native", "me", None, None).unwrap();
+        let api = StoreApi::new(s.clone());
+        let text: String = (1..=300).map(|i| format!("line {i} {}\n", if i == 250 { "needle_here" } else { "plain" })).collect();
+        let kept = api.call("ctx_store", &json!({"tool": "bash", "text": text, "chunk": 500}), me.id).unwrap();
+        assert_eq!(kept["handle"], "r1");
+        let found = api.call("result_search", &json!({"query": "needle_here"}), me.id).unwrap();
+        assert!(found["passages"][0]["text"].as_str().unwrap().contains("line 250 needle_here"));
+        let slice = api.call("result_get", &json!({"handle": "r1", "range": "249-251"}), me.id).unwrap();
+        assert_eq!(slice["text"], "line 249 plain\nline 250 needle_here\nline 251 plain\n");
+        assert!(api.call("result_get", &json!({"handle": "r9"}), me.id).is_err());
     }
 
     #[test]
