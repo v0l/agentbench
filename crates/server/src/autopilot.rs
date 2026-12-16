@@ -2043,6 +2043,7 @@ impl Autopilot {
             self.release(w);
             return;
         }
+        self.set_state(w.issue, IssueState::Doing);
         let _ = store.bump_worker(w.session, "reworks");
         let _ = store.set_worker(w.session, "working", false);
         let text = format!(
