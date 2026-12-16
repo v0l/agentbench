@@ -464,8 +464,8 @@ fn merged_into_default_uncached(main: &Path, rev: &str, default: &str) -> bool {
     })
 }
 
-pub fn in_origin(main: &Path, rev: &str, default: &str) -> Option<String> {
-    let remote = push_remote(main)?;
+pub fn in_origin(main: &Path, rev: &str, default: &str, remote: Option<&str>) -> Option<String> {
+    let remote = remote.map(str::to_string).or_else(|| push_remote(main))?;
     let _ = git(
         main,
         &[
@@ -832,9 +832,15 @@ pub fn diff_stat(dir: &Path, base: &str) -> Result<String, String> {
     git(dir, &["diff", "--stat", &format!("{base}...HEAD")])
 }
 
+pub fn remote_names(main: &Path) -> Vec<String> {
+    git(main, &["remote"])
+        .ok()
+        .map(|r| r.lines().map(str::trim).filter(|r| !r.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 pub fn push_remote(main: &Path) -> Option<String> {
-    let remotes = git(main, &["remote"]).ok()?;
-    let names: Vec<&str> = remotes.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
+    let names = remote_names(main);
     names.iter().find(|r| **r == "origin").or(names.first()).map(|r| r.to_string())
 }
 

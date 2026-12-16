@@ -2612,13 +2612,13 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     let already = |at: String| {
         if on_default
             && crate::git::blocking_dirt(main, None).tracked.is_empty()
-            && let Some(remote) = crate::git::push_remote(main)
+            && let Some(remote) = ship_remote(&project, main)
         {
             let _ = crate::git::fast_forward(main, &format!("refs/remotes/{remote}/{main_name}"));
         }
         Ok(Shipped { branch: branch.clone(), pushed: Some(Ok(at.clone())), deployed: None, pr: None, already: Some(at) })
     };
-    if let Some(at) = crate::git::in_origin(main, &tip, &main_name) {
+    if let Some(at) = crate::git::in_origin(main, &tip, &main_name, ship_remote(&project, main).as_deref()) {
         return already(at);
     }
     if on_default {
@@ -2631,7 +2631,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         return Err(Unshipped::WorktreeDirty(format!("{branch} has uncommitted changes")));
     }
     if project.tracker.is_github() && project.merge_mode == agentbench_core::MergeMode::Pr {
-        let Some(remote) = crate::git::push_remote(main) else {
+        let Some(remote) = ship_remote(&project, main) else {
             return Err(fail(format!("{branch} cannot become a pull request: the project has no git remote")));
         };
         crate::git::push(main, &remote, &branch).map_err(|e| fail(format!("could not push {branch} for a pull request: {}", clip(&e, 200))))?;
@@ -2663,7 +2663,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     if !crate::git::is_merged(work, &tip)
         && let Err(e) = crate::git::merge_branch_signing(work, &branch, project.sign_commits)
     {
-        if let Some(at) = crate::git::in_origin(main, &tip, &main_name) {
+        if let Some(at) = crate::git::in_origin(main, &tip, &main_name, ship_remote(&project, main).as_deref()) {
             drop(temp);
             return already(at);
         }
@@ -2672,7 +2672,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     if !crate::git::is_merged(work, &tip) {
         return Err(fail(format!("{branch} is not in {main_name} after the merge")));
     }
-    let pushed = crate::git::push_remote(main).map(|remote| {
+    let pushed = ship_remote(&project, main).map(|remote| {
         crate::git::push(work, &remote, &main_name)
             .and_then(|()| {
                 let local = crate::git::head(work);
@@ -2685,7 +2685,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     });
     if let Some(Err(e)) = &pushed
         && !crate::git::is_protected_rejection(e)
-        && let Some(at) = crate::git::in_origin(main, &tip, &main_name)
+        && let Some(at) = crate::git::in_origin(main, &tip, &main_name, ship_remote(&project, main).as_deref())
     {
         if let Some(b) = &before
             && crate::git::head(work).as_ref() != Some(b)
@@ -2695,13 +2695,28 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         drop(temp);
         return already(at);
     }
+    if let Some(Err(e)) = &pushed
+        && crate::git::is_protected_rejection(e)
+        && project.open_pull_requests == agentbench_core::OpenPullRequests::Never
+    {
+        if let Some(b) = &before
+            && crate::git::head(work).as_ref() != Some(b)
+        {
+            let _ = crate::git::reset_hard(work, b);
+        }
+        drop(temp);
+        return Err(Unshipped::Failed(format!(
+            "{main_name} is protected and open_pull_requests is never for this project, so no pull request was opened; the push was refused: {}",
+            clip(e, 300)
+        )));
+    }
     let pushed = pushed.map(|p| {
         p.map_err(|e| {
             if crate::git::is_protected_rejection(&e) {
                 if let Some(b) = &before {
                     let _ = crate::git::reset_hard(work, b);
                 }
-                let remote = crate::git::push_remote(main).unwrap_or_default();
+                let remote = ship_remote(&project, main).unwrap_or_default();
                 protected_pull_request(store, session, main, &remote, &branch, &main_name)
             } else {
                 e
@@ -2720,6 +2735,16 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
 }
 
 pub const PROTECTED_PR: &str = "protected, PR opened";
+
+pub fn ship_remote(project: &Project, main: &Path) -> Option<String> {
+    let Some(asked) = project.ship_remote.as_deref().map(str::trim).filter(|r| !r.is_empty()) else {
+        return crate::git::push_remote(main);
+    };
+    if crate::git::remote_names(main).iter().any(|r| r == asked) {
+        return Some(asked.to_string());
+    }
+    crate::git::push_remote(main)
+}
 
 fn protected_pull_request(store: &Store, session: &Session, main: &Path, remote: &str, branch: &str, base: &str) -> String {
     if let Err(e) = crate::git::push(main, remote, branch) {

@@ -432,6 +432,8 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("messages", "rewound", "TEXT"),
     ("worktrees", "base", "TEXT"),
     ("projects", "default_branch", "TEXT"),
+    ("projects", "ship_remote", "TEXT"),
+    ("projects", "open_pull_requests", "TEXT NOT NULL DEFAULT 'protected_only'"),
     ("projects", "devices", "TEXT NOT NULL DEFAULT '[]'"),
 ];
 
@@ -1040,6 +1042,8 @@ fn project_row(row: &Row) -> rusqlite::Result<Project> {
         judge_unset_goals: row.get("judge_unset_goals")?,
         sign_commits: row.get("sign_commits")?,
         default_branch: row.get("default_branch")?,
+        ship_remote: row.get("ship_remote")?,
+        open_pull_requests: agentbench_core::OpenPullRequests::parse(&row.get::<_, String>("open_pull_requests")?).unwrap_or_default(),
         devices: serde_json::from_str(&row.get::<_, String>("devices")?).unwrap_or_default(),
         paused: match row.get::<_, i64>("paused_at")? {
             0 => None,
@@ -1571,6 +1575,12 @@ impl Store {
         if let Some(name) = &patch.default_branch {
             project.default_branch = Some(name.trim().to_string()).filter(|n| !n.is_empty());
         }
+        if let Some(remote) = &patch.ship_remote {
+            project.ship_remote = remote.as_ref().map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+        }
+        if let Some(mode) = patch.open_pull_requests {
+            project.open_pull_requests = mode;
+        }
         if let Some(devices) = &patch.devices {
             project.devices = crate::devices::validate(devices)?;
         }
@@ -1608,7 +1618,10 @@ impl Store {
                     project.judge_unset_goals,
                     project.sign_commits,
                     project.default_branch,
-                    serde_json::to_string(&project.devices).unwrap_or_else(|_| "[]".into())                ],
+                    serde_json::to_string(&project.devices).unwrap_or_else(|_| "[]".into()),
+                    project.ship_remote,
+                    project.open_pull_requests.as_str(),
+                ],
             )?;
             Store::changed(&db, "project", id)?;
         }

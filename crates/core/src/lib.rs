@@ -338,6 +338,14 @@ pub struct Project {
     pub sign_commits: bool,
     #[serde(default)]
     pub default_branch: Option<String>,
+    /// The git remote ship pushes to, for pushes, branch pushes and pull requests. Unset is the
+    /// default rule: `origin` when it exists, otherwise the first remote.
+    #[serde(default)]
+    pub ship_remote: Option<String>,
+    /// When the main branch push is refused as protected: never makes it a plain error,
+    /// `protected only` opens one pull request, `always` always does.
+    #[serde(default)]
+    pub open_pull_requests: OpenPullRequests,
     #[serde(default)]
     pub paused: Option<ProjectPause>,
     #[serde(default)]
@@ -511,6 +519,39 @@ impl PullRequest {
 
     pub fn checks_red(&self) -> bool {
         self.checks_known() && self.checks.iter().all(PrCheck::done) && self.checks.iter().any(PrCheck::failed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenPullRequests {
+    /// Never open one: a protected rejection is a plain unshipped error for a human to decide.
+    Never,
+    /// Open a pull request on every ship, protected or not.
+    Always,
+    /// The main branch is protected: push the issue branch and open a pull request on the
+    /// remote it lives on.
+    #[default]
+    #[serde(other)]
+    Protected,
+}
+
+impl OpenPullRequests {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OpenPullRequests::Never => "never",
+            OpenPullRequests::Protected => "protected_only",
+            OpenPullRequests::Always => "always",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<OpenPullRequests> {
+        match s {
+            "never" => Some(OpenPullRequests::Never),
+            "protected_only" => Some(OpenPullRequests::Protected),
+            "always" => Some(OpenPullRequests::Always),
+            _ => None,
+        }
     }
 }
 
@@ -2250,6 +2291,10 @@ pub struct ProjectPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship_remote: Option<Option<String>>,
+    #[serde(default)]
+    pub open_pull_requests: Option<OpenPullRequests>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Vec<Device>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -3379,7 +3424,8 @@ pub struct TriagePatch {
 
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
 pub const ROW_TEXT_CHARS: usize = 160;
-pub const API_VERSION: u32 = 45;
+pub const API_VERSION: u32 = 46;
+pub const API_SHIP_REMOTE: u32 = 46;
 pub const API_SLIM_OVERVIEW: u32 = 45;
 pub const API_PROJECT_PATH: u32 = 44;
 pub const API_DEVICES: u32 = 43;
