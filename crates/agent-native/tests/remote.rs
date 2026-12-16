@@ -148,6 +148,22 @@ async fn a_call_on_a_node_carries_the_primary_git_identity_and_commits_unsigned(
     assert!(made.contains("Primary User <primary@example.org> Primary User <primary@example.org> N"), "{made}");
 }
 
+#[test]
+fn the_identity_is_read_from_the_session_root_every_time() {
+    pin_primary_identity();
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for (dir, who) in [(a.path(), "Repo A"), (b.path(), "Repo B")] {
+        git(dir, &["init", "-q"]);
+        git(dir, &["config", "user.name", who]);
+        git(dir, &["config", "user.email", "x@example.org"]);
+    }
+    let name = |dir: &Path| {
+        agent_native::remote::git_identity_env(dir).into_iter().find(|(k, _)| k == "GIT_AUTHOR_NAME").map(|(_, v)| v)
+    };
+    assert_eq!(name(a.path()).as_deref(), Some("Repo A"));
+    assert_eq!(name(b.path()).as_deref(), Some("Repo B"));
+}
+
 #[tokio::test]
 async fn a_call_on_the_primary_has_no_identity_env_added() {
     let dir = tempfile::tempdir().unwrap();
