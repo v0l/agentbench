@@ -510,7 +510,7 @@ fn agentbench_specs() -> Vec<Spec> {
             "list_issues",
             "List this project's issues as compact rows: id, title, state, goal, priority, labels, waiting_on, model, body_start (first 160 characters) and body_length. Read the whole issue with get_issue. Pass state to filter: backlog, todo, doing, review or done. Each issue says its source: internal, or github with its GitHub number, url and author. At most limit rows (default 50, max 200) are returned from offset; a final line says `showing N of M, use offset` when more exist.",
             object(
-                json!({ "state": string("Only issues in this state"), "goal": string("Only issues linked to this goal id"), "project": string("Supervisor chat only: the project by name or id. Without it, list tools cover every project"), "limit": id("Most rows, default 50, max 200"), "offset": id("Rows to skip, to read the next page"), }),
+                json!({ "state": string("Only issues in this state"), "goal": string("Only issues linked to this goal id"), "project": string("Supervisor chat only: the project by name or id. Without it, list tools cover every project"), "limit": id("Most rows, default 50, max 200"), "offset": id("Rows to skip, to read the next page"), "fields": json!({ "type": "array", "items": { "type": "string" }, "description": "Only these keys of each row, like [\"id\",\"title\",\"state\"], to keep the reply short" }) }),
                 &[],
             ),
         ),
@@ -531,7 +531,7 @@ fn agentbench_specs() -> Vec<Spec> {
         Spec::new(
             "get_issue",
             "Read one issue in full: its description, labels, dependencies (depends_on, waiting_on, blocks) and the last 20 comments with the total count. Read it before working on an issue you were given.",
-            object(json!({ "id": id("The issue number") }), &["id"]),
+            object(json!({ "id": id("The issue number"), "fields": json!({ "type": "array", "items": { "type": "string" }, "description": "Only these keys, like [\"title\",\"state\",\"labels\"]; leave out for the whole issue" }) }), &["id"]),
         ),
         Spec::new(
             "file_issue",
@@ -644,7 +644,7 @@ fn agentbench_specs() -> Vec<Spec> {
             "list_sessions",
             "List the agent sessions in this project: which agent, which worktree, which node, what they are doing. At most limit rows (default 50) from offset, with a final line when more exist.",
             object(
-                json!({ "project": string("Supervisor chat only: the project by name or id. Without it, list tools cover every project"), "limit": id("Most rows, default 50, max 200"), "offset": id("Rows to skip"), }),
+                json!({ "project": string("Supervisor chat only: the project by name or id. Without it, list tools cover every project"), "limit": id("Most rows, default 50, max 200"), "offset": id("Rows to skip"), "fields": json!({ "type": "array", "items": { "type": "string" }, "description": "Only these keys of each row, like [\"id\",\"title\",\"status\"]" }) }),
                 &[],
             ),
         ),
@@ -652,7 +652,7 @@ fn agentbench_specs() -> Vec<Spec> {
             "read_session",
             "Read the last messages of another session in this project, to see what it did.",
             object(
-                json!({ "id": string("The session id, as list_sessions gives it"), "last": id("How many messages, default 20") }),
+                json!({ "id": string("The session id, as list_sessions gives it"), "last": id("How many messages, default 20"), "chars": id("Characters kept of each message, default 600; raise it to read a long message whole") }),
                 &["id"],
             ),
         ),
