@@ -29,7 +29,7 @@ pub fn is_provider_text(text: &str) -> bool {
     PROVIDER_WORDS.iter().any(|w| t.contains(w))
 }
 
-pub fn retry_next_at(text: &str) -> Option<i64> {
+pub fn retry_next_at(text: &str, at_ms: i64) -> Option<i64> {
     let at = text.find("next at ")? + 8;
     let hm = text[at..].split_whitespace().next()?;
     let (h, m) = hm.split_once(':')?;
@@ -37,8 +37,9 @@ pub fn retry_next_at(text: &str) -> Option<i64> {
     if h > 23 || m > 59 {
         return None;
     }
-    let day = agentbench_core::now_ms().div_euclid(86_400_000);
-    Some(day * 86_400_000 + h as i64 * 3_600_000 + m as i64 * 60_000)
+    let day = at_ms.div_euclid(86_400_000);
+    let next = day * 86_400_000 + (h as i64) * 3_600_000 + (m as i64) * 60_000;
+    Some(if next < at_ms { next + 86_400_000 } else { next })
 }
 
 pub fn provider_wait(store: &crate::store::Store, id: agentbench_core::SessionId) -> Option<(i64, i64)> {
@@ -48,7 +49,7 @@ pub fn provider_wait(store: &crate::store::Store, id: agentbench_core::SessionId
         Entry::Warning { text } | Entry::Notice { text } if is_provider_text(text) => (last.created_at, text.as_str()),
         _ => return None,
     };
-    let next = retry_next_at(text).filter(|n| *n > at).unwrap_or(at);
+    let next = retry_next_at(text, at).filter(|n| *n > at).unwrap_or(at);
     Some((at, next))
 }
 
