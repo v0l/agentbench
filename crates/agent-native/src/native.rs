@@ -425,7 +425,7 @@ impl Native {
 }
 
 /// The tools the tracker answers, through `Api`.
-pub const AGENTBENCH_TOOLS: [&str; 48] = [
+pub const AGENTBENCH_TOOLS: [&str; 50] = [
     "reply_to",
     "github_post",
     "github_outbox",
@@ -474,6 +474,8 @@ pub const AGENTBENCH_TOOLS: [&str; 48] = [
     "estimate_issue",
     "list_nodes",
     "main_checkout",
+    "set_model",
+    "list_models",
 ];
 
 /// How long `wait_for_session` waits when not told, and the longest it may.
@@ -771,6 +773,26 @@ fn agentbench_specs() -> Vec<Spec> {
             ),
         ),
         Spec::new(
+            "set_model",
+            "Change the model (and optionally the effort) a session runs on: any session in this project's tree, including your own chat. A running turn is never cut; the change lands on its next turn. Refused for a session the user is driving. Takes a level name (low, med, high) or an exact model name from list_models. The answer names the model it resolved to, and says so when it is the project's most expensive model.",
+            object(
+                json!({
+                    "id": string("The session id, as list_sessions gives it"),
+                    "model": string("A level name (low, med, high) or an exact model name"),
+                    "effort": string("How hard it thinks: none, minimal, low, medium, high or xhigh. Optional"),
+                }),
+                &["id", "model"],
+            ),
+        ),
+        Spec::new(
+            "list_models",
+            "The server's model table for a project: for each level the exact model name it resolves to, whether the project sets it, its price per million input, cached and output tokens where the route reports one, its quota state and reset time, and the most expensive model this project may not use without an explicit yes.",
+            object(json!({
+                "project": string("The project, by name or id (supervisor chat only)"),
+                "agent": string("Which agent's models to read; defaults to your own"),
+            }), &[]),
+        ),
+        Spec::new(
             "user_asks",
             "What the user typed to each session, newest sessions first, with each session's status and issue. The record of what was asked for. In the supervisor chat it covers every project unless `project` is given.",
             object(
@@ -908,6 +930,8 @@ fn agentbench_specs() -> Vec<Spec> {
                     "idle_minutes": id("Minutes a project stays idle before the idle message, and between repeats while it stays idle (default 60)"),
                     "judge_unset_goals": json!({ "type": "boolean", "description": "Send you judge_issues messages listing backlog and todo issues with no goal, to judge against the vision with judge_issue (default on; a project can override it with set_automation)" }),
                     "auto_escalate": json!({ "type": "boolean", "description": "Escalate a stuck worker to the top model without waiting for you (default off)" }),
+                    "escalate_after_rework": json!({ "type": "boolean", "description": "Start a takeover after a second needs_followup verdict on a session below the top model (default off)" }),
+                    "escalate_level": json!({ "type": "string", "description": "Level an automatic takeover runs on, low or med, never high (default: one step above the session's level, at most med)" }),
                     "stuck_failed_runs": id("Same test or build command failing this many times in a row marks a check_in stuck"),
                     "stuck_compactions": id("Compactions in one turn that mark a check_in stuck"),
                     "stuck_no_commit_minutes": id("Minutes with no commit while dirty files grow that mark a check_in stuck"),
