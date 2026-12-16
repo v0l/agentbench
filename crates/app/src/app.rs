@@ -1681,6 +1681,19 @@ impl App {
         }
     }
 
+    pub fn settings_set_agent_model(&mut self, url: &str, model: &str) {
+        if let Some(st) = &mut self.settings {
+            st.model.url = url.into();
+            st.model.model = model.into();
+        }
+    }
+
+    pub fn settings_use_this_machine(&mut self) {
+        if let Some(st) = &mut self.settings {
+            st.place = Where::Local;
+        }
+    }
+
     pub fn settings_external(&self) -> Option<String> {
         self.settings.as_ref().map(|st| st.external.clone())
     }

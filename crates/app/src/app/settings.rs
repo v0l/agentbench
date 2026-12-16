@@ -505,13 +505,18 @@ impl App {
                     hint(ui, "asking the server");
                 }
                 });
+                let server_ok = st.place == Where::Local
+                    || (!st.url.trim().is_empty() && !st.token.trim().is_empty());
+                let agent_ok = agent_complete(&st);
+                ui.add_space(8.0);
+                if !server_ok {
+                    note(ui, "Save is off: a server address and token needed. Paste a pairing link to fill both.", FAULT);
+                } else if !agent_ok {
+                    note(ui, "Save leaves the agent alone: model address and name needed to save the agent.", LEGEND);
+                }
                 footer(ui, |ui| {
-                    let server_ok = st.place == Where::Local
-                        || (!st.url.trim().is_empty() && !st.token.trim().is_empty());
-                    let agent_ok = !st.loaded
-                        || (!st.model.url.trim().is_empty() && !st.model.model.trim().is_empty());
                     save = ui
-                        .add(Key::new("save").solid(READOUT).enabled(server_ok && agent_ok).min_width(100.0))
+                        .add(Key::new("save").solid(READOUT).enabled(server_ok).min_width(100.0))
                         .clicked();
                     if can_close {
                         close = ui.add(Key::new("cancel").outline(VALUE).min_width(100.0)).clicked();
@@ -640,7 +645,9 @@ impl App {
                 if st.title_loaded {
                     c.set_title(&st.title);
                 }
-                c.set_model(&st.model);
+                if agent_complete(&st) {
+                    c.set_model(&st.model);
+                }
             }
             if self.server_changed(&st) {
                 let server = Server::new(st.url.trim(), st.token.trim()).pinned(st.pin.trim());
@@ -665,6 +672,10 @@ impl App {
             self.settings = Some(st);
         }
     }
+}
+
+pub(super) fn agent_complete(st: &Settings) -> bool {
+    !st.loaded || (!st.model.url.trim().is_empty() && !st.model.model.trim().is_empty())
 }
 
 pub(super) fn web_search_section(
