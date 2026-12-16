@@ -2361,7 +2361,7 @@ impl Autopilot {
                 let base = self.runner.base.lock().unwrap_or_else(|e| e.into_inner());
                 let from_base = base.model.as_ref().and_then(|m| m.level(word)).map(|m| m.model).filter(|m| !m.is_empty());
                 drop(base);
-                let concrete = crate::providers::level_model(&store, &agent, word)
+                let concrete = crate::providers::level_model(store, &agent, word)
                     .filter(|m| !m.is_empty())
                     .or_else(|| named.then(|| asked.to_string()))
                     .or_else(|| from_base.clone());
