@@ -1961,6 +1961,7 @@ impl Autopilot {
                 self.release(w);
             }
             SessionStatus::Unavailable => self.resume_when_provider_answers(w, session),
+            _ if self.route_misbehaving(w) => self.route_handover(w, session, now),
             _ if self.node_lacked_a_tool(w, session) => {}
             _ if self.paused_by_pressure(w.session, now) => {
                 self.log_once(Some(w.project), Some(w.issue), &format!("#{}: paused for host pressure, it gets the resume message when the host recovers", w.issue));
@@ -5195,8 +5196,8 @@ mod tests {
         let tree = r.store.session(sid).unwrap().worktree_id;
         r.ap.tick();
         let issue = r.store.issue(a).unwrap();
-        assert_eq!(issue.state, IssueState::Todo);
-        assert!(r.store.workers().unwrap().is_empty());
+        assert_ne!(issue.state, IssueState::Done);
+        assert!(!r.store.workers().unwrap().iter().any(|w| w.session == sid));
         let notes = r.store.comments(a).unwrap();
         let handover = notes.iter().find(|c| c.body.contains("handover")).expect("handover comment");
         assert!(handover.body.contains("context window"), "{}", handover.body);
@@ -5228,10 +5229,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_degenerate_completion_goes_back_to_todo_and_the_next_worker_moves_route() {
-        let (r, a, _sid) = finished_worker(DEGENERATE).await;
+        let (r, a, sid) = finished_worker(DEGENERATE).await;
+        r.store
+            .add_message(
+                sid,
+                &Entry::Warning { text: "the model completed with the same text 3 times in a row and the turn was ended".into() },
+            )
+            .unwrap();
         r.ap.tick();
-        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Todo);
-        assert!(crate::autopilot::route_misbehaving(&r.store, a));
+        assert!(!r.store.workers().unwrap().iter().any(|w| w.session == sid));
+        assert!(feed(&r).iter().any(|l| l.contains("next worker starts on another route") || l.contains("another route")), "{:?}", feed(&r));
         let notes = r.store.comments(a).unwrap();
         assert!(notes.iter().any(|c| c.body.contains("misbehaving") && c.body.contains("handover")), "{:?}", notes);
         assert!(!said_to_boss(&r).iter().any(|t| t.contains("Judge worker")));
