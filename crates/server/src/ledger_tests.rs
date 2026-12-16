@@ -39,6 +39,12 @@ fn git(dir: &Path, args: &[&str]) {
 
 const LATER: i64 = 120_000;
 
+fn delivered_with_head(store: &Store, supervisor: agentbench_core::SessionId, worker: Option<agentbench_core::SessionId>, head: Option<&str>, text: &str) {
+    let log_id = super::log_arrival(store, supervisor, "judge", "judge", worker, text, true);
+    let target = worker.map(|w| w.to_string());
+    store.add_open_item(supervisor, "judge", target.as_deref(), head, text, log_id).unwrap();
+}
+
 #[test]
 fn an_item_older_than_a_minute_shows_in_the_pending_block_oldest_first() {
     let w = world();
@@ -98,6 +104,71 @@ fn check_in_closes_the_judge_item_of_a_running_session() {
     delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
     closed_by(&w.store, "check_in", &serde_json::json!({"id": w.worker.id.to_string(), "action": "continue"}), w.boss.id, &serde_json::Value::Null);
     assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
+}
+
+#[test]
+fn a_judge_item_of_an_already_judged_head_never_reaches_the_pending_block() {
+    let w = world();
+    let s = w.store.session(w.worker.id).unwrap();
+    let head = crate::autopilot::head_of(&w.store, &s).unwrap();
+    w.store.add_verdict(s.id, None, Some(&head), "concluded_pass", "x", None, "", w.boss.id).unwrap();
+    delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
+    w.store.set_status(w.worker.id, agentbench_core::SessionStatus::Running).unwrap();
+    let at = crate::store::now() + LATER;
+    let block = pending_block(&w.store, w.boss.id, at);
+    assert!(!block.contains("judge for session"), "{block}");
+    assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
+    assert!(w.store.autopilot_log(10).unwrap().iter().any(|a| a.text.contains("dropped judge items")));
+}
+
+#[test]
+fn a_judge_item_of_a_newer_head_survives_a_judged_head() {
+    let w = world();
+    let s = w.store.session(w.worker.id).unwrap();
+    let head = crate::autopilot::head_of(&w.store, &s).unwrap();
+    w.store.add_verdict(s.id, None, Some(&head), "concluded_pass", "x", None, "", w.boss.id).unwrap();
+    let new_head = format!("{head}ff");
+    delivered_with_head(&w.store, w.boss.id, Some(w.worker.id), Some(&new_head), "judge it");
+    let block = pending_block(&w.store, w.boss.id, crate::store::now() + LATER);
+    assert!(block.contains("judge for session"), "{block}");
+}
+
+#[test]
+fn check_in_continue_closes_an_already_judged_judge_item() {
+    let w = world();
+    let s = w.store.session(w.worker.id).unwrap();
+    let head = crate::autopilot::head_of(&w.store, &s).unwrap();
+    w.store.add_verdict(s.id, None, Some(&head), "concluded_pass", "x", None, "", w.boss.id).unwrap();
+    w.store.set_status(w.worker.id, agentbench_core::SessionStatus::Running).unwrap();
+    delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
+    closed_by(
+        &w.store,
+        "check_in",
+        &serde_json::json!({"id": w.worker.id.to_string(), "action": "continue"}),
+        w.boss.id,
+        &serde_json::Value::Null,
+    );
+    assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
+}
+
+#[test]
+fn the_turn_end_drops_a_judge_item_whose_head_was_judged_while_it_waited() {
+    let w = world();
+    delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
+    let s = w.store.session(w.worker.id).unwrap();
+    let head = crate::autopilot::head_of(&w.store, &s).unwrap();
+    w.store.add_verdict(s.id, None, Some(&head), "concluded_pass", "x", None, "", w.boss.id).unwrap();
+    let now = crate::store::now();
+    assert!(matches!(at_turn_end(&w.store, w.boss.id, now), Hold::Clear));
+    assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
+}
+
+#[test]
+fn a_judge_item_is_kept_while_its_head_has_no_verdict() {
+    let w = world();
+    delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
+    let at = crate::store::now() + LATER;
+    assert!(pending_block(&w.store, w.boss.id, at).contains("judge for session"));
 }
 
 #[test]

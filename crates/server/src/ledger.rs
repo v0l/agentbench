@@ -201,6 +201,36 @@ pub fn duplicate_judge(store: &Store, worker: SessionId) -> bool {
     }
 }
 
+fn sweep_judged_judges(store: &Store, supervisor: SessionId) {
+    let judged: Vec<OpenItem> = store
+        .open_items(supervisor)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| i.kind == "judge")
+        .filter(|i| {
+            i.target
+                .as_deref()
+                .and_then(|t| t.parse::<SessionId>().ok())
+                .is_some_and(|w| {
+                    store
+                        .session(w)
+                        .is_ok_and(|s| crate::autopilot::already_judged(store, &s) && judged_head(store, &s, i.head.as_deref()))
+                })
+        })
+        .collect();
+    if !judged.is_empty() {
+        let _ = store.log_autopilot(None, None, "dropped judge items for a head that was already judged");
+    }
+    close_items(store, &judged, &Closing::new("judged").outcome(JUDGED_HEAD_OUTCOME));
+}
+
+const JUDGED_HEAD_OUTCOME: &str = "that head was already judged; a new turn ends with a new judge request";
+
+fn judged_head(store: &Store, session: &agentbench_core::Session, item_head: Option<&str>) -> bool {
+    let Some(head) = item_head.filter(|h| !h.is_empty()) else { return true };
+    crate::autopilot::head_of(store, session).as_deref() == Some(head)
+}
+
 fn close_where(store: &Store, supervisor: SessionId, closing: &Closing, pick: impl Fn(&OpenItem) -> bool) {
     let items: Vec<OpenItem> =
         store.open_items(supervisor).unwrap_or_default().into_iter().filter(|i| pick(i)).collect();
@@ -389,6 +419,7 @@ pub fn closed_by(store: &Store, tool: &str, args: &Value, supervisor: SessionId,
         "judge_session" => on(&["judge"]),
         "check_in" => {
             on(&["check_in"]);
+            sweep_judged_judges(store, supervisor);
             let running = target
                 .as_ref()
                 .and_then(|t| t.parse::<SessionId>().ok())
@@ -583,6 +614,7 @@ fn line(n: usize, item: &OpenItem, now: i64) -> String {
 
 pub fn pending_block(store: &Store, supervisor: SessionId, now: i64) -> String {
     sweep(store, supervisor);
+    sweep_judged_judges(store, supervisor);
     close_replied(store, supervisor);
     let old: Vec<OpenItem> = store
         .open_items(supervisor)
@@ -652,6 +684,7 @@ pub fn todo_continuation(store: &Store, session: SessionId) -> Option<String> {
 pub fn at_turn_end(store: &Store, supervisor: SessionId, now: i64) -> Hold {
     close_replied(store, supervisor);
     sweep(store, supervisor);
+    sweep_judged_judges(store, supervisor);
     let off = store.setting(HOLD_SETTING).ok().flatten().is_some_and(|v| v == "0");
     let open: Vec<OpenItem> =
         store.open_items(supervisor).unwrap_or_default().into_iter().filter(|i| holds(&i.kind)).collect();
