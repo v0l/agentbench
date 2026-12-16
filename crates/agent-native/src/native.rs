@@ -2263,6 +2263,9 @@ impl Agent for Native {
             return Err("the model gave no summary".into());
         }
         let before = crate::fold::size(&raw);
+        let kept = crate::ctx::snapshot(&raw[..upto], crate::ctx::limit_for(window_of(&model, self.patience.probe).await, agentbench_core::DEFAULT_COMPACT_AT, &crate::ctx::MEASURED, "bash"));
+        tracing::info!("ctx snapshot before fold: {} bytes from {} messages", kept.len(), upto);
+        let text = crate::ctx::with_snapshot(&kept, &text);
         sections.push(crate::fold::Section { text: text.clone(), covers });
         let after = crate::fold::size(&crate::fold::apply(&raw, &sections));
         Ok(Some(super::Folded { covers, topic, text, before, after }))
@@ -2841,6 +2844,10 @@ async fn roll(
     if text.is_empty() {
         return Err("the model gave no summary".into());
     }
+    let kept = super::ctx::snapshot(&messages[..cut], super::ctx::limit_for(window, agentbench_core::DEFAULT_COMPACT_AT, &super::ctx::MEASURED, "bash"));
+    io.emit(Event::Usage(Usage { ctx_resumed_bytes: kept.len() as u64, ..Usage::default() }));
+    tracing::info!("ctx snapshot before compaction: {} bytes from {} messages", kept.len(), cut);
+    let text = super::ctx::with_snapshot(&kept, &text);
     let system = messages.first().filter(|m| m["role"] == "system").cloned();
     let tail: Vec<Value> = messages[cut..].to_vec();
     io.emit(Event::Summary(text.clone()));
@@ -6023,7 +6030,8 @@ for line in sys.stdin:
         let stop = crate::CancellationToken::new();
         let folded = native.fold(&entries, None, &stop).await.unwrap().unwrap();
         assert_eq!((folded.covers, folded.topic.as_str()), (2, "login"));
-        assert_eq!(folded.text, "We fixed login.");
+        assert!(folded.text.ends_with("We fixed login."));
+        assert!(folded.text.starts_with("What the user asked:\n- about login"));
         assert!(folded.after < folded.before);
         let sent = asked.recv().unwrap();
         let ask = sent["messages"].as_array().unwrap();

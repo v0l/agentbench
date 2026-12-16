@@ -145,6 +145,95 @@ impl AutopilotAction {
 }
 
 #[derive(Subcommand)]
+pub enum CtxAction {
+    #[command(about = "Context size, bytes stored, saved, searched and resumed, and the stored results of a session.")]
+    Stats { session: String },
+    #[command(about = "Ranked passages of a session's stored results.")]
+    Search {
+        session: String,
+        query: String,
+        #[arg(long, help = "Only this handle, like r3.")]
+        handle: Option<String>,
+        #[arg(long, help = "Most bytes of passages to print.")]
+        budget: Option<usize>,
+    },
+    #[command(about = "One stored result, whole or a line range. HANDLE is SESSION:rN.")]
+    Show {
+        handle: String,
+        #[arg(long, help = "First and last line, like 120-180.")]
+        range: Option<String>,
+    },
+    #[command(about = "Replay a recorded session through the limit: context and bytes read before and after, and whether search still finds what was stored.")]
+    Replay {
+        session: String,
+        #[arg(long, default_value_t = 3, help = "Lines probed per stored result.")]
+        probes: usize,
+        #[arg(long, help = "Context window in tokens; default the one the session reported.")]
+        window: Option<u64>,
+        #[arg(long, help = "Compaction line in percent; default the setting.")]
+        compact_at: Option<u64>,
+    },
+}
+
+pub fn ctx_command(home: &std::path::Path, action: CtxAction) -> Result<String, String> {
+    let db = std::env::var("AGENTBENCH_DB").map(PathBuf::from).unwrap_or_else(|_| home.join("agentbench.db"));
+    let store = Store::open_with_memory(&db, crate::memory::default_root()).map_err(|e| e.0)?;
+    let session_of = |s: &str| -> Result<agentbench_core::SessionId, String> {
+        let all = store.sessions().map_err(|e| e.0)?;
+        all.iter()
+            .find(|x| x.id.to_string() == s || x.id.to_string().starts_with(s))
+            .map(|x| x.id)
+            .ok_or_else(|| format!("no session {s}"))
+    };
+    match action {
+        CtxAction::Stats { session } => {
+            let id = session_of(&session)?;
+            let u = store.session(id).map_err(|e| e.0)?.usage;
+            let mut out = format!(
+                "session {id}\ncontext {} of {} tokens\nkept out of context: {} bytes stored, {} bytes saved from the conversation, {} bytes searched or read back, {} bytes of snapshot resumed\n",
+                u.context, u.window, u.ctx_kept_bytes, u.ctx_saved_bytes, u.ctx_searched_bytes, u.ctx_resumed_bytes
+            );
+            for r in store.ctx_list(id).map_err(|e| e.0)? {
+                out.push_str(&format!("{} {} {} bytes {} lines\n", r.handle, r.tool, r.bytes, r.lines));
+            }
+            Ok(out)
+        }
+        CtxAction::Search { session, query, handle, budget } => {
+            let id = session_of(&session)?;
+            let found = store.ctx_search(id, handle.as_deref(), &query, budget.unwrap_or(usize::MAX)).map_err(|e| e.0)?;
+            let mut out = String::new();
+            for p in &found {
+                out.push_str(&format!("[{} lines {}-{}]\n{}\n", p.handle, p.first, p.last, p.text));
+            }
+            if found.is_empty() {
+                out.push_str("no passage matched\n");
+            }
+            Ok(out)
+        }
+        CtxAction::Show { handle, range } => {
+            let (session, handle) = handle.split_once(':').ok_or("give the handle as SESSION:rN")?;
+            let id = session_of(session)?;
+            let range = range
+                .map(|r| {
+                    let (a, b) = r.split_once('-').unwrap_or((r.as_str(), r.as_str()));
+                    Ok::<_, String>((a.trim().parse().map_err(|_| "bad range")?, b.trim().parse().map_err(|_| "bad range")?))
+                })
+                .transpose()?;
+            let (text, a, b, total) = store.ctx_get(id, handle, range, usize::MAX).map_err(|e| e.0)?;
+            Ok(format!("[{handle} lines {a}-{b} of {total}]\n{text}"))
+        }
+        CtxAction::Replay { session, probes, window, compact_at } => {
+            let id = session_of(&session)?;
+            let u = store.session(id).map_err(|e| e.0)?.usage;
+            let window = window.or(Some(u.window).filter(|w| *w > 0)).ok_or("the session has no recorded window; pass --window")?;
+            let at = compact_at.unwrap_or(agentbench_core::DEFAULT_COMPACT_AT);
+            let r = crate::ctx::replay(&store, id, window, at, probes).map_err(|e| e.0)?;
+            Ok(crate::ctx::replay_text(&r))
+        }
+    }
+}
+
+#[derive(Subcommand)]
 pub enum DiskAction {
     #[command(about = "Delete what the policy lists. Without --yes it only prints what it would delete and why.")]
     Sweep {
@@ -660,6 +749,11 @@ pub enum Command {
     Disk {
         #[command(subcommand)]
         action: Option<DiskAction>,
+    },
+    #[command(about = "Stored tool results of a session: what was kept out of the context, search it, read a slice, replay a session through the limit.")]
+    Ctx {
+        #[command(subcommand)]
+        action: CtxAction,
     },
     /// Run a command on the primary through the node proxy; the shims in agents/bin call this.
     #[command(hide = true)]
@@ -1509,6 +1603,11 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
+    if let Some(Command::Ctx { .. }) = &cli.command {
+        let Some(Command::Ctx { action }) = cli.command else { unreachable!() };
+        println!("{}", ctx_command(&home, action)?);
+        return Ok(());
+    }
     if let Some(Command::Disk { .. }) = &cli.command {
         let Some(Command::Disk { action }) = cli.command else { unreachable!() };
         let out = disk_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), action).await?;
@@ -1709,6 +1808,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Nodes { .. } => unreachable!("handled before the store opens"),
         Command::Work { .. } => unreachable!("handled before the store opens"),
         Command::Disk { .. } => unreachable!("handled before the store opens"),
+        Command::Ctx { .. } => unreachable!("handled before the store opens"),
         Command::Autopilot { action } => {
             if let Some(a) = &action {
                 crate::autopilot::apply(&store, &a.patch()).map_err(|e| e.0)?;

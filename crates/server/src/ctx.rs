@@ -50,6 +50,16 @@ fn terms(query: &str) -> String {
     words.join(" OR ")
 }
 
+fn all_terms(query: &str) -> String {
+    terms(query).replace(" OR ", " AND ")
+}
+
+fn terms_for(query: &str) -> Vec<String> {
+    let strict = all_terms(query);
+    let loose = terms(query);
+    if strict == loose { vec![loose] } else { vec![strict, loose] }
+}
+
 impl Store {
     pub fn ctx_keep(&self, session: SessionId, tool: &str, text: &str, chunk: usize) -> Result<Stored> {
         let started = std::time::Instant::now();
@@ -109,21 +119,27 @@ impl Store {
 
     pub fn ctx_search(&self, session: SessionId, handle: Option<&str>, query: &str, budget: usize) -> Result<Vec<Passage>> {
         let started = std::time::Instant::now();
-        let q = terms(query);
-        if q.is_empty() {
+        let q_list = terms_for(query);
+        if q_list[0].is_empty() {
             return Ok(Vec::new());
         }
-        let found: Vec<Passage> = {
-            let db = self.db();
-            let mut stmt = db.prepare(
-                "SELECT handle, first, last, body FROM ctx_chunks WHERE ctx_chunks MATCH ?1 AND session_id = ?2 \
-                 AND (?3 IS NULL OR handle = ?3) ORDER BY bm25(ctx_chunks)",
-            )?;
-            let rows = stmt.query_map(params![q, session, handle], |r| {
-                Ok(Passage { handle: r.get(0)?, first: r.get::<_, i64>(1)? as usize, last: r.get::<_, i64>(2)? as usize, text: r.get(3)? })
-            })?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
+        let mut found: Vec<Passage> = Vec::new();
+        for q in &q_list {
+            found = {
+                let db = self.db();
+                let mut stmt = db.prepare(
+                    "SELECT handle, first, last, body FROM ctx_chunks WHERE ctx_chunks MATCH ?1 AND session_id = ?2 \
+                     AND (?3 IS NULL OR handle = ?3) ORDER BY bm25(ctx_chunks)",
+                )?;
+                let rows = stmt.query_map(params![q, session, handle], |r| {
+                    Ok(Passage { handle: r.get(0)?, first: r.get::<_, i64>(1)? as usize, last: r.get::<_, i64>(2)? as usize, text: r.get(3)? })
+                })?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            if !found.is_empty() {
+                break;
+            }
+        }
         let mut out = Vec::new();
         let mut used = 0;
         for p in found {
@@ -178,6 +194,172 @@ impl Store {
         db.execute("DELETE FROM ctx_results WHERE session_id = ?1", params![session])?;
         Ok(())
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolRow {
+    pub tool: String,
+    pub results: usize,
+    pub bytes: u64,
+    pub largest: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Replay {
+    pub session: String,
+    pub window: u64,
+    pub limit: usize,
+    pub results: usize,
+    pub stored: usize,
+    pub requests: usize,
+    pub context_before: usize,
+    pub context_after: usize,
+    pub read_before: u64,
+    pub read_after: u64,
+    pub probes: usize,
+    pub found: usize,
+    pub missed: Vec<String>,
+    pub tools: Vec<ToolRow>,
+}
+
+fn wire_messages(store: &Store, session: SessionId) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for row in store.messages(session, 0)? {
+        match row.entry {
+            agentbench_core::Entry::Wire { messages } => out.extend(messages.into_iter().map(|s| s.message)),
+            agentbench_core::Entry::Summary { .. } => out.clear(),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+fn content_of(m: &Value) -> String {
+    match &m["content"] {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn rare_words(line: &str, text: &str, count: usize) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut words: Vec<String> = line
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| w.len() >= 4 && seen.insert(w.to_lowercase()))
+        .map(str::to_string)
+        .collect();
+    let lower = text.to_lowercase();
+    words.sort_by_key(|w| (lower.matches(&w.to_lowercase()).count(), std::cmp::Reverse(w.len())));
+    words.truncate(count);
+    words
+}
+
+fn scratch_tree(store: &Store) -> Result<agentbench_core::Worktree> {
+    let path = "/ctx-replay";
+    let p = store.add_project("replay", path, Some("main"), None)?;
+    store.sync_worktrees(p.id, &[crate::store::SeenTree { path: path.into(), branch: Some("main".into()), head: None, main: true }], None)?;
+    store.main_worktree(p.id)
+}
+
+pub fn replay(src: &Store, session: SessionId, window: u64, compact_at: u64, per_result_probes: usize) -> Result<Replay> {
+    let messages = wire_messages(src, session)?;
+    let scratch = Store::memory()?;
+    let tree = scratch_tree(&scratch)?;
+    let probe_session = scratch.add_session(tree.id, "echo", "replay", None, None)?.id;
+    let basis = agent_native::ctx::MEASURED;
+    let mut out = Replay { session: session.to_string(), window, ..Default::default() };
+    let mut names: std::collections::HashMap<String, String> = Default::default();
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    let mut tools: std::collections::BTreeMap<String, ToolRow> = Default::default();
+    let mut requests_at: Vec<(usize, usize)> = Vec::new();
+    let mut originals: Vec<(String, String)> = Vec::new();
+    for m in &messages {
+        for c in m["tool_calls"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(n)) = (c["id"].as_str(), c["function"]["name"].as_str()) {
+                names.insert(id.to_string(), n.to_string());
+            }
+        }
+        let mut kept = m.clone();
+        if m["role"] == "tool" {
+            let tool = m["tool_call_id"].as_str().and_then(|i| names.get(i)).cloned().unwrap_or_else(|| "?".into());
+            let text = content_of(m);
+            let limit = agent_native::ctx::limit_for(window, compact_at, &basis, &tool);
+            out.limit = out.limit.max(limit);
+            out.results += 1;
+            let row = tools.entry(tool.clone()).or_insert_with(|| ToolRow { tool: tool.clone(), ..Default::default() });
+            row.results += 1;
+            row.bytes += text.len() as u64;
+            row.largest = row.largest.max(text.len());
+            if text.len() > limit && !agent_native::ctx::exempt(&tool) {
+                let stored = scratch.ctx_keep(probe_session, &tool, &text, agent_native::ctx::chunk_bytes(limit))?;
+                let stub = agent_native::ctx::stub(&tool, &text, &stored.handle, limit);
+                if stub.len() < text.len() {
+                    kept["content"] = json!(stub);
+                    out.stored += 1;
+                    originals.push((stored.handle, text));
+                }
+            }
+        }
+        before.push(m.to_string().len());
+        after.push(kept.to_string().len());
+        if m["role"] == "assistant" {
+            requests_at.push((before.len(), after.len()));
+        }
+    }
+    out.requests = requests_at.len();
+    out.context_before = before.iter().sum();
+    out.context_after = after.iter().sum();
+    for (n, _) in &requests_at {
+        out.read_before += before[..*n].iter().sum::<usize>() as u64;
+        out.read_after += after[..*n].iter().sum::<usize>() as u64;
+    }
+    let budget = out.limit;
+    for (handle, text) in &originals {
+        let hidden: Vec<(usize, &str)> = text.lines().enumerate().filter(|(_, l)| l.len() >= 24).collect();
+        if hidden.is_empty() {
+            continue;
+        }
+        for k in 0..per_result_probes {
+            let (_, line) = hidden[hidden.len() * (2 * k + 1) / (2 * per_result_probes)];
+            let words = rare_words(line, text, 3);
+            if words.is_empty() {
+                continue;
+            }
+            out.probes += 1;
+            let found = scratch.ctx_search(probe_session, Some(handle), &words.join(" "), budget)?;
+            let at = line.find(words[0].as_str()).unwrap_or(0);
+            let from = line.floor_char_boundary(at.saturating_sub(16));
+            let to = line.ceil_char_boundary((at + words[0].len() + 16).min(line.len()));
+            let around = &line[from..to];
+            if found.iter().any(|p| p.text.contains(around)) {
+                out.found += 1;
+            } else {
+                out.missed.push(format!("{handle} {words:?}"));
+            }
+        }
+    }
+    out.tools = tools.into_values().collect();
+    Ok(out)
+}
+
+pub fn replay_text(r: &Replay) -> String {
+    let pct = |a: usize, b: usize| 100.0 * (1.0 - a as f64 / b.max(1) as f64);
+    let mut s = format!(
+        "session {}\nwindow {} tokens, limit {} bytes (derived from the window, the compaction line and the measured bytes per token and results per fill)\n{} tool results, {} stored, {} requests\ncontext at the end: {} bytes before, {} after ({:.1}% less)\nbytes read over all requests: {} before, {} after ({:.1}% less)\nanswers: {} of {} probes found by result_search\n",
+        r.session, r.window, r.limit, r.results, r.stored, r.requests, r.context_before, r.context_after,
+        pct(r.context_after, r.context_before), r.read_before, r.read_after, pct(r.read_after as usize, r.read_before as usize), r.found, r.probes
+    );
+    for m in r.missed.iter().take(10) {
+        s.push_str(&format!("missed {m}\n"));
+    }
+    s.push_str("tool | results | bytes | largest\n");
+    let mut tools = r.tools.clone();
+    tools.sort_by_key(|t| std::cmp::Reverse(t.bytes));
+    for t in tools.iter().take(12) {
+        s.push_str(&format!("{} | {} | {} | {}\n", t.tool, t.results, t.bytes, t.largest));
+    }
+    s
 }
 
 pub fn passages_json(list: &[Passage]) -> Value {
@@ -246,6 +428,28 @@ mod tests {
         assert!(store.ctx_one(id, "r1").is_err());
         let left: i64 = store.db().query_row("SELECT COUNT(*) FROM ctx_chunks WHERE session_id = ?1", params![id], |r| r.get(0)).unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_replay_keeps_bytes_out_of_context_and_search_still_finds_every_probe() {
+        use agentbench_core::{Entry, Said, Sent};
+        let (store, id, _d) = session();
+        let call = |n: &str, name: &str| json!({"role": "assistant", "content": "", "tool_calls": [{"id": n, "type": "function", "function": {"name": name, "arguments": "{}"}}]});
+        let big: String = (0..3000).map(|i| format!("row {i} value_{} stamp{}\n", i * 7, i * 13)).collect();
+        let mut wire = vec![json!({"role": "user", "content": "go"})];
+        for k in 0..4 {
+            wire.push(call(&format!("c{k}"), "bash"));
+            wire.push(json!({"role": "tool", "tool_call_id": format!("c{k}"), "content": big}));
+        }
+        wire.push(json!({"role": "assistant", "content": "done"}));
+        let sent = wire.into_iter().map(|message| Sent { message, said: Said::Plain }).collect();
+        store.add_message(id, &Entry::Wire { messages: sent }).unwrap();
+        let r = replay(&store, id, 200_000, 80, 3).unwrap();
+        assert_eq!(r.stored, 4);
+        assert!(r.context_after * 4 < r.context_before, "{} {}", r.context_after, r.context_before);
+        assert!(r.read_after < r.read_before);
+        assert_eq!(r.found, r.probes, "{:?}", r.missed);
+        assert!(r.probes >= 12);
     }
 
     #[test]

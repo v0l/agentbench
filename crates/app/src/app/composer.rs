@@ -600,6 +600,11 @@ fn build(s: &Session, f: Fields, short: bool) -> (Built, String) {
         line = line.legend("cache").gap(6.0).measured(format!("{:.0}%", hit * 100.0)).size(11.0);
         any = true;
     }
+    if u.ctx_saved_bytes > 0 {
+        line = if any { line.gap(14.0) } else { line };
+        line = line.legend(if short { "k" } else { "kept out" }).gap(6.0).measured(tokens((u.ctx_saved_bytes as f64 / agentbench_core::CTX_BYTES_PER_TOKEN) as u64)).size(11.0);
+        any = true;
+    }
     let tip = format!(
         "{}{}{}{}{}",
         if u.host.is_empty() { String::new() } else { format!("server {}\n", u.host) },
@@ -612,6 +617,14 @@ fn build(s: &Session, f: Fields, short: bool) -> (Built, String) {
         },
         langs.iter().map(|(_, _, tip)| format!("\n{tip}")).collect::<String>(),
     );
+    let tip = if u.ctx_kept_bytes > 0 {
+        format!(
+            "{tip}\nkept out of context: {} bytes stored, {} saved, {} read back, {} resumed",
+            u.ctx_kept_bytes, u.ctx_saved_bytes, u.ctx_searched_bytes, u.ctx_resumed_bytes
+        )
+    } else {
+        tip
+    };
     (Built(line, any), tip)
 }
 

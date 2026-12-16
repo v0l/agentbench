@@ -16,7 +16,7 @@ pub struct Basis {
     pub results_per_fill: usize,
 }
 
-pub const MEASURED: Basis = Basis { bytes_per_token: 2.1, results_per_fill: 326 };
+pub const MEASURED: Basis = Basis { bytes_per_token: agentbench_core::CTX_BYTES_PER_TOKEN, results_per_fill: 326 };
 
 pub fn exempt(name: &str) -> bool {
     matches!(name, RESULT_SEARCH | RESULT_GET | "todo_write" | "switch_model" | "ask_user" | "request_secret")
@@ -290,6 +290,8 @@ fn clip_line(text: &str, max: usize) -> String {
     }
 }
 
+const ASK_CHARS: usize = 160;
+
 const DECISION_WORDS: [&str; 7] = ["decided", "decision", "root cause", "going with", "will use", "chose", "the plan"];
 
 pub fn snapshot(messages: &[Value], budget: usize) -> String {
@@ -299,7 +301,7 @@ pub fn snapshot(messages: &[Value], budget: usize) -> String {
         .map(message_text)
         .filter(|t| !t.is_empty() && !carried(t) && !t.starts_with(crate::native::ROLLING_CARRY_ON))
         .collect();
-    let per = (budget / 4 / asks.len().max(1)).max(1);
+    let per = (budget / 4 / asks.len().max(1)).clamp(1, ASK_CHARS);
     let mut ask_lines: Vec<String> = asks.iter().map(|t| format!("- {}", clip_line(t, per))).collect();
     while ask_lines.join("\n").len() > budget / 4 && ask_lines.len() > 1 {
         ask_lines.remove(1);

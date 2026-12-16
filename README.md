@@ -588,6 +588,17 @@ url = "http://localhost:11434/v1"
 model = "qwen2.5:1.5b"
 ```
 
+## Large tool results
+
+A native agent tool result longer than a limit is stored whole for the session and replaced in the conversation by a short reply: size, a summary for lists, JSON and build logs, the first and last lines and a handle (`r3`). The agent reads it back with `result_search` and `result_get`. The limit is derived, not set: the window, the compaction line, the measured bytes per token (`CTX_BYTES_PER_TOKEN`) and the results that fit one compaction cycle (`ctx::MEASURED`, from the stored sessions). The index is SQLite FTS5 in the store the server already opens through rusqlite, in `ctx_results` and `ctx_chunks`; rows go with the session. Before a roll or fold a snapshot of the asks, open items, decisions and live handles is put at the top of the summary.
+
+```
+agentbench ctx stats SESSION
+agentbench ctx search SESSION QUERY [--handle r3]
+agentbench ctx show SESSION:r3 [--range 120-180]
+agentbench ctx replay SESSION     # context and bytes read before and after, and whether search finds the stored lines
+```
+
 ## Quota and cost
 
 The native agent reads `usage.cost_usd` and `usage.quota` (`window`, `used_pct`,
