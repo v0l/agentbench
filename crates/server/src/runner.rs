@@ -4648,8 +4648,11 @@ mod tests {
         };
         *runner.base.lock().unwrap_or_else(|e| e.into_inner()) = crate::runner::Base { model: Some(base.clone()), ..Default::default() };
         runner.quotas.set_base(&base);
+        eprintln!("model test: sent hello");
         runner.send(&store.session(s.id).unwrap(), "hello").unwrap();
+        eprintln!("model test: waiting idle");
         wait_idle(&runner, s.id).await;
+        eprintln!("model test: idle after hello");
 
         let (_, choice) = runner.set_session_model(s.id, "high").unwrap();
         assert_eq!(choice.model, "code-x-high");
