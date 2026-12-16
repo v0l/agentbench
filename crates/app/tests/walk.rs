@@ -21,15 +21,16 @@ fn walk_the_board_on_a_real_store_copy() {
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         let loaded = started.elapsed();
         let o = h.state().overview().unwrap();
-        let open = o.issues.iter().filter(|i| i.project_id == project).count();
+        let listed = h.state().issues_tagged();
+        let open = listed.iter().filter(|i| i.project_id == project).count();
         let counts = o.issue_counts(project, None);
-        eprintln!("{name}: first load {loaded:?}, {} issues listed, project {project} counts {counts:?}", o.issues.len());
-        assert!(o.issues.iter().all(|i| i.state.is_open() && i.body.is_empty()));
+        eprintln!("{name}: first load {loaded:?}, {} issues listed, project {project} counts {counts:?}", listed.len());
+        assert!(listed.iter().all(|i| i.state.is_open() && i.body.is_empty()));
         h.state_mut().open_project_view(project);
         h.state_mut().show_all_issues();
         let wanted = open + counts[4].min(agentbench_core::DONE_PAGE);
         until(&mut h, "the first done page", |h| {
-            h.state().overview().is_some_and(|o| o.issues.iter().filter(|i| i.project_id == project).count() >= wanted)
+            h.state().issues_tagged().iter().filter(|i| i.project_id == project).count() >= wanted
         });
         for _ in 0..10 {
             h.step();
@@ -37,7 +38,7 @@ fn walk_the_board_on_a_real_store_copy() {
         shot(&mut h, &format!("walk-{name}-board-all"));
         h.state_mut().open_issue_pane(issue);
         until(&mut h, "the issue body", |h| {
-            h.state().overview().is_some_and(|o| o.issues.iter().any(|i| i.id == issue && !i.body.is_empty()))
+            h.state().issues_tagged().iter().any(|i| i.id == issue && !i.body.is_empty())
         });
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {

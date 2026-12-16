@@ -482,7 +482,6 @@ pub struct CachedOverview {
 
 async fn overview(State(api): State<Api>, Query(q): Query<OverviewQuery>) -> Reply<serde_json::Value> {
     let store = api.runner.store();
-    let cursor = store.cursor()?;
     let listing = q.list.as_deref() == Some("1") || q.list.as_deref() == Some("true");
     let open_only = q.issues.as_deref() == Some("open");
     let live = api.runner.agents_disabled().is_none();
@@ -1470,6 +1469,8 @@ struct IssuesQuery {
     offset: Option<usize>,
     #[serde(default)]
     summary: bool,
+    #[serde(default)]
+    rows: Option<String>,
 }
 
 impl IssuesQuery {
@@ -1495,7 +1496,32 @@ async fn issues(
     State(api): State<Api>,
     scope: Option<axum::Extension<SessionScope>>,
     Query(q): Query<IssuesQuery>,
-) -> Reply<Vec<agentbench_core::Issue>> {
+) -> Reply<serde_json::Value> {
+    if q.rows.as_deref().map(|r| r == "1" || r.eq_ignore_ascii_case("true")).unwrap_or(false) {
+        let page = crate::store::IssuePage {
+            state: q.state.as_deref().map(|s| agentbench_core::IssueState::parse(s).unwrap_or(agentbench_core::IssueState::Unknown)),
+            project: q.project,
+            cursor: q.cursor,
+            limit: q.limit.unwrap_or(agentbench_core::DONE_PAGE),
+            offset: 0,
+            summary: true,
+        };
+        let rows: Vec<agentbench_core::IssueList> = api
+            .runner
+            .store()
+            .issue_rows(&page)?
+            .into_iter()
+            .filter(|i| match q.label.as_deref().filter(|l| !l.trim().is_empty()) {
+                Some(l) => has_label(&i.clone().into_issue(), l),
+                None => true,
+            })
+            .filter(|i| match &scope {
+                Some(axum::Extension(SessionScope(project))) => i.project_id == *project,
+                None => true,
+            })
+            .collect();
+        return Ok(Json(serde_json::to_value(rows).map_err(|e| StoreError(e.to_string()))?));
+    }
     let mut all = match q.page() {
         Some(page) => api.runner.store().issue_page(&page)?,
         None => api.runner.store().issues()?,
@@ -1506,7 +1532,7 @@ async fn issues(
     if let Some(axum::Extension(SessionScope(project))) = scope {
         all.retain(|i| i.project_id == project);
     }
-    Ok(Json(all))
+    Ok(Json(serde_json::to_value(all).map_err(|e| StoreError(e.to_string()))?))
 }
 
 async fn issue(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::Issue> {
@@ -2824,6 +2850,40 @@ mod tests {
         let by = |name: &str| plans.iter().find(|p| p["read"] == name).unwrap()["plan"].as_str().unwrap().to_string();
         assert!(by("changes").contains("INTEGER PRIMARY KEY"), "{}", by("changes"));
         assert!(!by("sessions").contains("SCAN w"), "{}", by("sessions"));
+    }
+
+    #[tokio::test]
+    async fn the_issue_rows_of_a_project_carry_the_number_and_no_body() {
+        let f = fixture();
+        let pid = project(&f).await;
+        let store = f.api.runner.store();
+        store
+            .mirror_issue(
+            pid,
+            &crate::store::MirrorIssue {
+                number: 41,
+                title: "Crash when the config file is empty".into(),
+                body: "the stack".into(),
+                state: agentbench_core::IssueState::Todo,
+                priority: 3,
+                labels: vec!["bug".into()],
+                author: "alice".into(),
+                url: "https://github.com/o/r/issues/41".into(),
+                updated_at: crate::store::now(),
+                trust: agentbench_core::Trust::Untrusted,
+            },
+        )
+        .expect("the mirrored issue is stored");
+        let (status, rows) = call(&f.app, "GET", &agentbench_core::issue_rows_path(Some(pid), None, None, 100), None, T).await;
+        assert!(rows.is_array(), "{status} {rows}");
+        let rows = rows.as_array().cloned().expect("the answer is a list");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].get("body").is_none(), "{rows:?}");
+        assert_eq!(rows[0]["external_number"], json!(41), "{rows:?}");
+        assert_eq!(rows[0]["external_author"], json!("alice"), "{rows:?}");
+        assert_eq!(rows[0]["body_length"], json!(9), "{rows:?}");
+        let (_, other) = call(&f.app, "GET", &agentbench_core::issue_rows_path(Some(pid + 7), None, None, 100), None, T).await;
+        assert!(other.as_array().unwrap().is_empty(), "{other}");
     }
 
     async fn project(f: &Fixture) -> Id {

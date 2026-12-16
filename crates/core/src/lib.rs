@@ -2798,6 +2798,8 @@ pub struct IssueList {
     pub model_level: Option<ModelLevel>,
     #[serde(default)]
     pub body_length: Option<usize>,
+    #[serde(default)]
+    pub waiting_on: Vec<Id>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -2819,6 +2821,7 @@ impl From<&Issue> for IssueList {
             trust: i.trust.clone(),
             model_level: i.model_level,
             body_length: Some(i.body.chars().count()),
+            waiting_on: i.waiting_on.clone(),
             created_at: i.created_at,
             updated_at: i.updated_at,
         }
@@ -2838,7 +2841,7 @@ impl IssueList {
             goal: self.goal,
             off_vision: self.off_vision,
             depends_on: Vec::new(),
-            waiting_on: Vec::new(),
+            waiting_on: self.waiting_on,
             blocks: Vec::new(),
             source: self.source,
             external_number: self.external_number,
@@ -2857,6 +2860,20 @@ impl IssueList {
 
 pub fn issue_page_path(project: Option<Id>, state: IssueState, cursor: Option<Id>, limit: usize) -> String {
     let mut path = format!("/api/issues?state={}&summary=true&limit={limit}", state.as_str());
+    if let Some(p) = project {
+        path.push_str(&format!("&project={p}"));
+    }
+    if let Some(c) = cursor {
+        path.push_str(&format!("&cursor={c}"));
+    }
+    path
+}
+
+pub fn issue_rows_path(project: Option<Id>, state: Option<IssueState>, cursor: Option<Id>, limit: usize) -> String {
+    let mut path = format!("/api/issues?rows=1&limit={limit}");
+    if let Some(s) = state {
+        path.push_str(&format!("&state={}", s.as_str()));
+    }
     if let Some(p) = project {
         path.push_str(&format!("&project={p}"));
     }

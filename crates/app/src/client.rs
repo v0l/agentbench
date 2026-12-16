@@ -39,6 +39,7 @@ impl Server {
 #[allow(clippy::large_enum_variant)]
 pub enum Reply {
     Overview(Overview),
+    IssueRows(Vec<agentbench_core::IssueList>),
     Started(agentbench_core::Session),
     StartFailed(Id, Option<Id>, String),
     Supervisor(agentbench_core::Session),
@@ -424,6 +425,12 @@ impl Client {
     pub fn issue(&mut self, id: Id) {
         let req = self.request(Method::GET, &format!("/api/issues/{id}"), None);
         self.send(req, Reply::Issue);
+    }
+
+    pub fn issue_rows(&mut self, project: Id, state: Option<agentbench_core::IssueState>) {
+        let path = agentbench_core::issue_rows_path(Some(project), state, None, agentbench_core::DONE_PAGE);
+        let req = self.request(Method::GET, &path, None);
+        self.send(req, Reply::IssueRows);
     }
 
     pub fn issue_page(&mut self, key: IssuePageKey, cursor: Option<Id>) {

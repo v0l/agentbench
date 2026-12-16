@@ -1105,6 +1105,22 @@ fn dep_path(conn: &Connection, from: Id, to: Id) -> rusqlite::Result<Option<Vec<
     Ok(None)
 }
 
+fn fill_rows(conn: &Connection, rows: &mut [agentbench_core::IssueList]) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT d.issue_id, d.depends_on, COALESCE(i.state, 'done') FROM issue_deps d LEFT JOIN issues i ON i.id = d.depends_on ORDER BY d.depends_on",
+    )?;
+    let edges: Vec<(Id, Id, String)> =
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    for row in rows.iter_mut() {
+        for (from, on, state) in &edges {
+            if *from == row.id && state != "done" {
+                row.waiting_on.push(*on);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn fill_deps(conn: &Connection, issues: &mut [Issue]) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare(
         "SELECT d.issue_id, d.depends_on, COALESCE(i.state, 'done') FROM issue_deps d LEFT JOIN issues i ON i.id = d.depends_on ORDER BY d.depends_on",
@@ -2080,11 +2096,14 @@ impl Store {
                     .as_deref()
                     .and_then(agentbench_core::ModelLevel::parse),
                 body_length: r.get::<_, Option<i64>>("body_length").ok().flatten().map(|n| n as usize),
+                waiting_on: Vec::new(),
                 created_at: r.get("created_at")?,
                 updated_at: r.get("updated_at")?,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut out: Vec<agentbench_core::IssueList> = rows.collect::<rusqlite::Result<_>>()?;
+        fill_rows(&db, &mut out)?;
+        Ok(out)
     }
 
     pub fn open_issue_summaries(&self) -> Result<Vec<Issue>> {
@@ -2097,6 +2116,45 @@ impl Store {
         drop(stmt);
         fill_deps(&db, &mut issues)?;
         Ok(issues)
+    }
+
+    pub fn issue_rows(&self, page: &IssuePage) -> Result<Vec<agentbench_core::IssueList>> {
+        let db = self.db();
+        let sql = format!(
+            "SELECT {ISSUE_LIST} FROM issues WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR project_id = ?2) AND (?3 IS NULL OR id < ?3) ORDER BY id DESC LIMIT ?4 OFFSET ?5"
+        );
+        let mut stmt = db.prepare(&sql)?;
+        let wanted: Option<&str> = page.state.and_then(|s| (s != agentbench_core::IssueState::Unknown).then(|| s.as_str()));
+        let rows = stmt.query_map(
+            params![wanted, page.project, page.cursor, page.limit as i64, page.offset as i64],
+            |r| {
+                Ok(agentbench_core::IssueList {
+                    id: r.get("id")?,
+                    project_id: r.get("project_id")?,
+                    title: r.get("title")?,
+                    state: IssueState::parse(&r.get::<_, String>("state")?).unwrap_or(IssueState::Backlog),
+                    priority: r.get("priority")?,
+                    labels: serde_json::from_str(&r.get::<_, String>("labels")?).unwrap_or_default(),
+                    goal: r.get("goal")?,
+                    off_vision: r.get::<_, i64>("off_vision")? != 0,
+                    source: IssueSource::parse(&r.get::<_, String>("source")?),
+                    external_number: r.get("external_number")?,
+                    external_author: r.get("external_author")?,
+                    trust: Trust::parse(&r.get::<_, String>("trust")?),
+                    model_level: r
+                        .get::<_, Option<String>>("model_level")?
+                        .as_deref()
+                        .and_then(agentbench_core::ModelLevel::parse),
+                    body_length: r.get::<_, Option<i64>>("body_length").ok().flatten().map(|n| n as usize),
+                    waiting_on: Vec::new(),
+                    created_at: r.get("created_at")?,
+                    updated_at: r.get("updated_at")?,
+                })
+            },
+        )?;
+        let mut out: Vec<agentbench_core::IssueList> = rows.collect::<rusqlite::Result<_>>()?;
+        fill_rows(&db, &mut out)?;
+        Ok(out)
     }
 
     pub fn issue_page(&self, page: &IssuePage) -> Result<Vec<Issue>> {

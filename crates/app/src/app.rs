@@ -3192,8 +3192,15 @@ impl App {
         let Some(o) = self.overview.as_ref() else { return Vec::new() };
         let mut out = self.listed_issues();
         if !o.list_issues.is_empty() {
-            let listed: std::collections::HashSet<Id> = out.iter().map(|i| i.id).collect();
-            out.extend(self.issue_store.done_values().into_iter().filter(|i| !listed.contains(&i.id)));
+            let have: std::collections::HashSet<Id> = out.iter().map(|i| i.id).collect();
+            out.extend(
+                self.issue_store
+                    .extra_rows()
+                    .into_iter()
+                    .map(|r| r.into_issue())
+                    .chain(self.issue_store.done_values())
+                    .filter(|i| !have.contains(&i.id)),
+            );
         }
         let open: std::collections::HashSet<Id> = out.iter().map(|i| i.id).collect();
         for id in o.issues.iter().map(|i| i.id).filter(|id| !open.contains(id)) {
@@ -3370,6 +3377,12 @@ impl App {
 
     fn fetch_shown(&mut self) {
         self.fetch_missing_bodies();
+        if let Some(pid) = self.project
+            && self.server_has(pid, agentbench_core::API_OVERVIEW_LIST_ISSUES)
+            && let Some(c) = &mut self.client
+        {
+            c.issue_rows(pid, None);
+        }
         for sid in self.shown() {
             self.fetch_messages(sid);
         }
@@ -3488,7 +3501,7 @@ impl App {
                 self.cursor = Some(cursor);
                 self.fetch_shown();
             }
-            r @ (Reply::Issue(_) | Reply::IssuePage(..)) => self.issue_reply(r),
+            r @ (Reply::Issue(_) | Reply::IssuePage(..) | Reply::IssueRows(_)) => self.issue_reply(r),
             Reply::Changed(cursor) => {
                 self.watching = false;
                 if Some(cursor) != self.cursor {

@@ -7,6 +7,7 @@ pub(super) struct IssueStore {
     asked: HashSet<(Id, i64)>,
     looked_up: HashMap<Id, Instant>,
     done: HashMap<Id, Issue>,
+    rows: HashMap<Id, agentbench_core::IssueList>,
     pages: HashMap<IssuePageKey, DonePage>,
 }
 
@@ -87,6 +88,16 @@ impl IssueStore {
         out.sort_by_key(|i| std::cmp::Reverse(i.id));
         out
     }
+
+    pub(super) fn take_rows(&mut self, rows: Vec<agentbench_core::IssueList>) {
+        for row in rows {
+            self.rows.insert(row.id, row);
+        }
+    }
+
+    pub(super) fn extra_rows(&self) -> Vec<agentbench_core::IssueList> {
+        self.rows.values().cloned().collect()
+    }
 }
 
 impl App {
@@ -94,6 +105,7 @@ impl App {
         match reply {
             Reply::Issue(issue) => self.issue_store.take_body(issue),
             Reply::IssuePage(key, list) => self.issue_store.take_page(key, list),
+            Reply::IssueRows(rows) => self.issue_store.take_rows(rows),
             _ => return,
         }
         if let Some(mut o) = self.overview.take() {
