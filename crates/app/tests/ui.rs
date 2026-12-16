@@ -72,6 +72,19 @@ fn typing_straight_after_opening_a_chat_reaches_the_composer() {
 }
 
 #[test]
+fn typing_into_the_composer_does_not_depend_on_where_it_sits() {
+    let rig = rig();
+    let mut h = harness_at(rig.url.clone(), [1280.0, 600.0]);
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    let session =
+        rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
+    h.state_mut().open_session(session.id, session.project_id);
+    until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    type_in_composer(&mut h, 800.0, 735.0, "moved");
+    assert_eq!(h.state().draft_of(session.id), "moved");
+}
+
+#[test]
 fn sending_from_the_window_runs_the_agent() {
     let rig = rig();
     let mut h = harness(rig.url.clone());
