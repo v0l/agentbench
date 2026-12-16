@@ -7003,6 +7003,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_start_session_on_an_issue_worktree_links_the_session_to_its_issue() {
+        let r = rig(LONG);
+        on(&r);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let a = todo(&r, "the idle check", 0, &[]);
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Review), ..Default::default() }).unwrap();
+        let tree =
+            crate::projects::add_worktree(&r.store, r.project, &crate::runner::issue_branch(&r.store.issue(a).unwrap()), None).unwrap();
+        let out = sup(&r, "start_session", serde_json::json!({"project": r.project, "worktree": tree.id, "prompt": "carry on", "agent": "echo"})).unwrap();
+        let sid: agentbench_core::SessionId = serde_json::from_value(out["session"].clone()).unwrap();
+        assert_eq!(out["issue"], a, "{out}");
+        assert_eq!(r.store.session(sid).unwrap().issue_id, Some(a));
+        let workers = r.store.workers().unwrap();
+        assert_eq!(workers.iter().filter(|w| w.issue == a).count(), 1, "{workers:?}");
+        settle_session(&r, sid).await;
+        r.ap.tick();
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "a linked session is doing");
+        let listed = sup(&r, "list_sessions", serde_json::json!({})).unwrap();
+        assert!(listed.to_string().contains(&format!("\"issue\":{a}")), "{listed}");
+    }
+
+    #[tokio::test]
     async fn a_takeover_session_and_an_issue_in_review_are_not_idle() {
         let r = rig(LONG);
         on(&r);
