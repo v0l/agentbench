@@ -486,4 +486,59 @@ mod tests {
         assert!(r.runner.is_busy(session.id));
         assert!(r.runner.refuse_busy_worktree(r.tree.id).is_err());
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_takeover_of_a_session_on_a_lost_node_is_refused_and_never_placed_on_the_primary() {
+        let r = rig();
+        let session = r.store.add_session(r.tree.id, "slow", "a", None, None).unwrap();
+        let takeover = crate::checkin::Takeover { level: agentbench_core::ModelLevel::Med, why: "test" };
+        let err = crate::checkin::escalate(&r.runner, &session, "brief", &takeover).unwrap_err();
+        assert!(err.0.contains("lost"), "{}", err.0);
+        assert!(r.store.sessions().unwrap().iter().all(|s| s.id == session.id));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_takeover_of_a_session_on_an_online_node_runs_on_that_node_never_the_primary() {
+        use crate::link::tests::{pair, test_worker, until};
+        use crate::link::{greet, hello, primary_version, serve};
+        let store = Store::memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("proj");
+        crate::git::testing::repo(&main);
+        let project = crate::projects::add(&store, &main, None, false).unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let agent: Box<dyn Agent> = Box::new(crate::agent::JsonCommand {
+            name: "slow".into(),
+            label: None,
+            program: "sh".into(),
+            args: vec!["-c".into(), "read p; sleep 30".into(), "sh".into()],
+            resume_args: vec!["{session}".into()],
+            model_args: vec![],
+            prompt_on_stdin: true,
+            session: Some("/session".into()),
+            text: Some("/text".into()),
+            error: Some("/error".into()),
+            input_tokens: Some("/in".into()),
+            output_tokens: None,
+            plain: false,
+        });
+        let mut runner = Runner::new(store.clone(), vec![agent]);
+        runner.links.every = Duration::from_secs(1);
+        runner.links.sources = crate::link::Sources::default();
+        let links = runner.links.clone();
+        let (mut client, server) = pair().await;
+        tokio::spawn(serve(server, store.clone(), links.clone()));
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let worker = test_worker(home.path(), &w.secret, w.node_id);
+        tokio::spawn(async move { worker.beat(&mut client).await });
+        assert!(until(|| links.remote(w.node_id).is_some()).await);
+        let tree = store.add_node_worktree(project.id, "/only/on/the/node", Some("feat"), None, w.node_id).unwrap();
+        let session = store.add_session(tree.id, "slow", "a", None, None).unwrap();
+        let takeover = crate::checkin::Takeover { level: agentbench_core::ModelLevel::Med, why: "test" };
+        let taken = crate::checkin::escalate(&runner, &session, "brief", &takeover).unwrap();
+        assert_eq!(taken.worktree_id, tree.id);
+        assert_eq!(store.worktree(taken.worktree_id).unwrap().node, w.node_id);
+        assert_ne!(store.worktree(taken.worktree_id).unwrap().node, 0);
+    }
 }

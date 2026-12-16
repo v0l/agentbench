@@ -6148,6 +6148,29 @@ mod deferred_tests {
     }
 
     #[tokio::test]
+    async fn a_restart_after_a_resumed_turn_ends_with_a_fresh_judge_request() {
+        let r = rig();
+        r.store.set_setting(crate::ledger::HOLD_SETTING, "1").unwrap();
+        r.runner.send(&r.worker, "do the work").unwrap();
+        started(&r, &r.worker_log).await;
+        idle(&r.runner, r.worker.id).await;
+        r.runner.tell(&r.boss, "judge worker", Origin::new("judge", Some(r.worker.id))).unwrap();
+        assert_eq!(r.store.open_items(r.boss.id).unwrap().len(), 1);
+        r.runner.stop(r.worker.id);
+        r.worker_log.lock().unwrap().clear();
+        r.runner.send(&r.worker, "carry on").unwrap();
+        started(&r, &r.worker_log).await;
+        assert!(r.store.open_items(r.boss.id).unwrap().is_empty(), "the stale request is dropped on resume");
+        idle(&r.runner, r.worker.id).await;
+        let open = r.store.open_items(r.boss.id).unwrap();
+        assert_eq!(open.len(), 1, "the new turn end asks again");
+        assert_eq!(open[0].kind, "judge");
+        let args = serde_json::json!({"id": r.worker.id.to_string(), "verdict": "concluded_pass", "reason": "ok"});
+        r.runner.api.call("judge_session", &args, r.boss.id).unwrap();
+        assert!(r.store.open_items(r.boss.id).unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_compaction_turn_leaves_the_judge_item_open() {
         let r = rig();
         crate::ledger::delivered(&r.store, r.boss.id, "judge", Some(r.worker.id), "judge the worker");
