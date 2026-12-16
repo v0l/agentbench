@@ -464,7 +464,7 @@ mod tests {
         };
         let e = r.runner.start_session(new).unwrap_err();
         assert!(e.0.contains("already has a running session"), "{}", e.0);
-        r.runner.interrupt(first.id);
+        r.runner.interrupt_by(first.id, StopBy::User);
     }
 
     #[tokio::test(flavor = "multi_thread")]

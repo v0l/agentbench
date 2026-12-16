@@ -1178,7 +1178,7 @@ async fn project_icon(State(api): State<Api>, Path(id): Path<Id>) -> Result<Resp
 
 async fn delete_project(State(api): State<Api>, Path(id): Path<Id>) -> Result<StatusCode, Failure> {
     for s in api.runner.store().sessions()?.iter().filter(|s| s.project_id == id) {
-        api.runner.interrupt(s.id);
+        api.runner.interrupt_by(s.id, crate::runner::StopBy::User);
     }
     api.runner.store().delete_project(id)?;
     changed(&api);
@@ -2009,7 +2009,7 @@ async fn delete_session(
     State(api): State<Api>,
     Path(id): Path<SessionId>,
 ) -> Result<StatusCode, Failure> {
-    api.runner.interrupt(id);
+    api.runner.interrupt_by(id, crate::runner::StopBy::User);
     api.runner.end(id);
     let tree = api.runner.store().session(id).map(|s| s.worktree_id);
     api.runner.store().delete_session(id)?;

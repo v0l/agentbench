@@ -30,6 +30,9 @@ pub enum StopBy {
     User,
     Supervisor,
     AutopilotStuck,
+    AutopilotMissingCap,
+    AutopilotMerge,
+    Escalation,
     NodeLost,
 }
 
@@ -39,6 +42,9 @@ impl StopBy {
             StopBy::User => "user",
             StopBy::Supervisor => "supervisor",
             StopBy::AutopilotStuck => "autopilot_silent",
+            StopBy::AutopilotMissingCap => "autopilot_missing_cap",
+            StopBy::AutopilotMerge => "autopilot_merge",
+            StopBy::Escalation => "escalation",
             StopBy::NodeLost => "node_lost",
         }
     }
@@ -961,10 +967,6 @@ impl Runner {
         self.changed.notify_waiters();
     }
 
-    pub fn interrupt(&self, session: SessionId) -> bool {
-        self.interrupt_by(session, StopBy::User)
-    }
-
     pub fn interrupt_by(&self, session: SessionId, by: StopBy) -> bool {
         let Some(dropped) = self.stop(session, by) else {
             return false;
@@ -1403,7 +1405,7 @@ impl Runner {
         };
         match name {
             "stop" => {
-                if !self.interrupt(session.id) {
+                if !self.interrupt_by(session.id, StopBy::User) {
                     note("nothing to stop".into())?;
                 }
                 Ok(())
@@ -3245,7 +3247,7 @@ mod tests {
         let (runner, s) = setup(script_agent("slow", &script));
         runner.send(&s, "x").unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(runner.interrupt(s.id));
+        assert!(runner.interrupt_by(s.id, StopBy::User));
         let done = wait_idle(&runner, s.id).await;
         assert_eq!(done.status, SessionStatus::Stopped);
         let msgs = runner.store().messages(s.id, 0).unwrap();
@@ -4289,7 +4291,7 @@ mod tests {
         agent.delay = 300;
         let (runner, s) = idle_chat(&agent).await;
         assert_eq!(runner.fold_idle(s.updated_at + 240_000), 1);
-        assert!(runner.interrupt(s.id));
+        assert!(runner.interrupt_by(s.id, StopBy::User));
         wait_idle(&runner, s.id).await;
         assert_eq!(folds(&rows(&runner, s.id)), 0);
     }
@@ -4301,7 +4303,7 @@ mod tests {
         let (runner, s) = idle_chat(&agent).await;
         assert_eq!(runner.fold_idle(s.updated_at + 240_000), 1);
         assert!(runner.is_running(s.id));
-        assert!(runner.interrupt(s.id));
+        assert!(runner.interrupt_by(s.id, StopBy::User));
         wait_idle(&runner, s.id).await;
         assert_eq!(runner.store().session(s.id).unwrap().status, SessionStatus::Idle);
         assert!(!runner.is_running(s.id));
@@ -5032,7 +5034,7 @@ mod tests {
     async fn a_stopped_outage_is_stopped_not_unavailable() {
         let (runner, s) = setup(Box::new(Down));
         runner.send(&s, "go").unwrap();
-        runner.interrupt(s.id);
+        runner.interrupt_by(s.id, StopBy::User);
         let done = wait_idle(&runner, s.id).await;
         assert_ne!(done.status, SessionStatus::Failed);
     }
@@ -5438,7 +5440,7 @@ mod tests {
         r.store.add_watch(r.worker.id, r.boss.id).unwrap();
         r.runner.send(&r.worker, "go").unwrap();
         assert!(until(|| r.store.session(r.worker.id).unwrap().status == SessionStatus::Running).await);
-        assert!(r.runner.interrupt(r.worker.id));
+        assert!(r.runner.interrupt_by(r.worker.id, StopBy::User));
         wait_idle(&r.runner, r.worker.id).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(r.store.session(r.worker.id).unwrap().status, SessionStatus::Stopped);
@@ -5461,13 +5463,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stop_by_any_other_actor_is_recorded_and_the_watchers_still_hear_it() {
+        let cases = [
+            (StopBy::AutopilotStuck, "autopilot_silent"),
+            (StopBy::AutopilotMissingCap, "autopilot_missing_cap"),
+            (StopBy::AutopilotMerge, "autopilot_merge"),
+            (StopBy::Escalation, "escalation"),
+            (StopBy::NodeLost, "node_lost"),
+        ];
+        for (by, expected) in cases {
+            let r = rig(script_agent("echo", r#"read p; sleep 5; echo '{"text":"late"}'"#), true);
+            r.store.add_watch(r.worker.id, r.boss.id).unwrap();
+            r.runner.send(&r.worker, "go").unwrap();
+            assert!(until(|| r.store.session(r.worker.id).unwrap().status == SessionStatus::Running).await, "{expected}");
+            assert!(r.runner.interrupt_by(r.worker.id, by), "{expected}");
+            wait_idle(&r.runner, r.worker.id).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(r.store.session(r.worker.id).unwrap().stopped_by.as_deref(), Some(expected));
+            let told = boss_was_told(&r);
+            assert!(told.iter().any(|t| t.contains(&format!("Session {}", r.worker.id))), "{expected}: {told:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_session_the_user_types_into_after_a_stop_is_no_longer_quiet() {
         let script = r#"read p; sleep 0.2; echo '{"text":"done"}'"#;
         let r = rig(script_agent("echo", script), true);
         r.store.add_watch(r.worker.id, r.boss.id).unwrap();
         r.runner.send(&r.worker, "go").unwrap();
         assert!(until(|| r.store.session(r.worker.id).unwrap().status == SessionStatus::Running).await);
-        assert!(r.runner.interrupt(r.worker.id));
+        assert!(r.runner.interrupt_by(r.worker.id, StopBy::User));
         wait_idle(&r.runner, r.worker.id).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(r.store.session(r.worker.id).unwrap().stopped_by.as_deref(), Some("user"));
@@ -6427,7 +6452,7 @@ mod deferred_tests {
             r.runner.send(&r.boss, "go").unwrap();
             started(&r, &r.boss_log).await;
             r.runner.tell(&r.boss, "finished while you worked", Origin::new("watch", Some(r.worker.id))).unwrap();
-            r.runner.interrupt(r.boss.id);
+            r.runner.interrupt_by(r.boss.id, StopBy::User);
             idle(&r.runner, r.boss.id).await;
             let _ = keep;
             (r.boss.id, r.worker.id)

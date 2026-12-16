@@ -321,7 +321,7 @@ pub fn escalate(runner: &Runner, session: &Session, brief: &str, takeover: &Take
     let store = runner.store();
     runner.refuse_lost_node(session.worktree_id)?;
     if runner.is_running(session.id) {
-        runner.interrupt(session.id);
+        runner.interrupt_by(session.id, crate::runner::StopBy::Escalation);
         if !wait_stopped(runner, session.id) {
             return Err(StoreError(format!(
                 "session {} is still running after {}s, the restart drain limit the runner allows a turn to stop in, so no takeover was started in its worktree",

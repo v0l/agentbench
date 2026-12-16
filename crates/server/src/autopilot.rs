@@ -1860,7 +1860,7 @@ impl Autopilot {
             crate::placing::record_missing(store, node, cap, &clip(last, 160));
         }
         let _ = store.set_setting(&crate::needs::unplaceable_key(w.issue, node), &missing.join(","));
-        self.runner.interrupt(w.session);
+        self.runner.interrupt_by(w.session, crate::runner::StopBy::AutopilotMissingCap);
         let _ = store.remove_worker(w.session);
         self.set_state(w.issue, IssueState::Todo);
         self.comment(
@@ -2098,7 +2098,7 @@ impl Autopilot {
                 let closed = auto_close_on(store);
                 let line = verdict_line(v);
                 if closed {
-                    self.runner.interrupt(w.session);
+                    self.runner.interrupt_by(w.session, crate::runner::StopBy::AutopilotMerge);
                     self.close_finished(session, &format!("merged; {line}"));
                 }
                 let closed = closed && store.session(w.session).is_err();
@@ -4966,7 +4966,7 @@ mod tests {
             .filter(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("The user answered your question")))
             .count();
         assert_eq!(told, 0);
-        let _ = r.ap.runner.interrupt(sid);
+        let _ = r.ap.runner.interrupt_by(sid, crate::runner::StopBy::User);
     }
 
     #[tokio::test]
@@ -5356,7 +5356,7 @@ mod tests {
         r.ap.tick();
         let sid = r.store.workers().unwrap()[0].session;
         assert!(until_s(|| r.store.session(sid).unwrap().status == SessionStatus::Running).await);
-        assert!(r.ap.runner.interrupt(sid));
+        assert!(r.ap.runner.interrupt_by(sid, crate::runner::StopBy::User));
         for _ in 0..200 {
             if !r.ap.runner.is_running(sid) {
                 break;

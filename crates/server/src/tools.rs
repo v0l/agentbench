@@ -894,7 +894,7 @@ impl StoreApi {
         }
         let other = self.managed(me, args)?;
         if let Ok(runner) = self.runner.get() {
-            runner.interrupt(other.id);
+            runner.interrupt_by(other.id, crate::runner::StopBy::Supervisor);
             runner.end(other.id);
         }
         self.store.delete_session(other.id).map_err(|e| e.0)?;
@@ -2017,7 +2017,7 @@ impl Api for StoreApi {
                             }
                             let _ = s.remove_worker(other.id);
                             if let Ok(runner) = self.runner.get() {
-                                runner.interrupt(other.id);
+                                runner.interrupt_by(other.id, crate::runner::StopBy::Supervisor);
                                 runner.end(other.id);
                             }
                             s.delete_session(other.id).map_err(|e| e.0)?;
