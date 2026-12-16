@@ -1138,6 +1138,7 @@ pub mod tests {
             tracker: Default::default(),
             post_mode: Default::default(),
             model_levels: Default::default(),
+            top_model: String::new(),
             merge_mode: Default::default(),
             automerge: Default::default(),
             merge_method: Default::default(),

@@ -618,6 +618,8 @@ pub enum DeviceAction {
 pub enum SessionAction {
     List,
     Cap { id: String, mb: u64 },
+    /// Change the model a session runs on, from its next turn.
+    Model { id: String, model: String },
 }
 
 #[derive(Subcommand)]
@@ -626,6 +628,11 @@ pub enum Command {
     Session {
         #[command(subcommand)]
         action: SessionAction,
+    },
+    #[command(about = "Show the model each level resolves to, per project.")]
+    Models {
+        #[arg(long, help = "Only this project, by name.")]
+        project: Option<String>,
     },
     /// Take, release or show a shared device (a TV, a Pi) for this session.
     Device {
@@ -1218,6 +1225,15 @@ pub async fn session_command(
             remote_call(&server, Method::PUT, &format!("/api/sessions/{}/cap", found.id), Some(serde_json::json!({ "mb": mb }))).await?;
             Ok(if mb == 0 { format!("session {} has no memory floor", found.id) } else { format!("session {} will not be capped below {mb} MB", found.id) })
         }
+        SessionAction::Model { id, model } => {
+            let all = sessions().await?;
+            let found = all.iter().find(|s| s.id.to_string() == id || s.id.to_string().starts_with(&id)).ok_or_else(|| format!("no session {id}"))?;
+            let before = found.model.clone().unwrap_or_else(|| "(the agent default)".into());
+            let body = serde_json::json!({ "model": Some(model.trim().to_string()) });
+            let v = remote_call(&server, Method::PATCH, &format!("/api/sessions/{}", found.id), Some(body)).await?;
+            let after = v["model"].as_str().unwrap_or_default().to_string();
+            Ok(format!("session {} model {before} -> {after}", found.id))
+        }
     }
 }
 
@@ -1716,6 +1732,46 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", autopilot_text(&crate::autopilot::state(&store)));
             Ok(())
         }
+        Command::Models { project } => {
+            let base = saved_model(&store, &config.model);
+            let shown = |p: &agentbench_core::Project, level: &str, word: &str| -> String {
+                let named = match level {
+                    "low" => &p.model_levels.low,
+                    "medium" => &p.model_levels.med,
+                    _ => &p.model_levels.high,
+                };
+                if !named.trim().is_empty() {
+                    return format!("{} (this project)", named.trim());
+                }
+                if let Some(m) = base.level(word).map(|m| m.model).filter(|m| !m.is_empty()) {
+                    return format!("{m} (the server default)");
+                }
+                "(none set)".to_string()
+            };
+            let all = store.projects().map_err(|e| e.0)?;
+            let chosen: Vec<agentbench_core::Project> = all
+                .iter()
+                .filter(|p| project.as_ref().is_none_or(|n| p.name == *n))
+                .cloned()
+                .collect();
+            if project.is_some() && chosen.is_empty() {
+                return Err(format!("no project named {}", project.unwrap_or_default()));
+            }
+            for p in chosen {
+                println!("{}", p.name);
+                for (level, word) in [("low", "low"), ("medium", "medium"), ("high", "high")] {
+                    println!("  {level:<6} {}", shown(&p, level, word));
+                }
+                if !p.top_model.is_empty() {
+                    println!("  most expensive the autopilot may not use without a yes: {}", p.top_model);
+                }
+            }
+            let top = store.setting(agentbench_core::TOP_MODEL_SETTING).ok().flatten().unwrap_or_default();
+            if !top.trim().is_empty() {
+                println!("global most expensive: {}", top.trim());
+            }
+            Ok(())
+        }
         Command::Projects { action } => {
             match action {
                 ProjectsAction::Rename { project, name } => {
@@ -1793,10 +1849,32 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                     let p = store
                         .update_project(p.id, &agentbench_core::ProjectPatch { model_levels: Some(table), ..Default::default() })
                         .map_err(|e| e.0)?;
-                    let shown = |m: &str, fallback: &str| if m.is_empty() { fallback.to_string() } else { m.to_string() };
-                    println!("low  {}", shown(&p.model_levels.low, "(the server's low model)"));
-                    println!("med  {}", shown(&p.model_levels.med, "(the default model)"));
-                    println!("high {}", shown(&p.model_levels.high, "(the server's high model)"));
+                    let agent = store
+                        .setting(crate::autopilot::AGENT)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| "native".into());
+                    let base = saved_model(&store, &config.model);
+                    let shown_for = |level: &str, named: &str| -> String {
+                        let word = match level {
+                            "low" => "low",
+                            "medium" => "medium",
+                            _ => "high",
+                        };
+                        if let Some(m) = crate::providers::level_model(&store, &agent, word).filter(|m| !m.is_empty()) {
+                            return format!("{m} (the agent's {level})");
+                        }
+                        if !named.trim().is_empty() {
+                            return format!("{named} (this project)");
+                        }
+                        if let Some(m) = base.level(word).map(|m| m.model).filter(|m| !m.is_empty()) {
+                            return format!("{m} (the server default)");
+                        }
+                        "(none set)".to_string()
+                    };
+                    println!("low    {}", shown_for("low", &p.model_levels.low));
+                    println!("medium {}", shown_for("medium", &p.model_levels.med));
+                    println!("high   {}", shown_for("high", &p.model_levels.high));
                     Ok(())
                 }
             }
