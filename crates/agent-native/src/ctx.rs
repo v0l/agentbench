@@ -173,18 +173,18 @@ fn log_lines(text: &str, max: usize) -> String {
 
 pub fn summary(text: &str, max: usize) -> String {
     let trimmed = text.trim_start();
-    if trimmed.starts_with('[') || trimmed.starts_with('{') {
-        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-            return match v {
-                Value::Array(items) => {
-                    format!("a list of {} entries:\n{}", items.len(), rows(&items, max))
-                }
-                Value::Object(map) => {
-                    format!("an object with {} keys:\n{}", map.len(), keys(&map, max))
-                }
-                _ => String::new(),
-            };
-        }
+    if (trimmed.starts_with('[') || trimmed.starts_with('{'))
+        && let Ok(v) = serde_json::from_str::<Value>(trimmed)
+    {
+        return match v {
+            Value::Array(items) => {
+                format!("a list of {} entries:\n{}", items.len(), rows(&items, max))
+            }
+            Value::Object(map) => {
+                format!("an object with {} keys:\n{}", map.len(), keys(&map, max))
+            }
+            _ => String::new(),
+        };
     }
     log_lines(text, max)
 }
@@ -244,7 +244,7 @@ pub fn chunks(text: &str, max: usize) -> Vec<(usize, usize, String)> {
                 body.push('\n');
                 break;
             }
-            if body.len() > 0 {
+            if !body.is_empty() {
                 out.push((first, line_no - 1, std::mem::take(&mut body)));
                 first = line_no;
                 continue;
@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn json_becomes_its_keys_and_counts() {
         let v = json!({"items": [1,2,3], "meta": {"a": 1}, "note": "n".repeat(500)});
-        let out = stub("get_issue", &serde_json::to_string_pretty(&v).unwrap().repeat(1), "r1", 3000);
+        let out = stub("get_issue", &serde_json::to_string_pretty(&v).unwrap(), "r1", 3000);
         assert!(out.contains("items: 3 items"));
         assert!(out.contains("note: text of 500 bytes"));
     }
