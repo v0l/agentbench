@@ -702,6 +702,10 @@ pub enum ProjectsAction {
     SetDevices { project: String, devices: Vec<String> },
     #[command(about = "Point a project at its new folder after the directory was renamed or moved; the main worktree record moves with it")]
     SetPath { project: String, path: String },
+    #[command(about = "Name the git remote ship pushes to for pushes, branch pushes and pull requests; an empty name goes back to the default rule of origin or the first remote")]
+    SetShipRemote { project: String, remote: String },
+    #[command(about = "When the main branch is protected on ship: never, protected_only or always")]
+    SetOpenPullRequests { project: String, mode: String },
 }
 
 #[derive(Subcommand)]
@@ -1848,6 +1852,17 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                     let set = crate::autopilot::set_project(&store, p.id, &agentbench_core::ProjectPatch { default_branch: Some(branch), ..Default::default() }).map_err(|e| e.0)?;
                     println!("{} default branch: {}", project, set.default_branch.as_deref().unwrap_or("automatic"));
                 }
+                ProjectsAction::SetShipRemote { project, remote } => {
+                    let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;
+                    let set = crate::autopilot::set_project(&store, p.id, &agentbench_core::ProjectPatch { ship_remote: Some(Some(remote)), ..Default::default() }).map_err(|e| e.0)?;
+                    println!("{} ship remote: {}", project, set.ship_remote.as_deref().unwrap_or("the default rule (origin, else the first remote)"));
+                }
+                ProjectsAction::SetOpenPullRequests { project, mode } => {
+                    let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;
+                    let parsed = agentbench_core::OpenPullRequests::parse(&mode).ok_or_else(|| format!("{mode} is not a mode: never, protected_only or always"))?;
+                    let set = crate::autopilot::set_project(&store, p.id, &agentbench_core::ProjectPatch { open_pull_requests: Some(parsed), ..Default::default() }).map_err(|e| e.0)?;
+                    println!("{} opens pull requests: {}", project, set.open_pull_requests.as_str());
+                }
                 ProjectsAction::SetNeeds { project, needs } => {
                     let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;
                     let list = crate::needs::set_project_needs(&store, p.id, &needs)?;
@@ -1987,6 +2002,39 @@ mod tests {
         assert_eq!(store.project(p.id).unwrap().default_branch.as_deref(), Some("trunk"));
         let cleared = crate::autopilot::set_project(&store, p.id, &patch("")).unwrap();
         assert_eq!(cleared.default_branch, None);
+    }
+
+    #[test]
+    fn projects_set_ship_remote_and_open_pull_requests_parse_and_store() {
+        let parsed = Cli::try_parse_from(["agentbench", "projects", "set-ship-remote", "demo", "v0l"]).unwrap();
+        assert!(matches!(parsed.command, Some(Command::Projects { action: ProjectsAction::SetShipRemote { .. } })));
+        let parsed = Cli::try_parse_from(["agentbench", "projects", "set-open-pull-requests", "demo", "never"]).unwrap();
+        assert!(matches!(parsed.command, Some(Command::Projects { action: ProjectsAction::SetOpenPullRequests { .. } })));
+        let store = Store::memory().unwrap();
+        let (p, _) = crate::store::testing::project(&store, "/tmp/shipper");
+        let set = crate::autopilot::set_project(
+            &store,
+            p.id,
+            &agentbench_core::ProjectPatch {
+                ship_remote: Some(Some("v0l".into())),
+                open_pull_requests: Some(agentbench_core::OpenPullRequests::Never),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(set.ship_remote.as_deref(), Some("v0l"));
+        assert_eq!(set.open_pull_requests, agentbench_core::OpenPullRequests::Never);
+        let again = store.project(p.id).unwrap();
+        assert_eq!(again.ship_remote.as_deref(), Some("v0l"));
+        assert_eq!(again.open_pull_requests, agentbench_core::OpenPullRequests::Never);
+        let cleared = crate::autopilot::set_project(
+            &store,
+            p.id,
+            &agentbench_core::ProjectPatch { ship_remote: Some(Some("".into())), open_pull_requests: Some(agentbench_core::OpenPullRequests::Protected), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(cleared.ship_remote, None);
+        assert_eq!(cleared.open_pull_requests, agentbench_core::OpenPullRequests::Protected);
     }
 
     #[test]

@@ -490,6 +490,19 @@ impl StoreApi {
             Some(_) => return Err("`risky` is a list of action names".into()),
         };
         let deploy = text(args, "deploy");
+        let ship_remote = match args.get("ship_remote") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(Value::String(t)) => Some(Some(t.trim().to_string()).filter(|r| !r.is_empty())),
+            Some(_) => return Err("`ship_remote` is a remote name or null to clear".into()),
+        };
+        let open_prs = match args.get("open_pull_requests") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(t)) => Some(agentbench_core::OpenPullRequests::parse(t.trim()).ok_or_else(|| {
+                format!("{} is not a mode: never, protected_only or always", t.trim())
+            })?),
+            Some(_) => return Err("`open_pull_requests` is never, protected_only or always".into()),
+        };
         let judge = match args.get("judge_unset_goals") {
             None | Some(Value::Null) => None,
             Some(Value::Bool(b)) => Some(Some(*b)),
@@ -529,14 +542,15 @@ impl StoreApi {
         if p.builtin() {
             return Err(format!("{} is built in and has no automation level", p.name));
         }
-        if level.is_none() && risky.is_none() && deploy.is_none() && judge.is_none() {
+        if level.is_none() && risky.is_none() && deploy.is_none() && judge.is_none() && ship_remote.is_none() && open_prs.is_none() {
             return Ok(json!({ "summary": crate::autopilot::summary(s) }));
         }
         let before = p.level(default);
         let after = level.map_or(before, |l| l.unwrap_or(default));
         let adds = risky.as_ref().is_some_and(|r| r.iter().any(|x| !p.risky.contains(x)));
         let new_deploy = deploy.as_ref().is_some_and(|d| Some(d.trim()) != p.deploy.as_deref() && !d.trim().is_empty());
-        if (after > before || adds || new_deploy) && !self.take_approval(me, p.id, SET_AUTOMATION) {
+        let opens_more = open_prs.is_some_and(|m| m == agentbench_core::OpenPullRequests::Always && p.open_pull_requests != agentbench_core::OpenPullRequests::Always);
+        if (after > before || adds || new_deploy || opens_more) && !self.take_approval(me, p.id, SET_AUTOMATION) {
             let mut what = Vec::new();
             if after > before {
                 what.push(format!("raise {} to {}", p.name, after.label()));
@@ -548,9 +562,12 @@ impl StoreApi {
             if new_deploy {
                 what.push(format!("set the deploy command to `{}`", deploy.as_deref().unwrap_or_default().trim()));
             }
+            if opens_more {
+                what.push(format!("open a pull request on every ship for {}", p.name));
+            }
             return Err(proposal(s, args, &what.join(" and "), SET_AUTOMATION, Some(&p), "the user's confirmation", before));
         }
-        let patch = ProjectPatch { automation: level, risky, deploy, judge_unset_goals: judge, ..Default::default() };
+        let patch = ProjectPatch { automation: level, risky, deploy, judge_unset_goals: judge, ship_remote, open_pull_requests: open_prs, ..Default::default() };
         let p = crate::autopilot::set_project(s, p.id, &patch).map_err(|e| e.0)?;
         Ok(json!({
             "project": p.name,
@@ -558,6 +575,8 @@ impl StoreApi {
             "own_level": p.automation.is_some(),
             "risky": p.risky.iter().map(|r| r.as_str()).collect::<Vec<_>>(),
             "deploy": p.deploy,
+            "ship_remote": p.ship_remote,
+            "open_pull_requests": p.open_pull_requests.as_str(),
             "judge_unset_goals": crate::judging::on_for(s, &p),
         }))
     }
@@ -2351,6 +2370,30 @@ mod tests {
         assert_eq!(got, vec![old, new]);
         let legacy: Entry = serde_json::from_str(r#"{"kind":"question","id":"q","question":{"text":"t"},"answer":null}"#).unwrap();
         assert!(matches!(legacy, Entry::Question { .. }));
+    }
+
+    #[test]
+    fn set_automation_reads_and_sets_the_ship_remote_and_open_pull_requests() {
+        let b = boss();
+        at(&b, Automation::FullAuto);
+        let read = b.api.call("set_automation", &json!({"project": b.project, "level": "full_auto"}), b.boss).unwrap();
+        assert_eq!(read["ship_remote"], Value::Null);
+        let shown = read["open_pull_requests"].as_str().unwrap_or_default();
+        assert_eq!(shown, "protected_only", "{read:?}");
+        let set = b
+            .api
+            .call("set_automation", &json!({"project": b.project, "level": "full_auto", "ship_remote": " v0l ", "open_pull_requests": "never"}), b.boss)
+            .unwrap();
+        assert_eq!(set["ship_remote"], "v0l");
+        assert_eq!(set["open_pull_requests"], "never");
+        let p = b.s.project(b.project).unwrap();
+        assert_eq!(p.ship_remote.as_deref(), Some("v0l"));
+        assert_eq!(p.open_pull_requests, agentbench_core::OpenPullRequests::Never);
+        let bad = b.api.call("set_automation", &json!({"project": b.project, "level": "full_auto", "open_pull_requests": "sometimes"}), b.boss);
+        let bad = bad.unwrap_err();
+        assert!(bad.contains("protected_only"), "{bad}");
+        let cleared = b.api.call("set_automation", &json!({"project": b.project, "level": "full_auto", "ship_remote": null}), b.boss).unwrap();
+        assert_eq!(cleared["ship_remote"], Value::Null);
     }
 
     #[test]

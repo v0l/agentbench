@@ -4516,7 +4516,7 @@ mod tests {
             },
         )
         .unwrap();
-        let id = r
+        let _mirrored = r
             .store
             .mirror_issue(
                 r.project,

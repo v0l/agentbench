@@ -949,6 +949,8 @@ fn agentbench_specs() -> Vec<Spec> {
                     "risky": json!({ "type": "array", "items": { "type": "string" }, "description": "The full list of risky actions allowed at full auto: deploy, prod_data, external_messages, publish, spend_money" }),
                     "deploy": string("The command that deploys the project, run from its main checkout"),
                     "judge_unset_goals": json!({ "description": "Per project: true or false to override the autopilot's judge_unset_goals switch, or \"default\" to follow it" }),
+                    "ship_remote": string("Per project: the git remote ship pushes to for pushes, branch pushes and pull requests; null clears it back to the default rule of origin, else the first remote. If the remote's repository differs from the project's remote (the upstream), the setting still points the push at that remote"),
+                    "open_pull_requests": string("Per project: when the main branch is protected on ship, never, protected_only (default, opens one pull request) or always (a pull request on every ship, protected or not)"),
                 }),
                 &[],
             ),

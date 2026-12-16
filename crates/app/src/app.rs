@@ -5421,6 +5421,8 @@ mod tests {
             judge_unset_goals: None,
             sign_commits: false,
             default_branch: None,
+            ship_remote: None,
+            open_pull_requests: Default::default(),
             paused: None,
             devices: Vec::new(),
         }
