@@ -4833,7 +4833,9 @@ fn a_chat_on_the_second_server_sends_to_that_server_only() {
     click(&mut h, 800.0, 735.0);
     h.event(egui::Event::Text("ping".into()));
     h.run_steps(2);
+    assert_eq!(h.state().draft_of(remote.id), "ping", "the composer took the typed text");
     click(&mut h, 1220.0, 784.0);
+    until(&mut h, "the send to leave the composer", |h| h.state().draft_of(remote.id).is_empty());
     until(&mut h, "the reply", |h| h.state().transcript_len(remote.id) >= 5);
     let msgs = second.store.messages(remote.id, 0).unwrap();
     assert_eq!(msgs[3].entry, Entry::user("ping"));
