@@ -2084,7 +2084,8 @@ impl Autopilot {
                     && e.contains(PROTECTED_PR)
                 {
                     let session = store.session(w.session).unwrap_or(session.clone());
-                    after_protected_pull_request(store, &session, e);
+                    let branch = store.worktree(session.worktree_id).ok().and_then(|t| t.branch).unwrap_or_default();
+                    after_protected_pull_request(store, &session, &branch, e);
                 }
                 self.comment_once(w.issue, &format!("autopilot: {why}"));
                 self.log_once(Some(w.project), Some(w.issue), &format!("#{}: {}", w.issue, clip(&why, 200)));
@@ -2541,11 +2542,11 @@ pub fn after_pr(store: &Store, session: &Session, shipped: &Shipped, target: Opt
     crate::github::flow::pr_opened(store, issue, &pr.url, &shipped.branch, &pr.base, &reply, target);
 }
 
-pub(crate) fn after_protected_pull_request(store: &Store, session: &Session, text: &str) {
+pub(crate) fn after_protected_pull_request(store: &Store, session: &Session, branch: &str, text: &str) {
     let Some(issue) = session.issue_id else { return };
     let Some(url) = text.split_whitespace().find(|w| w.starts_with("http")) else { return };
     let reply = last_reply(store, session.id);
-    crate::github::flow::pr_opened(store, issue, url, &session.title, "main", &reply, None);
+    crate::github::flow::pr_opened(store, issue, url, branch, "main", &reply, None);
 }
 
 impl Shipped {
@@ -2768,12 +2769,13 @@ fn protected_pull_request(main: &Path, remote: &str, branch: &str, base: &str) -
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| branch.to_string());
     let subject = crate::github::outbox::sanitize(&subject);
-    let subject = subject.split_once(" (#").map(|(t, _)| t.to_string()).unwrap_or(subject);
     match crate::git::open_pull_request(main, branch, base, &subject, "") {
         Ok(url) => format!("{base} is protected, PR opened: {url}"),
         Err(e) => format!("{base} is protected and no pull request could be opened: {}", clip(&e, 200)),
     }
 }
+
+
 pub fn run_deploy(dir: &Path, command: &str, limit: Duration) -> Result<String, String> {
     let mut child = std::process::Command::new("sh")
         .arg("-c")
@@ -4507,7 +4509,11 @@ mod tests {
         set_project(
             &r.store,
             r.project,
-            &ProjectPatch { tracker: Some(agentbench_core::Tracker::Github { repo: "o/r".into() }), ..Default::default() },
+            &ProjectPatch {
+                tracker: Some(agentbench_core::Tracker::Github { repo: "o/r".into() }),
+                merge_mode: Some(agentbench_core::MergeMode::Direct),
+                ..Default::default()
+            },
         )
         .unwrap();
         let id = r
@@ -4553,8 +4559,10 @@ mod tests {
         let branch = tree.branch.as_deref().unwrap();
         let subject = git_out(&r.repo, &["log", "-1", "--format=%s", branch]);
         assert!(pr_line.contains(&subject), "the title is the branch tip's commit subject: {pr_line}");
-        assert_eq!(crate::git::remote_branch_tip(&bare, "origin", branch), crate::git::branch_tip(&r.repo, branch), "the branch was pushed to the remote");
+        let tip = crate::git::remote_branch_tip(&bare, &bare.to_string_lossy(), branch);
+        assert_eq!(tip, crate::git::branch_tip(&r.repo, branch), "the branch was pushed to the remote");
     }
+
     #[tokio::test]
     async fn shipping_a_branch_releases_the_backlog_issue_waiting_on_it() {
         let r = rig(DONE);
