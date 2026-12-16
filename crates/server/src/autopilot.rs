@@ -4442,6 +4442,7 @@ mod tests {
         .unwrap();
         let (a, sid) = worked_on(&r).await;
         passed(&r, sid).await;
+        set_level(&r.store, r.project, Some(Automation::Ship));
         r.ap.tick();
         assert_eq!(r.store.issue(a).unwrap().state, IssueState::Done);
         assert!(remote_in(&fork, "feature.txt"), "the merged branch landed in the ship remote");
