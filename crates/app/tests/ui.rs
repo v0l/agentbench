@@ -60,6 +60,18 @@ fn on_a_phone_the_status_line_keeps_the_model_context_and_language_servers() {
 
 
 #[test]
+fn typing_straight_after_opening_a_chat_reaches_the_composer() {
+    let rig = rig();
+    let mut h = harness(rig.url.clone());
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    let session =
+        rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
+    h.state_mut().open_session(session.id, session.project_id);
+    type_in_composer(&mut h, 800.0, 735.0, "early");
+    assert_eq!(h.state().draft_of(session.id), "early");
+}
+
+#[test]
 fn sending_from_the_window_runs_the_agent() {
     let rig = rig();
     let mut h = harness(rig.url.clone());
@@ -69,9 +81,7 @@ fn sending_from_the_window_runs_the_agent() {
     h.state_mut().open_session(session.id, session.project_id);
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
 
-    click(&mut h, 800.0, 735.0);
-    h.event(egui::Event::Text("ping".into()));
-    h.run_steps(2);
+    type_in_composer(&mut h, 800.0, 735.0, "ping");
     shot(&mut h, "typed");
     click(&mut h, 1220.0, 784.0);
     until(&mut h, "the reply", |h| h.state().transcript_len(session.id) >= 5);
@@ -2100,8 +2110,7 @@ fn slash_lists_prompt_templates_with_their_description() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(session.id, session.project_id);
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
-    click(&mut h, 800.0, 730.0);
-    h.event(egui::Event::Text("/zzb".into()));
+    type_in_composer(&mut h, 800.0, 730.0, "/zzb");
     let mut seen = false;
     for _ in 0..100 {
         h.run_steps(2);
@@ -2123,8 +2132,7 @@ fn slash_shows_the_commands_and_new_opens_a_fresh_chat() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(session.id, session.project_id);
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
-    click(&mut h, 800.0, 730.0);
-    h.event(egui::Event::Text("/".into()));
+    type_in_composer(&mut h, 800.0, 730.0, "/");
     h.run_steps(3);
     shot(&mut h, "slash");
     h.event(egui::Event::Text("new".into()));
@@ -2187,9 +2195,7 @@ fn the_home_row_opens_a_blank_chat_that_starts_in_the_home_folder() {
     h.run_steps(3);
     shot(&mut h, "home-blank");
     assert_eq!(h.state().open(), None, "the row opens a blank chat");
-    click(&mut h, 800.0, 310.0);
-    h.event(egui::Event::Text("parse my file".into()));
-    h.run_steps(2);
+    type_in_composer(&mut h, 800.0, 310.0, "parse my file");
     h.key_press(egui::Key::Enter);
     until(&mut h, "a chat", |h| h.state().open().is_some());
     let s = rig.store.session(h.state().open().unwrap()).unwrap();
@@ -2224,9 +2230,7 @@ fn new_chat_stays_blank_while_other_agents_work() {
     }
     assert_eq!(h.state().open(), None, "another chat starting does not take over the blank one");
 
-    click(&mut h, 800.0, 330.0);
-    h.event(egui::Event::Text("mine".into()));
-    h.run_steps(2);
+    type_in_composer(&mut h, 800.0, 330.0, "mine");
     h.key_press(egui::Key::Enter);
     until(&mut h, "my chat", |h| h.state().open().is_some());
     let mine = rig.store.session(h.state().open().unwrap()).unwrap();
@@ -2256,9 +2260,7 @@ fn each_new_chat_from_the_tree_is_a_new_session() {
             std::thread::sleep(Duration::from_millis(30));
         }
         assert_eq!(h.state().open(), None, "{word}: still blank");
-        click(&mut h, 800.0, 330.0);
-        h.event(egui::Event::Text(word.into()));
-        h.run_steps(2);
+        type_in_composer(&mut h, 800.0, 330.0, word);
         h.key_press(egui::Key::Enter);
         until(&mut h, "a chat", |h| h.state().open().is_some());
         let id = h.state().open().unwrap();
@@ -2295,9 +2297,7 @@ fn a_new_chat_after_a_deleted_one_shows_none_of_its_messages() {
 
     open_home_row(&mut h);
     h.run_steps(3);
-    click(&mut h, 800.0, 330.0);
-    h.event(egui::Event::Text("fresh start".into()));
-    h.run_steps(2);
+    type_in_composer(&mut h, 800.0, 330.0, "fresh start");
     h.key_press(egui::Key::Enter);
     until(&mut h, "a chat", |h| h.state().open().is_some());
     let id = h.state().open().unwrap();
@@ -2321,9 +2321,7 @@ fn a_dropped_picture_is_sent_with_the_message_and_shown_in_the_chat() {
     h.run_steps(2);
     assert_eq!(h.state().pending_files(), 1);
     shot(&mut h, "composer-attachment");
-    click(&mut h, 800.0, 330.0);
-    h.event(egui::Event::Text("what is this".into()));
-    h.run_steps(2);
+    type_in_composer(&mut h, 800.0, 330.0, "what is this");
     h.key_press(egui::Key::Enter);
     until(&mut h, "a chat", |h| h.state().open().is_some());
     assert_eq!(h.state().pending_files(), 0, "sent files leave the composer");
@@ -2358,9 +2356,7 @@ fn the_composer_keeps_focus_when_a_file_is_attached() {
     h.state_mut().open_session(session.id, session.project_id);
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
     h.run_steps(2);
-    click(&mut h, 800.0, 735.0);
-    h.event(egui::Event::Text("one".into()));
-    h.run_steps(2);
+    type_in_composer(&mut h, 800.0, 735.0, "one");
     drop_file(&mut h, "pasted.png", png(64, 40));
     until(&mut h, "the picture in the composer", |h| h.state().pending_files() == 1);
     h.event(egui::Event::Text(" two".into()));
@@ -2383,9 +2379,7 @@ fn ctrl_c_in_the_composer_clears_the_draft_unless_text_is_selected() {
     h.state_mut().open_session(session.id, session.project_id);
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
     h.run_steps(2);
-    click(&mut h, 800.0, 735.0);
-    h.event(egui::Event::Text("half a thought".into()));
-    h.run_steps(2);
+    type_in_composer(&mut h, 800.0, 735.0, "half a thought");
     assert_eq!(h.state().draft_of(session.id), "half a thought");
 
     h.event(egui::Event::Key {
@@ -2425,9 +2419,7 @@ fn keyboard_edits_compose_shrink_commit_and_delete_in_the_composer() {
     h.state_mut().open_session(session.id, session.project_id);
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
     h.run_steps(2);
-    click(&mut h, 800.0, 735.0);
-    h.event(egui::Event::Text("say ".into()));
-    h.run_steps(2);
+    type_in_composer(&mut h, 800.0, 735.0, "say ");
     let ctx = h.ctx.clone();
     assert_eq!(
         agentbench::system::ime_keyboard(&ctx).map(|k| k.text),
@@ -2570,9 +2562,8 @@ fn a_long_draft_scrolls_in_the_composer_and_leaves_the_keys_on_screen() {
     h.state_mut().open_session(session.id, session.project_id);
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
     h.run_steps(2);
-    click(&mut h, 800.0, 735.0);
     let long = (0..60).map(|i| format!("line {i} of a very long dictation")).collect::<Vec<_>>();
-    h.event(egui::Event::Text(long.join("\n")));
+    type_in_composer(&mut h, 800.0, 735.0, &long.join("\n"));
     h.run_steps(14);
     shot(&mut h, "composer-long");
     let send = h.get_by_label("send").rect();
@@ -3342,9 +3333,7 @@ fn a_long_transcript_draws_what_is_scrolled_to() {
     }
     assert!(h.query_by_label_contains("Turn 39:").is_some(), "back at the end");
     // A new message at the end is followed.
-    click(&mut h, 800.0, 735.0);
-    h.event(egui::Event::Text("the very last word".into()));
-    h.run_steps(2);
+    type_in_composer(&mut h, 800.0, 735.0, "the very last word");
     click(&mut h, 1220.0, 784.0);
     until(&mut h, "the reply", |h| h.state().transcript_len(s.id) >= 202);
     assert!(h.query_by_label_contains("echo: the very last word").is_some(), "follows the bottom");
@@ -4340,9 +4329,7 @@ fn the_paste_menu_puts_the_system_clipboard_into_the_composer() {
     until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
     h.run_steps(2);
     agentbench::system::stand_in_clipboard(Some("from the phone"));
-    click(&mut h, 800.0, 735.0);
-    h.event(egui::Event::Text("see ".into()));
-    h.run_steps(2);
+    type_in_composer(&mut h, 800.0, 735.0, "see ");
     right_click(&mut h, 800.0, 735.0);
     h.run_steps(2);
     h.get_by_label("PASTE").click();
@@ -4830,9 +4817,7 @@ fn a_chat_on_the_second_server_sends_to_that_server_only() {
         .unwrap();
     h.state_mut().open_session(remote.id, project);
     until(&mut h, "the transcript", |h| h.state().transcript_len(remote.id) == 3);
-    click(&mut h, 800.0, 735.0);
-    h.event(egui::Event::Text("ping".into()));
-    h.run_steps(2);
+    type_in_composer(&mut h, 800.0, 735.0, "ping");
     assert_eq!(h.state().draft_of(remote.id), "ping", "the composer took the typed text");
     click(&mut h, 1220.0, 784.0);
     until(&mut h, "the send to leave the composer", |h| h.state().draft_of(remote.id).is_empty());
@@ -4900,9 +4885,7 @@ fn one_server_going_offline_leaves_the_other_usable() {
     assert!(!h.state().server_down(project));
     h.state_mut().open_session(local.id, project);
     until(&mut h, "the transcript", |h| h.state().transcript_len(local.id) == 3);
-    click(&mut h, 800.0, 735.0);
-    h.event(egui::Event::Text("ping".into()));
-    h.run_steps(2);
+    type_in_composer(&mut h, 800.0, 735.0, "ping");
     click(&mut h, 1220.0, 784.0);
     until(&mut h, "the reply", |h| h.state().transcript_len(local.id) >= 5);
 }
@@ -5223,9 +5206,7 @@ fn each_workspaces_supervisor_is_reached_from_its_own_view() {
     assert!(second.store.session(sid).is_ok(), "the session lives on the second server");
     assert!(first.store.session(sid).is_err(), "and not on the first");
     until(&mut h, "the supervisor chat open", |h| h.state().open() == Some(sid));
-    click(&mut h, 800.0, 735.0);
-    h.event(egui::Event::Text("status?".into()));
-    h.run_steps(2);
+    type_in_composer(&mut h, 800.0, 735.0, "status?");
     click(&mut h, 1220.0, 784.0);
     let start = Instant::now();
     while !second.store.messages(sid, 0).unwrap().iter().any(|m| m.entry == Entry::user("status?")) {
@@ -6281,9 +6262,7 @@ fn start_from_the_blank_chat_opens_the_new_session_while_the_overview_is_late() 
     h.state_mut().blank_chat_here();
     h.run_steps(3);
     slow.hold.store(2000, std::sync::atomic::Ordering::SeqCst);
-    click(&mut h, 800.0, 330.0);
-    h.event(egui::Event::Text("composer hello".into()));
-    h.run_steps(2);
+    type_in_composer(&mut h, 800.0, 330.0, "composer hello");
     h.key_press(egui::Key::Enter);
     until(&mut h, "a chat", |h| h.state().open().is_some());
     let id = h.state().open().unwrap();

@@ -777,6 +777,38 @@ pub fn click_label(h: &mut Harness<'_, App>, label: &str) {
     h.run_steps(3);
 }
 
+fn text_fields<'a>(h: &'a Harness<'_, App>) -> impl Iterator<Item = egui_kittest::Node<'a>> {
+    h.query_all_by_role(egui::accesskit::Role::TextInput)
+        .chain(h.query_all_by_role(egui::accesskit::Role::MultilineTextInput))
+}
+
+fn composer_under(h: &Harness<'_, App>, at: egui::Pos2) -> Option<egui::Rect> {
+    text_fields(h).map(|n| n.rect()).find(|r| r.contains(at))
+}
+
+pub fn type_in_composer(h: &mut Harness<'_, App>, x: f32, y: f32, text: &str) {
+    let at = egui::pos2(x, y);
+    let start = Instant::now();
+    let mut last = None;
+    let mut still = 0;
+    while still < 3 {
+        assert!(start.elapsed() < wait_ceiling(), "no text field ever held still under ({x}, {y})");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+        let now = composer_under(h, at);
+        if now.is_some() && now == last {
+            still += 1;
+        } else {
+            still = 0;
+        }
+        last = now;
+    }
+    click(h, x, y);
+    until(h, "the text field under the click to take focus", |h| text_fields(h).any(|n| n.is_focused()));
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(2);
+}
+
 pub fn add_project_request(rig: &Rig, dir: &std::path::Path) -> agentbench_core::Id {
     let request = agentbench_core::AddProject {
         mode: agentbench_core::AddMode::Import,
