@@ -972,6 +972,43 @@ impl Api for StoreApi {
                     None => json!({ "hit": null }),
                 }
             }
+            "ctx_store" => {
+                let body = text(args, "text").ok_or("missing `text`")?;
+                let tool = text(args, "tool").unwrap_or_default();
+                let chunk = args.get("chunk").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
+                let kept = s.ctx_keep(session, &tool, &body, chunk).map_err(|e| e.0)?;
+                json!({ "handle": kept.handle, "bytes": kept.bytes, "lines": kept.lines })
+            }
+            "ctx_shown" => {
+                let handle = text(args, "handle").ok_or("missing `handle`")?;
+                let shown = args.get("shown").and_then(Value::as_u64).unwrap_or(0) as usize;
+                s.ctx_note_kept(session, shown, &handle);
+                json!({ "ok": true })
+            }
+            "result_search" => {
+                let query = text(args, "query").ok_or("missing `query`")?;
+                let budget = args.get("budget").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+                let handle = text(args, "handle");
+                let found = s.ctx_search(session, handle.as_deref(), &query, budget).map_err(|e| e.0)?;
+                if found.is_empty() {
+                    let have: Vec<String> = s.ctx_list(session).map_err(|e| e.0)?.into_iter().map(|r| format!("{} ({}, {} bytes)", r.handle, r.tool, r.bytes)).collect();
+                    return Ok(json!({ "passages": [], "note": "nothing matched; try other words from the text", "stored": have }));
+                }
+                json!({ "passages": crate::ctx::passages_json(&found) })
+            }
+            "result_get" => {
+                let handle = text(args, "handle").ok_or("missing `handle`")?;
+                let range = text(args, "range").map(|r| {
+                    let (a, b) = r.split_once('-').unwrap_or((r.as_str(), r.as_str()));
+                    let a = a.trim().parse::<usize>().map_err(|_| format!("{r} is not a range like 120-180"))?;
+                    let b = b.trim().parse::<usize>().map_err(|_| format!("{r} is not a range like 120-180"))?;
+                    Ok::<_, String>((a, b))
+                }).transpose()?;
+                let budget = args.get("budget").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+                let (body, a, b, total) = s.ctx_get(session, &handle, range, budget).map_err(|e| e.0)?;
+                let more = if b < total && range.is_none_or(|r| b < r.1.min(total)) { format!("lines {a}-{b} of {total}; ask for range {}-{} to go on", b + 1, total) } else { format!("lines {a}-{b} of {total}") };
+                json!({ "handle": handle, "range": more, "text": body })
+            }
             "list_issues" => {
                 let filter = state(args)?;
                 let goal = text(args, "goal").map(|g| g.trim().to_string()).filter(|g| !g.is_empty());

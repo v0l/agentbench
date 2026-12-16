@@ -425,7 +425,9 @@ impl Native {
 }
 
 /// The tools the tracker answers, through `Api`.
-pub const AGENTBENCH_TOOLS: [&str; 48] = [
+pub const AGENTBENCH_TOOLS: [&str; 50] = [
+    "result_search",
+    "result_get",
     "reply_to",
     "github_post",
     "github_outbox",
@@ -488,6 +490,22 @@ fn agentbench_specs() -> Vec<Spec> {
     let depends_on_schema = |about: &str| json!({ "type": "array", "items": { "type": "integer" }, "description": about });
     let id = |about: &str| json!({ "type": "integer", "description": about });
     vec![
+        Spec::new(
+            "result_search",
+            "Search a tool result that was stored instead of shown whole (its reply starts with `[result stored as rN`). Give the handle (or leave it out to search every stored result of this session) and words from what you look for; you get the best passages with their line numbers.",
+            object(
+                json!({ "query": string("Words to look for"), "handle": string("The handle, like r3; omit to search all"), "budget": id("Most bytes of passages to return") }),
+                &["query"],
+            ),
+        ),
+        Spec::new(
+            "result_get",
+            "Read an exact slice of a stored tool result by handle and line range, like 120-180. Without a range it reads from the top.",
+            object(
+                json!({ "handle": string("The handle, like r3"), "range": string("First and last line, like 120-180"), "budget": id("Most bytes to return") }),
+                &["handle"],
+            ),
+        ),
         Spec::new(
             "list_issues",
             "List this project's issues as compact rows: id, title, state, goal, priority, labels, waiting_on, model, body_start (first 160 characters) and body_length. Read the whole issue with get_issue. Pass state to filter: backlog, todo, doing, review or done. Each issue says its source: internal, or github with its GitHub number, url and author. At most limit rows (default 50, max 200) are returned from offset; a final line says `showing N of M, use offset` when more exist.",
@@ -1604,6 +1622,9 @@ fn system_at(turn: &Turn, base: &Model, files: PromptFiles, scope: Scope, agents
         out.push_str(&section("project_instructions", &text));
     }
     out.push_str(&section("spoken_input", SPOKEN_INPUT));
+    if scope.tracked {
+        out.push_str(&section("stored_results", super::ctx::STORED_RESULTS));
+    }
     out.push_str(&tool_section(&offered_in(base, servers.is_some(), turn.context.supervisor, scope)));
     if !skills.is_empty() {
         out.push_str(&section("skills", &skillset::listing(&skills)));
@@ -2317,6 +2338,10 @@ impl Agent for Native {
             }
         }
         let window = window_of(&model, self.patience.probe).await;
+        let ctx_limit = {
+            let at = if base.compact_at > 0 { base.compact_at } else { agentbench_core::DEFAULT_COMPACT_AT };
+            super::ctx::limit_for(window, at, &super::ctx::MEASURED, "bash")
+        };
         let mut crowded = Usage::default();
         for _ in 0..model.steps.max(1) {
             if io.stopped() {
@@ -2523,6 +2548,13 @@ impl Agent for Native {
                             attached.extend(ran.parts);
                             ran.text
                         }),
+                        "result_search" | "result_get" => {
+                            let mut args = args.clone();
+                            if args.get("budget").is_none_or(Value::is_null) {
+                                args["budget"] = json!(ctx_limit);
+                            }
+                            gated(name, &args, turn.context, io).await.map(|v| super::ctx::readable(&v))
+                        }
                         _ => self.tool(name, &args, &workspace, turn.context, io).await,
                     } })
                     .await
@@ -2610,6 +2642,11 @@ impl Agent for Native {
                     error,
                 });
                 let content = if error { json!({ "error": output }).to_string() } else { output };
+                let content = if error || super::ctx::exempt(name) || content.len() <= ctx_limit {
+                    content
+                } else {
+                    keep_out(io, turn.context, name, content, ctx_limit)
+                };
                 messages
                     .push(json!({ "role": "tool", "tool_call_id": call.id, "content": content }));
                 if io.stopped() {
@@ -2675,12 +2712,27 @@ const ROLLING_MIN: usize = 4;
 
 const PARKED_CALL: &str = "not run: the server restarted before this call started; run it again if you still need it";
 
+fn keep_out(io: &dyn Io, cx: &Context, tool: &str, content: String, limit: usize) -> String {
+    let args = json!({ "tool": tool, "text": content, "chunk": super::ctx::chunk_bytes(limit) });
+    let stored = match io.api().call("ctx_store", &args, cx.session) {
+        Ok(v) => v,
+        Err(_) => return content,
+    };
+    let Some(handle) = stored["handle"].as_str() else { return content };
+    let stub = super::ctx::stub(tool, &content, handle, limit);
+    if stub.len() >= content.len() {
+        return content;
+    }
+    let _ = io.api().call("ctx_shown", &json!({ "handle": handle, "shown": stub.len() }), cx.session);
+    stub
+}
+
 const ROLLING_PROMPT: &str = "The conversation is nearly out of room, so the older part is being folded into a summary; the most recent messages are kept as they are. Summarise everything above, including any earlier summary, so you can carry on from the summary and the recent messages. \
 Keep: what the user asked for, decisions made and why, what is done, what is left, the state of any work in progress, \
 the results you still need, and what you were about to do next. Be specific with names, ids and paths. \
 Reply with the summary only, as markdown, no preamble.";
 
-const ROLLING_CARRY_ON: &str =
+pub(crate) const ROLLING_CARRY_ON: &str =
     "That was a summary of the earlier conversation. Carry on with what you were doing.";
 
 struct Silent<'a>(&'a dyn Io);
