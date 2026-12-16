@@ -786,6 +786,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn with_no_worker_measured_a_held_measure_holds_back_exactly_one_slot() {
+        let ram_over = PressureReadings { mem_total: Some(100 * GIB), mem_available: Some(10 * GIB), ..calm() };
+        let mut m = Monitor::default();
+        run(&mut m, &ram_over, 0, 90 * S);
+        assert_eq!(m.state(), PressureState::Pressure);
+        assert_eq!(m.cap(8, &Limits::default()), 7);
+    }
+
+    #[test]
     fn slots_held_back_are_the_excess_over_the_line_in_whole_workers() {
         let at = |available_gib: u64, worker_gib: u64| PressureReadings {
             mem_total: Some(200 * GIB),
