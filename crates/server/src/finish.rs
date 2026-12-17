@@ -16,6 +16,7 @@ pub struct Run {
     pub command: String,
     pub output: String,
     pub failed: bool,
+    pub edit: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,15 +112,18 @@ fn summary_check(gate: Option<&str>, runs: &[Run]) -> Check {
     if let Some(missing) = clippy_check(gate, runs) {
         return missing;
     }
-    let mine: Vec<&Run> = runs.iter().filter(|r| weight(r) == Weight::Broad && summary_of(r).is_some()).collect();
-    let Some(last) = mine.last() else {
+    let mine: Vec<(usize, &Run)> = runs.iter().enumerate().filter(|(_, r)| weight(r) == Weight::Broad && summary_of(r).is_some()).collect();
+    let Some(&(last_at, last)) = mine.last() else {
         return Check::Missing(format!(
             "no whole project gate run (`{gate}`) with a summary line appears in your transcript; run it and quote its summary line. Commands looked at: {}",
             looked_at(runs)
         ));
     };
     if last.failed {
-        return Check::Missing(format!("the last whole project run failed; fix it and run `{gate}` again until it passes"));
+        return Check::Missing(format!("the last whole project run failed (a FAILED line comes after the last ok run); fix it and run `{gate}` again until it passes"));
+    }
+    if runs.iter().rposition(|r| r.edit).is_some_and(|edit_at| edit_at > last_at) {
+        return Check::Missing(format!("files were edited after the last whole project run; run the tests again after the last edit (`{gate}`)"));
     }
     match summary_of(last) {
         Some(line) => Check::Passed(format!("`{}`: {line}", last.command.chars().take(100).collect::<String>())),
@@ -133,6 +137,7 @@ fn looked_at(runs: &[Run]) -> String {
     }
     runs.iter()
         .rev()
+        .filter(|r| !r.edit)
         .take(6)
         .map(|r| {
             let why = if weight(r) != Weight::Broad {
@@ -236,11 +241,15 @@ pub fn is_bug_fix(issue: &Issue) -> bool {
 pub fn runs_of(store: &Store, session: agentbench_core::SessionId) -> Vec<Run> {
     let mut runs = Vec::new();
     for m in agentbench_core::shown(&store.messages(session, 0).unwrap_or_default()) {
-        let Entry::Tool { input, output, error, .. } = m.entry else { continue };
+        let Entry::Tool { name, input, output, error, .. } = m.entry else { continue };
+        if ["edit_file", "write_file", "replace_in_files"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
+            runs.push(Run { command: name, output: String::new(), failed: false, edit: true });
+            continue;
+        }
         let Some(command) = input.get("command").and_then(|c| c.as_str()) else { continue };
         let output = output.unwrap_or_default();
         let red = output.contains("test result: FAILED") || output.lines().any(|l| l.trim_start().starts_with("error[") || l.trim_end().ends_with("FAILED"));
-        runs.push(Run { command: command.to_string(), output, failed: error || red });
+        runs.push(Run { command: command.to_string(), output, failed: error || red, edit: false });
     }
     runs
 }

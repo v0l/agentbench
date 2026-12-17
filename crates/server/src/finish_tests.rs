@@ -2,7 +2,11 @@ use super::*;
 use agentbench_core::work::Sample;
 
 fn run(command: &str, output: &str, failed: bool) -> Run {
-    Run { command: command.into(), output: output.into(), failed }
+    Run { command: command.into(), output: output.into(), failed, edit: false }
+}
+
+fn edit() -> Run {
+    Run { command: "edit_file".into(), output: String::new(), failed: false, edit: true }
 }
 
 fn green() -> Run {
@@ -203,6 +207,60 @@ fn replay_recorded_issues() {
         }
     }
     println!("REPLAY seen {seen} back {back}");
+}
+
+#[test]
+fn a_clippy_fix_after_the_last_test_run_asks_for_the_tests_again() {
+    let clippy = "cargo clippy --workspace -- -D warnings";
+    let mut i = input(&[], "DONE #1");
+    i.gate = Some("cargo test && cargo clippy --workspace -- -D warnings");
+    let runs = [green(), edit(), run(clippy, "Finished dev profile", false)];
+    i.runs = &runs;
+    assert!(evaluate(&i).summary.missing().unwrap().contains("run the tests again after the last edit"));
+    let rerun = [green(), edit(), run(clippy, "Finished dev profile", false), green()];
+    i.runs = &rerun;
+    assert!(evaluate(&i).summary.missing().is_none());
+}
+
+#[test]
+fn a_failed_line_after_the_last_ok_run_says_so() {
+    let failed = run("cargo test --workspace", "test a ... FAILED\ntest result: FAILED. 1 passed; 1 failed", true);
+    let runs = [green(), failed];
+    let text = evaluate(&input(&runs, "DONE #1")).summary.missing().unwrap().to_string();
+    assert!(text.contains("FAILED line comes after the last ok run"), "{text}");
+}
+
+#[test]
+fn real_replies_flagged_this_week_pass() {
+    let gate = "cargo test && cargo clippy --locked --workspace --all-targets -- -D warnings";
+    let clippy = "cargo clippy --locked --workspace --all-targets -- -D warnings; echo EXIT=$?";
+    let cases = [
+        (
+            "test result: ok. 1312 passed; 0 failed; 5 ignored\nEXIT=0",
+            "Finished `dev` profile [optimized + debuginfo] target(s) in 6.63s\nEXIT=0",
+        ),
+        ("test result: ok. 1311 passed; 0 failed; 5 ignored\nEXIT 0", "Finished `dev` profile target(s) in 7.10s\nEXIT 0"),
+    ];
+    for (tests, lint) in cases {
+        let runs = [run("cargo test --lib -p agentbench-server --workspace; echo EXIT=$?", tests, false), run(clippy, lint, false)];
+        let mut i = input(&runs, "DONE #1");
+        i.gate = Some(gate);
+        assert!(evaluate(&i).summary.missing().is_none(), "{tests}: {:?}", evaluate(&i).summary);
+    }
+}
+
+#[test]
+fn red_then_green_in_a_scratch_worktree_counts() {
+    let mut i = input(&[], "DONE #1");
+    i.bug_fix = true;
+    let runs = [
+        run("git worktree add /tmp/scratch-2760 master", "Preparing worktree", false),
+        run("cd /tmp/scratch-2760 && cargo test -p agentbench-server --lib finish::tests::fixes_it", "test finish::tests::fixes_it ... FAILED\ntest result: FAILED. 0 passed; 1 failed", true),
+        run("cargo test -p agentbench-server --lib finish::tests::fixes_it", "test finish::tests::fixes_it ... ok\ntest result: ok. 1 passed; 0 failed", false),
+        green(),
+    ];
+    i.runs = &runs;
+    assert!(evaluate(&i).red_then_green.missing().is_none());
 }
 
 #[test]
