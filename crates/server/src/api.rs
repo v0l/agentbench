@@ -1459,7 +1459,7 @@ async fn add_issue(
 ) -> Reply<agentbench_core::Issue> {
     crate::parking::refuse(&new.labels).map_err(bad)?;
     let issue = api.runner.store().add_issue(&new)?;
-    crate::work::note_estimate(api.runner.store(), &issue);
+    crate::work::note_estimate_later(api.runner.store(), &issue);
     changed(&api);
     Ok(Json(issue))
 }
