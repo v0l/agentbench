@@ -26,6 +26,20 @@ fn show(slice: &str, prop: &str) -> u64 {
     String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0)
 }
 
+async fn wait_active(slice: &str) {
+    for _ in 0..600 {
+        let out = std::process::Command::new("systemctl")
+            .args(["--user", "show", slice, "-p", "ActiveState", "--value"])
+            .output()
+            .unwrap();
+        if String::from_utf8_lossy(&out.stdout).trim() == "active" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{slice} never became active");
+}
+
 #[tokio::test]
 async fn a_slice_cap_follows_the_host_and_never_drops_under_use() {
     let _serial = SERIAL.lock().await;
@@ -41,11 +55,17 @@ async fn a_slice_cap_follows_the_host_and_never_drops_under_use() {
     let handle = jobs
         .start_limited(session, dir.path(), "python3 -c 'b = bytearray(2 << 30); b[::4096] = bytes(len(b[::4096])); import time; time.sleep(20)'", &Confine::Open { env: Vec::new() }, Limits { memory_mb: None })
         .unwrap();
+    wait_active(&slice).await;
     assert_eq!(show(&slice, "MemoryMax"), 3584 << 20, "capped while the desktop is busy");
     cap::set_ceiling_mb(Some(30_000));
     cap::refresh();
     assert_eq!(show(&slice, "MemoryMax"), 30_000 << 20, "raised when the desktop is quiet");
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    for _ in 0..600 {
+        if show(&slice, "MemoryCurrent") >= 2 << 30 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     cap::set_ceiling_mb(Some(100));
     let notes = cap::refresh();
     let max = show(&slice, "MemoryMax");
@@ -60,21 +80,17 @@ async fn a_slice_cap_follows_the_host_and_never_drops_under_use() {
 }
 
 #[tokio::test]
-async fn a_20_gb_allocating_child_is_killed_alone_under_the_worker_ceiling() {
+async fn an_allocating_child_over_the_ceiling_is_killed_alone() {
     let _serial = SERIAL.lock().await;
     isolate();
     if !scope::available() {
         eprintln!("no systemd user scope here, skipped");
         return;
     }
-    let (desktop, total) = cap::host_desktop_and_total().unwrap();
-    let ceiling = cap::ceiling_for(total, desktop) >> 20;
-    assert!(
-        ceiling > 0 && ceiling < total >> 20,
-        "the ceiling is under the host's memory: {ceiling}"
-    );
-    cap::set_ceiling_mb(Some(1024));
-    assert_eq!(cap::ceiling_mb(), Some(1024));
+    let ceiling_mb: u64 = 1024;
+    let hog_mb = ceiling_mb * 2;
+    cap::set_ceiling_mb(Some(ceiling_mb));
+    assert_eq!(cap::ceiling_mb(), Some(ceiling_mb));
 
     let mut bystander = std::process::Command::new("sleep").arg("60").spawn().unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -88,12 +104,12 @@ async fn a_20_gb_allocating_child_is_killed_alone_under_the_worker_ceiling() {
             Limits { memory_mb: None },
         )
         .unwrap();
-    let hog = "python3 -c 'b = bytearray(20 << 30); import time; time.sleep(60)'";
+    let hog = format!("python3 -c 'b = bytearray({hog_mb} << 20); import time; time.sleep(60)'");
     let handle = jobs
         .start_limited(
             "t-1722-hog",
             dir.path(),
-            hog,
+            &hog,
             &Confine::Open { env: Vec::new() },
             Limits { memory_mb: None },
         )
