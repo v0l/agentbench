@@ -2455,7 +2455,7 @@ impl Autopilot {
         for issue in &picked.issues {
             let mut level = issue.wanted_level();
             let mut chosen_model: Option<String> = None;
-            let moved_route = route_misbehaving(&store, issue.id);
+            let moved_route = route_misbehaving(store, issue.id);
             if level.is_none() {
                 let choice = agentbench_core::work::choose_level(&issue.title, &issue.body, &issue.labels, cuts.as_ref());
                 match self.runner.level_choice(&agent, issue.project_id, choice.level) {
