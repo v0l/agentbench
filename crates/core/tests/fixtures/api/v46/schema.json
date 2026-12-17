@@ -6,6 +6,7 @@
     "cap": "number",
     "check_in_all": "bool",
     "check_in_minutes": "number",
+    "combined_cap": "number",
     "default_level": "string",
     "disk_low_free": "number",
     "enabled": "bool",
@@ -13,6 +14,21 @@
     "escalate_level": "string",
     "groom": "bool",
     "groom_hours": "number",
+    "host_caps": [
+      {
+        "cap": "number",
+        "configured": "number",
+        "cooldown": "string",
+        "drained": "bool",
+        "held_back": "number",
+        "held_why": "string",
+        "name": "string",
+        "online": "bool",
+        "running": "number",
+        "state": "string",
+        "status": "string"
+      }
+    ],
     "idle": "bool",
     "idle_minutes": "number",
     "intake_per_hour": "number",
@@ -56,7 +72,13 @@
         "cpu": "number",
         "disk": "number",
         "hold_secs": "number",
-        "ram": "number"
+        "ram": "number",
+        "settings": {
+          "cpu": "string",
+          "disk": "string",
+          "hold": "string",
+          "ram": "string"
+        }
       },
       "lsp_resident": "number",
       "lsp_servers": "number",
@@ -418,6 +440,7 @@
       "cap": "number",
       "check_in_all": "bool",
       "check_in_minutes": "number",
+      "combined_cap": "number",
       "default_level": "string",
       "disk_low_free": "number",
       "enabled": "bool",
@@ -425,6 +448,21 @@
       "escalate_level": "string",
       "groom": "bool",
       "groom_hours": "number",
+      "host_caps": [
+        {
+          "cap": "number",
+          "configured": "number",
+          "cooldown": "string",
+          "drained": "bool",
+          "held_back": "number",
+          "held_why": "string",
+          "name": "string",
+          "online": "bool",
+          "running": "number",
+          "state": "string",
+          "status": "string"
+        }
+      ],
       "idle": "bool",
       "idle_minutes": "number",
       "intake_per_hour": "number",
@@ -444,7 +482,13 @@
           "cpu": "number",
           "disk": "number",
           "hold_secs": "number",
-          "ram": "number"
+          "ram": "number",
+          "settings": {
+            "cpu": "string",
+            "disk": "string",
+            "hold": "string",
+            "ram": "string"
+          }
         },
         "lsp_resident": "number",
         "lsp_servers": "number",
@@ -682,6 +726,7 @@
       "cap": "number",
       "check_in_all": "bool",
       "check_in_minutes": "number",
+      "combined_cap": "number",
       "default_level": "string",
       "disk_low_free": "number",
       "enabled": "bool",
@@ -689,6 +734,21 @@
       "escalate_level": "string",
       "groom": "bool",
       "groom_hours": "number",
+      "host_caps": [
+        {
+          "cap": "number",
+          "configured": "number",
+          "cooldown": "string",
+          "drained": "bool",
+          "held_back": "number",
+          "held_why": "string",
+          "name": "string",
+          "online": "bool",
+          "running": "number",
+          "state": "string",
+          "status": "string"
+        }
+      ],
       "idle": "bool",
       "idle_minutes": "number",
       "intake_per_hour": "number",
@@ -708,7 +768,13 @@
           "cpu": "number",
           "disk": "number",
           "hold_secs": "number",
-          "ram": "number"
+          "ram": "number",
+          "settings": {
+            "cpu": "string",
+            "disk": "string",
+            "hold": "string",
+            "ram": "string"
+          }
         },
         "lsp_resident": "number",
         "lsp_servers": "number",

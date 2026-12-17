@@ -26,6 +26,7 @@
     "cap": 4,
     "check_in_all": false,
     "check_in_minutes": 30,
+    "combined_cap": 4,
     "default_level": "delegate",
     "disk_low_free": 0,
     "enabled": false,
@@ -33,6 +34,21 @@
     "escalate_level": "",
     "groom": true,
     "groom_hours": 24,
+    "host_caps": [
+      {
+        "cap": 4,
+        "configured": 4,
+        "cooldown": "",
+        "drained": false,
+        "held_back": 0,
+        "held_why": "",
+        "name": "primary",
+        "online": true,
+        "running": 0,
+        "state": "ok",
+        "status": "ok"
+      }
+    ],
     "idle": false,
     "idle_minutes": 60,
     "intake_per_hour": 20,
@@ -52,7 +68,13 @@
         "cpu": 80.0,
         "disk": 80.0,
         "hold_secs": 60,
-        "ram": 80.0
+        "ram": 80.0,
+        "settings": {
+          "cpu": "pressure_cpu_pct",
+          "disk": "pressure_disk_pct",
+          "hold": "pressure_hold_secs",
+          "ram": "pressure_ram_pct"
+        }
       },
       "lsp_resident": 0,
       "lsp_servers": 0,
@@ -127,12 +149,12 @@
   },
   "cursor": 9,
   "host": {
-    "cores": 30,
-    "disk_free": 1327352713216,
-    "disk_total": 1899465883648,
-    "load": 26.44,
-    "mem_total": 67157086208,
-    "mem_used": 8486162432,
+    "cores": 48,
+    "disk_free": 576535302144,
+    "disk_total": 3935812239360,
+    "load": 32.28,
+    "mem_total": 66741596160,
+    "mem_used": 55276527616,
     "nodes": []
   },
   "issue_tally": [],
@@ -140,7 +162,7 @@
     {
       "blocks": [],
       "body": "details",
-      "created_at": 1797510345859,
+      "created_at": 1797525945287,
       "depends_on": [],
       "external_author": null,
       "external_number": null,
@@ -161,7 +183,7 @@
       "state": "doing",
       "title": "Fix it",
       "trust": "trusted",
-      "updated_at": 1797510345859,
+      "updated_at": 1797525945288,
       "waiting_on": []
     }
   ],
@@ -172,7 +194,7 @@
       "automation": null,
       "automerge": "off",
       "branch": "main",
-      "created_at": 1797510345857,
+      "created_at": 1797525945286,
       "default_branch": null,
       "deploy": null,
       "devices": [],
@@ -189,7 +211,7 @@
       },
       "name": "demo",
       "open_pull_requests": "protected",
-      "path": "/home/agentbench/.cache/agentbench/tmp/826f907e-724c-4192-9800-4a0c41565e7c/.tmpWMioFT/demo",
+      "path": "/tmp/.tmpLj4ae4/demo",
       "paused": null,
       "pinned": false,
       "post_mode": "draft",
@@ -209,10 +231,10 @@
     {
       "agent": "echo",
       "agent_session": null,
-      "created_at": 1797510345860,
-      "cwd": "/home/agentbench/.cache/agentbench/tmp/826f907e-724c-4192-9800-4a0c41565e7c/.tmpWMioFT/demo",
+      "created_at": 1797525945288,
+      "cwd": "/tmp/.tmpLj4ae4/demo",
       "effort": null,
-      "id": "94ace21b-1d73-4b1d-8aaf-6d3a5aacff4e",
+      "id": "8ea0060d-9161-4a63-8611-4bb06e983afe",
       "issue_id": null,
       "model": null,
       "node": "",
@@ -221,7 +243,7 @@
       "status": "idle",
       "stopped_by": null,
       "title": "hello",
-      "updated_at": 1797510345865,
+      "updated_at": 1797525945291,
       "usage": {
         "bash_edits": 0,
         "bash_sleeps": 0,
@@ -271,15 +293,15 @@
     {
       "base": null,
       "branch": "main",
-      "created_at": 1797510345857,
-      "head": "0b54ac7109b75bd0dd8e5d42b5df886ce6285179",
+      "created_at": 1797525945287,
+      "head": "168309288bc792cb1c6a2875b50a292055a723e4",
       "id": 1,
       "main": true,
       "missing": false,
       "node": 0,
       "node_name": "",
       "owned": false,
-      "path": "/home/agentbench/.cache/agentbench/tmp/826f907e-724c-4192-9800-4a0c41565e7c/.tmpWMioFT/demo",
+      "path": "/tmp/.tmpLj4ae4/demo",
       "project_id": 1
     }
   ]
