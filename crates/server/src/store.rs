@@ -1753,6 +1753,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_worktree_branch(&self, id: Id, branch: &str) -> Result<()> {
+        let db = self.db();
+        let project: Id = db.query_row("SELECT project_id FROM worktrees WHERE id = ?1", [id], |r| r.get(0)).optional()?.ok_or_else(|| not_found("worktree", id))?;
+        db.execute("UPDATE worktrees SET branch = ?2 WHERE id = ?1", params![id, branch])?;
+        Store::changed(&db, "project", project)?;
+        Ok(())
+    }
+
     pub fn add_node_worktree(&self, project_id: Id, path: &str, branch: Option<&str>, head: Option<&str>, node: Id) -> Result<Worktree> {
         {
             let db = self.db();

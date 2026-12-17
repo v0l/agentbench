@@ -2803,18 +2803,25 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     else {
         return Err(fail("the project or worktree is gone".into()));
     };
-    let Some(branch) = tree.branch.clone().filter(|_| !tree.main) else {
+    let Some(mut branch) = tree.branch.clone().filter(|_| !tree.main) else {
         return Err(Unshipped::NoBranch);
     };
     let main = Path::new(&project.path);
-    if let Err(e) = crate::node_git::fetch_back(store, &tree) {
-        return Err(fail(format!("could not fetch {branch} from its node: {}", clip(&e, 200))));
+    let fetched = match crate::node_git::fetch_back(store, &tree) {
+        Ok(f) => f,
+        Err(e) => return Err(fail(format!("could not fetch {branch} from its node: {}", clip(&e, 200)))),
+    };
+    if let Some(f) = &fetched {
+        branch = f.branch.clone();
     }
     let main_name = crate::git::default_branch(main, project.default_branch.as_deref()).unwrap_or_default();
     if tree.node != 0 {
+        let tree = store.worktree(tree.id).unwrap_or(tree.clone());
         let behind = crate::node_git::behind_primary_main(store, &tree);
         if behind > 0 {
-            let _ = store.log_autopilot(Some(project.id), session.issue_id, &format!("{branch} is behind {main_name} by {behind} commits"));
+            let at = crate::git::branch_tip(main, &branch).map(|h| h.chars().take(9).collect::<String>()).unwrap_or_else(|| "no head".into());
+            let node = if tree.node_name.is_empty() { format!("node {}", tree.node) } else { format!("node {}", tree.node_name) };
+            let _ = store.log_autopilot(Some(project.id), session.issue_id, &format!("{branch} is behind {main_name} by {behind} commits at {at} ({node})"));
         }
     }
     let on_default = crate::git::current_branch(main).as_deref() == Some(main_name.as_str());

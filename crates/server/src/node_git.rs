@@ -251,23 +251,40 @@ pub fn remove_worktree(host: &RemoteHost, path: &Path, force: bool) -> Result<()
     run_text(host, &main, &args).map(|_| ())
 }
 
-pub fn fetch_back(store: &Store, tree: &Worktree) -> Result<bool, String> {
-    let Some(branch) = tree.branch.as_deref().filter(|_| !tree.main) else { return Ok(false) };
-    let Some(host) = remote(Path::new(&tree.path)) else { return Ok(false) };
+#[derive(Debug, PartialEq, Eq)]
+pub struct Fetched {
+    pub branch: String,
+    pub head: String,
+}
+
+pub fn fetch_back(store: &Store, tree: &Worktree) -> Result<Option<Fetched>, String> {
+    if tree.main {
+        return Ok(None);
+    }
+    let at = Path::new(&tree.path);
+    let Some(host) = remote(at) else { return Ok(None) };
+    let current = run_text(&host, at, &["symbolic-ref", "-q", "--short", "HEAD"]).ok().map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
+    let Some(branch) = current.or_else(|| tree.branch.clone()) else { return Ok(None) };
     let project = store.project(tree.project_id).map_err(|e| e.0)?;
     let default = default_of(&project)?;
-    let node_main = main_of(Path::new(&tree.path)).ok_or_else(|| "bad worktree path".to_string())?;
-    let args = ["bundle", "create", "-", &format!("refs/heads/{branch}"), &format!("^refs/heads/{default}")].iter().map(|s| s.to_string()).collect();
-    let bundle = match run(&host, &node_main, args, Vec::new(), true) {
+    if branch == default {
+        return Ok(None);
+    }
+    let head = run_text(&host, at, &["rev-parse", "--verify", "HEAD"])?.trim().to_string();
+    let args = ["bundle", "create", "-", "HEAD", &format!("^refs/heads/{default}")].iter().map(|s| s.to_string()).collect();
+    let bundle = match run(&host, at, args, Vec::new(), true) {
         Ok((_, b)) => b,
-        Err(e) if e.contains("empty bundle") => return Ok(false),
+        Err(e) if e.contains("empty bundle") => return Ok(None),
         Err(e) => return Err(e),
     };
     let file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
     std::fs::write(file.path(), &bundle).map_err(|e| e.to_string())?;
-    let spec = format!("+refs/heads/{branch}:refs/heads/{branch}");
+    let spec = format!("+HEAD:refs/heads/{branch}");
     local(Path::new(&project.path), &["fetch", "-q", &file.path().to_string_lossy(), &spec])?;
-    Ok(true)
+    if tree.branch.as_deref() != Some(branch.as_str()) {
+        store.set_worktree_branch(tree.id, &branch).map_err(|e| e.0)?;
+    }
+    Ok(Some(Fetched { branch, head }))
 }
 
 #[cfg(all(test, unix))]
@@ -334,7 +351,7 @@ mod tests {
         sh(at, &["add", "b.txt"]);
         sh(at, &["commit", "-q", "-m", "b"]);
         assert!(!crate::git::branch_exists(&r.main, "feat"));
-        assert!(fetch_back(&r.store, &wt).unwrap());
+        assert!(fetch_back(&r.store, &wt).unwrap().is_some());
         assert!(crate::git::branch_exists(&r.main, "feat"));
         crate::git::merge_branch(&r.main, "feat").unwrap();
         assert_eq!(std::fs::read_to_string(r.main.join("b.txt")).unwrap(), "two\n");
@@ -449,6 +466,78 @@ mod tests {
         primary_commit(&r, "d.txt");
         sh(&r.main, &["branch", "-f", "feat", &wt.head.clone().unwrap()]);
         assert_eq!(behind_primary_main(&r.store, &wt), 1);
+    }
+
+    fn node_commit(r: &Rig, at: &Path, file: &str) -> String {
+        std::fs::write(at.join(file), "n\n").unwrap();
+        sh(at, &["add", file]);
+        sh(at, &["commit", "-q", "-m", file]);
+        run_text(&r.host, at, &["rev-parse", "HEAD"]).unwrap().trim().to_string()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_head_that_moved_after_the_primary_ref_was_fetched_replaces_the_stale_ref() {
+        let r = rig().await;
+        let node = node_id(&r);
+        let wt = add_worktree(&r.store, &r.host, node, &r.project, "feat", None).unwrap();
+        let at = Path::new(&wt.path);
+        let old = node_commit(&r, at, "one.txt");
+        fetch_back(&r.store, &wt).unwrap();
+        assert_eq!(crate::git::branch_tip(&r.main, "feat").unwrap(), old);
+        sh(at, &["checkout", "-q", "--detach"]);
+        let new = node_commit(&r, at, "two.txt");
+        let got = fetch_back(&r.store, &wt).unwrap().unwrap();
+        assert_eq!(got, Fetched { branch: "feat".into(), head: new.clone() });
+        assert_eq!(crate::git::branch_tip(&r.main, "feat").unwrap(), new);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_branch_renamed_by_the_worker_is_followed() {
+        let r = rig().await;
+        let node = node_id(&r);
+        let wt = add_worktree(&r.store, &r.host, node, &r.project, "feat", None).unwrap();
+        let at = Path::new(&wt.path);
+        node_commit(&r, at, "one.txt");
+        fetch_back(&r.store, &wt).unwrap();
+        sh(at, &["checkout", "-q", "-b", "feat-clean"]);
+        let new = node_commit(&r, at, "two.txt");
+        let got = fetch_back(&r.store, &wt).unwrap().unwrap();
+        assert_eq!(got.branch, "feat-clean");
+        assert_eq!(crate::git::branch_tip(&r.main, "feat-clean").unwrap(), new);
+        assert_eq!(r.store.worktree(wt.id).unwrap().branch.as_deref(), Some("feat-clean"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_worker_that_never_committed_leaves_the_primary_ref_alone() {
+        let r = rig().await;
+        let node = node_id(&r);
+        let wt = add_worktree(&r.store, &r.host, node, &r.project, "feat", None).unwrap();
+        sh(&r.main, &["branch", "feat", "main"]);
+        primary_commit(&r, "p.txt");
+        let before = crate::git::branch_tip(&r.main, "feat").unwrap();
+        assert_eq!(fetch_back(&r.store, &wt).unwrap(), None);
+        assert_eq!(crate::git::branch_tip(&r.main, "feat").unwrap(), before);
+        assert_eq!(r.store.worktree(wt.id).unwrap().branch.as_deref(), Some("feat"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_judged_node_head_ships_past_a_stale_primary_ref() {
+        let r = rig().await;
+        let node = node_id(&r);
+        let wt = add_worktree(&r.store, &r.host, node, &r.project, "feat", None).unwrap();
+        let at = Path::new(&wt.path);
+        node_commit(&r, at, "one.txt");
+        fetch_back(&r.store, &wt).unwrap();
+        sh(at, &["checkout", "-q", "-b", "feat-clean"]);
+        let head = node_commit(&r, at, "two.txt");
+        let session = r.store.add_session(wt.id, "echo", "w", None, None).unwrap();
+        r.store.add_verdict(session.id, None, Some(&head), "concluded_pass", "r", None, "", session.id).unwrap();
+        let shipped = match crate::autopilot::ship(&r.store, &session) {
+            Ok(s) => s,
+            Err(un) => panic!("{}", un.why()),
+        };
+        assert_eq!(shipped.branch, "feat-clean");
+        assert_eq!(std::fs::read_to_string(r.main.join("two.txt")).unwrap(), "n\n");
     }
 
     #[tokio::test(flavor = "multi_thread")]
