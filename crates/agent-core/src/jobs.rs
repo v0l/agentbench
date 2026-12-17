@@ -110,7 +110,7 @@ pub mod scope {
         wrap_in(cmd, mb, None)
     }
 
-    const STOP_QUEUED: &str = "stop' job queued";
+    const STOP_QUEUED: &str = "stop' job queued\\|was already loaded";
     const RETRY_DELAYS: &str = "0.01 0.02 0.04 0.08 0.16 0.32";
 
     fn retry_script() -> String {
@@ -517,6 +517,10 @@ mod tests {
     use super::*;
 
     fn fake_systemd_run(dir: &Path, failures: usize) -> String {
+        fake_systemd_run_saying(dir, failures, "Failed to start transient scope unit: Transaction is destructive (x.slice has 'stop' job queued, but 'start' is included in transaction).")
+    }
+
+    fn fake_systemd_run_saying(dir: &Path, failures: usize, message: &str) -> String {
         use std::os::unix::fs::PermissionsExt;
         let counter = dir.join("count");
         std::fs::write(&counter, "0").unwrap();
@@ -524,7 +528,7 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nn=$(cat {c})\necho $((n+1)) > {c}\nif [ \"$n\" -lt {failures} ]; then echo \"Failed to start transient scope unit: Transaction is destructive (x.slice has 'stop' job queued, but 'start' is included in transaction).\" >&2; exit 1; fi\nwhile [ \"$1\" != -- ]; do shift; done; shift\nexec \"$@\"\n",
+                "#!/bin/sh\nn=$(cat {c})\necho $((n+1)) > {c}\nif [ \"$n\" -lt {failures} ]; then echo \"{message}\" >&2; exit 1; fi\nwhile [ \"$1\" != -- ]; do shift; done; shift\nexec \"$@\"\n",
                 c = counter.display()
             ),
         )
@@ -551,6 +555,15 @@ mod tests {
         let (code, out, err) = run_wrapped(&program, Some("agentbench-workers-t2680.slice"), "echo hi; echo oops >&2; exit 7").await;
         assert_eq!((code, out.as_str(), err.as_str()), (Some(7), "hi\n", "oops\n"));
         assert_eq!(starts(dir.path()), "4");
+    }
+
+    #[tokio::test]
+    async fn a_scope_name_that_was_already_loaded_is_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_systemd_run_saying(dir.path(), 2, "Failed to start transient scope unit: Unit run-p1-i2.scope was already loaded or has a fragment file.");
+        let (code, out, _) = run_wrapped(&program, Some("agentbench-workers-t2680.slice"), "echo hi").await;
+        assert_eq!((code, out.as_str()), (Some(0), "hi\n"));
+        assert_eq!(starts(dir.path()), "3");
     }
 
     #[tokio::test]
