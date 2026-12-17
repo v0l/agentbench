@@ -1220,6 +1220,8 @@ pub struct Session {
     pub node: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub node_lost: bool,
+    #[serde(default)]
+    pub stopped_by: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool {

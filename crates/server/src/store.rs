@@ -435,6 +435,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("projects", "ship_remote", "TEXT"),
     ("projects", "open_pull_requests", "TEXT NOT NULL DEFAULT 'protected_only'"),
     ("projects", "devices", "TEXT NOT NULL DEFAULT '[]'"),
+    ("sessions", "stopped_by", "TEXT"),
 ];
 
 const LATE_COLUMNS: &[(&str, &str, &str)] = &[
@@ -964,6 +965,7 @@ fn session_row(row: &Row) -> rusqlite::Result<Session> {
             node: row.get::<_, Option<String>>("node")?.unwrap_or_default(),
             node_lost: false,
             released: row.get::<_, i64>("released")? != 0,
+            stopped_by: row.get::<_, Option<String>>("stopped_by")?,
     })
 }
 
@@ -1143,6 +1145,71 @@ fn not_found(what: &str, id: impl std::fmt::Display) -> StoreError {
 impl StoreError {
     pub fn is_missing(&self) -> bool {
         self.0.ends_with("not found")
+    }
+}
+
+fn issue_matches_branch(i: &agentbench_core::Issue, branch: &str) -> bool {
+    let external = match (i.source, i.external_number) {
+        (agentbench_core::IssueSource::Github, Some(n)) => n.to_string(),
+        _ => i.id.to_string(),
+    };
+    let head = format!("issue-{external}-");
+    let slug = agentbench_core::branch_slug(&i.title);
+    match branch.strip_prefix(&head) {
+        Some(rest) => rest == slug,
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod branch_tests {
+    use super::issue_matches_branch;
+    use agentbench_core::{Issue, IssueSource, IssueState};
+
+    fn issue(id: i64, title: &str) -> Issue {
+        issue_at(id, title, IssueSource::Internal, None)
+    }
+
+    fn issue_at(id: i64, title: &str, source: IssueSource, number: Option<i64>) -> Issue {
+        Issue {
+            id,
+            project_id: 1,
+            title: title.into(),
+            body: String::new(),
+            state: IssueState::Todo,
+            priority: 0,
+            labels: vec![],
+            goal: None,
+            off_vision: false,
+            depends_on: vec![],
+            waiting_on: vec![],
+            blocks: vec![],
+            source,
+            external_number: number,
+            external_url: None,
+            external_author: None,
+            external_updated_at: None,
+            trust: Default::default(),
+            ready_by: None,
+            held: None,
+            model_level: None,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn an_issue_branch_matches_only_its_own_issue() {
+        let a = issue(7, "The idle check");
+        let b = issue(8, "Other work");
+        assert!(issue_matches_branch(&a, "issue-7-the-idle-check"), "the branch an issue start makes");
+        assert!(!issue_matches_branch(&a, "issue-8-other-work"));
+        assert!(!issue_matches_branch(&b, "issue-7-the-idle-check"));
+        assert!(!issue_matches_branch(&a, "issue-7-the-idle-check-more"), "a longer branch is another issue");
+        assert!(!issue_matches_branch(&a, "main"));
+        let gh = issue_at(9, "Fix it", IssueSource::Github, Some(212));
+        assert!(issue_matches_branch(&gh, "issue-212-fix-it"), "a github issue uses its number");
+        assert!(!issue_matches_branch(&gh, "issue-9-fix-it"));
     }
 }
 
@@ -2617,6 +2684,28 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_session_issue(&self, id: SessionId, issue: Id) -> Result<()> {
+        let db = self.db();
+        db.execute("UPDATE sessions SET issue_id = ?1, updated_at = ?2 WHERE id = ?3", params![issue, now(), id])?;
+        Store::changed(&db, "session", id)?;
+        Ok(())
+    }
+
+    pub fn issue_of_worktree(&self, worktree: Id) -> Result<Option<Id>> {
+        let Ok(tree) = self.worktree(worktree) else { return Ok(None) };
+        if tree.main {
+            return Ok(None);
+        }
+        let Some(branch) = tree.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) else { return Ok(None) };
+        let Ok(issues) = self.issues() else { return Ok(None) };
+        let mut found = issues
+            .iter()
+            .filter(|i| i.project_id == tree.project_id)
+            .filter_map(|i| issue_matches_branch(i, branch).then_some(i.id));
+        let first = found.next();
+        Ok(first.filter(|_| found.next().is_none()))
+    }
+
     pub fn set_released(&self, id: SessionId, released: bool) -> Result<()> {
         let db = self.db();
         db.execute("UPDATE sessions SET released = ?1 WHERE id = ?2", params![released as i64, id])?;
@@ -2674,6 +2763,9 @@ impl Store {
             "UPDATE sessions SET status = ?1, updated_at = ?2 WHERE id = ?3",
             params![status.as_str(), now(), id],
         )?;
+        if !matches!(status, SessionStatus::Stopped) {
+            db.execute("UPDATE sessions SET stopped_by = NULL WHERE id = ?1", [id])?;
+        }
         Store::changed(&db, "session", id)?;
         if matches!(status, SessionStatus::Stopped | SessionStatus::Failed) {
             db.execute("DELETE FROM device_leases WHERE session = ?1", [id])?;
@@ -2681,6 +2773,15 @@ impl Store {
         drop(db);
         self.work_sync(id);
         Ok(())
+    }
+
+    pub fn set_stopped_by(&self, id: SessionId, by: &str) -> Result<()> {
+        let db = self.db();
+        db.execute(
+            "UPDATE sessions SET stopped_by = ?1, updated_at = ?2 WHERE id = ?3",
+            params![by, now(), id],
+        )?;
+        Store::changed(&db, "session", id)
     }
 
     pub fn touch_session(&self, id: SessionId) -> Result<()> {
@@ -3644,7 +3745,7 @@ impl Store {
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<SessionId>>>()?;
         db.execute(
-            "UPDATE sessions SET status = 'stopped' WHERE status IN ('running', 'waiting')",
+            "UPDATE sessions SET status = 'stopped', stopped_by = 'restart' WHERE status IN ('running', 'waiting')",
             [],
         )?;
         Ok(ids)
@@ -4450,6 +4551,27 @@ mod tests {
         s.delete_session(a.id).unwrap();
         assert_eq!(s.setting(&format!("no_plan_{}", a.id)).unwrap(), None);
         assert_eq!(s.setting(&format!("no_plan_{}", b.id)).unwrap().as_deref(), Some("15"));
+    }
+
+    #[test]
+    fn a_worktree_finds_the_issue_whose_branch_it_is() {
+        let s = Store::memory().unwrap();
+        let (p, main) = project(&s, "/r");
+        let i = s.add_issue(&NewIssue { project_id: p.id, title: "The idle check".into(), ..Default::default() }).unwrap();
+        let branch = format!("issue-{}-the-idle-check", i.id);
+        let seen = [
+            SeenTree { path: "/r".into(), branch: Some("main".into()), head: None, main: true },
+            SeenTree { path: "/wt".into(), branch: Some(branch), head: None, main: false },
+        ];
+        s.sync_worktrees(p.id, &seen, None).unwrap();
+        let trees = s.worktrees(Some(p.id)).unwrap();
+        let made = trees.iter().find(|w| !w.main).unwrap();
+        assert_eq!(s.issue_of_worktree(made.id).unwrap(), Some(i.id));
+        s.sync_worktrees(p.id, &[seen[0].clone(), SeenTree { path: "/wt".into(), branch: Some("other".into()), head: None, main: false }], None).unwrap();
+        let trees = s.worktrees(Some(p.id)).unwrap();
+        let other = trees.iter().find(|w| !w.main).unwrap();
+        assert_eq!(s.issue_of_worktree(other.id).unwrap(), None);
+        assert_eq!(s.issue_of_worktree(main.id).unwrap(), None, "the main checkout owns no issue");
     }
 
     #[test]

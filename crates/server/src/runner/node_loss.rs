@@ -116,6 +116,7 @@ impl Runner {
             let head = self.store.worktree(s.worktree_id).ok().and_then(|w| w.head);
             if let Some(l) = self.live().get(&s.id) {
                 l.stop.cancel();
+                *l.stopped_by.lock().unwrap_or_else(|e| e.into_inner()) = Some(StopBy::NodeLost);
             }
             for _ in 0..100 {
                 if !self.is_running(s.id) {
@@ -372,6 +373,35 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_send_waiting_on_a_silent_node_does_not_block_the_session_list() {
+        use crate::link::tests::pair;
+        use crate::link::{greet, hello, primary_version, serve};
+        let r = rig();
+        let (token, _) = r.store.new_node_link("silent").unwrap();
+        let (mut client, server) = pair().await;
+        tokio::spawn(serve(server, r.store.clone(), r.runner.links.clone()));
+        let w = greet(&mut client, hello(0, &token, "silent", primary_version())).await.unwrap();
+        let path = r._dir.path().join("silent-tree");
+        std::fs::create_dir_all(&path).unwrap();
+        let tree = r
+            .store
+            .add_node_worktree(r.tree.project_id, &path.to_string_lossy(), Some("feat2"), Some("abcdef1234567890"), w.node_id)
+            .unwrap();
+        let session = r.store.add_session(tree.id, "slow", "w", None, None).unwrap();
+        let sending = {
+            let (runner, session) = (r.runner.clone(), session.clone());
+            tokio::task::spawn_blocking(move || runner.send(&session, "go"))
+        };
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let (runner, id) = (r.runner.clone(), session.id);
+        let listing = tokio::task::spawn_blocking(move || runner.is_running(id));
+        let answered = tokio::time::timeout(Duration::from_secs(5), listing).await;
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(30), sending).await;
+        assert!(answered.is_ok(), "the live session table stayed locked while a send waited on a silent node");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_removed_node_ends_its_sessions_and_the_issue_shows_the_last_head() {
         let r = rig();
         let session = r.store.add_session(r.tree.id, "slow", "w", None, Some(r.issue)).unwrap();
@@ -463,7 +493,7 @@ mod tests {
         };
         let e = r.runner.start_session(new).unwrap_err();
         assert!(e.0.contains("already has a running session"), "{}", e.0);
-        r.runner.interrupt(first.id);
+        r.runner.interrupt_by(first.id, StopBy::User);
     }
 
     #[tokio::test(flavor = "multi_thread")]

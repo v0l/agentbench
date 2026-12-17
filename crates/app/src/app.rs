@@ -2881,6 +2881,10 @@ impl App {
         self.refresh_chat(session);
     }
 
+    pub fn requests_outstanding(&self) -> usize {
+        self.client.as_ref().map_or(0, |c| c.requests_outstanding())
+    }
+
     pub fn send_states(&self, session: SessionId) -> Vec<(String, String)> {
         self.outbox
             .pending(session)
@@ -5641,6 +5645,7 @@ mod tests {
             parent: None,
             node: String::new(),
             node_lost: false,
+            stopped_by: None,
         };
         let all = [
             s(SessionStatus::Idle),

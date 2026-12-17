@@ -1190,6 +1190,17 @@ mod tests {
     }
 
     #[test]
+    fn a_new_worktree_reports_its_branch_right_after_it_is_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("r");
+        testing::repo(&main);
+        let path = add_worktree(&main, "issue-7-the-idle-check", None).unwrap();
+        let seen = worktrees(&main).unwrap();
+        let mine = seen.iter().find(|t| t.path == path).expect("the new worktree is listed");
+        assert_eq!(mine.branch.as_deref(), Some("issue-7-the-idle-check"), "{seen:?}");
+    }
+
+    #[test]
     fn worktrees_sit_beside_the_repo_not_inside_it() {
         assert_eq!(
             sibling_path(Path::new("/home/k/git/snort"), "fix/login"),
