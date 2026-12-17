@@ -8,7 +8,7 @@ pub const MIN_SESSION_SECS: u64 = 180;
 pub const SLOW_TURN_LIMIT: u32 = 3;
 pub const COMMAND_HEAVY_LABEL: &str = "command-heavy";
 pub const COUNTED_KEPT: usize = 50;
-const COUNTED_WIDTH: usize = 120;
+pub const COUNTED_WIDTH: usize = 120;
 
 pub const EDIT_TOOLS: [&str; 8] = ["edit_file", "write_file", "replace_in_files", "save_file", "Edit", "Write", "MultiEdit", "NotebookEdit"];
 

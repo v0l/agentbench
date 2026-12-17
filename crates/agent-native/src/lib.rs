@@ -12,6 +12,7 @@ pub use agent_core::limits;
 pub mod media;
 pub mod native;
 pub mod node_area;
+pub mod lock_wait;
 mod process;
 pub mod progress;
 pub mod proxy;

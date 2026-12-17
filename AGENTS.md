@@ -20,6 +20,10 @@ Run `scripts/install-check.sh <new agentbench-server>` before replacing a binary
 
 A server on a copy of the store (a backup in another folder) runs no agents by design; start test copies with `AGENTBENCH_NO_RESUME=1` as well.
 
+## Workers
+
+Build with a private `CARGO_TARGET_DIR` per issue. A shared one lets a stale `cargo install` hold the target-dir lock and every build waits blind.
+
 ## Answering a waiting_on_user question
 
 Answer with `comment_on_issue` only: the autopilot resumes the idle worker with the answer, or starts a new one only when no live session is left, so do not also `send_message` to it.

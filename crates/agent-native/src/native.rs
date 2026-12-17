@@ -4419,6 +4419,7 @@ pub(crate) async fn bash_stream(
     let (err_task, err_buf) = read(child.stderr.take().map(|p| Box::new(p) as _));
     let mut over_memory = None;
     let root_pid = child.id();
+    let lock_watch = root_pid.map(|pid| crate::lock_wait::watch(pid, Duration::from_secs(agentbench_core::commands::SLOW_SECS)));
     let status = tokio::select! {
         s = child.wait() => s.ok(),
         _ = tokio::time::sleep(limit) => None,
@@ -4440,6 +4441,10 @@ pub(crate) async fn bash_stream(
         let _ = child.kill().await;
     }
     agent_core::spawn::untrack(root_pid);
+    let lock_note = lock_watch.and_then(|(noted, task)| {
+        task.abort();
+        noted.lock().ok().and_then(|n| n.clone())
+    });
     let drained = |task: tokio::task::JoinHandle<()>, buf: Arc<std::sync::Mutex<Vec<u8>>>| async move {
         let mut task = task;
         if tokio::time::timeout(PIPE_GRACE, &mut task).await.is_err() {
@@ -4456,7 +4461,13 @@ pub(crate) async fn bash_stream(
         }
         text.push_str(&stderr);
     }
-    let text = clip(&text, OUTPUT_MAX);
+    let mut text = clip(&text, OUTPUT_MAX);
+    if let Some(line) = lock_note {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&line);
+    }
     let took = started.elapsed().as_secs_f32();
     match status {
         Some(s) if s.success() => Ok(format!("{text}\n[exit 0 in {took:.1}s]")),
