@@ -849,6 +849,7 @@ pub struct SeenTree {
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
+    readers: Arc<Vec<Mutex<Connection>>>,
     memory: Arc<Memory>,
     path: Option<std::path::PathBuf>,
     cached_settings: Arc<Mutex<HashMap<String, String>>>,
@@ -857,6 +858,7 @@ pub struct Store {
 #[derive(Clone)]
 pub struct WeakStore {
     conn: std::sync::Weak<Mutex<Connection>>,
+    readers: std::sync::Weak<Vec<Mutex<Connection>>>,
     memory: std::sync::Weak<Memory>,
     path: Option<std::path::PathBuf>,
     cached_settings: std::sync::Weak<Mutex<HashMap<String, String>>>,
@@ -866,6 +868,7 @@ impl WeakStore {
     pub fn upgrade(&self) -> Option<Store> {
         Some(Store {
             conn: self.conn.upgrade()?,
+            readers: self.readers.upgrade()?,
             memory: self.memory.upgrade()?,
             path: self.path.clone(),
             cached_settings: self.cached_settings.upgrade()?,
@@ -877,6 +880,7 @@ impl Store {
     pub fn downgrade(&self) -> WeakStore {
         WeakStore {
             conn: Arc::downgrade(&self.conn),
+            readers: Arc::downgrade(&self.readers),
             memory: Arc::downgrade(&self.memory),
             path: self.path.clone(),
             cached_settings: Arc::downgrade(&self.cached_settings),
@@ -1334,6 +1338,7 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let store = Store {
             conn: Arc::new(Mutex::new(conn)),
+            readers: Arc::new(Vec::new()),
             memory: Arc::new(Memory::temporary()),
             path: Some(path.to_path_buf()),
             cached_settings: Arc::new(Mutex::new(HashMap::new())),
@@ -1471,8 +1476,13 @@ impl Store {
             conn.execute_batch("ALTER TABLE pull_requests ADD COLUMN trust TEXT NOT NULL DEFAULT 'trusted';")?;
         }
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        let readers = match (dir, conn.path()) {
+            (Some(_), Some(file)) if !file.is_empty() => Store::open_readers(Path::new(file), &settings),
+            _ => Vec::new(),
+        };
         let store = Store {
             conn: Arc::new(Mutex::new(conn)),
+            readers: Arc::new(readers),
             memory: Arc::new(memory),
             path: dir.map(|d| d.join("agentbench.db")),
             cached_settings: Arc::new(Mutex::new(HashMap::new())),
@@ -1522,6 +1532,48 @@ impl Store {
         self.db()
     }
 
+    fn open_readers(path: &Path, settings: &ConnectionSettings) -> Vec<Mutex<Connection>> {
+        let wanted = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let mut shared = settings.clone();
+        shared.cache_kib = (settings.cache_kib / (wanted as i64 + 1)).max(1024);
+        let settings = &shared;
+        let mut readers = Vec::new();
+        for _ in 0..wanted {
+            let opened = Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .and_then(|c| {
+                for (name, value, _) in pragmas(settings) {
+                    if name != "journal_mode" && name != "foreign_keys" {
+                        c.pragma_update(None, &name, &value)?;
+                    }
+                }
+                Ok(c)
+            });
+            match opened {
+                Ok(c) => readers.push(Mutex::new(c)),
+                Err(e) => {
+                    tracing::warn!("read connection not opened, reads share the writer: {e}");
+                    return Vec::new();
+                }
+            }
+        }
+        readers
+    }
+
+    pub(crate) fn read_db(&self) -> MutexGuard<'_, Connection> {
+        for reader in self.readers.iter() {
+            if let Ok(guard) = reader.try_lock() {
+                return guard;
+            }
+        }
+        match self.readers.first() {
+            Some(reader) => reader.lock().unwrap_or_else(|e| e.into_inner()),
+            None => self.db(),
+        }
+    }
+
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1535,7 +1587,7 @@ impl Store {
     }
 
     pub fn cursor(&self) -> Result<Id> {
-        Ok(self.db().query_row("SELECT COALESCE(MAX(id), 0) FROM changes", [], |r| r.get(0))?)
+        Ok(self.read_db().query_row("SELECT COALESCE(MAX(id), 0) FROM changes", [], |r| r.get(0))?)
     }
 
     pub fn db_path(&self) -> Option<&Path> {
@@ -1576,7 +1628,7 @@ impl Store {
     }
 
     pub fn changes_grouped(&self, cursor: Id, limit: usize) -> Result<(Id, Vec<ChangeEntry>)> {
-        let db = self.db();
+        let db = self.read_db();
         let mut rows = db.prepare("SELECT id, kind, ref_id FROM changes WHERE id > ?1 ORDER BY id LIMIT ?2")?;
         let mut out: Vec<ChangeEntry> = Vec::new();
         let mut seen: HashMap<(String, String), usize> = HashMap::new();
@@ -1654,7 +1706,7 @@ impl Store {
     }
 
     pub fn projects(&self) -> Result<Vec<Project>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt =
             db.prepare("SELECT * FROM projects ORDER BY home DESC, supervisor DESC, name")?;
         let rows = stmt.query_map([], project_row)?;
@@ -1901,7 +1953,7 @@ impl Store {
     }
 
     pub fn worktrees(&self, project_id: Option<Id>) -> Result<Vec<Worktree>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt = db.prepare(
             "SELECT w.*, n.node_id AS node, (SELECT nd.name FROM nodes nd WHERE nd.id = n.node_id) AS node_name FROM worktrees w LEFT JOIN worktree_nodes n ON n.path = w.path WHERE (?1 IS NULL OR w.project_id = ?1)
              ORDER BY w.project_id, w.main DESC, w.branch, w.path",
@@ -2065,7 +2117,7 @@ impl Store {
     }
 
     pub fn issues(&self) -> Result<Vec<Issue>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt =
             db.prepare("SELECT * FROM issues ORDER BY priority DESC, updated_at DESC")?;
         let rows = stmt.query_map([], issue_row)?;
@@ -2076,7 +2128,7 @@ impl Store {
     }
 
     pub fn open_issue_list_rows(&self) -> Result<Vec<agentbench_core::IssueList>> {
-        let db = self.db();
+        let db = self.read_db();
         let sql = format!("SELECT {ISSUE_LIST} FROM issues WHERE state != 'done' ORDER BY priority DESC, updated_at DESC");
         let mut stmt = db.prepare(&sql)?;
         let rows = stmt.query_map([], |r| {
@@ -2110,7 +2162,7 @@ impl Store {
     }
 
     pub fn open_issue_summaries(&self) -> Result<Vec<Issue>> {
-        let db = self.db();
+        let db = self.read_db();
         let sql = format!(
             "SELECT {ISSUE_SUMMARY} FROM issues WHERE state != 'done' ORDER BY priority DESC, updated_at DESC"
         );
@@ -2180,7 +2232,7 @@ impl Store {
     }
 
     pub fn issue_tally(&self) -> Result<Vec<agentbench_core::IssueTally>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt = db.prepare(
             "SELECT project_id, goal, state, COUNT(*), MAX(updated_at) FROM issues GROUP BY project_id, goal, state ORDER BY project_id, goal, state",
         )?;
@@ -2896,7 +2948,7 @@ impl Store {
     }
 
     pub fn sessions(&self) -> Result<Vec<Session>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt = db.prepare(&format!("{SESSION_SELECT} ORDER BY s.updated_at DESC"))?;
         let rows = stmt.query_map([], session_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -5215,6 +5267,37 @@ mod tests {
         let after: Vec<i64> = tables.iter().map(|t| count(&format!("SELECT COUNT(*) FROM {t}"))).collect();
         assert_eq!(before, after);
         assert_eq!(count(&format!("SELECT COUNT(*) FROM comments WHERE issue_id = {}", i.id)), 0);
+    }
+
+    #[test]
+    fn a_read_connection_sees_every_write_and_no_row_goes_in_a_full_read_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("agentbench.db")).unwrap();
+        assert!(!s.readers.is_empty(), "a file store opens read connections");
+        let (p, _) = project(&s, "/r");
+        let sess = s.add_session(p.id, "pi", "t", None, None).unwrap();
+        let held = s.db();
+        let cursor = s.cursor().unwrap();
+        drop(held);
+        s.add_message(sess.id, &agentbench_core::Entry::user("row")).unwrap();
+        assert!(s.cursor().unwrap() > cursor, "a read sees the write just made");
+        let tables: Vec<String> = {
+            let db = s.db();
+            let mut stmt = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").unwrap();
+            stmt.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        };
+        let counts = |s: &Store| -> Vec<i64> {
+            tables.iter().map(|t| s.db().query_row(&format!("SELECT COUNT(*) FROM \"{t}\""), [], |r| r.get(0)).unwrap()).collect()
+        };
+        let before = counts(&s);
+        let writer = s.db();
+        s.sessions().unwrap();
+        s.projects().unwrap();
+        s.open_issue_list_rows().unwrap();
+        s.changes_grouped(0, 1000).unwrap();
+        drop(writer);
+        s.issues().unwrap();
+        assert_eq!(before, counts(&s), "every table keeps every row");
     }
 
     #[test]
