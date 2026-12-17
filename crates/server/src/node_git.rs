@@ -202,7 +202,22 @@ pub fn refresh_tree(store: &Store, tree: &Worktree) -> Result<Option<Refreshed>,
 pub fn behind_primary_main(store: &Store, tree: &Worktree) -> usize {
     let (Some(branch), Ok(project)) = (tree.branch.as_deref(), store.project(tree.project_id)) else { return 0 };
     let Some(default) = default_of(&project).ok() else { return 0 };
-    crate::git::commits_ahead(Path::new(&project.path), &format!("refs/heads/{default}"), branch)
+    let main = Path::new(&project.path);
+    let range = format!("{}..refs/heads/{default}", tip_ref(main, branch));
+    local(main, &["rev-list", "--count", &range]).ok().and_then(|o| String::from_utf8_lossy(&o).trim().parse().ok()).unwrap_or(0)
+}
+
+pub fn node_ref(branch: &str) -> String {
+    format!("refs/agentbench/node/{branch}")
+}
+
+pub fn tip_ref(main: &Path, branch: &str) -> String {
+    let node = node_ref(branch);
+    if local(main, &["rev-parse", "--verify", "--quiet", &node]).is_ok() { node } else { format!("refs/heads/{branch}") }
+}
+
+fn checked_out_on_primary(main: &Path, branch: &str) -> bool {
+    crate::git::worktrees(main).is_ok_and(|trees| trees.iter().any(|t| t.branch.as_deref() == Some(branch)))
 }
 
 pub fn add_worktree(store: &Store, host: &Arc<RemoteHost>, node: Id, project: &Project, branch: &str, base: Option<&str>) -> Result<Worktree, String> {
@@ -279,8 +294,14 @@ pub fn fetch_back(store: &Store, tree: &Worktree) -> Result<Option<Fetched>, Str
     };
     let file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
     std::fs::write(file.path(), &bundle).map_err(|e| e.to_string())?;
-    let spec = format!("+HEAD:refs/heads/{branch}");
-    local(Path::new(&project.path), &["fetch", "-q", &file.path().to_string_lossy(), &spec])?;
+    let main = Path::new(&project.path);
+    let held = checked_out_on_primary(main, &branch);
+    let target = if held { node_ref(&branch) } else { format!("refs/heads/{branch}") };
+    let spec = format!("+HEAD:{target}");
+    local(main, &["fetch", "-q", &file.path().to_string_lossy(), &spec])?;
+    if !held {
+        let _ = local(main, &["update-ref", "-d", &node_ref(&branch)]);
+    }
     if tree.branch.as_deref() != Some(branch.as_str()) {
         store.set_worktree_branch(tree.id, &branch).map_err(|e| e.0)?;
     }
@@ -538,6 +559,49 @@ mod tests {
         };
         assert_eq!(shipped.branch, "feat-clean");
         assert_eq!(std::fs::read_to_string(r.main.join("two.txt")).unwrap(), "n\n");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_branch_checked_out_on_the_primary_is_fetched_beside_it_and_shipped_from_the_node_head() {
+        let r = rig().await;
+        let node = node_id(&r);
+        let wt = add_worktree(&r.store, &r.host, node, &r.project, "feat", None).unwrap();
+        let at = Path::new(&wt.path);
+        node_commit(&r, at, "one.txt");
+        fetch_back(&r.store, &wt).unwrap();
+        let left = r._src.path().join("left-behind");
+        sh(&r.main, &["worktree", "add", "-q", &left.to_string_lossy(), "feat"]);
+        let stale = crate::git::branch_tip(&r.main, "feat").unwrap();
+        node_commit(&r, at, "two.txt");
+        let head = node_commit(&r, at, "three.txt");
+        let got = fetch_back(&r.store, &wt).unwrap().unwrap();
+        assert_eq!(got.head, head);
+        assert_eq!(crate::git::branch_tip(&r.main, "feat").unwrap(), stale);
+        assert_eq!(tip_ref(&r.main, "feat"), node_ref("feat"));
+        assert_eq!(String::from_utf8_lossy(&local(&r.main, &["rev-parse", &tip_ref(&r.main, "feat")]).unwrap()).trim(), head);
+        let session = r.store.add_session(wt.id, "echo", "w", None, None).unwrap();
+        r.store.add_verdict(session.id, None, Some(&head), "concluded_pass", "r", None, "", session.id).unwrap();
+        if let Err(un) = crate::autopilot::ship(&r.store, &session) {
+            panic!("{}", un.why());
+        }
+        assert_eq!(std::fs::read_to_string(r.main.join("three.txt")).unwrap(), "n\n");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_judge_request_names_the_fetched_node_head_or_the_fetch_error() {
+        let r = rig().await;
+        let node = node_id(&r);
+        let wt = add_worktree(&r.store, &r.host, node, &r.project, "feat", None).unwrap();
+        let at = Path::new(&wt.path);
+        let head = node_commit(&r, at, "one.txt");
+        let session = r.store.add_session(wt.id, "echo", "w", None, None).unwrap();
+        let text = crate::autopilot::judge_request(&r.store, &session);
+        assert!(text.contains(&format!("Node head {} on feat.", &head[..9])), "{text}");
+        sh(at, &["checkout", "-q", "--orphan", "empty"]);
+        let text = crate::autopilot::judge_request(&r.store, &session);
+        assert!(text.contains("node head not fetched: "), "{text}");
+        let feed = r.store.autopilot_log(20).unwrap();
+        assert!(feed.iter().any(|e| e.text.contains("node head not fetched: ")), "{feed:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

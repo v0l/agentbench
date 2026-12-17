@@ -724,9 +724,18 @@ fn is_pressure_pause(reply: &str) -> bool {
 }
 
 pub fn judge_request(store: &Store, session: &Session) -> String {
-    if let Ok(tree) = store.worktree(session.worktree_id) {
-        let _ = crate::node_git::fetch_back(store, &tree);
-    }
+    let fetched = match store.worktree(session.worktree_id) {
+        Ok(tree) => match crate::node_git::fetch_back(store, &tree) {
+            Ok(Some(f)) => format!("\n\nNode head {} on {}.", f.head.chars().take(9).collect::<String>(), f.branch),
+            Ok(None) => String::new(),
+            Err(e) => {
+                let line = format!("node head not fetched: {}", clip(&e, 300));
+                let _ = store.log_autopilot(Some(session.project_id), session.issue_id, &line);
+                format!("\n\n{line}")
+            }
+        },
+        Err(_) => String::new(),
+    };
     let issue = session.issue_id.and_then(|i| store.issue(i).ok());
     let about = match &issue {
         Some(i) => format!(
@@ -762,7 +771,7 @@ pub fn judge_request(store: &Store, session: &Session) -> String {
     };
     let finish = crate::finish::judge_section(store, session, &reply);
     format!(
-        "Judge worker {id} (\"{title}\"), its turn ended.\n\n{about}\n\nIts last reply:\n{reply}\n\nDiff stat of its branch (head {head}):\n{diff}\n\nTest runs in its transcript:\n{tests}{commands}\n\n{finish}\n\n\
+        "Judge worker {id} (\"{title}\"), its turn ended.\n\n{about}\n\nIts last reply:\n{reply}\n\nDiff stat of its branch (head {head}):\n{diff}{fetched}\n\nTest runs in its transcript:\n{tests}{commands}\n\n{finish}\n\n\
          Call judge_session id={id} with verdict concluded_pass, concluded_fail, needs_followup (give `followup`, the message the worker gets), waiting_on_user or blocked, and a reason. \
          Nothing is reviewed, merged or closed until you do. {rules}",
         id = session.id,
@@ -2851,17 +2860,19 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         branch = f.branch.clone();
     }
     let main_name = crate::git::default_branch(main, project.default_branch.as_deref()).unwrap_or_default();
+    let source = crate::node_git::tip_ref(main, &branch);
+    let push_spec = if source == format!("refs/heads/{branch}") { branch.clone() } else { format!("{source}:refs/heads/{branch}") };
     if tree.node != 0 {
         let tree = store.worktree(tree.id).unwrap_or(tree.clone());
         let behind = crate::node_git::behind_primary_main(store, &tree);
         if behind > 0 {
-            let at = crate::git::branch_tip(main, &branch).map(|h| h.chars().take(9).collect::<String>()).unwrap_or_else(|| "no head".into());
+            let at = crate::git::log_one(main, &["rev-parse", "--short=9", &source]).unwrap_or_else(|| "no head".into());
             let node = if tree.node_name.is_empty() { format!("node {}", tree.node) } else { format!("node {}", tree.node_name) };
             let _ = store.log_autopilot(Some(project.id), session.issue_id, &format!("{branch} is behind {main_name} by {behind} commits at {at} ({node})"));
         }
     }
     let on_default = crate::git::current_branch(main).as_deref() == Some(main_name.as_str());
-    let Some(tip) = crate::git::branch_tip(main, &branch) else {
+    let Some(tip) = crate::git::log_one(main, &["rev-parse", "--verify", "--quiet", &source]).filter(|t| !t.is_empty()) else {
         return Err(Unshipped::MissingBranch(format!("the branch {branch} does not exist in {main_name}")));
     };
     if let Some(v) = store.latest_verdict(session.id).ok().flatten()
@@ -2888,7 +2899,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         return already(at);
     }
     if on_default {
-        let blocking = crate::git::blocking_dirt(main, Some(&branch));
+        let blocking = crate::git::blocking_dirt(main, Some(&source));
         if !blocking.is_empty() {
             return Err(Unshipped::MainDirty(blocking.kind().to_string(), blocking.paths()));
         }
@@ -2903,8 +2914,8 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         let Some(remote) = ship_remote(&project, main) else {
             return Err(fail(format!("{branch} cannot become a pull request: the project has no git remote")));
         };
-        crate::git::push(main, &remote, &branch).map_err(|e| fail(format!("could not push {branch} for a pull request: {}", clip(&e, 200))))?;
-        let subject = crate::git::log_one(main, &["log", "-1", "--format=%s", &branch])
+        crate::git::push(main, &remote, &push_spec).map_err(|e| fail(format!("could not push {branch} for a pull request: {}", clip(&e, 200))))?;
+        let subject = crate::git::log_one(main, &["log", "-1", "--format=%s", &source])
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| branch.clone());
         let subject = crate::github::outbox::sanitize(&subject);
@@ -2916,7 +2927,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         let Some(remote) = ship_remote(&project, main) else {
             return Err(fail(format!("{branch} cannot become a pull request: the project has no git remote")));
         };
-        crate::git::push(main, &remote, &branch).map_err(|e| fail(format!("could not push {branch} for a pull request: {}", clip(&e, 200))))?;
+        crate::git::push(main, &remote, &push_spec).map_err(|e| fail(format!("could not push {branch} for a pull request: {}", clip(&e, 200))))?;
         let issue = session.issue_id.and_then(|i| store.issue(i).ok());
         let (title, body) = crate::github::flow::pr_title_and_body(issue.as_ref(), &branch);
         let url = crate::git::open_pull_request(main, &branch, &main_name, &title, &body)
@@ -2938,12 +2949,12 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         }
     };
     let work: &Path = temp.as_ref().map(|t| t.path.as_path()).unwrap_or(main);
-    if let Some(files) = crate::git::conflicts_with(work, &branch) {
+    if let Some(files) = crate::git::conflicts_with(work, &source) {
         return Err(Unshipped::Conflict(files));
     }
     let before = crate::git::head(work);
     if !crate::git::is_merged(work, &tip)
-        && let Err(e) = crate::git::merge_branch_signing(work, &branch, project.sign_commits)
+        && let Err(e) = crate::git::merge_branch_signing(work, &source, project.sign_commits)
     {
         if let Some(at) = crate::git::in_origin(main, &tip, &main_name, ship_remote(&project, main).as_deref()) {
             drop(temp);
