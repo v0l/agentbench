@@ -4806,7 +4806,7 @@ mod tests {
             .unwrap();
         let log = r._dir.path().join("gh.log");
         let gh = stub_gh(r._dir.path(), &log);
-        unsafe { std::env::set_var("AGENTBENCH_GH", &gh) };
+        let _gh_env = GhEnv::set(&gh);
         on(&r);
         set_level(&r.store, r.project, Some(Automation::Ship));
         r.ap.tick();
@@ -4823,7 +4823,6 @@ mod tests {
         commit_in(&tree.path, "feature.txt");
         passed(&r, sid).await;
         r.ap.tick();
-        unsafe { std::env::remove_var("AGENTBENCH_GH") };
         let called = std::fs::read_to_string(&log).unwrap_or_default();
         assert_eq!(called.matches("pr create").count(), 1, "{called}");
         let pr_line = called.lines().find(|l| l.contains("pr create")).unwrap();
@@ -4889,7 +4888,7 @@ mod tests {
         protect_main(&bare);
         let log = r._dir.path().join("gh.log");
         let gh = stub_gh(r._dir.path(), &log);
-        unsafe { std::env::set_var("AGENTBENCH_GH", &gh) };
+        let _gh_env = GhEnv::set(&gh);
         set_project(
             &r.store,
             r.project,
@@ -4900,7 +4899,6 @@ mod tests {
         passed(&r, sid).await;
         set_level(&r.store, r.project, Some(Automation::Ship));
         r.ap.tick();
-        unsafe { std::env::remove_var("AGENTBENCH_GH") };
         assert!(!log.exists(), "gh was never called");
         assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
         let comment = r.store.comments(a).unwrap();
@@ -4914,7 +4912,7 @@ mod tests {
         let bare = bare_remote(&r);
         let log = r._dir.path().join("gh.log");
         let gh = stub_gh(r._dir.path(), &log);
-        unsafe { std::env::set_var("AGENTBENCH_GH", &gh) };
+        let _gh_env = GhEnv::set(&gh);
         set_project(
             &r.store,
             r.project,
@@ -4936,7 +4934,6 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-        unsafe { std::env::remove_var("AGENTBENCH_GH") };
         let called = std::fs::read_to_string(&log).unwrap_or_default();
         let pr_line = called.lines().find(|l| l.contains("pr create")).unwrap_or_default();
         assert!(pr_line.contains("--base main"), "{called}");
@@ -4954,7 +4951,7 @@ mod tests {
         protect_main(&bare);
         let log = r._dir.path().join("gh.log");
         let gh = stub_gh(r._dir.path(), &log);
-        unsafe { std::env::set_var("AGENTBENCH_GH", &gh) };
+        let _gh_env = GhEnv::set(&gh);
         set_project(
             &r.store,
             r.project,
@@ -4999,7 +4996,6 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-        unsafe { std::env::remove_var("AGENTBENCH_GH") };
         let called = std::fs::read_to_string(&log).unwrap_or_default();
         let pr_line = called.lines().find(|l| l.contains("pr create")).unwrap_or_default();
         assert!(pr_line.contains("--base main"), "{called}");
@@ -6739,6 +6735,24 @@ mod tests {
     }
 
     #[cfg(unix)]
+    struct GhEnv {
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl GhEnv {
+        fn set(gh: &std::path::Path) -> Self {
+            let guard = crate::github::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            unsafe { std::env::set_var("AGENTBENCH_GH", gh) };
+            Self { _guard: guard }
+        }
+    }
+
+    impl Drop for GhEnv {
+        fn drop(&mut self) {
+            unsafe { std::env::remove_var("AGENTBENCH_GH") };
+        }
+    }
+
     fn stub_gh(dir: &std::path::Path, log: &std::path::Path) -> std::path::PathBuf {
         let gh = dir.join("gh-stub");
         crate::testing_stub::write_script(&gh, &format!("#!/bin/sh\necho \"$@\" >> {}\necho https://github.com/o/r/pull/9\n", log.display()));
@@ -6868,10 +6882,9 @@ mod tests {
         protect_main(&bare);
         let log = r._dir.path().join("gh.log");
         let gh = stub_gh(r._dir.path(), &log);
-        unsafe { std::env::set_var("AGENTBENCH_GH", &gh) };
+        let _gh_env = GhEnv::set(&gh);
         let before = git_out(&r.repo, &["rev-parse", "main"]);
         let out = merge_tool(&r, sid).unwrap();
-        unsafe { std::env::remove_var("AGENTBENCH_GH") };
         let summary = out["summary"].as_str().unwrap().to_string();
         assert!(summary.contains("protected, PR opened") && summary.contains("/pull/9"), "{summary}");
         let called = std::fs::read_to_string(&log).unwrap();
