@@ -172,9 +172,11 @@ fn provider_wait_reads_the_last_notice_only() {
     let tree = store.main_worktree(project.id).unwrap();
     let sid = store.add_session(tree.id, "echo", "echo", None, None).unwrap().id;
     assert_eq!(provider_wait(&store, sid), None);
-    let at = store.add_message(sid, &Entry::User { text: "go".into(), attachments: vec![], from: vec![] }).unwrap().created_at;
+    let first = store.add_message(sid, &Entry::User { text: "go".into(), attachments: vec![], from: vec![] }).unwrap().created_at;
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let at = store.add_message(sid, &Entry::Warning { text: "provider unreachable, retrying (1), next at 23:59 UTC".into() }).unwrap().created_at;
+    assert!(at > first);
     let next = retry_next_at("provider unreachable, retrying (1), next at 23:59 UTC", at).unwrap();
-    store.add_message(sid, &Entry::Warning { text: "provider unreachable, retrying (1), next at 23:59 UTC".into() }).unwrap();
     assert_eq!(provider_wait(&store, sid), Some((at, next)));
     store.add_message(sid, &Entry::Assistant { text: "carrying on".into() }).unwrap();
     assert_eq!(provider_wait(&store, sid), None);
