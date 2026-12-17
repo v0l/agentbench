@@ -114,6 +114,9 @@ jobs:
             cp "${bin_dir}/agentbench" "${bin_dir}/agentbench-server" "dist/${name}/"
           fi
           cp README.md LICENSE "dist/${name}/"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            cp packaging/linux/agentbench.desktop packaging/linux/agentbench-worker.service crates/app/assets/icon-256.png "dist/${name}/"
+          fi
           cd dist
           if [ "${{ matrix.archive }}" = "zip" ]; then
             7z a "${name}.zip" "${name}"
