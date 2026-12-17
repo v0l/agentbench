@@ -1,0 +1,32 @@
+[
+  {
+    "created_at": 1797501301119,
+    "entry": {
+      "kind": "user",
+      "text": "hello"
+    },
+    "id": 1,
+    "reply": {
+      "due": 1,
+      "issue": 7,
+      "status": "logged",
+      "to": 1
+    },
+    "session_id": "5d6e4347-5151-4a5a-89e1-e26a76e1f163"
+  },
+  {
+    "created_at": 1797501301120,
+    "entry": {
+      "kind": "assistant",
+      "text": "echo: hello in demo"
+    },
+    "id": 2,
+    "reply": {
+      "due": 1,
+      "issue": 7,
+      "status": "logged",
+      "to": 2
+    },
+    "session_id": "5d6e4347-5151-4a5a-89e1-e26a76e1f163"
+  }
+]

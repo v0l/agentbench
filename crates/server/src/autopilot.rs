@@ -256,8 +256,10 @@ pub fn state_for(runner: &Runner) -> AutopilotState {
     }
     st.combined_cap = pressure.effective_cap;
     st.host_caps = {
-        let monitor = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
-        let mut primary = monitor.host_cap(st.cap, running, &limits);
+        let mut primary = {
+            let monitor = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
+            monitor.host_cap(st.cap, running, &limits)
+        };
         if !watching {
             primary.cap = st.cap;
         }

@@ -4661,7 +4661,7 @@ mod tests {
             areas: vec![area(agentbench_core::PressureArea::Memory, 0.3, agentbench_core::PressureState::Pressure, vec![session_top, outside]), area(agentbench_core::PressureArea::Cpu, 0.02, agentbench_core::PressureState::Ok, vec![])],
             ..Default::default()
         };
-        keep("autopilot", &json!(agentbench_core::AutopilotState { enabled: true, cap: 4, workers: 2, pressure: Some(pressure), ..Default::default() }));
+        keep("autopilot", &json!(agentbench_core::AutopilotState { enabled: true, cap: 4, workers: 2, pressure: Some(pressure), host_caps: vec![agentbench_core::slots::HostCap { name: "primary".into(), state: agentbench_core::PressureState::Pressure, status: "pressure".into(), online: true, cap: 1, configured: 2, running: 1, held_back: 1, held_why: "memory 6 GB over its line (pressure_ram_pct 80)".into(), ..Default::default() }], combined_cap: 3, ..Default::default() }));
         keep("nodes", &json!([agentbench_core::nodes::Node { id: 1, name: "builder".into(), running: 1, cap: 4, last_placed: true, created_at: 1, last_seen: 2, version: "0.1.0".into(), api_version: 24, os: "linux".into(), arch: "x86_64".into(), ..Default::default() }]));
     }
 
