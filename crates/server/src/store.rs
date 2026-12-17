@@ -848,8 +848,8 @@ pub struct SeenTree {
 
 #[derive(Clone)]
 pub struct Store {
-    conn: Arc<Mutex<Connection>>,
     readers: Arc<Vec<Mutex<Connection>>>,
+    conn: Arc<Mutex<Connection>>,
     memory: Arc<Memory>,
     path: Option<std::path::PathBuf>,
     cached_settings: Arc<Mutex<HashMap<String, String>>>,
@@ -5298,6 +5298,21 @@ mod tests {
         drop(writer);
         s.issues().unwrap();
         assert_eq!(before, counts(&s), "every table keeps every row");
+    }
+
+    #[test]
+    fn a_closed_store_leaves_every_row_in_the_main_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("agentbench.db");
+        let s = Store::open(&db).unwrap();
+        let (p, _) = project(&s, "/r");
+        s.add_session(p.id, "pi", "t", None, None).unwrap();
+        drop(s);
+        assert!(!dir.path().join("agentbench.db-wal").exists() || std::fs::metadata(dir.path().join("agentbench.db-wal")).unwrap().len() == 0, "the log was merged on close");
+        let copy = dir.path().join("copy.db");
+        std::fs::copy(&db, &copy).unwrap();
+        let c = Store::open(&copy).unwrap();
+        assert_eq!(c.sessions().unwrap().len(), 1);
     }
 
     #[test]
