@@ -1079,6 +1079,7 @@ impl Api for StoreApi {
                     Some(v) if !sup => self.reachable_project(v, project)?,
                     _ => project,
                 };
+                let write_started = std::time::Instant::now();
                 let i = s
                     .add_issue(&NewIssue {
                         project_id: target,
@@ -1093,7 +1094,8 @@ impl Api for StoreApi {
                         model_level: model_arg(args)?.flatten(),
                     })
                     .map_err(|e| e.0)?;
-                crate::work::note_estimate(s, &i);
+                let write_ms = write_started.elapsed().as_millis() as u64;
+                crate::work::note_estimate_later(s, &i);
                 if s.project(target).is_ok_and(|p| p.tracker.is_github()) {
                     let label_ok = i.labels.clone();
                     let params = json!({"title": i.title, "issue_id": i.id, "labels": label_ok});
@@ -1108,6 +1110,7 @@ impl Api for StoreApi {
                     };
                     let _ = crate::github::outbox::propose(s, ask);
                 }
+                tracing::info!(tool = "file_issue", issue = i.id, store_write_ms = write_ms, total_ms = write_started.elapsed().as_millis() as u64, "tool call timed");
                 json!({ "filed": i.id, "title": i.title, "model": model_note(&self.runner, target, i.wanted_level().map(|l| l.as_str())) })
             }
             "estimate_issue" => {
@@ -3142,6 +3145,19 @@ mod tests {
         assert_eq!(sessions.as_array().unwrap().len(), 1);
         assert_eq!(sessions[0]["you"], true);
         assert!(api.call("read_session", &json!({"id": elsewhere.id}), me.id).is_err());
+    }
+
+    #[test]
+    fn file_issue_returns_with_the_goal_and_the_estimate_comment_arrives_later() {
+        let b = boss();
+        b.s.set_vision(b.project, agentbench_core::VisionBody { summary: "S".into(), goals: vec![agentbench_core::Goal { id: "a".into(), text: "t".into(), status: Default::default() }], non_goals: vec![] }, "user").unwrap();
+        let filed = b.api.call("file_issue", &json!({"title": "n", "body": "some detail", "goal": "a"}), b.worker).unwrap()["filed"].as_i64().unwrap();
+        assert_eq!(b.s.issue(filed).unwrap().goal.as_deref(), Some("a"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !b.s.comments(filed).unwrap().iter().any(|c| c.author == "estimate") {
+            assert!(std::time::Instant::now() < deadline, "the estimate comment never arrived");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     #[test]
