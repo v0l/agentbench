@@ -416,6 +416,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("projects", "model_low", "TEXT NOT NULL DEFAULT ''"),
     ("projects", "model_med", "TEXT NOT NULL DEFAULT ''"),
     ("projects", "model_high", "TEXT NOT NULL DEFAULT ''"),
+    ("projects", "top_model", "TEXT NOT NULL DEFAULT ''"),
     ("issues", "ready_status", "TEXT"),
     ("issues", "ready_hash", "TEXT"),
     ("issues", "ready_after", "INTEGER NOT NULL DEFAULT 0"),
@@ -1052,6 +1053,7 @@ fn project_row(row: &Row) -> rusqlite::Result<Project> {
             med: row.get("model_med")?,
             high: row.get("model_high")?,
         },
+        top_model: row.get("top_model")?,
     })
 }
 
@@ -1648,10 +1650,13 @@ impl Store {
                 high: levels.high.trim().to_string(),
             };
         }
+        if let Some(top) = &patch.top_model {
+            project.top_model = top.as_deref().unwrap_or_default().trim().to_string();
+        }
         {
             let db = self.db();
             db.execute(
-                "UPDATE projects SET name = ?1, pinned = ?2, tags = ?3, automation = ?4, risky = ?5, deploy = ?6, tracker = ?8, github_repo = ?9, post_mode = ?10, model_low = ?11, model_med = ?12, model_high = ?13, merge_mode = ?14, automerge = ?15, merge_method = ?16, judge_unset_goals = ?17, sign_commits = ?18, default_branch = ?19, devices = ?20 WHERE id = ?7",
+                "UPDATE projects SET name = ?1, pinned = ?2, tags = ?3, automation = ?4, risky = ?5, deploy = ?6, tracker = ?8, github_repo = ?9, post_mode = ?10, model_low = ?11, model_med = ?12, model_high = ?13, merge_mode = ?14, automerge = ?15, merge_method = ?16, judge_unset_goals = ?17, sign_commits = ?18, default_branch = ?19, devices = ?20, top_model = ?21 WHERE id = ?7",
                 params![
                     project.name,
                     project.pinned,
@@ -1675,7 +1680,8 @@ impl Store {
                     project.judge_unset_goals,
                     project.sign_commits,
                     project.default_branch,
-                    serde_json::to_string(&project.devices).unwrap_or_else(|_| "[]".into())                ],
+                    serde_json::to_string(&project.devices).unwrap_or_else(|_| "[]".into()),
+                    project.top_model                ],
             )?;
             Store::changed(&db, "project", id)?;
         }

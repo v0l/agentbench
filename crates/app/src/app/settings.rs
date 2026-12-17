@@ -45,6 +45,9 @@ impl App {
                 fold_idle_secs: agentbench_core::DEFAULT_FOLD_IDLE_SECS,
                 fold_at: agentbench_core::DEFAULT_FOLD_AT,
                 fold_keep: agentbench_core::DEFAULT_FOLD_KEEP,
+                context_warn_share: agentbench_core::DEFAULT_CONTEXT_WARN_SHARE,
+                context_stop_share: agentbench_core::DEFAULT_CONTEXT_STOP_SHARE,
+                degenerate_completions: agentbench_core::DEFAULT_DEGENERATE_COMPLETIONS,
                 low: Default::default(),
                 medium: Default::default(),
                 high: Default::default(),
@@ -361,6 +364,30 @@ impl App {
                         "The share of the conversation a fold leaves as it was, newest first, in percent.",
                         |ui| {
                             ui.add(egui::DragValue::new(&mut st.model.fold_keep).range(10..=90).suffix("%"));
+                        },
+                    );
+                    row_help(
+                        ui,
+                        "context warn",
+                        "Tell a worker once to commit and write a handover when its context is this full, in percent. Default 60: leaves room to finish the handover before the stop.",
+                        |ui| {
+                            ui.add(egui::DragValue::new(&mut st.model.context_warn_share).range(0..=100).suffix("%"));
+                        },
+                    );
+                    row_help(
+                        ui,
+                        "context stop",
+                        "End the turn cleanly as needs a fresh session when the context is this full, in percent. Default 85: above the auto compact line, below the provider error.",
+                        |ui| {
+                            ui.add(egui::DragValue::new(&mut st.model.context_stop_share).range(0..=100).suffix("%"));
+                        },
+                    );
+                    row_help(
+                        ui,
+                        "loop limit",
+                        "End a turn as route misbehaving after this many identical or empty completions in a row. Default 3.",
+                        |ui| {
+                            ui.add(egui::DragValue::new(&mut st.model.degenerate_completions).range(0..=100));
                         },
                     );
                     row_help(ui, "max tokens", MAX_TOKENS_HELP, |ui| {

@@ -195,6 +195,7 @@ pub fn router(api: Api) -> Router {
         .route("/api/agents", get(agents))
         .route("/api/settings/model", get(get_model).put(put_model))
         .route("/api/settings/models", post(list_models))
+        .route("/api/model-table", get(model_table))
         .route("/api/onboarding", get(get_onboarding).patch(patch_onboarding))
         .route("/api/onboarding/providers", get(get_providers).put(put_providers))
         .route("/api/onboarding/test", post(test_provider))
@@ -572,6 +573,9 @@ fn masked(m: &crate::agent::native::Model) -> agentbench_core::ModelSettings {
         fold_idle_secs: m.fold_idle_secs,
         fold_at: m.fold_at,
         fold_keep: m.fold_keep,
+        context_warn_share: m.context_warn_share,
+        context_stop_share: m.context_stop_share,
+        degenerate_completions: m.degenerate_completions,
         low: level_masked(&m.low),
         medium: level_masked(&m.medium),
         high: level_masked(&m.high),
@@ -637,6 +641,9 @@ async fn put_model(
     m.fold_idle_secs = new.fold_idle_secs.min(3600);
     m.fold_at = new.fold_at.min(100);
     m.fold_keep = new.fold_keep.clamp(10, 90);
+    m.context_warn_share = new.context_warn_share.min(100);
+    m.context_stop_share = new.context_stop_share.min(100);
+    m.degenerate_completions = new.degenerate_completions.clamp(1, 100);
     m.effort = clean_effort(&new.effort);
     m.max_tokens = new.max_tokens.min(10_000_000);
     m.slow_secs = new.slow_secs.clamp(1, 86_400);
@@ -1671,6 +1678,23 @@ async fn get_autopilot(State(api): State<Api>) -> Reply<agentbench_core::Autopil
     Ok(Json(crate::autopilot::state_for(&api.runner)))
 }
 
+async fn model_table(
+    State(api): State<Api>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Reply<agentbench_core::ModelTable> {
+    let store = api.runner.store();
+    let projects = store.projects().map_err(Failure::from)?;
+    let project = match q.get("project").map(String::as_str).filter(|n| !n.is_empty()) {
+        Some(name) => projects
+            .iter()
+            .find(|p| p.name == *name || p.id.to_string() == *name)
+            .map(|p| p.id)
+            .ok_or_else(|| crate::api::bad(format!("no project named {name}")))?,
+        None => projects.first().map(|p| p.id).ok_or_else(|| crate::api::bad("there are no projects"))?,
+    };
+    Ok(Json(crate::models::table(&api.runner, "native", project)))
+}
+
 async fn patch_autopilot(
     State(api): State<Api>,
     Json(patch): Json<agentbench_core::AutopilotPatch>,
@@ -1948,6 +1972,21 @@ async fn rename_session(
     }
     if let Some(on) = patch.queue_system {
         api.runner.store().set_queue_system(id, on)?;
+        changed(&api);
+    }
+    if let Some(model) = &patch.model {
+        let (session, _) = api.runner.set_session_model(id, model.as_deref().unwrap_or_default()).map_err(bad)?;
+        let _ = session;
+        changed(&api);
+    }
+    if let Some(effort) = &patch.effort {
+        let effort = effort.as_deref().map(str::trim).filter(|e| !e.is_empty()).map(str::to_lowercase);
+        if let Some(e) = &effort
+            && !agentbench_core::EFFORTS.contains(&e.as_str())
+        {
+            return Err(crate::api::bad(format!("effort is one of {}", agentbench_core::EFFORTS.join(", "))));
+        }
+        api.runner.store().set_effort(id, effort.as_deref())?;
         changed(&api);
     }
     let session = api.runner.store().session(id)?;

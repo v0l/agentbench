@@ -165,6 +165,7 @@ pub struct Runner {
     pub attention: Arc<crate::attention::Attention>,
     pub terminals: crate::terminal::Terminals,
     pub quotas: crate::quota::Quotas,
+    pub prices: crate::quota::Prices,
     pub pressure: crate::pressure::Shared,
     pub links: crate::link::Links,
     pub lsp: Arc<agent_core::pool::Pool>,
@@ -205,6 +206,7 @@ struct Held {
 pub struct LevelChoice {
     pub session: Option<String>,
     pub quota: String,
+    pub note: String,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -233,6 +235,35 @@ pub struct Base {
     pub token: String,
     pub listen: Option<std::net::SocketAddr>,
     pub tls: bool,
+    pub model: Option<crate::agent::native::Model>,
+}
+
+fn concrete(runner: &Runner, agent: &str, choice: &agentbench_core::ModelChoice) -> Option<String> {
+    if choice.model.is_empty() {
+        return Some(String::new());
+    }
+    if choice.level.is_empty() {
+        return Some(choice.model.clone());
+    }
+    let own = crate::providers::level_model(&runner.store, agent, &choice.level).filter(|m| !m.is_empty());
+    let named = match own {
+        Some(model) => Some(model),
+        None if choice.set_here => Some(choice.model.clone()),
+        None => runner
+            .base
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .model
+            .as_ref()
+            .and_then(|m| m.level(&choice.level))
+            .map(|m| m.model.clone())
+            .filter(|m| !m.is_empty()),
+    };
+    match (named, choice.set_here) {
+        (Some(model), _) => Some(model),
+        (None, false) => Some(String::new()),
+        (None, true) => None,
+    }
 }
 
 pub fn attachment_dir(session: SessionId) -> std::path::PathBuf {
@@ -267,6 +298,7 @@ impl Runner {
             attention: Default::default(),
             terminals: Default::default(),
             quotas: Default::default(),
+            prices: Default::default(),
             pressure: Default::default(),
             links: Default::default(),
             lsp: agent_core::pool::Pool::global(),
@@ -448,6 +480,10 @@ impl Runner {
         &self.store
     }
 
+    pub fn tools_handle(&self) -> crate::tools::Handle {
+        self.me.clone()
+    }
+
     pub fn tools(&self) -> &dyn Api {
         self.api.as_ref()
     }
@@ -471,21 +507,34 @@ impl Runner {
         if let Some(i) = issue.as_ref().filter(|i| i.project_id != project.id) {
             return Err(bad(format!("issue #{} belongs to another project", i.id)));
         }
-        let worktree = match new.place.clone() {
-            Place::Main => store.main_worktree(project.id)?,
-            Place::Existing { worktree_id } => {
+        let reused = if matches!(new.place, Place::New { .. }) {
+            issue.as_ref().and_then(|i| {
+                store
+                    .worktrees(Some(project.id))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|t| t.branch.as_deref() == Some(issue_branch(i).as_str()) && !t.missing)
+                    .filter(|t| !self.worktree_busy(t.id))
+            })
+        } else {
+            None
+        };
+        let worktree = match (new.place.clone(), reused) {
+            (Place::New { .. }, Some(t)) => t,
+            (Place::Main, _) => store.main_worktree(project.id)?,
+            (Place::Existing { worktree_id }, _) => {
                 let w = store.worktree(worktree_id)?;
                 if w.project_id != project.id {
                     return Err(bad("that worktree belongs to another project".into()));
                 }
                 w
             }
-            Place::New { .. } if !project.has_worktrees() => {
+            (Place::New { .. }, None) if !project.has_worktrees() => {
                 return Err(
                     bad("this project is not a git repo, so it has no worktrees".into()),
                 );
             }
-            Place::New { branch } => {
+            (Place::New { branch }, None) => {
                 let branch = match branch.trim() {
                     "" => issue
                         .as_ref()
@@ -597,29 +646,153 @@ impl Runner {
         project: Id,
         level: agentbench_core::ModelLevel,
     ) -> Result<LevelChoice, String> {
-        use agentbench_core::ModelLevel;
-        let table = self.store.project(project).map(|p| p.model_levels).unwrap_or_default();
-        let named = table.get(level).trim().to_string();
         let word = match level {
-            ModelLevel::Low => "low",
-            ModelLevel::Med => "medium",
-            ModelLevel::High | ModelLevel::Unknown => "high",
+            agentbench_core::ModelLevel::Low => "low",
+            agentbench_core::ModelLevel::Med => "medium",
+            agentbench_core::ModelLevel::High | agentbench_core::ModelLevel::Unknown => "high",
         };
-        if !named.is_empty() {
-            return Ok(LevelChoice { session: Some(named.clone()), quota: named });
+        let choice = self.choice(agent, project, word)?;
+        let top = crate::models::top_model(&self.store, project);
+        let note = crate::models::cost_note(&top, &choice.model);
+        if !note.is_empty() {
+            tracing::info!(project, agent, level = %word, model = %choice.model, "a worker is about to start on the top model");
         }
-        if level == ModelLevel::Med {
-            return Ok(LevelChoice { session: None, quota: self.quotas.start_model() });
+        Ok(LevelChoice { session: Some(choice.model.clone()), quota: choice.model, note })
+    }
+
+    pub fn choice(&self, agent: &str, project: Id, asked: &str) -> Result<agentbench_core::ModelChoice, String> {
+        let table = self.store.project(project).map(|p| p.model_levels).unwrap_or_default();
+        let default = self.agent_default(agent);
+        let mut choice = agentbench_core::resolve_choice(&table, &default, asked);
+        let concrete = concrete(self, agent, &choice);
+        let levelled = !choice.level.is_empty();
+        let named = self.known(agent, &choice);
+        let unknown = choice.model.is_empty() || !named;
+        match (&concrete, levelled, unknown) {
+            (Some(model), _, false) => {
+                choice.model = model.clone();
+                Ok(choice)
+            }
+            (None, _, true) => Err(self.unknown_model(agent, &table, &default, &choice)),
+            (None, _, false) => Ok(choice),
+            (Some(_), _, true) => Err(self.unknown_model(agent, &table, &default, &choice)),
         }
-        let concrete = crate::providers::level_model(&self.store, agent, word)
-            .or_else(|| self.quotas.level_model(word));
-        match concrete {
-            Some(quota) => Ok(LevelChoice { session: Some(word.into()), quota }),
-            None => Err(format!(
-                "the {} level has no model available for agent {agent}; set one in the project's model levels",
-                level.as_str()
-            )),
+    }
+
+    fn known(&self, agent: &str, choice: &agentbench_core::ModelChoice) -> bool {
+        let base = self.base.lock().unwrap_or_else(|e| e.into_inner()).model.clone();
+        let own = |level: &str| base.as_ref().and_then(|m| m.level(level)).map(|m| m.model);
+        if crate::providers::level_model(&self.store, agent, &choice.level).is_some() {
+            return true;
         }
+        if own(&choice.level).is_some() {
+            return true;
+        }
+        if choice.model.is_empty() {
+            return true;
+        }
+        let names: Vec<String> = base
+            .as_ref()
+            .map(|m| {
+                ["low", "medium", "high"]
+                    .into_iter()
+                    .filter_map(|l| m.level(l).map(|l| l.model))
+                    .chain(std::iter::once(m.model.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.iter().any(|n| n == &choice.model) || choice.model == self.agent_default(agent)
+    }
+
+    fn unknown_model(
+        &self,
+        agent: &str,
+        table: &agentbench_core::ModelLevels,
+        default: &str,
+        choice: &agentbench_core::ModelChoice,
+    ) -> String {
+        let mut names: Vec<String> = ["low", "medium", "high"]
+            .into_iter()
+            .filter_map(|level| {
+                let asked = agentbench_core::resolve_choice(table, default, level);
+                concrete(self, agent, &asked)
+                    .filter(|m| !m.is_empty())
+                    .map(|model| format!("{} ({model})", agentbench_core::ModelLevel::parse(level).map_or(level, |l| l.as_str())))
+            })
+            .collect();
+        names.push(format!("the agent's default ({default})"));
+        format!(
+            "{} is not a model this server can run for agent {agent}; the models here are {}",
+            choice.model,
+            if names.is_empty() { "none set".to_string() } else { names.join(", ") }
+        )
+    }
+
+    pub fn concrete(&self, agent: &str, project: Id, word: &str) -> Option<String> {
+        let table = self.store.project(project).map(|p| p.model_levels).unwrap_or_default();
+        let named = match word {
+            "low" => table.low,
+            "medium" => table.med,
+            _ => table.high,
+        };
+        let choice = agentbench_core::ModelChoice {
+            level: word.to_string(),
+            set_here: !named.trim().is_empty(),
+            ..Default::default()
+        };
+        concrete(self, agent, &agentbench_core::ModelChoice { model: named, ..choice })
+    }
+
+    pub fn table_name(&self, project: Id, level: agentbench_core::ModelLevel) -> String {
+        self.store
+            .project(project)
+            .map(|p| p.model_levels.get(level).trim().to_string())
+            .unwrap_or_default()
+    }
+
+    pub fn levels_set(&self, project: Id) -> Vec<String> {
+        let Ok(project) = self.store.project(project) else { return Vec::new() };
+        let table = &project.model_levels;
+        agentbench_core::ModelLevel::ALL
+            .into_iter()
+            .filter(|l| *l != agentbench_core::ModelLevel::Unknown)
+            .filter(|l| !table.get(*l).trim().is_empty())
+            .map(|l| l.as_str().to_string())
+            .collect()
+    }
+
+    pub fn preview(&self, session: &agentbench_core::Session, asked: &str) -> Result<agentbench_core::ModelChoice, String> {
+        self.choice(&session.agent, session.project_id, asked)
+    }
+
+    pub fn top_model_allowed(&self, project: Id, model: &str, force: bool) -> bool {
+        force || model.is_empty() || crate::models::top_model(&self.store, project) != model
+    }
+
+    pub fn agent_default(&self, _agent: &str) -> String {
+        let base = self.base.lock().unwrap_or_else(|e| e.into_inner());
+        let own = |level: &str| base.model.as_ref().and_then(|m| m.level(level)).map(|m| m.model).filter(|m| !m.is_empty());
+        own("medium").or_else(|| own("high")).unwrap_or_default()
+    }
+
+    pub fn set_session_model(
+        &self,
+        id: SessionId,
+        asked: &str,
+    ) -> Result<(agentbench_core::Session, agentbench_core::ModelChoice), String> {
+        let session = self.store.session(id).map_err(|e| e.0)?;
+        let choice = self.choice(&session.agent, session.project_id, asked)?;
+        let before = session.model.clone().unwrap_or_default();
+        self.store.set_model(id, Some(choice.model.as_str())).map_err(|e| e.0)?;
+        self.changed.notify_waiters();
+        let after = choice.model.clone();
+        let was = if before.is_empty() { "(the agent default)".to_string() } else { before };
+        let line = format!("session {id} model {was} -> {after} (asked {})", choice.asked);
+        let _ = self.store.log_autopilot(Some(session.project_id), session.issue_id, &line);
+        let _ = self.store.add_message(id, &agentbench_core::Entry::Notice { text: line.clone() });
+        tracing::info!(session = %id, before = %was, after = %after, "session model changed");
+        let session = self.store.session(id).map_err(|e| e.0)?;
+        Ok((session, choice))
     }
 
     pub fn start_worker(&self, mut new: NewSession, force: bool) -> Result<Claim, StoreError> {
@@ -628,6 +801,13 @@ impl Runner {
         };
         if let Some(level) = self.store.issue(issue).ok().and_then(|i| i.wanted_level()) {
             let choice = self.level_choice(&new.agent, new.project_id, level).map_err(StoreError)?;
+            if !self.top_model_allowed(new.project_id, &choice.quota, force) {
+                return Err(StoreError(format!(
+                    "issue #{issue} would start on {} which is the most expensive model here; pass force: true to start it on it, or set another model for the {} level",
+                    choice.quota,
+                    level.as_str()
+                )));
+            }
             let asked = new.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
             match asked {
                 None => new.model = choice.session,
@@ -2253,6 +2433,8 @@ impl Runner {
         sink.flush();
         let errored = sink.state.lock().unwrap_or_else(|e| e.into_inner()).errored;
         let unavailable = sink.lock().unavailable;
+        let needs_fresh = sink.lock().needs_fresh_session;
+        let misbehaving = sink.lock().route_misbehaving;
         if stop.is_cancelled() {
             sink.entry(Entry::Notice { text: "stopped".into() });
             return SessionStatus::Stopped;
@@ -2284,12 +2466,19 @@ impl Runner {
         }
         match result {
             Ok(()) if !errored => SessionStatus::Idle,
+            Ok(()) if misbehaving => SessionStatus::Idle,
             Ok(()) => SessionStatus::Failed,
             Err(e) => {
                 if !e.is_empty() {
                     sink.entry(Entry::Error { text: e });
                 }
-                if unavailable { SessionStatus::Unavailable } else { SessionStatus::Failed }
+                if needs_fresh {
+                    SessionStatus::Stopped
+                } else if unavailable {
+                    SessionStatus::Unavailable
+                } else {
+                    SessionStatus::Failed
+                }
             }
         }
     }
@@ -2390,6 +2579,8 @@ struct SinkState {
     tools: HashMap<String, (Id, serde_json::Value)>,
     errored: bool,
     parked: bool,
+    needs_fresh_session: bool,
+    route_misbehaving: bool,
     outage: Option<Id>,
     unavailable: bool,
     progress: crate::agent::progress::Watchdog,
@@ -2884,6 +3075,15 @@ impl Io for Sink {
             }
             Event::Outage(text) => self.outage(text),
             Event::Unavailable => self.lock().unavailable = true,
+            Event::NeedsFreshSession => self.lock().needs_fresh_session = true,
+            Event::RouteMisbehaving(text) => {
+                self.lock().route_misbehaving = true;
+                if let Ok(me) = self.store.session(self.session) {
+                    let issue = me.issue_id;
+                    let _ = self.store.log_autopilot(Some(me.project_id), issue, &format!("session {} is on a misbehaving route: {}", self.session, text));
+                }
+                self.entry(Entry::Warning { text });
+            }
             Event::PicturesRemoved => self.pictures_removed(),
             Event::Trimmed(trims) => self.trimmed(&trims),
             Event::Diagnostics { text, broken } => {
@@ -3032,7 +3232,18 @@ mod tests {
         let store = Store::memory().unwrap();
         let (_, main) = crate::store::testing::project(&store, "/tmp");
         let s = store.add_session(main.id, agent.name(), "t", None, None).unwrap();
-        (Runner::new(store, vec![agent]), s)
+        let runner = Runner::new(store, vec![agent]);
+        *runner.base.lock().unwrap_or_else(|e| e.into_inner()) = crate::runner::Base {
+            model: Some(crate::agent::native::Model {
+                model: "code".into(),
+                low: crate::agent::native::Level { model: "code-low".into(), ..Default::default() },
+                medium: crate::agent::native::Level { model: "code-med".into(), ..Default::default() },
+                high: crate::agent::native::Level { model: "code-x-high".into(), ..Default::default() },
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        (runner, s)
     }
 
     fn quota_runner() -> (Runner, Session, Session) {
@@ -3251,6 +3462,78 @@ mod tests {
         let (runner, s) = setup(script_agent("e", r#"echo '{"error":"quota"}'"#));
         runner.send(&s, "x").unwrap();
         assert_eq!(wait_idle(&runner, s.id).await.status, SessionStatus::Failed);
+    }
+
+    struct ContextFull;
+
+    #[async_trait]
+    impl Agent for ContextFull {
+        fn name(&self) -> &str {
+            "contextfull"
+        }
+        fn label(&self) -> &str {
+            "ContextFull"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            "test".into()
+        }
+        fn resumable(&self) -> bool {
+            false
+        }
+        async fn run(&self, _turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
+            io.emit(Event::NeedsFreshSession);
+            Err("the model server refused the request: Provider error: upstream returned an unusable response: context window".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_provider_context_window_error_stops_the_session_cleanly_not_fails_it() {
+        let (runner, s) = setup(Box::new(ContextFull));
+        runner.send(&s, "x").unwrap();
+        assert_eq!(wait_idle(&runner, s.id).await.status, SessionStatus::Stopped);
+        let rows = runner.store().messages(s.id, 0).unwrap();
+        assert!(rows.iter().any(|m| matches!(&m.entry, Entry::Error { text } if text.contains("context window"))));
+    }
+
+    struct ContextStop;
+
+    #[async_trait]
+    impl Agent for ContextStop {
+        fn name(&self) -> &str {
+            "contextstop"
+        }
+        fn label(&self) -> &str {
+            "ContextStop"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            "test".into()
+        }
+        fn resumable(&self) -> bool {
+            false
+        }
+        async fn run(&self, _turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
+            io.emit(Event::Notice(crate::agent::ctx::context_notice(60)));
+            io.emit(Event::NeedsFreshSession);
+            io.emit(Event::Text { delta: crate::agent::ctx::context_stop_ending() });
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_reaches_the_stop_share_ends_with_a_handover_note() {
+        let (runner, s) = setup(Box::new(ContextStop));
+        runner.send(&s, "x").unwrap();
+        let done = wait_idle(&runner, s.id).await;
+        assert_eq!(done.status, SessionStatus::Idle);
+        let rows = runner.store().messages(s.id, 0).unwrap();
+        assert!(rows.iter().any(|m| matches!(&m.entry, Entry::Notice { text } if text.contains("context at 60 percent"))));
+        assert!(rows.iter().any(|m| matches!(&m.entry, Entry::Assistant { text } if text.contains("fresh session"))));
     }
 
     #[tokio::test]
@@ -3906,6 +4189,37 @@ mod tests {
 
     struct Echo(Mutex<Vec<(String, Option<String>, usize)>>);
 
+    struct EchoShared(std::sync::Arc<Echo>);
+
+    thread_local! { static ECHO: std::sync::Mutex<Option<std::sync::Arc<Echo>>> = const { std::sync::Mutex::new(None) }; }
+
+    #[async_trait]
+    impl Agent for EchoShared {
+        fn name(&self) -> &str {
+            self.0.name()
+        }
+        fn label(&self) -> &str {
+            self.0.label()
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            self.0.about()
+        }
+        fn resumable(&self) -> bool {
+            true
+        }
+        async fn run(&self, t: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
+            self.0.run(t, io).await
+        }
+    }
+
+    fn echo_of(runner: &Runner) -> std::sync::Arc<Echo> {
+        let _ = runner;
+        ECHO.with(|e| e.lock().unwrap().clone().expect("the echo agent"))
+    }
+
     #[async_trait]
 
     impl Agent for Echo {
@@ -4465,6 +4779,56 @@ mod tests {
             })
             .collect();
         assert!(notes.iter().any(|n| n == "nothing to stop"));
+    }
+
+    #[tokio::test]
+    async fn a_model_change_lands_on_the_next_turn_and_never_cuts_a_running_one() {
+        let echo = std::sync::Arc::new(Echo(Mutex::new(Vec::new())));
+        ECHO.with(|e| *e.lock().unwrap() = Some(echo.clone()));
+        let (runner, s) = setup(Box::new(EchoShared(echo)));
+        let store = runner.store().clone();
+        let seen = echo_of(&runner);
+        let base = crate::agent::native::Model {
+            model: "code".into(),
+            low: crate::agent::native::Level { model: "code-low".into(), ..Default::default() },
+            medium: crate::agent::native::Level { model: "code-med".into(), ..Default::default() },
+            high: crate::agent::native::Level { model: "code-x-high".into(), ..Default::default() },
+            ..Default::default()
+        };
+        *runner.base.lock().unwrap_or_else(|e| e.into_inner()) = crate::runner::Base { model: Some(base.clone()), ..Default::default() };
+        runner.quotas.set_base(&base);
+        let settle = Duration::from_millis(25);
+        let bounded = |runner: Runner, id: SessionId, what: &'static str| async move {
+            tokio::time::timeout(settle * 400, wait_idle(&runner, id))
+                .await
+                .map(|s| s.status)
+                .unwrap_or_else(|_| panic!("waited for idle after {what}"))
+        };
+        runner.send(&store.session(s.id).unwrap(), "hello").unwrap();
+        assert_eq!(bounded(runner.clone(), s.id, "the first turn").await, SessionStatus::Idle);
+
+        let (_, choice) = runner.set_session_model(s.id, "high").unwrap();
+        assert_eq!(choice.model, "code-x-high");
+        runner.send(&store.session(s.id).unwrap(), "next").unwrap();
+        assert_eq!(bounded(runner.clone(), s.id, "the model change on turn 2").await, SessionStatus::Idle);
+        let calls = seen.0.lock().unwrap().clone();
+        assert_eq!(calls.last().unwrap().1.as_deref(), Some("code-x-high"), "the change reached the next turn");
+
+        let why = runner.set_session_model(s.id, "no-such-model").unwrap_err();
+        assert!(why.contains("code-med"), "{why}");
+        assert_eq!(store.session(s.id).unwrap().model.as_deref(), Some("code-x-high"), "a refused change left the session alone");
+        let notes: Vec<String> = store
+            .messages(s.id, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|m| match m.entry {
+                Entry::Notice { text } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(notes.iter().any(|n| n.contains("model (the agent default) -> code-x-high")), "{notes:?}");
+        let feed: Vec<String> = store.autopilot_log(50).unwrap().into_iter().map(|a| a.text).collect();
+        assert!(feed.iter().any(|l| l.contains("code-x-high")), "{feed:?}");
     }
 
     #[tokio::test]
