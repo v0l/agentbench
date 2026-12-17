@@ -4701,7 +4701,7 @@ fn the_issue_detail_lists_dependencies_and_edits_them() {
     let pane = h.state().issue_pane_labels();
     eprintln!("detail state: {pane:?}");
     assert!(
-        pane.iter().any(|l| l.contains(&format!("Zeta middle"))),
+        pane.iter().any(|l| l.contains("Zeta middle")),
         "the pane did not open: {pane:?}"
     );
     assert!(pane.iter().any(|l| l.contains(&format!("#{base}"))), "the dependency is not in the pane: {pane:?}");
