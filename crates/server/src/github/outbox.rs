@@ -112,7 +112,7 @@ fn needs_owner(kind: &str, params: &Value) -> bool {
 
 pub fn propose(store: &Store, ask: Ask) -> Result<(Id, String), String> {
     let project = store.project(ask.project).map_err(|e| e.0)?;
-    if !project.tracker.is_github() {
+    if !project.tracker.is_github() && project.github_repo().is_none() {
         return Err("this project does not use GitHub".into());
     }
     validate(&ask)?;
@@ -494,6 +494,23 @@ echo '{"id": 4242, "number": 4242}'
 
     fn comment(project: Id, text: &str, trusted: bool) -> Ask {
         Ask { project, kind: "comment".into(), number: 7, text: text.into(), params: json!({}), asked_by: "session 1".into(), trusted }
+    }
+
+    #[test]
+    fn a_github_origin_without_a_tracker_setting_accepts_comments_and_closes() {
+        let store = Store::memory().unwrap();
+        let p = store.add_project("w", "/tmp/w-outbox", Some("main"), Some("https://github.com/v0l/waveshark.git")).unwrap();
+        assert!(!p.tracker.is_github());
+        propose(&store, comment(p.id, "done", true)).unwrap();
+        let close = Ask { kind: "issue_state".into(), params: json!({"state": "closed", "reason": "completed"}), ..comment(p.id, "", true) };
+        propose(&store, close).unwrap();
+    }
+
+    #[test]
+    fn a_non_github_origin_still_refuses() {
+        let store = Store::memory().unwrap();
+        let p = store.add_project("w", "/tmp/w-outbox2", Some("main"), Some("https://gitlab.com/v0l/waveshark.git")).unwrap();
+        assert_eq!(propose(&store, comment(p.id, "x", true)).unwrap_err(), "this project does not use GitHub");
     }
 
     #[test]

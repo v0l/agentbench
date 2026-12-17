@@ -24,6 +24,10 @@ A server on a copy of the store (a backup in another folder) runs no agents by d
 
 Build with a private `CARGO_TARGET_DIR` per issue. A shared one lets a stale `cargo install` hold the target-dir lock and every build waits blind.
 
+## Worktrees of another repo
+
+A worktree for a repo you are not working in goes outside `~/git/.worktrees/` (for example `/mnt/data/supw/<repo>-<branch>`); the sweep only removes worktrees agentbench created.
+
 ## Answering a waiting_on_user question
 
 Answer with `comment_on_issue` only: the autopilot resumes the idle worker with the answer, or starts a new one only when no live session is left, so do not also `send_message` to it.
