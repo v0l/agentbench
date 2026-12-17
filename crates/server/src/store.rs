@@ -441,6 +441,8 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("messages", "rewound", "TEXT"),
     ("worktrees", "base", "TEXT"),
     ("projects", "default_branch", "TEXT"),
+    ("projects", "ship_remote", "TEXT"),
+    ("projects", "open_pull_requests", "TEXT NOT NULL DEFAULT 'protected_only'"),
     ("projects", "devices", "TEXT NOT NULL DEFAULT '[]'"),
     ("sessions", "stopped_by", "TEXT"),
 ];
@@ -1073,6 +1075,8 @@ fn project_row(row: &Row) -> rusqlite::Result<Project> {
         judge_unset_goals: row.get("judge_unset_goals")?,
         sign_commits: row.get("sign_commits")?,
         default_branch: row.get("default_branch")?,
+        ship_remote: row.get("ship_remote")?,
+        open_pull_requests: agentbench_core::OpenPullRequests::parse(&row.get::<_, String>("open_pull_requests")?).unwrap_or_default(),
         devices: serde_json::from_str(&row.get::<_, String>("devices")?).unwrap_or_default(),
         paused: match row.get::<_, i64>("paused_at")? {
             0 => None,
@@ -1863,6 +1867,12 @@ impl Store {
         if let Some(name) = &patch.default_branch {
             project.default_branch = Some(name.trim().to_string()).filter(|n| !n.is_empty());
         }
+        if let Some(remote) = &patch.ship_remote {
+            project.ship_remote = remote.as_ref().map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+        }
+        if let Some(mode) = patch.open_pull_requests {
+            project.open_pull_requests = mode;
+        }
         if let Some(devices) = &patch.devices {
             project.devices = crate::devices::validate(devices)?;
         }
@@ -1879,7 +1889,7 @@ impl Store {
         {
             let db = self.db();
             db.execute(
-                "UPDATE projects SET name = ?1, pinned = ?2, tags = ?3, automation = ?4, risky = ?5, deploy = ?6, tracker = ?8, github_repo = ?9, post_mode = ?10, model_low = ?11, model_med = ?12, model_high = ?13, merge_mode = ?14, automerge = ?15, merge_method = ?16, judge_unset_goals = ?17, sign_commits = ?18, default_branch = ?19, devices = ?20, top_model = ?21 WHERE id = ?7",
+                "UPDATE projects SET name = ?1, pinned = ?2, tags = ?3, automation = ?4, risky = ?5, deploy = ?6, tracker = ?8, github_repo = ?9, post_mode = ?10, model_low = ?11, model_med = ?12, model_high = ?13, merge_mode = ?14, automerge = ?15, merge_method = ?16, judge_unset_goals = ?17, sign_commits = ?18, default_branch = ?19, devices = ?20, top_model = ?21, ship_remote = ?22, open_pull_requests = ?23 WHERE id = ?7",
                 params![
                     project.name,
                     project.pinned,
@@ -1904,7 +1914,10 @@ impl Store {
                     project.sign_commits,
                     project.default_branch,
                     serde_json::to_string(&project.devices).unwrap_or_else(|_| "[]".into()),
-                    project.top_model                ],
+                    project.top_model,
+                    project.ship_remote,
+                    project.open_pull_requests.as_str(),
+                ],
             )?;
             Store::changed(&db, "project", id)?;
         }
@@ -1973,6 +1986,14 @@ impl Store {
             let db = self.db();
             db.execute("UPDATE worktrees SET base = ?2 WHERE id = ?1", params![id, base])?;
         }
+        Ok(())
+    }
+
+    pub fn set_worktree_branch(&self, id: Id, branch: &str) -> Result<()> {
+        let db = self.db();
+        let project: Id = db.query_row("SELECT project_id FROM worktrees WHERE id = ?1", [id], |r| r.get(0)).optional()?.ok_or_else(|| not_found("worktree", id))?;
+        db.execute("UPDATE worktrees SET branch = ?2 WHERE id = ?1", params![id, branch])?;
+        Store::changed(&db, "project", project)?;
         Ok(())
     }
 

@@ -21,6 +21,9 @@ fn pin_primary_identity() {
             std::env::set_var("GIT_CONFIG_GLOBAL", &config);
             std::env::set_var("GIT_CONFIG_SYSTEM", "/dev/null");
             std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+            for key in ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "TMPDIR"] {
+                std::env::remove_var(key);
+            }
         }
     });
 }
@@ -181,6 +184,7 @@ fn a_second_read_for_the_same_root_does_not_spawn_again() {
 
 #[tokio::test]
 async fn a_call_on_the_primary_has_no_identity_env_added() {
+    pin_primary_identity();
     let dir = tempfile::tempdir().unwrap();
     git(dir.path(), &["init", "-q"]);
     git(dir.path(), &["config", "user.name", "Primary User"]);
@@ -548,6 +552,7 @@ async fn the_git_frame_refuses_what_could_run_a_command_or_leave_the_home() {
 
 #[tokio::test]
 async fn a_placed_bash_call_gets_a_tmpdir_under_the_node_home_and_the_primary_does_not() {
+    pin_primary_identity();
     let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (primary, far) = loopback();
     tokio::spawn(Node::at_home(home.path().to_path_buf()).serve(far));

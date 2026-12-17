@@ -136,6 +136,11 @@ impl Net {
         Ok(trees.into_iter().find(|w| w.id == worktree).and_then(|w| w.base))
     }
 
+    pub async fn slots(&self) -> Result<Option<String>, String> {
+        let state: agentbench_core::AutopilotState = self.get("/api/autopilot").await?;
+        Ok(state.slots_line().filter(|_| state.enabled))
+    }
+
     pub async fn pressure(&self) -> Result<Option<agentbench_core::HostPressure>, String> {
         let state: agentbench_core::AutopilotState = self.get("/api/autopilot").await?;
         Ok(state.pressure.filter(|p| p.enabled))

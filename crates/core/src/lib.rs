@@ -6,6 +6,7 @@ pub mod disk;
 pub mod nodes;
 pub mod pairing;
 pub mod pin;
+pub mod slots;
 pub mod prompts;
 pub mod reply;
 pub mod supervisor_log;
@@ -345,6 +346,10 @@ pub struct Project {
     #[serde(default)]
     pub default_branch: Option<String>,
     #[serde(default)]
+    pub ship_remote: Option<String>,
+    #[serde(default)]
+    pub open_pull_requests: OpenPullRequests,
+    #[serde(default)]
     pub paused: Option<ProjectPause>,
     #[serde(default)]
     pub devices: Vec<Device>,
@@ -517,6 +522,35 @@ impl PullRequest {
 
     pub fn checks_red(&self) -> bool {
         self.checks_known() && self.checks.iter().all(PrCheck::done) && self.checks.iter().any(PrCheck::failed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenPullRequests {
+    Never,
+    Always,
+    #[default]
+    #[serde(other)]
+    Protected,
+}
+
+impl OpenPullRequests {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OpenPullRequests::Never => "never",
+            OpenPullRequests::Protected => "protected_only",
+            OpenPullRequests::Always => "always",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<OpenPullRequests> {
+        match s {
+            "never" => Some(OpenPullRequests::Never),
+            "protected_only" => Some(OpenPullRequests::Protected),
+            "always" => Some(OpenPullRequests::Always),
+            _ => None,
+        }
     }
 }
 
@@ -2288,6 +2322,10 @@ pub struct ProjectPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship_remote: Option<Option<String>>,
+    #[serde(default)]
+    pub open_pull_requests: Option<OpenPullRequests>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Vec<Device>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -3098,6 +3136,10 @@ pub struct AutopilotState {
     pub pressure_hold_secs: u64,
     #[serde(default)]
     pub pressure_intentional: Vec<String>,
+    #[serde(default)]
+    pub host_caps: Vec<slots::HostCap>,
+    #[serde(default)]
+    pub combined_cap: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -3296,11 +3338,36 @@ pub struct PressureLines {
     pub ram: f32,
     #[serde(default)]
     pub hold_secs: u64,
+    #[serde(default)]
+    pub settings: PressureSettings,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PressureSettings {
+    #[serde(default)]
+    pub disk: String,
+    #[serde(default)]
+    pub cpu: String,
+    #[serde(default)]
+    pub ram: String,
+    #[serde(default)]
+    pub hold: String,
+}
+
+impl Default for PressureSettings {
+    fn default() -> PressureSettings {
+        PressureSettings {
+            disk: "pressure_disk_pct".into(),
+            cpu: "pressure_cpu_pct".into(),
+            ram: "pressure_ram_pct".into(),
+            hold: "pressure_hold_secs".into(),
+        }
+    }
 }
 
 impl Default for PressureLines {
     fn default() -> PressureLines {
-        PressureLines { disk: 80.0, cpu: 80.0, ram: 80.0, hold_secs: 60 }
+        PressureLines { disk: 80.0, cpu: 80.0, ram: 80.0, hold_secs: 60, settings: PressureSettings::default() }
     }
 }
 
@@ -3535,6 +3602,8 @@ pub const ROW_TEXT_CHARS: usize = 160;
 pub const API_VERSION: u32 = 46;
 pub const API_OVERVIEW_LIST_ISSUES: u32 = 46;
 pub const API_CHANGE_FEED_GROUPED: u32 = 46;
+pub const API_HOST_SLOTS: u32 = slots::API_HOST_SLOTS;
+pub const API_SHIP_REMOTE: u32 = 46;
 pub const API_MODELS: u32 = models::API_MODELS;
 pub const API_SLIM_OVERVIEW: u32 = 45;
 pub const API_PROJECT_PATH: u32 = 44;

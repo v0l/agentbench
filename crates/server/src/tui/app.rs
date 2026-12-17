@@ -77,6 +77,7 @@ pub enum Reply {
     Changed(Result<Id, String>),
     Usage(agentbench_core::UsageReport),
     Pressure(Option<agentbench_core::HostPressure>),
+    Slots(Option<String>),
     Work(Option<Box<agentbench_core::work::IssueWork>>),
     Base(Option<String>),
     Sent(String),
@@ -136,6 +137,7 @@ pub struct App {
     pub reply_to: Option<(Id, String)>,
     pub report: Option<agentbench_core::UsageReport>,
     pub pressure: Option<agentbench_core::HostPressure>,
+    pub slots: Option<String>,
     pub work: Option<agentbench_core::work::IssueWork>,
     pub base: Option<String>,
     pub line_at: usize,
@@ -200,6 +202,7 @@ impl App {
             reply_to: None,
             report: None,
             pressure: None,
+            slots: None,
             work: None,
             base: None,
             line_at: 0,
@@ -359,6 +362,10 @@ impl App {
             }
             Reply::Base(b) => {
                 self.base = b;
+                self.dirty = true;
+            }
+            Reply::Slots(s) => {
+                self.slots = s;
                 self.dirty = true;
             }
             Reply::Pressure(p) => {
@@ -1145,6 +1152,8 @@ pub mod tests {
             judge_unset_goals: None,
             sign_commits: false,
             default_branch: None,
+            ship_remote: None,
+            open_pull_requests: Default::default(),
             paused: None,
             devices: Vec::new(),
         }

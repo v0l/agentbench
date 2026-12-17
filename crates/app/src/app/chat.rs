@@ -499,6 +499,10 @@ impl App {
                     Line::new().legend("host").size(10.0).tint(LEGEND).gap(8.0).value(p).size(11.0).tint(FAULT).wrapped(ui);
                 }
             }
+            if let Some(s) = a.slots_line().filter(|_| a.enabled) {
+                let tint = if a.holding_hosts().is_empty() { READOUT } else { FAULT };
+                Line::new().legend("slots").size(10.0).tint(LEGEND).gap(8.0).value(&s).size(11.0).tint(tint).wrapped(ui);
+            }
             if let Some(p) = &bars {
                 ui.add_space(2.0);
                 open_from_bars = pressure_bars::show(ui, p);

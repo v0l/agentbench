@@ -2,7 +2,8 @@ use crate::admission::{self, DiskLoad, History, Measure, Readings, Whose};
 use crate::attribution::Culprits;
 use crate::store::Store;
 use agentbench_core::{
-    AreaReading, Contributor, HostPressure, MeasureReading, PressureArea, PressureLines, PressureReadings, PressureState, SessionId,
+    AreaReading, Contributor, HostPressure, MeasureReading, PressureArea, PressureLines, PressureReadings, PressureSettings, PressureState, SessionId,
+    slots::HostCap,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -332,10 +333,7 @@ impl Monitor {
             (Some(used), Some(total)) if total > 0 => Some(used as f32 * 100.0 / total as f32),
             _ => None,
         };
-        let swap_rate = match (r.swap_in_rate, r.swap_out_rate) {
-            (None, None) => None,
-            (i, o) => Some(i.unwrap_or(0.0) + o.unwrap_or(0.0)),
-        };
+        let swap_rate = r.swap_in_rate;
         Readings {
             cpu: windows(&self.cpu, now),
             ram: windows(&self.ram, now),
@@ -411,6 +409,37 @@ impl Monitor {
         self.snapshot(configured, running, self.last_at, l)
     }
 
+    pub fn host_cap(&self, configured: u32, running: u32, l: &Limits) -> HostCap {
+        let d = self.decision(configured, running, self.last_at, l);
+        let state = self.history.state;
+        let held_back = match state {
+            PressureState::Pressure => configured.saturating_sub(d.effective_cap),
+            _ => 0,
+        };
+        let held_why = match state {
+            PressureState::Ok => String::new(),
+            _ => admission::held_why(&self.view, l, &self.history),
+        };
+        let cooldown = self
+            .history
+            .cooldown_left_ms(l)
+            .map(|ms| format!("cooling down, {} s left", (ms + 999) / 1000))
+            .unwrap_or_default();
+        HostCap {
+            name: "primary".into(),
+            state,
+            status: state.as_str().into(),
+            online: true,
+            drained: false,
+            cap: d.effective_cap,
+            configured,
+            running,
+            held_back,
+            held_why,
+            cooldown,
+        }
+    }
+
     pub fn snapshot(&self, configured: u32, running: u32, now: i64, l: &Limits) -> HostPressure {
         let d = self.decision(configured, running, now, l);
         let areas = self.areas(l, now);
@@ -430,6 +459,12 @@ impl Monitor {
                 cpu: l.line(Measure::Cpu),
                 ram: l.line(Measure::Ram),
                 hold_secs: (l.hold_ms / 1000) as u64,
+                settings: PressureSettings {
+                    disk: Measure::Disk.setting().into(),
+                    cpu: Measure::Cpu.setting().into(),
+                    ram: Measure::Ram.setting().into(),
+                    hold: "pressure_hold_secs".into(),
+                },
             },
             measures: self.measures(l),
             not_workers: self.history.foreign && self.history.state != PressureState::Ok,
@@ -762,6 +797,22 @@ pub(crate) mod tests {
         let mut under = Monitor::default();
         run(&mut under, &PressureReadings { swap_used: Some(41_000_000_000), ..nearly_full_swap() }, 0, 300 * S);
         assert_eq!(under.state(), PressureState::Ok);
+    }
+
+    #[test]
+    fn stale_swap_pages_that_are_never_read_back_are_not_pressure() {
+        let r = PressureReadings {
+            swap_used: Some(45_000_000_000),
+            swap_in_rate: Some(0.0),
+            swap_out_rate: Some(5_000.0),
+            ..live_idle_host()
+        };
+        let mut m = Monitor::default();
+        assert!(run(&mut m, &r, 0, 600 * S).is_empty());
+        assert_eq!(m.state(), PressureState::Ok);
+        let reading = PressureReadings { swap_in_rate: Some(300.0), ..r };
+        run(&mut m, &reading, 700 * S, 900 * S);
+        assert_eq!(m.state(), PressureState::Pressure);
     }
 
     #[test]
