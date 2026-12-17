@@ -2447,7 +2447,8 @@ impl Agent for Native {
                 io.emit(Event::Usage(Usage { model: String::new(), ..u }));
             }
             let watched_usage = Usage { context: crowded.context, window, ..Usage::default() };
-            if base.context_warn_share > 0 && !warned_context && base.compact_at > 0 && rolled_in_turn && watched_usage.past(base.context_warn_share) {
+            let before_compaction = if base.compact_at > 0 { base.compact_at } else { base.context_stop_share };
+            if base.context_warn_share > 0 && !warned_context && !(before_compaction > 0 && watched_usage.past(before_compaction)) && watched_usage.past(base.context_warn_share) {
                 warned_context = true;
                 let percent = watched_usage
                     .context
@@ -6049,6 +6050,27 @@ for line in sys.stdin:
         let mut v = call;
         v["usage"] = json!({"prompt_tokens": 900_000, "completion_tokens": 5});
         v
+    }
+
+    #[tokio::test]
+    async fn two_requests_past_the_warn_share_get_one_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "alpha").unwrap();
+        let at = |call: Value| {
+            let mut v = call;
+            v["usage"] = json!({"prompt_tokens": 700_000, "completion_tokens": 5});
+            v
+        };
+        let read = |id: &str| at(call(id, "read_file", json!({"path": "a.txt"})));
+        let (url, asked) = stub(vec![vec![read("c1")], vec![read("c2")], vec![read("c3")], vec![say("done")]]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let notices = io.events().iter().filter(|e| matches!(e, Event::Notice(n) if n.contains("context at"))).count();
+        assert_eq!(notices, 1);
+        let last = asked.try_iter().last().unwrap();
+        let in_transcript = last["messages"].as_array().unwrap().iter().filter(|m| m["content"].as_str().is_some_and(|c| c.contains("context at"))).count();
+        assert_eq!(in_transcript, 1);
     }
 
     #[tokio::test]

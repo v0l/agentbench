@@ -180,6 +180,81 @@ pub enum CtxAction {
     },
 }
 
+#[derive(Subcommand)]
+pub enum ConfigAction {
+    /// Print every key with its value, its default and why.
+    Get { key: Option<String> },
+    /// Change one key; a share is a percent from 0 to 100, 0 turns it off.
+    Set { key: String, value: u64 },
+}
+
+struct ConfigKey {
+    name: &'static str,
+    default: u64,
+    max: u64,
+    reason: &'static str,
+}
+
+const CONFIG_KEYS: [ConfigKey; 3] = [
+    ConfigKey {
+        name: "context_warn_share",
+        default: agentbench_core::DEFAULT_CONTEXT_WARN_SHARE,
+        max: 100,
+        reason: "percent of the window at which a worker is told once to commit and write a handover; leaves room to finish before the stop",
+    },
+    ConfigKey {
+        name: "context_stop_share",
+        default: agentbench_core::DEFAULT_CONTEXT_STOP_SHARE,
+        max: 100,
+        reason: "percent of the window at which the turn ends as needs a fresh session; above the compaction line, below the provider error",
+    },
+    ConfigKey {
+        name: "degenerate_completions",
+        default: agentbench_core::DEFAULT_DEGENERATE_COMPLETIONS,
+        max: 1000,
+        reason: "identical or empty completions in a row that end the turn as route misbehaving",
+    },
+];
+
+fn config_value(model: &crate::agent::native::Model, key: &str) -> Option<u64> {
+    match key {
+        "context_warn_share" => Some(model.context_warn_share),
+        "context_stop_share" => Some(model.context_stop_share),
+        "degenerate_completions" => Some(model.degenerate_completions),
+        _ => None,
+    }
+}
+
+pub fn config_command(store: &Store, fallback: &crate::agent::native::Model, action: ConfigAction) -> Result<String, String> {
+    let mut model = saved_model(store, fallback);
+    if let ConfigAction::Set { key, value } = &action {
+        let spec = CONFIG_KEYS.iter().find(|k| k.name == key).ok_or_else(|| format!("unknown key {key}"))?;
+        if *value > spec.max {
+            return Err(format!("{key} is at most {}", spec.max));
+        }
+        match key.as_str() {
+            "context_warn_share" => model.context_warn_share = *value,
+            "context_stop_share" => model.context_stop_share = *value,
+            _ => model.degenerate_completions = *value,
+        }
+        let text = serde_json::to_string(&model).map_err(|e| e.to_string())?;
+        store.set_setting("model", &text).map_err(|e| e.0.to_string())?;
+    }
+    let wanted = match &action {
+        ConfigAction::Get { key } => key.clone(),
+        ConfigAction::Set { key, .. } => Some(key.clone()),
+    };
+    let mut lines = Vec::new();
+    for spec in CONFIG_KEYS.iter().filter(|k| wanted.as_deref().is_none_or(|w| w == k.name)) {
+        let value = config_value(&model, spec.name).unwrap_or(spec.default);
+        lines.push(format!("{} = {} (default {}: {})", spec.name, value, spec.default, spec.reason));
+    }
+    if lines.is_empty() {
+        return Err(format!("unknown key {}", wanted.unwrap_or_default()));
+    }
+    Ok(lines.join("\n"))
+}
+
 pub fn ctx_command(home: &std::path::Path, action: CtxAction) -> Result<String, String> {
     let db = std::env::var("AGENTBENCH_DB").map(PathBuf::from).unwrap_or_else(|_| home.join("agentbench.db"));
     let store = Store::open_with_memory(&db, crate::memory::default_root()).map_err(|e| e.0)?;
@@ -810,6 +885,11 @@ pub enum Command {
         name: Option<String>,
     },
     Agents,
+    /// Show or change the context settings of the native agent.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
     #[command(about = "The supervisor's questions log.")]
     Supervisor {
         #[command(subcommand)]
@@ -1818,6 +1898,10 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Work { .. } => unreachable!("handled before the store opens"),
         Command::Disk { .. } => unreachable!("handled before the store opens"),
         Command::Ctx { .. } => unreachable!("handled before the store opens"),
+        Command::Config { action } => {
+            println!("{}", config_command(&store, &config.model, action)?);
+            Ok(())
+        }
         Command::Autopilot { action } => {
             if let Some(a) = &action {
                 crate::autopilot::apply(&store, &a.patch()).map_err(|e| e.0)?;
@@ -2022,6 +2106,22 @@ mod tests {
     #[cfg(unix)]
     use agentbench_core::Trust;
     use serde_json::json;
+
+    #[test]
+    fn config_get_prints_the_defaults_and_set_changes_one_and_rejects_over_range() {
+        let store = crate::store::Store::memory().unwrap();
+        let fallback = crate::agent::native::Model::default();
+        let out = config_command(&store, &fallback, ConfigAction::Get { key: None }).unwrap();
+        assert!(out.contains("context_warn_share = 60 (default 60: "), "{out}");
+        assert!(out.contains("context_stop_share = 85 (default 85: "), "{out}");
+        assert!(out.contains("degenerate_completions = 3 (default 3: "), "{out}");
+        let out = config_command(&store, &fallback, ConfigAction::Set { key: "context_warn_share".into(), value: 50 }).unwrap();
+        assert!(out.contains("context_warn_share = 50"), "{out}");
+        assert_eq!(saved_model(&store, &fallback).context_warn_share, 50);
+        assert!(config_command(&store, &fallback, ConfigAction::Set { key: "context_stop_share".into(), value: 101 }).is_err());
+        assert!(config_command(&store, &fallback, ConfigAction::Set { key: "nope".into(), value: 1 }).is_err());
+        assert_eq!(saved_model(&store, &fallback).context_stop_share, 85);
+    }
 
     #[test]
     fn the_autopilot_command_prints_the_scaled_cap_and_the_reason() {
