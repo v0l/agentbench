@@ -446,7 +446,7 @@ impl Native {
 }
 
 /// The tools the tracker answers, through `Api`.
-pub const AGENTBENCH_TOOLS: [&str; 50] = [
+pub const AGENTBENCH_TOOLS: [&str; 52] = [
     "result_search",
     "result_get",
     "reply_to",
@@ -497,6 +497,8 @@ pub const AGENTBENCH_TOOLS: [&str; 50] = [
     "estimate_issue",
     "list_nodes",
     "main_checkout",
+    "set_model",
+    "list_models",
 ];
 
 /// How long `wait_for_session` waits when not told, and the longest it may.
@@ -808,6 +810,26 @@ fn agentbench_specs() -> Vec<Spec> {
                 json!({ "id": string("The session id, as list_sessions gives it"), "title": string("The new title") }),
                 &["id", "title"],
             ),
+        ),
+        Spec::new(
+            "set_model",
+            "Change the model (and optionally the effort) a session runs on: any session in this project's tree, including your own chat. A running turn is never cut; the change lands on its next turn. Refused for a session the user is driving. Takes a level name (low, med, high) or an exact model name from list_models. The answer names the model it resolved to, and says so when it is the project's most expensive model.",
+            object(
+                json!({
+                    "id": string("The session id, as list_sessions gives it"),
+                    "model": string("A level name (low, med, high) or an exact model name"),
+                    "effort": string("How hard it thinks: none, minimal, low, medium, high or xhigh. Optional"),
+                }),
+                &["id", "model"],
+            ),
+        ),
+        Spec::new(
+            "list_models",
+            "The server's model table for a project: for each level the exact model name it resolves to, whether the project sets it, its price per million input, cached and output tokens where the route reports one, its quota state and reset time, and the most expensive model this project may not use without an explicit yes.",
+            object(json!({
+                "project": string("The project, by name or id (supervisor chat only)"),
+                "agent": string("Which agent's models to read; defaults to your own"),
+            }), &[]),
         ),
         Spec::new(
             "user_asks",

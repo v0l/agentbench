@@ -438,7 +438,7 @@ impl StoreApi {
                 };
                 found.map_or(project, |w| w.project_id)
             }
-            "send_message" | "stop_session" | "close_session" | "rename_session"
+            "send_message" | "stop_session" | "close_session" | "rename_session" | "set_model"
             | "merge_branch" => s.session(session_id(args).ok()?).ok()?.project_id,
             "start_session" => match args.get("project").filter(|v| !v.is_null()) {
                 Some(v) => self.find_project(v).ok()?.id,
@@ -812,6 +812,23 @@ fn describe(tool: &str, args: &Value) -> String {
     if args == "{}" { verb.to_string() } else { format!("{verb} {args}") }
 }
 
+pub fn model_note(runner: &crate::tools::Handle, project: Id, asked: Option<&str>) -> Value {
+    let Some(asked) = asked.map(str::trim).filter(|m| !m.is_empty()) else {
+        return Value::Null;
+    };
+    let Ok(runner) = runner.get() else { return Value::Null };
+    let Ok(project) = runner.store().project(project) else { return Value::Null };
+    let Ok(choice) = runner.choice(&project.name, project.id, asked) else { return Value::Null };
+    let top = crate::models::top_model(runner.store(), project.id);
+    let note = crate::models::cost_note(&top, &choice.model);
+    json!({
+        "asked": asked,
+        "model": choice.model,
+        "level": choice.level,
+        "note": if note.is_empty() { Value::Null } else { Value::String(note) },
+    })
+}
+
 impl StoreApi {
     fn on_untrusted_issue(&self, me: &agentbench_core::Session) -> bool {
         me.issue_id.and_then(|i| self.store.issue(i).ok()).is_some_and(|i| i.trust.is_untrusted())
@@ -1091,7 +1108,7 @@ impl Api for StoreApi {
                     };
                     let _ = crate::github::outbox::propose(s, ask);
                 }
-                json!({ "filed": i.id, "title": i.title })
+                json!({ "filed": i.id, "title": i.title, "model": model_note(&self.runner, target, i.wanted_level().map(|l| l.as_str())) })
             }
             "estimate_issue" => {
                 let mut q = match args.get("id").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().trim_start_matches('#').parse().ok()))) {
@@ -1249,6 +1266,7 @@ impl Api for StoreApi {
                             "updated_at": x.updated_at,
                             "title": x.title,
                             "agent": x.agent,
+                            "model": x.model,
                             "status": x.status,
                             "worktree": branch,
                             "node": x.node,
@@ -1536,6 +1554,7 @@ impl Api for StoreApi {
                         }
                     }
                 };
+                let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
                 let agent = text(args, "agent").unwrap_or_else(|| me.agent.clone());
                 let prompt = text(args, "prompt").filter(|p| !p.trim().is_empty());
                 if prompt.is_none() && issue.is_none() {
@@ -1548,15 +1567,27 @@ impl Api for StoreApi {
                 let new = NewSession {
                     parent: Some(session),
                     project_id: project,
-                    agent,
-                    place,
+                    agent: agent.clone(),
+                    place: place.clone(),
                     title: text(args, "title"),
                     model: text(args, "model"),
                     issue_id: issue,
                     prompt,
                     attachments: Vec::new(),
                 };
-                let started = match runner.start_worker(new, args.get("force").and_then(Value::as_bool).unwrap_or(false)).map_err(|e| e.0)? {
+                let asked = new.model.clone().unwrap_or_default();
+                if !asked.trim().is_empty()
+                    && !force
+                    && let Ok(choice) = runner.choice(&agent, project, &asked)
+                    && !runner.top_model_allowed(project, &choice.model, false)
+                {
+                    return Err(format!(
+                        "model {} resolves to {} which is the most expensive model here; pass force: true to start it on it",
+                        asked,
+                        choice.model
+                    ));
+                }
+                let started = match runner.start_worker(new, force).map_err(|e| e.0)? {
                     crate::runner::Claim::Started(s) => s,
                     crate::runner::Claim::Taken(other) => {
                         return Err(format!(
@@ -1591,6 +1622,7 @@ impl Api for StoreApi {
                 "session": started.id,
                 "title": started.title,
                 "agent": started.agent,
+                "model": model_note(&self.runner, project, started.model.as_deref()),
                 "issue": s.session(started.id).map_err(|e| e.0)?.issue_id,
                 "worktree": s.worktree(started.worktree_id).ok().map(|w| w.label()),
                 "cwd": started.cwd,
@@ -1817,6 +1849,56 @@ impl Api for StoreApi {
                 let title = text(args, "title").ok_or("missing `title`")?;
                 s.set_title(other.id, &title, true).map_err(|e| e.0)?;
                 json!({ "renamed": other.id, "title": title.trim() })
+            }
+            "set_model" => {
+                let runner = self.runner.get()?;
+                let other = s.session(session_id(args)?).map_err(|e| e.0)?;
+                self.reaches(&me, &other)?;
+                if other.id != session
+                    && other.parent == Some(session)
+                    && sup
+                    && crate::autopilot::user_driven(s, &other)
+                {
+                    return Err(format!(
+                        "refused: the user wrote to session {} after your last involvement, so they are driving it; its model is theirs to change",
+                        other.id
+                    ));
+                }
+                let model = text(args, "model").filter(|m| !m.trim().is_empty()).ok_or("missing `model`")?;
+                let (changed, choice) = runner.set_session_model(other.id, &model)?;
+                if let Some(effort) = text(args, "effort").filter(|e| !e.trim().is_empty()) {
+                    let effort = effort.trim().to_lowercase();
+                    if !agentbench_core::EFFORTS.contains(&effort.as_str()) {
+                        return Err(format!("thinking is one of {}", agentbench_core::EFFORTS.join(", ")));
+                    }
+                    runner.store().set_effort(other.id, Some(effort.as_str())).map_err(|e| e.0)?;
+                }
+                let top = crate::models::top_model(s, other.project_id);
+                let note = crate::models::cost_note(&top, &choice.model);
+                let moved_on = !note.is_empty();
+                let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+                if moved_on && !force {
+                    return Err(format!(
+                        "refused: {} is the most expensive model here, so nothing moves onto it without an explicit yes. Pass force: true to move it on anyway.",
+                        choice.model
+                    ));
+                }
+                json!({
+                    "session": changed.id,
+                    "asked": choice.asked,
+                    "model": choice.model,
+                    "level": choice.level,
+                    "effort": changed.effort,
+                    "status": changed.status,
+                    "running": runner.is_running(changed.id),
+                    "note": if moved_on { note } else { String::new() },
+                })
+            }
+            "list_models" => {
+                let runner = self.runner.get()?;
+                let agent = text(args, "agent").map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).unwrap_or_else(|| me.agent.clone());
+                let table = crate::models::table(&runner, &agent, project);
+                serde_json::to_value(&table).map_err(|e| e.to_string())?
             }
             "remember" => {
                 let topic = text(args, "topic").map(|t| t.trim().to_string()).unwrap_or_default();
@@ -2125,12 +2207,6 @@ impl Api for StoreApi {
                         ),
                     }),
                 }
-            }
-            "set_model" => {
-                let model = text(args, "model").filter(|m| !m.trim().is_empty());
-                s.set_model(session, model.as_deref().map(str::trim)).map_err(|e| e.0)?;
-                self.touched();
-                json!({ "model": model })
             }
             other => return Err(format!("no agentbench tool called {other}")),
         };
@@ -3343,6 +3419,104 @@ mod tests {
         assert_eq!(got["comments"].as_array().unwrap().len(), 20);
         assert_eq!(got["comments"][0]["body"], "c10");
         assert_eq!(got["comments_total"], 30);
+    }
+
+    fn with_runner(b: &Boss, base: crate::agent::native::Model) -> (StoreApi, crate::runner::Runner) {
+        let runner = crate::runner::Runner::new(b.s.clone(), vec![]);
+        *runner.base.lock().unwrap_or_else(|e| e.into_inner()) =
+            crate::runner::Base { model: Some(base), ..Default::default() };
+        let api = StoreApi::notifying(b.s.clone(), Default::default(), runner.tools_handle());
+        (api, runner)
+    }
+
+    fn base_model() -> crate::agent::native::Model {
+        crate::agent::native::Model {
+            model: "code".into(),
+            low: crate::agent::native::Level { model: "code-low".into(), ..Default::default() },
+            medium: crate::agent::native::Level { model: "code-med".into(), ..Default::default() },
+            high: crate::agent::native::Level { model: "code-x-high".into(), ..Default::default() },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn set_model_moves_an_idle_session_and_names_what_it_resolved_to() {
+        let b = boss();
+        let (api, _runner) = with_runner(&b, base_model());
+        b.s.set_setting(agentbench_core::TOP_MODEL_SETTING, "code-x-high").unwrap();
+        let out = api
+            .call("set_model", &json!({"id": b.worker.to_string(), "model": "high", "force": true}), b.boss)
+            .unwrap();
+        assert_eq!(out["model"], "code-x-high");
+        assert_eq!(b.s.session(b.worker).unwrap().model.as_deref(), Some("code-x-high"));
+        assert!(out["note"].as_str().unwrap().contains("most expensive"), "{out}");
+        let feed: Vec<String> = b.s.autopilot_log(20).unwrap().into_iter().map(|a| a.text).collect();
+        assert!(feed.iter().any(|l| l.contains("code-x-high")), "{feed:?}");
+        let low = api.call("set_model", &json!({"id": b.worker.to_string(), "model": "low"}), b.boss).unwrap();
+        assert_eq!(low["model"], "code-low");
+        assert_eq!(low["note"], json!(""));
+    }
+
+    #[test]
+    fn set_model_refuses_a_model_the_server_cannot_name_and_lists_its_own() {
+        let b = boss();
+        let (api, _runner) = with_runner(&b, base_model());
+        let why = api
+            .call("set_model", &json!({"id": b.worker.to_string(), "model": "no-such-model"}), b.boss)
+            .unwrap_err();
+        assert!(why.contains("code-low"), "{why}");
+        assert!(why.contains("code-med") && why.contains("code-x-high"), "{why}");
+        assert_eq!(b.s.session(b.worker).unwrap().model, None, "a refused change left the session alone");
+    }
+
+    #[test]
+    fn the_top_model_blocks_a_start_and_an_explicit_yes_passes_it() {
+        let b = boss();
+        let (api, runner) = with_runner(&b, base_model());
+        b.s.set_setting(agentbench_core::TOP_MODEL_SETTING, "code-x-high").unwrap();
+        assert!(!runner.top_model_allowed(b.project, "code-x-high", false));
+        assert!(runner.top_model_allowed(b.project, "code-x-high", true));
+        assert!(runner.top_model_allowed(b.project, "code-low", false));
+        let why = api
+            .call(
+                "start_session",
+                &json!({"prompt": "go", "model": "high"}),
+                b.boss,
+            )
+            .unwrap_err();
+        assert!(why.contains("most expensive"), "{why}");
+    }
+
+    #[test]
+    fn list_models_names_the_model_of_every_level_with_its_price() {
+        let b = boss();
+        let (api, _runner) = with_runner(&b, base_model());
+        let table = api.call("list_models", &json!({"agent": "native"}), b.boss).unwrap();
+        let rows = table["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["level"], "low");
+        assert_eq!(rows[0]["model"], "code-low");
+        assert_eq!(rows[1]["level"], "med");
+        assert_eq!(rows[1]["model"], "code-med");
+        assert_eq!(rows[2]["level"], "high");
+        assert_eq!(rows[2]["model"], "code-x-high");
+        assert_eq!(table["top_model"], "");
+        assert_eq!(table["top_model"], "");
+    }
+
+    #[test]
+    fn set_model_refuses_a_session_the_user_is_driving() {
+        let b = boss();
+        let (api, _runner) = with_runner(&b, base_model());
+        let dir = tempfile::tempdir().unwrap();
+        let sup = crate::projects::ensure_supervisor(&b.s, &dir.path().join("sup")).unwrap();
+        let child = b.s.add_session(b.s.main_worktree(sup.id).unwrap().id, "native", "child", None, None).unwrap();
+        b.s.set_parent(child.id, Some(b.boss)).unwrap();
+        crate::autopilot::mark_human(&b.s, &b.s.session(child.id).unwrap());
+        let why = api.call("set_model", &json!({"id": child.id.to_string(), "model": "low"}), b.boss).unwrap_err();
+        assert!(why.contains("they are driving it"), "{why}");
+        let own = api.call("set_model", &json!({"id": b.boss.to_string(), "model": "low"}), b.boss).unwrap();
+        assert_eq!(own["model"], "code-low", "the user's own session is never refused");
     }
 
     #[test]

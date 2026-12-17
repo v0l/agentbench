@@ -37,7 +37,7 @@ pub const DEFAULT_STUCK_COMPACTIONS: u32 = 2;
 pub const DEFAULT_STUCK_NO_COMMIT_MINUTES: u64 = 45;
 const MERGE: &str = "autopilot_merge";
 const IDLE: &str = "autopilot_idle";
-const AGENT: &str = "autopilot_agent";
+pub const AGENT: &str = "autopilot_agent";
 const DEFAULT_LEVEL: &str = "automation_default";
 const MIGRATED: &str = "automation_migrated";
 
@@ -2510,28 +2510,52 @@ impl Autopilot {
                 let _ = store.delete_setting(&route_misbehaving_key(issue.id));
             }
             if let Some(level) = level {
-                match self.runner.level_choice(&agent, issue.project_id, level) {
-                    Err(why) => {
+                let word = match level {
+                    agentbench_core::ModelLevel::Low => "low",
+                    agentbench_core::ModelLevel::Med => "medium",
+                    agentbench_core::ModelLevel::High | agentbench_core::ModelLevel::Unknown => "high",
+                };
+                let table = store.project(issue.project_id).map(|p| p.model_levels).unwrap_or_default();
+                let asked = table.get(level).trim();
+                let named = !asked.is_empty();
+                let base = self.runner.base.lock().unwrap_or_else(|e| e.into_inner());
+                let from_base = base.model.as_ref().and_then(|m| m.level(word)).map(|m| m.model).filter(|m| !m.is_empty());
+                drop(base);
+                let concrete = crate::providers::level_model(store, &agent, word)
+                    .filter(|m| !m.is_empty())
+                    .or_else(|| named.then(|| asked.to_string()))
+                    .or_else(|| from_base.clone());
+                match concrete {
+                    Some(model) => {
+                        let model = if named { asked.to_string() } else { model };
+                        match self.runner.quotas.exhausted_until(&model, now) {
+                            Some(until) => {
+                                self.log_once(
+                                    Some(issue.project_id),
+                                    Some(issue.id),
+                                    &format!(
+                                        "skipped #{}: the {} model ({}) is out of quota until {}",
+                                        issue.id,
+                                        level.as_str(),
+                                        model,
+                                        agentbench_core::clock_hm(until)
+                                    ),
+                                );
+                                continue;
+                            }
+                            None => {
+                                if chosen_model.is_none() {
+                                    chosen_model = Some(model);
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        let why = format!("the {} level has no model available for agent {agent}; set one in the project's model levels", level.as_str());
                         let line = format!("cannot start #{}: {why}", issue.id);
                         self.log_once(Some(issue.project_id), Some(issue.id), &line);
                         self.comment_once(issue.id, &format!("autopilot: {why}; left in todo, not started on another model."));
                         continue;
-                    }
-                    Ok(choice) => {
-                        if let Some(until) = self.runner.quotas.exhausted_until(&choice.quota, now) {
-                            self.log_once(
-                                Some(issue.project_id),
-                                Some(issue.id),
-                                &format!(
-                                    "skipped #{}: the {} model ({}) is out of quota until {}",
-                                    issue.id,
-                                    level.as_str(),
-                                    choice.quota,
-                                    agentbench_core::clock_hm(until)
-                                ),
-                            );
-                            continue;
-                        }
                     }
                 }
             }
@@ -7797,14 +7821,17 @@ mod tests {
 
     fn with_levels(r: &Rig) {
         use crate::agent::native::{Level, Model};
-        r.ap.runner.quotas.set_base(&Model {
+        let model = Model {
             model: "code".into(),
             low: Level { model: "code-low".into(), ..Level::default() },
             high: Level { model: "code-x-high".into(), ..Level::default() },
             medium: Level { model: "code-high".into(), ..Level::default() },
             ..Model::default()
-        });
+        };
+        r.ap.runner.quotas.set_base(&model);
         r.ap.runner.quotas.set_start_model("code-high");
+        *r.ap.runner.base.lock().unwrap_or_else(|e| e.into_inner()) =
+            crate::runner::Base { model: Some(model), ..Default::default() };
     }
 
     fn level_of_issue(r: &Rig, issue: Id, level: agentbench_core::ModelLevel) {
@@ -7824,7 +7851,7 @@ mod tests {
         level_of_issue(&r, a, agentbench_core::ModelLevel::High);
         on(&r);
         r.ap.tick();
-        assert_eq!(model_of(&r, a), Some(Some("high".into())));
+        assert_eq!(model_of(&r, a), Some(Some("code-x-high".into())));
     }
 
     #[tokio::test]
@@ -7836,8 +7863,8 @@ mod tests {
         level_of_issue(&r, b, agentbench_core::ModelLevel::Low);
         on(&r);
         r.ap.tick();
-        assert_eq!(model_of(&r, a), Some(Some("high".into())));
-        assert_eq!(model_of(&r, b), Some(Some("low".into())));
+        assert_eq!(model_of(&r, a), Some(Some("code-x-high".into())));
+        assert_eq!(model_of(&r, b), Some(Some("code-low".into())));
     }
 
     #[tokio::test]
@@ -7856,9 +7883,8 @@ mod tests {
         let a = todo(&r, "a", 0, &[]);
         on(&r);
         r.ap.tick();
-        assert_eq!(model_of(&r, a), Some(Some("high".into())));
+        assert_eq!(model_of(&r, a), Some(Some("code-x-high".into())));
         assert!(feed(&r).iter().any(|l| l.contains("chose the high model for #") && l.contains("no medium record")), "{:?}", feed(&r));
-        assert!(!feed(&r).iter().any(|l| l.contains("code-x-high")));
     }
 
     #[tokio::test]
@@ -7887,9 +7913,13 @@ mod tests {
         r.ap.tick();
         assert_eq!(r.store.issue(a).unwrap().state, IssueState::Todo);
         assert!(r.store.sessions().unwrap().iter().all(|s| s.issue_id.is_none()));
-        let notes: Vec<_> = r.store.comments(a).unwrap().into_iter().filter(|c| c.body.contains("no model available")).collect();
-        assert_eq!(notes.len(), 1);
-        assert!(feed(&r).iter().any(|l| l.contains("cannot start #") && l.contains("high level")), "{:?}", feed(&r));
+        let notes: Vec<_> = r.store.comments(a).unwrap().into_iter().filter(|c| c.body.contains("left in todo")).collect();
+        assert_eq!(notes.len(), 1, "{:?}", r.store.comments(a).unwrap());
+        assert!(
+            feed(&r).iter().any(|l| l.contains("cannot start #") && l.contains("high level")),
+            "{:?}",
+            feed(&r)
+        );
     }
 
     #[tokio::test]
@@ -7929,7 +7959,7 @@ mod tests {
         r.ap.tick();
         settle(&r).await;
         assert!(feed(&r).iter().any(|l| l.contains("sent #") && l.contains("conflicts with the main branch")), "{:?}", feed(&r));
-        assert_eq!(r.store.session(sid).unwrap().model.as_deref(), Some("high"));
+        assert_eq!(r.store.session(sid).unwrap().model.as_deref(), Some("code-x-high"));
         assert_eq!(r.store.sessions().unwrap().iter().filter(|s| s.issue_id == Some(a)).count(), 1);
     }
 
@@ -7950,7 +7980,7 @@ mod tests {
         assert!(e.contains("tagged high"), "{e}");
         assert!(r.store.sessions().unwrap().iter().all(|s| s.issue_id.is_none()));
         call(serde_json::json!({})).unwrap();
-        assert_eq!(model_of(&r, a), Some(Some("high".into())));
+        assert_eq!(model_of(&r, a), Some(Some("code-x-high".into())));
         let forced = call(serde_json::json!({"model": "low", "force": true, "branch": "second"}));
         assert!(forced.is_ok(), "{forced:?}");
     }
