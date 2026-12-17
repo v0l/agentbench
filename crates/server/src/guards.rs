@@ -95,7 +95,7 @@ pattern = '''(?i)\bgit\s+push\b[^\n;&|]*(\s(origin\s+)?(main|master)\b|:(main|ma
 require_field = "_brief"
 require = '^\(user chat\)$'
 action = "refuse"
-message = "Workers never push to main or master, force push or delete remote branches: they commit on their branch and the supervisor or autopilot merges."
+message = "Workers never push to main or master, force push or delete remote branches: they commit on their branch and the supervisor or autopilot merges. Ask the supervisor to run merge_branch or push."
 
 [[rule]]
 id = "no-bash-file-edits"
@@ -321,6 +321,12 @@ mod tests {
 
     fn bash(cmd: &str, brief: &str, untrusted: &str) -> Option<String> {
         matches(&rules(), "bash", &json!({"command": cmd, "_brief": brief, "_untrusted": untrusted})).map(|h| h.id)
+    }
+
+    #[test]
+    fn the_push_refusal_names_the_supervisor_way() {
+        let h = matches(&rules(), "bash", &json!({"command": "git push origin main", "_brief": "Fix the bug", "_untrusted": "no"})).unwrap();
+        assert!(h.message.contains("Ask the supervisor to run merge_branch or push"), "{}", h.message);
     }
 
     #[test]
