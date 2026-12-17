@@ -1700,7 +1700,17 @@ impl Runner {
             return Ok(());
         }
         if !self.draining() {
+            drop(all);
             self.refresh_node_main(session);
+            all = self.live();
+            if let Some(l) = all.get(&session.id) {
+                l.inbox.lock().unwrap_or_else(|e| e.into_inner()).push(first);
+                drop(all);
+                self.wake_paused_session(session.id);
+                self.store.touch_session(session.id)?;
+                self.changed.notify_waiters();
+                return Ok(());
+            }
         }
         if self.draining() {
             drop(all);

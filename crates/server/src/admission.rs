@@ -116,6 +116,7 @@ pub struct Readings {
     pub swap_space_pct: Option<f32>,
     pub swap_rate: Option<f32>,
     pub mem_available: Option<u64>,
+    pub mem_total: Option<u64>,
     pub largest_worker: Option<u64>,
     pub memory_stall: Option<(f32, f32)>,
     pub owners: BTreeMap<Measure, Whose>,
@@ -216,7 +217,6 @@ pub struct History {
     pub state: PressureState,
     pub since: i64,
     pub foreign: bool,
-    pub recover: Option<(u32, i64)>,
     held: BTreeMap<Measure, i64>,
     calm_since: Option<i64>,
     critical_quiet_since: Option<i64>,
@@ -236,7 +236,6 @@ impl History {
         &mut self,
         r: &Readings,
         l: &Limits,
-        configured: u32,
         now: i64,
     ) -> Option<(PressureState, PressureState)> {
         self.now = now;
@@ -283,10 +282,6 @@ impl History {
         to.map(|to| {
             self.state = to;
             self.since = now;
-            self.recover = match to {
-                PressureState::Ok => Some((pressure_cap(configured), now)),
-                _ => None,
-            };
             (from, to)
         })
     }
@@ -310,8 +305,23 @@ pub struct Decision {
     pub reason: Reason,
 }
 
-pub fn pressure_cap(configured: u32) -> u32 {
-    (configured / 2).max(1).min(configured)
+pub fn ram_excess_bytes(r: &Readings, l: &Limits) -> Option<u64> {
+    let total = r.mem_total?;
+    let (ten, sixty) = over(r.ram, l.line(Measure::Ram))?;
+    let pct = ten.min(sixty) - l.line(Measure::Ram);
+    Some((total as f64 * f64::from(pct.max(0.0)) / 100.0) as u64)
+}
+
+pub fn held_back(r: &Readings, l: &Limits, configured: u32) -> u32 {
+    let by_memory = match (ram_excess_bytes(r, l), r.largest_worker) {
+        (Some(excess), Some(worker)) if worker > 0 => excess.div_ceil(worker).min(u64::from(u32::MAX)) as u32,
+        _ => 0,
+    };
+    by_memory.max(1).min(configured.saturating_sub(1))
+}
+
+pub fn pressure_cap(r: &Readings, l: &Limits, configured: u32) -> u32 {
+    configured - held_back(r, l, configured)
 }
 
 fn notes_for(r: &Readings, l: &Limits) -> Vec<String> {
@@ -416,17 +426,11 @@ pub fn admission(
     let effective_cap = match h.state {
         PressureState::Critical => 0,
         PressureState::Pressure => {
-            let base = pressure_cap(configured_cap);
+            let base = pressure_cap(r, l, configured_cap);
             let cap = if h.foreign { base.max(running.min(configured_cap)) } else { base };
             if configured_cap == 0 { 0 } else { cap.max(1) }
         }
-        _ => match h.recover {
-            Some((base, at)) => {
-                let steps = ((h.now - at).max(0) / l.step_ms.max(1)) as u32;
-                base.saturating_add(steps).min(configured_cap)
-            }
-            None => configured_cap,
-        },
+        _ => configured_cap,
     };
     Decision { admit: running < effective_cap, effective_cap, reason }
 }
