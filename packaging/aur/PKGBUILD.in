@@ -15,13 +15,8 @@ provides=('agentbench' 'agentbench-server')
 conflicts=('agentbench' 'agentbench-server')
 options=('!debug')
 _asset=agentbench-v$pkgver
-_raw=https://raw.githubusercontent.com/v0l/agentbench/v$pkgver
-source=("agentbench-$pkgver.desktop::$_raw/packaging/linux/agentbench.desktop"
-        "agentbench-worker-$pkgver.service::$_raw/packaging/linux/agentbench-worker.service"
-        "agentbench-$pkgver.png::$_raw/crates/app/assets/icon-256.png")
 source_x86_64=("$_asset-x86_64-unknown-linux-gnu.tar.gz::https://github.com/v0l/agentbench/releases/download/v$pkgver/$_asset-x86_64-unknown-linux-gnu.tar.gz")
 source_aarch64=("$_asset-aarch64-unknown-linux-gnu.tar.gz::https://github.com/v0l/agentbench/releases/download/v$pkgver/$_asset-aarch64-unknown-linux-gnu.tar.gz")
-sha256sums=('SKIP' 'SKIP' 'SKIP')
 sha256sums_x86_64=('@SHA256_X86_64@')
 sha256sums_aarch64=('@SHA256_AARCH64@')
 
@@ -32,8 +27,8 @@ package() {
     done
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 README.md "$pkgdir/usr/share/doc/agentbench/README.md"
-    install -Dm644 "$srcdir/agentbench-$pkgver.desktop" "$pkgdir/usr/share/applications/agentbench.desktop"
-    install -Dm644 "$srcdir/agentbench-$pkgver.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/agentbench.png"
-    install -Dm644 "$srcdir/agentbench-worker-$pkgver.service" "$pkgdir/usr/lib/systemd/user/agentbench-worker.service"
+    install -Dm644 agentbench.desktop "$pkgdir/usr/share/applications/agentbench.desktop"
+    install -Dm644 icon-256.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/agentbench.png"
+    install -Dm644 agentbench-worker.service "$pkgdir/usr/lib/systemd/user/agentbench-worker.service"
     sed -i 's|%h/.cargo/bin/agentbench-server|/usr/bin/agentbench-server|' "$pkgdir/usr/lib/systemd/user/agentbench-worker.service"
 }
