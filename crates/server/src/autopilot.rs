@@ -2489,6 +2489,7 @@ pub enum Unshipped {
     MainDirty(String, Vec<String>),
     WorktreeDirty(String),
     WrongBranch(String),
+    ProtectedNoPr(String),
 }
 
 impl Unshipped {
@@ -2499,7 +2500,8 @@ impl Unshipped {
             Unshipped::Failed(why)
             | Unshipped::MissingBranch(why)
             | Unshipped::WorktreeDirty(why)
-            | Unshipped::WrongBranch(why) => why.clone(),
+            | Unshipped::WrongBranch(why)
+            | Unshipped::ProtectedNoPr(why) => why.clone(),
             Unshipped::MainDirty(kind, files) => {
                 format!("the main checkout has {kind}: {}", files.join("; "))
             }
@@ -2563,6 +2565,11 @@ fn explain(un: &Unshipped, branch: &str, main: &str) -> Option<Explained> {
         }),
         Unshipped::WrongBranch(why) => Some(Explained {
             cause: "d, the main checkout is on the wrong branch",
+            detail: clip(why, 600),
+            tell: None,
+        }),
+        Unshipped::ProtectedNoPr(why) => Some(Explained {
+            cause: "e, main is protected and this project opens no pull requests",
             detail: clip(why, 600),
             tell: None,
         }),
@@ -2783,7 +2790,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
             let _ = crate::git::reset_hard(work, b);
         }
         drop(temp);
-        return Err(Unshipped::Failed(format!(
+        return Err(Unshipped::ProtectedNoPr(format!(
             "{main_name} is protected, {PROTECTED_NEVER} and this project opens no pull requests, so a human decides; the push was refused: {}",
             clip(e, 300)
         )));
