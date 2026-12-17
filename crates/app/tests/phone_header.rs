@@ -4,7 +4,7 @@ use egui_kittest::Harness;
 mod common;
 use common::*;
 
-const DESKTOP_HEADER_MAX: f32 = 133.0;
+const DESKTOP_HEADER: f32 = 133.0;
 const TITLE: &str = "Worker retries the failed tool call after the provider drops the stream mid reply";
 
 fn quota(model: &str, now: i64) -> agentbench_core::Quota {
@@ -87,5 +87,5 @@ fn the_phone_header_has_no_empty_row_and_the_transcript_starts_high() {
 #[test]
 fn the_desktop_header_is_measured() {
     let (top, _) = measure([1280.0, 800.0], "header-desktop-1280");
-    assert!(top <= DESKTOP_HEADER_MAX, "the desktop header is {top}px, at most {DESKTOP_HEADER_MAX}px");
+    assert_eq!(top, DESKTOP_HEADER, "the desktop header is {top}px");
 }
