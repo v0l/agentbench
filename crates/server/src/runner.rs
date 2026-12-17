@@ -647,9 +647,6 @@ impl Runner {
         Ok(LevelChoice { session: Some(choice.model.clone()), quota: choice.model, note })
     }
 
-    /// What a saved model name means on this server: a level word, a name in the project's level
-    /// table, or a model id taken as it is. An empty ask is the agent's own default. The error
-    /// names the models this server can run for the agent.
     pub fn choice(&self, agent: &str, project: Id, asked: &str) -> Result<agentbench_core::ModelChoice, String> {
         let table = self.store.project(project).map(|p| p.model_levels).unwrap_or_default();
         let default = self.agent_default(agent);
@@ -669,8 +666,6 @@ impl Runner {
         }
     }
 
-    /// Whether this name is one the server can run: a level it has, or a model its list or the
-    /// agent's own default names.
     fn known(&self, agent: &str, choice: &agentbench_core::ModelChoice) -> bool {
         let base = self.base.lock().unwrap_or_else(|e| e.into_inner()).model.clone();
         let own = |level: &str| base.as_ref().and_then(|m| m.level(level)).map(|m| m.model);
@@ -720,7 +715,6 @@ impl Runner {
         )
     }
 
-    /// The model the server would run for this agent and level word, without asking anything.
     pub fn concrete(&self, agent: &str, project: Id, word: &str) -> Option<String> {
         let table = self.store.project(project).map(|p| p.model_levels).unwrap_or_default();
         let named = match word {
@@ -736,7 +730,6 @@ impl Runner {
         concrete(self, agent, &agentbench_core::ModelChoice { model: named, ..choice })
     }
 
-    /// The model names the project's own table sets, by level.
     pub fn table_name(&self, project: Id, level: agentbench_core::ModelLevel) -> String {
         self.store
             .project(project)
@@ -744,7 +737,6 @@ impl Runner {
             .unwrap_or_default()
     }
 
-    /// Which levels the project names itself.
     pub fn levels_set(&self, project: Id) -> Vec<String> {
         let Ok(project) = self.store.project(project) else { return Vec::new() };
         let table = &project.model_levels;
@@ -756,13 +748,10 @@ impl Runner {
             .collect()
     }
 
-    /// The model a session would run on if asked for this, without changing anything.
     pub fn preview(&self, session: &agentbench_core::Session, asked: &str) -> Result<agentbench_core::ModelChoice, String> {
         self.choice(&session.agent, session.project_id, asked)
     }
 
-    /// Whether an automatic start may use this model: the project's top model, or the global one
-    /// when the project sets none, may not be used by the autopilot without an explicit yes.
     pub fn top_model_allowed(&self, project: Id, model: &str, force: bool) -> bool {
         force || model.is_empty() || crate::models::top_model(&self.store, project) != model
     }
@@ -773,8 +762,6 @@ impl Runner {
         own("medium").or_else(|| own("high")).unwrap_or_default()
     }
 
-    /// Change a session's model, from the next turn on. A running turn is never cut: the runner
-    /// reads the saved name when it starts a turn.
     pub fn set_session_model(
         &self,
         id: SessionId,

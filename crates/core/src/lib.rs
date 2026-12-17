@@ -330,8 +330,6 @@ pub struct Project {
     pub post_mode: PostMode,
     #[serde(default)]
     pub model_levels: ModelLevels,
-    /// The most expensive model this project's workers may not run on without an explicit yes.
-    /// Empty leaves the global `top_model` setting to decide.
     #[serde(default)]
     pub top_model: String,
     #[serde(default)]
@@ -2273,7 +2271,6 @@ pub struct SessionPatch {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_system: Option<bool>,
-    /// A level name or an exact model name; empty goes back to the agent's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
