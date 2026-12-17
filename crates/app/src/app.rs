@@ -3196,15 +3196,15 @@ impl App {
         let Some(o) = self.overview.as_ref() else { return Vec::new() };
         let mut out = self.listed_issues();
         if !o.list_issues.is_empty() {
-            let have: std::collections::HashSet<Id> = out.iter().map(|i| i.id).collect();
-            out.extend(
-                self.issue_store
-                    .extra_rows()
-                    .into_iter()
-                    .map(|r| r.into_issue())
-                    .chain(self.issue_store.done_values())
-                    .filter(|i| !have.contains(&i.id)),
-            );
+            let mut have: std::collections::HashSet<Id> = out.iter().map(|i| i.id).collect();
+            let extra: Vec<Issue> = self
+                .issue_store
+                .extra_rows()
+                .into_iter()
+                .map(|r| r.into_issue())
+                .chain(self.issue_store.done_values())
+                .collect();
+            out.extend(extra.into_iter().filter(|i| have.insert(i.id)));
         }
         let open: std::collections::HashSet<Id> = out.iter().map(|i| i.id).collect();
         for id in o.issues.iter().map(|i| i.id).filter(|id| !open.contains(id)) {
@@ -4445,7 +4445,7 @@ impl App {
 
     fn issues(&mut self, ui: &mut Ui) {
         if let Some(id) = self.detail {
-            let found = self.listed_issues().into_iter().find(|i| i.id == id);
+            let found = self.issues_tagged().into_iter().find(|i| i.id == id);
             match found {
                 Some(issue) => return self.issue_pane(ui, issue),
                 None if self.awaiting_issue(id) => {
