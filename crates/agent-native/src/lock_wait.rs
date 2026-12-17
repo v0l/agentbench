@@ -2,7 +2,14 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const LOCK_SUFFIX: &str = ".cargo-lock";
+const LOCK_PREFIX: &str = ".cargo-";
+const LOCK_SUFFIX: &str = "lock";
+
+pub fn is_cargo_lock(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with(LOCK_PREFIX) && n.ends_with(LOCK_SUFFIX))
+}
 
 pub type Noted = Arc<Mutex<Option<String>>>;
 
@@ -72,7 +79,7 @@ pub fn cargo_lock_note(root: u32) -> Option<String> {
         .flatten()
         .filter(|fd| std::fs::metadata(fd.path()).is_ok_and(|m| m.ino() == inode))
         .filter_map(|fd| std::fs::read_link(fd.path()).ok())
-        .any(|path| path.to_string_lossy().ends_with(LOCK_SUFFIX));
+        .any(|path| is_cargo_lock(&path));
     if !holds_cargo_lock {
         return None;
     }
@@ -123,6 +130,15 @@ pub(crate) mod tests {
     use super::*;
 
     const LOCKS: &str = "1: FLOCK  ADVISORY  WRITE 4100 00:2f:777 0 EOF\n1: -> FLOCK  ADVISORY  WRITE 4200 00:2f:777 0 EOF\n2: POSIX  ADVISORY  WRITE 9 08:01:5 0 EOF\n";
+
+    #[test]
+    fn the_cargo_lock_files_are_recognised_by_name() {
+        use std::path::Path;
+        assert!(is_cargo_lock(Path::new("/t/debug/.cargo-lock")));
+        assert!(is_cargo_lock(Path::new("/t/debug/.cargo-build-lock")));
+        assert!(is_cargo_lock(Path::new("/t/debug/.cargo-artifact-lock")));
+        assert!(!is_cargo_lock(Path::new("/t/debug/lockfile")));
+    }
 
     #[test]
     fn a_blocked_waiter_in_the_tree_names_the_holder() {
@@ -176,7 +192,7 @@ pub(crate) mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let lock = dir.path().join(".cargo-lock");
+        let lock = dir.path().join(".cargo-build-lock");
         let mut holder = hold(&lock);
         let holder_pid = holder.id();
         assert!(held(&lock).await, "the holder never took the lock");

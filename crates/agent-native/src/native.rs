@@ -5186,7 +5186,7 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let lock = dir.path().join(".cargo-lock");
+        let lock = dir.path().join(".cargo-build-lock");
         let mut holder = hold(&lock);
         let holder_pid = holder.id();
         assert!(held(&lock).await, "the holder never took the lock");
