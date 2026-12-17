@@ -4372,6 +4372,23 @@ pub(crate) async fn bash_stream(
     stop: &tokio_util::sync::CancellationToken,
     sink: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
 ) -> Result<String, String> {
+    let slow = Duration::from_secs(agentbench_core::commands::SLOW_SECS);
+    bash_stream_slow(cwd, command, limit, limits, shell, session, env, stop, sink, slow).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn bash_stream_slow(
+    cwd: &Path,
+    command: &str,
+    limit: Duration,
+    limits: super::limits::Limits,
+    shell: agent_core::shell::Shell,
+    session: agentbench_core::SessionId,
+    env: &[(String, String)],
+    stop: &tokio_util::sync::CancellationToken,
+    sink: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+    slow: Duration,
+) -> Result<String, String> {
     if command.trim().is_empty() {
         return Err("`command` is empty".into());
     }
@@ -4419,7 +4436,7 @@ pub(crate) async fn bash_stream(
     let (err_task, err_buf) = read(child.stderr.take().map(|p| Box::new(p) as _));
     let mut over_memory = None;
     let root_pid = child.id();
-    let lock_watch = root_pid.map(|pid| crate::lock_wait::watch(pid, Duration::from_secs(agentbench_core::commands::SLOW_SECS)));
+    let lock_watch = root_pid.map(|pid| crate::lock_wait::watch(pid, slow));
     let status = tokio::select! {
         s = child.wait() => s.ok(),
         _ = tokio::time::sleep(limit) => None,
@@ -5159,6 +5176,41 @@ mod tests {
             .filter(|m| m["role"] == "tool")
             .map(|m| m["content"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_result_ends_with_the_cargo_lock_holder_while_it_waits() {
+        use crate::lock_wait::tests::{flock_missing, hold, held};
+        if flock_missing() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join(".cargo-lock");
+        let mut holder = hold(&lock);
+        let holder_pid = holder.id();
+        assert!(held(&lock).await, "the holder never took the lock");
+        let c = context();
+        let ran = bash_stream_slow(
+            dir.path(),
+            &format!("flock {} true", lock.display()),
+            Duration::from_secs(3),
+            crate::limits::Limits::default(),
+            agent_core::shell::Shell::current(),
+            c.session,
+            &[],
+            &tokio_util::sync::CancellationToken::new(),
+            None,
+            Duration::from_millis(100),
+        )
+        .await;
+        let _ = holder.kill();
+        let _ = holder.wait();
+        let text = ran.unwrap_err();
+        let line = format!("[waiting for the cargo lock held by pid {holder_pid} (cmd ");
+        assert!(text.contains(&line), "{text}");
+        assert!(text.contains("sleep 30)]"), "{text}");
+        assert!(!text.contains("(cmd \n"), "{text}");
     }
 
     #[cfg(unix)]

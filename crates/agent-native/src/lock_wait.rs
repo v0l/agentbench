@@ -119,7 +119,7 @@ fn descendants(root: u32) -> HashSet<u32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const LOCKS: &str = "1: FLOCK  ADVISORY  WRITE 4100 00:2f:777 0 EOF\n1: -> FLOCK  ADVISORY  WRITE 4200 00:2f:777 0 EOF\n2: POSIX  ADVISORY  WRITE 9 08:01:5 0 EOF\n";
@@ -132,36 +132,69 @@ mod tests {
         assert_eq!(contended(&entries, &HashSet::from([1])), None);
     }
 
+    pub(crate) async fn until(mut ok: impl FnMut() -> bool) -> bool {
+        for _ in 0..400 {
+            if ok() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        false
+    }
+
+    pub(crate) fn flock_missing() -> bool {
+        let missing = std::process::Command::new("flock").arg("--version").output().is_err();
+        if missing {
+            eprintln!("skipped: flock is not installed");
+        }
+        missing
+    }
+
+    pub(crate) fn hold(lock: &std::path::Path) -> std::process::Child {
+        use std::process::{Command, Stdio};
+        std::fs::write(lock, "").unwrap();
+        Command::new("flock").arg(lock).args(["sleep", "30"]).stdout(Stdio::null()).spawn().unwrap()
+    }
+
+    pub(crate) async fn held(lock: &std::path::Path) -> bool {
+        until(|| {
+            !std::process::Command::new("flock")
+                .arg("-n")
+                .arg(lock)
+                .arg("true")
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+        .await
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_child_waiting_on_a_held_cargo_lock_names_the_holder() {
         use std::process::{Command, Stdio};
+        if flock_missing() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join(".cargo-lock");
-        std::fs::write(&lock, "").unwrap();
-        let mut holder = Command::new("flock").arg(&lock).args(["sleep", "30"]).stdout(Stdio::null()).spawn().unwrap();
+        let mut holder = hold(&lock);
         let holder_pid = holder.id();
-        std::thread::sleep(Duration::from_millis(300));
+        assert!(held(&lock).await, "the holder never took the lock");
         let mut waiter = Command::new("sh")
             .arg("-c")
             .arg(format!("flock {} true", lock.display()))
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let (noted, task) = watch(waiter.id(), Duration::from_millis(100));
-        let mut seen = None;
-        for _ in 0..100 {
-            seen = noted.lock().unwrap().clone();
-            if seen.is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        let (noted, task) = watch(waiter.id(), Duration::from_millis(50));
+        let got = until(|| noted.lock().unwrap().is_some()).await;
+        let seen = noted.lock().unwrap().clone();
         task.abort();
         let _ = holder.kill();
         let _ = waiter.kill();
         let _ = holder.wait();
         let _ = waiter.wait();
+        assert!(got, "expected a note");
         let seen = seen.expect("a note");
         assert!(seen.contains(&format!("held by pid {holder_pid}")), "{seen}");
         assert!(seen.contains("sleep 30"), "{seen}");
