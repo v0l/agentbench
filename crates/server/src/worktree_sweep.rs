@@ -107,6 +107,10 @@ pub fn sweep(store: &Store, s: &Sweep) -> Swept {
             if tree.main || tree.missing || locked.iter().any(|l| Path::new(&tree.path) == l) {
                 continue;
             }
+            if !tree.owned {
+                tracing::debug!(path = %tree.path, "worktree sweep skips a worktree agentbench did not create");
+                continue;
+            }
             if let Some(k) = check(store, project, &tree, &default, &sessions, s, &mut out) {
                 out.kept.push(k);
             }
@@ -213,6 +217,28 @@ mod tests {
         git_in(dir, &["commit", "-qm", file]);
     }
 
+    fn own_all(store: &Store) {
+        store.db().execute("UPDATE worktrees SET owned = 1 WHERE main = 0", []).unwrap();
+    }
+
+    #[test]
+    fn the_sweep_never_touches_a_worktree_agentbench_did_not_create() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("r");
+        git::testing::repo(&main);
+        let store = Store::memory().unwrap();
+        let project = crate::projects::add(&store, &main, None, false).unwrap();
+        let foreign = tree(&main, "foreign");
+        git_in(&main, &["merge", "-q", "--no-edit", "foreign"]);
+        crate::projects::sync(&store, project.id, None).unwrap();
+        let no = |_: SessionId| false;
+        let later = crate::store::now() + GRACE_MS * 2;
+        let done = sweep(&store, &Sweep { now: later, grace_ms: GRACE_MS, running: &no, worked: &no });
+        assert!(foreign.exists(), "an adopted worktree stays");
+        assert!(git::branch_exists(&main, "foreign"), "and so does its branch");
+        assert!(done.removed.is_empty());
+    }
+
     fn tree(main: &Path, branch: &str) -> std::path::PathBuf {
         let wt = git::add_worktree(main, branch, None).unwrap();
         commit(&wt, &format!("{branch}.txt"));
@@ -244,6 +270,7 @@ mod tests {
         std::fs::remove_dir_all(&gone).unwrap();
 
         crate::projects::sync(&store, project.id, None).unwrap();
+        own_all(&store);
         let by_path = |p: &Path| {
             store.worktrees(Some(project.id)).unwrap().into_iter().find(|w| Path::new(&w.path) == dunce::canonicalize(p).unwrap_or(p.to_path_buf())).unwrap()
         };
@@ -297,6 +324,7 @@ mod tests {
         let fresh = git::add_worktree(&main, "fresh", None).unwrap();
         let chat = git::add_worktree(&main, "chat", None).unwrap();
         crate::projects::sync(&store, project.id, None).unwrap();
+        own_all(&store);
         let chat_tree = store
             .worktrees(Some(project.id))
             .unwrap()
