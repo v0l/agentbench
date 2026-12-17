@@ -128,11 +128,11 @@
   "cursor": 9,
   "host": {
     "cores": 30,
-    "disk_free": 1399298600960,
+    "disk_free": 1327352713216,
     "disk_total": 1899465883648,
-    "load": 20.5,
+    "load": 26.44,
     "mem_total": 67157086208,
-    "mem_used": 5815214080,
+    "mem_used": 8486162432,
     "nodes": []
   },
   "issue_tally": [],
@@ -140,7 +140,7 @@
     {
       "blocks": [],
       "body": "details",
-      "created_at": 1797449161289,
+      "created_at": 1797510345859,
       "depends_on": [],
       "external_author": null,
       "external_number": null,
@@ -161,7 +161,7 @@
       "state": "doing",
       "title": "Fix it",
       "trust": "trusted",
-      "updated_at": 1797449161290,
+      "updated_at": 1797510345859,
       "waiting_on": []
     }
   ],
@@ -172,7 +172,7 @@
       "automation": null,
       "automerge": "off",
       "branch": "main",
-      "created_at": 1797449161288,
+      "created_at": 1797510345857,
       "default_branch": null,
       "deploy": null,
       "devices": [],
@@ -189,7 +189,7 @@
       },
       "name": "demo",
       "open_pull_requests": "protected",
-      "path": "/home/agentbench/.cache/agentbench/tmp/826f907e-724c-4192-9800-4a0c41565e7c/.tmpbgA3MQ/demo",
+      "path": "/home/agentbench/.cache/agentbench/tmp/826f907e-724c-4192-9800-4a0c41565e7c/.tmpWMioFT/demo",
       "paused": null,
       "pinned": false,
       "post_mode": "draft",
@@ -199,6 +199,7 @@
       "sign_commits": false,
       "supervisor": false,
       "tags": [],
+      "top_model": "",
       "tracker": {
         "kind": "internal"
       }
@@ -208,18 +209,19 @@
     {
       "agent": "echo",
       "agent_session": null,
-      "created_at": 1797449161290,
-      "cwd": "/home/agentbench/.cache/agentbench/tmp/826f907e-724c-4192-9800-4a0c41565e7c/.tmpbgA3MQ/demo",
+      "created_at": 1797510345860,
+      "cwd": "/home/agentbench/.cache/agentbench/tmp/826f907e-724c-4192-9800-4a0c41565e7c/.tmpWMioFT/demo",
       "effort": null,
-      "id": "835c2ead-62a7-4bad-8995-c376a2dbc41d",
+      "id": "94ace21b-1d73-4b1d-8aaf-6d3a5aacff4e",
       "issue_id": null,
       "model": null,
       "node": "",
       "parent": null,
       "project_id": 1,
       "status": "idle",
+      "stopped_by": null,
       "title": "hello",
-      "updated_at": 1797449161292,
+      "updated_at": 1797510345865,
       "usage": {
         "bash_edits": 0,
         "bash_sleeps": 0,
@@ -269,15 +271,15 @@
     {
       "base": null,
       "branch": "main",
-      "created_at": 1797449161289,
-      "head": "d81c0211ed30bd4db6856ef96655639142f742b9",
+      "created_at": 1797510345857,
+      "head": "0b54ac7109b75bd0dd8e5d42b5df886ce6285179",
       "id": 1,
       "main": true,
       "missing": false,
       "node": 0,
       "node_name": "",
       "owned": false,
-      "path": "/home/agentbench/.cache/agentbench/tmp/826f907e-724c-4192-9800-4a0c41565e7c/.tmpbgA3MQ/demo",
+      "path": "/home/agentbench/.cache/agentbench/tmp/826f907e-724c-4192-9800-4a0c41565e7c/.tmpWMioFT/demo",
       "project_id": 1
     }
   ]

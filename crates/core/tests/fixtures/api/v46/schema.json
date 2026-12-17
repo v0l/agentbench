@@ -577,6 +577,7 @@
         "sign_commits": "bool",
         "supervisor": "bool",
         "tags": [],
+        "top_model": "string",
         "tracker": {
           "kind": "string"
         }
@@ -596,6 +597,7 @@
         "parent": "null",
         "project_id": "number",
         "status": "string",
+        "stopped_by": "null",
         "title": "string",
         "updated_at": "number",
         "usage": {
@@ -847,6 +849,7 @@
         "sign_commits": "bool",
         "supervisor": "bool",
         "tags": [],
+        "top_model": "string",
         "tracker": {
           "kind": "string"
         }
@@ -866,6 +869,7 @@
         "parent": "null",
         "project_id": "number",
         "status": "string",
+        "stopped_by": "null",
         "title": "string",
         "updated_at": "number",
         "usage": {
@@ -1008,6 +1012,7 @@
       "parent": "null",
       "project_id": "number",
       "status": "string",
+      "stopped_by": "null",
       "title": "string",
       "updated_at": "number",
       "usage": {

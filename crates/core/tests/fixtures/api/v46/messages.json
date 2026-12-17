@@ -1,6 +1,6 @@
 [
   {
-    "created_at": 1797449161290,
+    "created_at": 1797510345860,
     "entry": {
       "kind": "user",
       "text": "hello"
@@ -12,10 +12,10 @@
       "status": "logged",
       "to": 1
     },
-    "session_id": "835c2ead-62a7-4bad-8995-c376a2dbc41d"
+    "session_id": "94ace21b-1d73-4b1d-8aaf-6d3a5aacff4e"
   },
   {
-    "created_at": 1797449161292,
+    "created_at": 1797510345865,
     "entry": {
       "kind": "assistant",
       "text": "echo: hello in demo"
@@ -27,6 +27,6 @@
       "status": "logged",
       "to": 2
     },
-    "session_id": "835c2ead-62a7-4bad-8995-c376a2dbc41d"
+    "session_id": "94ace21b-1d73-4b1d-8aaf-6d3a5aacff4e"
   }
 ]

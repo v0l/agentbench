@@ -180,6 +180,81 @@ pub enum CtxAction {
     },
 }
 
+#[derive(Subcommand)]
+pub enum ConfigAction {
+    /// Print every key with its value, its default and why.
+    Get { key: Option<String> },
+    /// Change one key; a share is a percent from 0 to 100, 0 turns it off.
+    Set { key: String, value: u64 },
+}
+
+struct ConfigKey {
+    name: &'static str,
+    default: u64,
+    max: u64,
+    reason: &'static str,
+}
+
+const CONFIG_KEYS: [ConfigKey; 3] = [
+    ConfigKey {
+        name: "context_warn_share",
+        default: agentbench_core::DEFAULT_CONTEXT_WARN_SHARE,
+        max: 100,
+        reason: "percent of the window at which a worker is told once to commit and write a handover; leaves room to finish before the stop",
+    },
+    ConfigKey {
+        name: "context_stop_share",
+        default: agentbench_core::DEFAULT_CONTEXT_STOP_SHARE,
+        max: 100,
+        reason: "percent of the window at which the turn ends as needs a fresh session; above the compaction line, below the provider error",
+    },
+    ConfigKey {
+        name: "degenerate_completions",
+        default: agentbench_core::DEFAULT_DEGENERATE_COMPLETIONS,
+        max: 1000,
+        reason: "identical or empty completions in a row that end the turn as route misbehaving",
+    },
+];
+
+fn config_value(model: &crate::agent::native::Model, key: &str) -> Option<u64> {
+    match key {
+        "context_warn_share" => Some(model.context_warn_share),
+        "context_stop_share" => Some(model.context_stop_share),
+        "degenerate_completions" => Some(model.degenerate_completions),
+        _ => None,
+    }
+}
+
+pub fn config_command(store: &Store, fallback: &crate::agent::native::Model, action: ConfigAction) -> Result<String, String> {
+    let mut model = saved_model(store, fallback);
+    if let ConfigAction::Set { key, value } = &action {
+        let spec = CONFIG_KEYS.iter().find(|k| k.name == key).ok_or_else(|| format!("unknown key {key}"))?;
+        if *value > spec.max {
+            return Err(format!("{key} is at most {}", spec.max));
+        }
+        match key.as_str() {
+            "context_warn_share" => model.context_warn_share = *value,
+            "context_stop_share" => model.context_stop_share = *value,
+            _ => model.degenerate_completions = *value,
+        }
+        let text = serde_json::to_string(&model).map_err(|e| e.to_string())?;
+        store.set_setting("model", &text).map_err(|e| e.0.to_string())?;
+    }
+    let wanted = match &action {
+        ConfigAction::Get { key } => key.clone(),
+        ConfigAction::Set { key, .. } => Some(key.clone()),
+    };
+    let mut lines = Vec::new();
+    for spec in CONFIG_KEYS.iter().filter(|k| wanted.as_deref().is_none_or(|w| w == k.name)) {
+        let value = config_value(&model, spec.name).unwrap_or(spec.default);
+        lines.push(format!("{} = {} (default {}: {})", spec.name, value, spec.default, spec.reason));
+    }
+    if lines.is_empty() {
+        return Err(format!("unknown key {}", wanted.unwrap_or_default()));
+    }
+    Ok(lines.join("\n"))
+}
+
 pub fn ctx_command(home: &std::path::Path, action: CtxAction) -> Result<String, String> {
     let db = std::env::var("AGENTBENCH_DB").map(PathBuf::from).unwrap_or_else(|_| home.join("agentbench.db"));
     let store = Store::open_with_memory(&db, crate::memory::default_root()).map_err(|e| e.0)?;
@@ -720,6 +795,8 @@ pub enum DeviceAction {
 pub enum SessionAction {
     List,
     Cap { id: String, mb: u64 },
+    /// Change the model a session runs on, from its next turn.
+    Model { id: String, model: String },
 }
 
 #[derive(Subcommand)]
@@ -728,6 +805,11 @@ pub enum Command {
     Session {
         #[command(subcommand)]
         action: SessionAction,
+    },
+    #[command(about = "Show the model each level resolves to, per project.")]
+    Models {
+        #[arg(long, help = "Only this project, by name.")]
+        project: Option<String>,
     },
     /// Take, release or show a shared device (a TV, a Pi) for this session.
     Device {
@@ -814,6 +896,11 @@ pub enum Command {
         name: Option<String>,
     },
     Agents,
+    /// Show or change the context settings of the native agent.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
     #[command(about = "The supervisor's questions log.")]
     Supervisor {
         #[command(subcommand)]
@@ -1325,6 +1412,15 @@ pub async fn session_command(
             remote_call(&server, Method::PUT, &format!("/api/sessions/{}/cap", found.id), Some(serde_json::json!({ "mb": mb }))).await?;
             Ok(if mb == 0 { format!("session {} has no memory floor", found.id) } else { format!("session {} will not be capped below {mb} MB", found.id) })
         }
+        SessionAction::Model { id, model } => {
+            let all = sessions().await?;
+            let found = all.iter().find(|s| s.id.to_string() == id || s.id.to_string().starts_with(&id)).ok_or_else(|| format!("no session {id}"))?;
+            let before = found.model.clone().unwrap_or_else(|| "(the agent default)".into());
+            let body = serde_json::json!({ "model": Some(model.trim().to_string()) });
+            let v = remote_call(&server, Method::PATCH, &format!("/api/sessions/{}", found.id), Some(body)).await?;
+            let after = v["model"].as_str().unwrap_or_default().to_string();
+            Ok(format!("session {} model {before} -> {after}", found.id))
+        }
     }
 }
 
@@ -1822,11 +1918,55 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Work { .. } => unreachable!("handled before the store opens"),
         Command::Disk { .. } => unreachable!("handled before the store opens"),
         Command::Ctx { .. } => unreachable!("handled before the store opens"),
+        Command::Config { action } => {
+            println!("{}", config_command(&store, &config.model, action)?);
+            Ok(())
+        }
         Command::Autopilot { action } => {
             if let Some(a) = &action {
                 crate::autopilot::apply(&store, &a.patch()).map_err(|e| e.0)?;
             }
             println!("{}", autopilot_text(&crate::autopilot::state(&store)));
+            Ok(())
+        }
+        Command::Models { project } => {
+            let base = saved_model(&store, &config.model);
+            let shown = |p: &agentbench_core::Project, level: &str, word: &str| -> String {
+                let named = match level {
+                    "low" => &p.model_levels.low,
+                    "medium" => &p.model_levels.med,
+                    _ => &p.model_levels.high,
+                };
+                if !named.trim().is_empty() {
+                    return format!("{} (this project)", named.trim());
+                }
+                if let Some(m) = base.level(word).map(|m| m.model).filter(|m| !m.is_empty()) {
+                    return format!("{m} (the server default)");
+                }
+                "(none set)".to_string()
+            };
+            let all = store.projects().map_err(|e| e.0)?;
+            let chosen: Vec<agentbench_core::Project> = all
+                .iter()
+                .filter(|p| project.as_ref().is_none_or(|n| p.name == *n))
+                .cloned()
+                .collect();
+            if project.is_some() && chosen.is_empty() {
+                return Err(format!("no project named {}", project.unwrap_or_default()));
+            }
+            for p in chosen {
+                println!("{}", p.name);
+                for (level, word) in [("low", "low"), ("medium", "medium"), ("high", "high")] {
+                    println!("  {level:<6} {}", shown(&p, level, word));
+                }
+                if !p.top_model.is_empty() {
+                    println!("  most expensive the autopilot may not use without a yes: {}", p.top_model);
+                }
+            }
+            let top = store.setting(agentbench_core::TOP_MODEL_SETTING).ok().flatten().unwrap_or_default();
+            if !top.trim().is_empty() {
+                println!("global most expensive: {}", top.trim());
+            }
             Ok(())
         }
         Command::Projects { action } => {
@@ -1917,10 +2057,32 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                     let p = store
                         .update_project(p.id, &agentbench_core::ProjectPatch { model_levels: Some(table), ..Default::default() })
                         .map_err(|e| e.0)?;
-                    let shown = |m: &str, fallback: &str| if m.is_empty() { fallback.to_string() } else { m.to_string() };
-                    println!("low  {}", shown(&p.model_levels.low, "(the server's low model)"));
-                    println!("med  {}", shown(&p.model_levels.med, "(the default model)"));
-                    println!("high {}", shown(&p.model_levels.high, "(the server's high model)"));
+                    let agent = store
+                        .setting(crate::autopilot::AGENT)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| "native".into());
+                    let base = saved_model(&store, &config.model);
+                    let shown_for = |level: &str, named: &str| -> String {
+                        let word = match level {
+                            "low" => "low",
+                            "medium" => "medium",
+                            _ => "high",
+                        };
+                        if let Some(m) = crate::providers::level_model(&store, &agent, word).filter(|m| !m.is_empty()) {
+                            return format!("{m} (the agent's {level})");
+                        }
+                        if !named.trim().is_empty() {
+                            return format!("{named} (this project)");
+                        }
+                        if let Some(m) = base.level(word).map(|m| m.model).filter(|m| !m.is_empty()) {
+                            return format!("{m} (the server default)");
+                        }
+                        "(none set)".to_string()
+                    };
+                    println!("low    {}", shown_for("low", &p.model_levels.low));
+                    println!("medium {}", shown_for("medium", &p.model_levels.med));
+                    println!("high   {}", shown_for("high", &p.model_levels.high));
                     Ok(())
                 }
             }
@@ -2070,6 +2232,22 @@ mod tests {
     #[cfg(unix)]
     use agentbench_core::Trust;
     use serde_json::json;
+
+    #[test]
+    fn config_get_prints_the_defaults_and_set_changes_one_and_rejects_over_range() {
+        let store = crate::store::Store::memory().unwrap();
+        let fallback = crate::agent::native::Model::default();
+        let out = config_command(&store, &fallback, ConfigAction::Get { key: None }).unwrap();
+        assert!(out.contains("context_warn_share = 60 (default 60: "), "{out}");
+        assert!(out.contains("context_stop_share = 85 (default 85: "), "{out}");
+        assert!(out.contains("degenerate_completions = 3 (default 3: "), "{out}");
+        let out = config_command(&store, &fallback, ConfigAction::Set { key: "context_warn_share".into(), value: 50 }).unwrap();
+        assert!(out.contains("context_warn_share = 50"), "{out}");
+        assert_eq!(saved_model(&store, &fallback).context_warn_share, 50);
+        assert!(config_command(&store, &fallback, ConfigAction::Set { key: "context_stop_share".into(), value: 101 }).is_err());
+        assert!(config_command(&store, &fallback, ConfigAction::Set { key: "nope".into(), value: 1 }).is_err());
+        assert_eq!(saved_model(&store, &fallback).context_stop_share, 85);
+    }
 
     #[test]
     fn the_autopilot_command_prints_the_scaled_cap_and_the_reason() {
