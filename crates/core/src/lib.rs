@@ -345,6 +345,10 @@ pub struct Project {
     #[serde(default)]
     pub default_branch: Option<String>,
     #[serde(default)]
+    pub ship_remote: Option<String>,
+    #[serde(default)]
+    pub open_pull_requests: OpenPullRequests,
+    #[serde(default)]
     pub paused: Option<ProjectPause>,
     #[serde(default)]
     pub devices: Vec<Device>,
@@ -517,6 +521,35 @@ impl PullRequest {
 
     pub fn checks_red(&self) -> bool {
         self.checks_known() && self.checks.iter().all(PrCheck::done) && self.checks.iter().any(PrCheck::failed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenPullRequests {
+    Never,
+    Always,
+    #[default]
+    #[serde(other)]
+    Protected,
+}
+
+impl OpenPullRequests {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OpenPullRequests::Never => "never",
+            OpenPullRequests::Protected => "protected_only",
+            OpenPullRequests::Always => "always",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<OpenPullRequests> {
+        match s {
+            "never" => Some(OpenPullRequests::Never),
+            "protected_only" => Some(OpenPullRequests::Protected),
+            "always" => Some(OpenPullRequests::Always),
+            _ => None,
+        }
     }
 }
 
@@ -2288,6 +2321,10 @@ pub struct ProjectPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship_remote: Option<Option<String>>,
+    #[serde(default)]
+    pub open_pull_requests: Option<OpenPullRequests>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Vec<Device>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -3422,6 +3459,7 @@ pub struct TriagePatch {
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
 pub const ROW_TEXT_CHARS: usize = 160;
 pub const API_VERSION: u32 = 46;
+pub const API_SHIP_REMOTE: u32 = 46;
 pub const API_MODELS: u32 = models::API_MODELS;
 pub const API_SLIM_OVERVIEW: u32 = 45;
 pub const API_PROJECT_PATH: u32 = 44;
