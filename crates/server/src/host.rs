@@ -10,7 +10,7 @@ pub fn mem_available() -> Option<u64> {
     {
         let text = std::fs::read_to_string("/proc/meminfo").ok()?;
         let kb = meminfo(&text);
-        return kb.get("MemAvailable").map(|v| v.saturating_mul(1024));
+        kb.get("MemAvailable").map(|v| v.saturating_mul(1024))
     }
     #[cfg(not(target_os = "linux"))]
     {

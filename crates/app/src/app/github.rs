@@ -268,7 +268,7 @@ impl App {
             self.want_done_issues(Some(pid));
         }
         let all_issues = self.issues_tagged();
-        let listed: Vec<Issue> = all_issues.iter().cloned().collect();
+        let listed: Vec<Issue> = all_issues.to_vec();
         let mine: Vec<Issue> = listed.into_iter().filter(|i| i.project_id == pid).filter(|i| everything || i.state.is_open()).collect();
         let (mut gh, internal): (Vec<Issue>, Vec<Issue>) = mine.into_iter().partition(|i| i.source == IssueSource::Github);
         gh.sort_by_key(|i| std::cmp::Reverse(i.external_number.unwrap_or(0)));

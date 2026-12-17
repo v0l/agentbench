@@ -500,7 +500,7 @@ async fn overview(State(api): State<Api>, Query(q): Query<OverviewQuery>) -> Rep
     if let Some(body) = hit {
         return Ok(Json(body));
     }
-    let body = build_overview(&api, &store, &key)?;
+    let body = build_overview(&api, store, &key)?;
     let value = serde_json::to_value(&body).map_err(|e| StoreError(e.to_string()))?;
     if live {
         *api.overview.lock().await = Some(CachedOverview { key, body: value.clone() });
@@ -1740,7 +1740,7 @@ async fn get_spawns() -> Json<serde_json::Value> {
 
 async fn get_connection(State(api): State<Api>) -> Reply<serde_json::Value> {
     let store = api.runner.store();
-    let db = store.db_path().map(|p| std::fs::metadata(p).ok()).flatten().map(|m| m.len()).unwrap_or(0);
+    let db = store.db_path().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
     let available = crate::host::mem_available();
     let settings = crate::store::connection_settings(db, available);
     let pragmas: Vec<serde_json::Value> = crate::store::pragmas(&settings)

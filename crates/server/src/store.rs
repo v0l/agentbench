@@ -1695,7 +1695,7 @@ impl Store {
     pub fn query_plan(&self, sql: &str) -> Result<String> {
         let db = self.db();
         let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
-        let rows = stmt.query_map([], |r| Ok(r.get::<_, String>(3)?))?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(3))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.join("\n"))
     }
 
@@ -5210,7 +5210,7 @@ mod tests {
         let i = issue(&s, p.id, "a");
         let sess = s.add_session(p.id, "pi", "t", None, None).unwrap();
         for n in 0..5 {
-            s.add_message(sess.id, &agentbench_core::Entry::user(&format!("row {n}"))).unwrap();
+            s.add_message(sess.id, &agentbench_core::Entry::user(format!("row {n}"))).unwrap();
         }
         s.add_comment(i.id, &NewComment { author: None, body: "x".into() }).unwrap();
         let before = s.cursor().unwrap();
@@ -5245,7 +5245,7 @@ mod tests {
         let i = issue(&s, p.id, "a");
         let sess = s.add_session(p.id, "pi", "t", None, None).unwrap();
         for n in 0..3 {
-            s.add_message(sess.id, &agentbench_core::Entry::user(&format!("row {n}"))).unwrap();
+            s.add_message(sess.id, &agentbench_core::Entry::user(format!("row {n}"))).unwrap();
         }
         let count = |sql: &str| -> i64 {
             s.db().query_row(sql, [], |r| r.get(0)).unwrap()

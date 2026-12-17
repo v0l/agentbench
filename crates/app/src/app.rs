@@ -3257,19 +3257,6 @@ impl App {
         }
     }
 
-    fn want_edges(&mut self) {
-        let Some(o) = self.overview.as_ref() else { return };
-        let wanted: Vec<Id> = o
-            .list_issues
-            .iter()
-            .filter(|r| !r.has_edges.unwrap_or(false) && self.issue_store.held(r.id).is_none())
-            .map(|r| r.id)
-            .collect();
-        for id in wanted {
-            self.want_body_row(id);
-        }
-    }
-
     fn issue_with_body(&self, row: &agentbench_core::IssueList) -> Issue {
         let mut issue = row.clone().into_issue();
         if let Some(body) = self.issue_store.body_of(row) {
