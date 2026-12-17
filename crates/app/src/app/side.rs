@@ -289,6 +289,7 @@ impl App {
             format!("{project} / {branch}")
         };
         let when = if s.status.busy() { word.to_string() } else { ago(s.updated_at) };
+        let model = s.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| s.agent.clone());
         let on_server = self.server_note(s.project_id);
         let memory = match self.memory_note(s.id) {
             m if m.is_empty() => m,
@@ -309,7 +310,7 @@ impl App {
             let (word, tint) = if node_lost { (format!("{} node lost", s.node), FAULT) } else { (s.node.clone(), TRACE) };
             line = line.value(word).size(10.0).tint(tint);
         }
-        let line = line.note(format!("{place}  {when}{kin}{on_server}{memory}")).size(10.0);
+        let line = line.note(format!("{model}  {place}  {when}{kin}{on_server}{memory}")).size(10.0);
         let r = line.elided(&mut inner);
         if down {
             r.widget_info(|| {

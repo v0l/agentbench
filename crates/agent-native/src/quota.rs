@@ -34,6 +34,12 @@ const SHIPPED: &[(&str, Price)] = &[
     ("claude-3-haiku", Price { input: 0.25, output: 1.25, cache_read: 0.03, cache_write: 0.3 }),
 ];
 
+impl Price {
+    pub fn per_million(self) -> Price {
+        Price { input: self.input, output: self.output, cache_read: self.cache_read, cache_write: self.cache_write }
+    }
+}
+
 impl Prices {
     pub fn new(table: impl IntoIterator<Item = (String, Price)>) -> Prices {
         Prices(table.into_iter().collect())

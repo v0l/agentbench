@@ -644,6 +644,10 @@ tagged high refuses a lower model unless `force` is set. Set it with
 `agentbench issue set <id> --model med`, or the level control on the issue page
 and form. Servers with API 9 or later support it.
 
+The `top_model` setting (global, or per project through `top_model` on the
+project) names the most expensive model: a start or a `set_model` that resolves
+to it is refused unless the call passes `force: true`.
+
 Every issue session takes one path, whether the autopilot picked the issue or
 the supervisor started it with `start_session {issue}`: the worker finishes,
 the supervisor gets one judge request and answers with `judge_session`, and at
