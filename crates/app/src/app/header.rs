@@ -112,12 +112,11 @@ impl App {
     }
 
     pub(super) fn header_tabs(&mut self, ui: &mut Ui, _width: f32) {
-        let open = self.overview.as_ref().map_or(0, |o| {
-            o.issues
-                .iter()
-                .filter(|i| Some(i.project_id) == self.project && i.state.is_open())
-                .count()
-        });
+        let open = self
+            .issues_tagged()
+            .into_iter()
+            .filter(|i| Some(i.project_id) == self.project && i.state.is_open())
+            .count();
         let issues_label = format!("issues {open}");
         let mut opts: Vec<(Tab, &str)> =
             vec![(Tab::Chat, "agents"), (Tab::Issues, issues_label.as_str()), (Tab::Projects, "projects")];

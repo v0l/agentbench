@@ -452,7 +452,7 @@ async fn serve_inner(
     }
     *runner.base.lock().unwrap_or_else(|e| e.into_inner()) =
         runner::Base { url: local_url(listen), token: token.clone(), listen: Some(listen), tls: secure.is_some(), model: model.as_ref().map(|m| m.get()) };
-    let api = api::Api { runner, token, model, engines };
+    let api = api::Api { runner, token, model, engines, overview: std::sync::Arc::new(tokio::sync::Mutex::new(None)) };
     let owner = ownership.disabled().is_none();
     web_search::spawn_alerts(api.runner.store().clone());
     api.runner.resume(&stale);

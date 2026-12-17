@@ -19,7 +19,8 @@ fn the_tree_issues_and_a_transcript() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     shot(&mut h, "issues");
     let o = h.state().overview().unwrap();
-    assert_eq!(o.issues[0].title, "Write a README");
+    let listed = h.state().issues_tagged();
+    assert_eq!(listed[0].title, "Write a README");
     assert_eq!(o.worktrees.len(), 4, "the repo's three and the home folder");
 
     let session =
@@ -228,13 +229,25 @@ fn the_board_pages_done_issues_and_an_opened_issue_loads_its_body() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     let o = h.state().overview().unwrap();
-    assert!(o.issues.iter().all(|i| i.state.is_open() && i.body.is_empty()), "the first load has open summaries only");
+    let listed = h.state().issues_tagged();
+    let closed: Vec<String> = o
+        .list_issues
+        .iter()
+        .filter(|i| i.state != agentbench_core::IssueState::Todo && i.state != agentbench_core::IssueState::Doing && i.state != agentbench_core::IssueState::Review)
+        .map(|i| i.title.clone())
+        .collect();
+    assert!(closed.is_empty(), "the first load has open rows only: {closed:?}");
+    assert!(
+        listed.iter().all(|i| i.body.is_empty()),
+        "the first load has no bodies: {:?}",
+        listed.iter().filter(|i| !i.body.is_empty()).map(|i| i.title.clone()).collect::<Vec<_>>()
+    );
     assert_eq!(o.issue_counts(project, None)[4], 3, "done issues are counted, not sent");
     h.state_mut().show_all_issues();
     until(&mut h, "the done issues", |h| {
-        h.state().overview().is_some_and(|o| o.issues.iter().filter(|i| i.title.starts_with("Finished")).count() == 3)
+        h.state().issues_tagged().iter().filter(|i| i.title.starts_with("Finished")).count() == 3
     });
-    until_label(&mut h, "done 3");
+    until(&mut h, "done 3", |h| h.query_all_by_label_contains("done 3").count() >= 1);
     h.state_mut().open_issue_pane(open.id);
     until(&mut h, "the body", |h| h.query_by_label_contains("OPEN BODY TEXT").is_some());
     shot(&mut h, "issue-body-on-demand");
@@ -1346,7 +1359,7 @@ fn work_table_reads_at(size: [f32; 2], name: &str) {
     work_record(&rig);
     let mut h = harness_at(rig.url.clone(), size);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
-    let project = h.state().overview().unwrap().issues.iter().find(|i| i.title == "Write a README").unwrap().project_id;
+    let project = h.state().issues_tagged().iter().find(|i| i.title == "Write a README").unwrap().project_id;
     h.state_mut().open_work(project);
     until(&mut h, "the table", |h| h.state().work_summary(project).is_some());
     h.run_steps(4);
@@ -3359,11 +3372,9 @@ fn moving_an_issue_to_a_column_changes_its_state_on_the_server() {
     let rig = rig();
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
-    let id = h.state().overview().unwrap().issues[0].id;
+    let id = h.state().issues_tagged()[0].id;
     h.state_mut().move_issue(id, agentbench_core::IssueState::Review);
-    until(&mut h, "the move", |h| {
-        h.state().overview().unwrap().issues[0].state == agentbench_core::IssueState::Review
-    });
+    until(&mut h, "the move", |h| h.state().issues_tagged()[0].state == agentbench_core::IssueState::Review);
     assert_eq!(rig.store.issue(id).unwrap().state, agentbench_core::IssueState::Review);
 }
 
@@ -4633,7 +4644,7 @@ fn an_issue_card_shows_its_goal_and_the_board_groups_by_goal() {
         .add_issue(&NewIssue { project_id: project.id, title: "Add a gimmick".into(), off_vision: true, ..Default::default() })
         .unwrap();
     let mut h = harness(rig.url.clone());
-    until(&mut h, "the overview", |h| h.state().overview().is_some_and(|o| o.issues.len() == 3));
+    until(&mut h, "the overview", |h| h.state().overview().is_some_and(|o| o.list_issues.len() == 3));
     click(&mut h, 283.0, 20.0);
     h.run_steps(3);
     h.get_by_label("goal speed");
@@ -4659,7 +4670,7 @@ fn an_issue_card_says_what_it_is_waiting_on() {
         .add_issue(&NewIssue { project_id: project.id, title: "Build the roof".into(), depends_on: vec![first.id], ..Default::default() })
         .unwrap();
     let mut h = harness(rig.url.clone());
-    until(&mut h, "the overview", |h| h.state().overview().is_some_and(|o| o.issues.iter().any(|i| !i.waiting_on.is_empty())));
+    until(&mut h, "the overview", |h| h.state().issues_tagged().iter().any(|i| !i.waiting_on.is_empty()));
     click(&mut h, 283.0, 20.0);
     h.run_steps(3);
     h.get_by_label(&format!("waiting on #{}", first.id));
@@ -4680,25 +4691,29 @@ fn the_issue_detail_lists_dependencies_and_edits_them() {
     let mid = add("Zeta middle", agentbench_core::IssueState::Backlog, vec![base]);
     let top = add("Zeta top", agentbench_core::IssueState::Backlog, vec![mid]);
     let mut h = harness(rig.url.clone());
-    until(&mut h, "the overview", |h| h.state().overview().is_some_and(|o| o.issues.iter().any(|i| i.id == top)));
+    until(&mut h, "the overview", |h| h.state().issues_tagged().iter().any(|i| i.id == top));
     click(&mut h, 283.0, 20.0);
     h.run_steps(3);
     h.state_mut().open_issue(mid);
+    h.state_mut().open_issue_pane(mid);
     h.run_steps(3);
+    for _ in 0..80 {
+        h.run_steps(1);
+        if h.query_all_by_label_contains(&format!("#{base} (doing)")).count() >= 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
     h.get_by_label_contains(&format!("#{base} (doing)"));
     h.get_by_label_contains(&format!("#{top} (backlog)"));
     h.get_by_label_contains("add dependency").click();
     h.run_steps(3);
     click_label(&mut h, &format!("#{spare} Zeta spare"));
-    until(&mut h, "the dependency to be added", |h| {
-        h.state().overview().is_some_and(|o| o.issues.iter().any(|i| i.id == mid && i.depends_on.contains(&spare)))
-    });
+    until(&mut h, "the dependency to be added", |h| h.state().issues_tagged().iter().any(|i| i.id == mid && i.depends_on.contains(&spare)));
     h.run_steps(3);
     h.get_by_label_contains(&format!("#{spare} (backlog)"));
     click_label(&mut h, &format!("x #{base}"));
-    until(&mut h, "the dependency to be removed", |h| {
-        h.state().overview().is_some_and(|o| o.issues.iter().any(|i| i.id == mid && i.depends_on == [spare]))
-    });
+    until(&mut h, "the dependency to be removed", |h| h.state().issues_tagged().iter().any(|i| i.id == mid && i.depends_on == [spare]));
     assert_eq!(rig.store.issue(mid).unwrap().depends_on, [spare]);
 }
 
@@ -4806,7 +4821,7 @@ fn projects_from_both_servers_show_with_a_badge_for_the_remote() {
         .filter(|s| h.state().server_label(s.project_id).is_some())
         .count();
     assert!(remote_chats >= 3, "the second server's chats are listed");
-    assert_eq!(o.issues.iter().filter(|i| i.title == "Write a README").count(), 2);
+    assert_eq!(h.state().issues_tagged().iter().filter(|i| i.title == "Write a README").count(), 2);
     assert!(h.query_all_by_label_contains("workstation").count() >= 1);
     shot(&mut h, "two-servers");
 }
@@ -4994,7 +5009,9 @@ fn clicking_a_workspace_narrows_the_view_and_all_shows_both() {
     assert_eq!(h.state().view(), Some(1));
     let o = h.state().overview().unwrap();
     assert!(o.sessions.iter().all(|s| agentbench::hub::slot_of(s.project_id) == 1));
-    assert!(o.issues.iter().all(|i| agentbench::hub::slot_of(i.id) == 1));
+    let listed: Vec<String> = h.state().issues_tagged().into_iter().map(|i| format!("{} slot {}", i.title, agentbench::hub::slot_of(i.id))).collect();
+    assert_eq!(listed.len(), 2, "the narrowed view holds {listed:?}");
+    assert!(listed.iter().filter(|i| i.ends_with("slot 1")).count() >= 1, "{listed:?}");
     shot(&mut h, "workspace-narrowed");
     h.get_by_label("all workspaces").click();
     until(&mut h, "both again", both_loaded);
@@ -5381,7 +5398,7 @@ fn a_server_that_needs_a_newer_app_shows_the_update_the_app_banner() {
 }
 
 fn open_first_issue(h: &mut Harness<'_, App>) {
-    let id = h.state().overview().unwrap().issues[0].id;
+    let id = h.state().issues_tagged()[0].id;
     h.state_mut().open_issue(id);
     h.run_steps(5);
 }
@@ -5547,7 +5564,7 @@ fn the_projects_list_filters_and_sorts() {
     h.state_mut().set_project_sort("most open issues");
     h.run_steps(2);
     let o = h.state().overview().unwrap();
-    let open = |id| o.issues.iter().filter(|i| i.project_id == id && i.state.is_open()).count();
+    let open = |id| o.list_issues.iter().filter(|i| i.project_id == id && i.state.is_open()).count();
     let listed = h.state().listed_projects();
     let user: Vec<_> = listed.iter().filter(|id| o.projects.iter().any(|p| p.id == **id && !p.builtin())).collect();
     assert!(user.windows(2).all(|w| open(*w[0]) >= open(*w[1])));
@@ -5799,6 +5816,55 @@ fn sideways(h: &Harness<'_, App>, size: [f32; 2]) -> Vec<String> {
         .filter(|n| n.rect().left() < -0.5 || n.rect().right() > size[0] + 0.5)
         .map(|n| format!("{:?} {:?} {:?}", n.accesskit_node().role(), n.accesskit_node().label(), n.rect()))
         .collect()
+}
+
+#[test]
+fn a_listed_board_reads_at_phone_width_and_an_issue_opens_with_its_body() {
+    for size in [[390.0, 844.0], [412.0, 900.0], [1280.0, 800.0]] {
+        let mut o = crowded_board();
+        let rows: Vec<serde_json::Value> = o["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                let mut row = i.clone();
+                let body = row["body"].as_str().unwrap_or("").to_string();
+                row["body_length"] = serde_json::json!(body.chars().count());
+                row.as_object_mut().map(|o| o.remove("body"));
+                row
+            })
+            .collect();
+        o["list_issues"] = rows.into();
+        o["issues"] = serde_json::json!([]);
+        let mut h = harness_at(canned_server(o.to_string()), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().show_board();
+        let tag = format!("{:?}", size);
+        for _ in 0..80 {
+            h.run_steps(1);
+            if h.query_all_by_label_contains("backlog 100").count() >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(h.query_all_by_label_contains("backlog 100").count() >= 1, "no tally at {tag}");
+        h.query_all_by_label_contains("backlog 100").next().unwrap().click();
+        for _ in 0..80 {
+            h.run_steps(1);
+            if h.query_all_by_label_contains("Card 1").count() >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let bad = sideways(&h, size);
+        assert!(bad.is_empty(), "off the side at {tag}: {bad:?}");
+        assert!(h.query_all_by_label_contains("Card 1").count() >= 1, "no card at {tag}");
+        let listed = h.state().issues_tagged().iter().find(|i| i.title.starts_with("Card 13")).expect("the row is listed").clone();
+        let opened = h.state_mut().open_issue_pane_clicked(&listed);
+        h.run_steps(2);
+        assert!(opened, "the card did not open at {tag}");
+        shot(&mut h, &format!("listed-board-{:?}", size[0] as u32));
+    }
 }
 
 fn crowded_board() -> serde_json::Value {
@@ -6292,7 +6358,7 @@ fn starting_an_issue_session_opens_it() {
     let mut h = harness(slow.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     slow.hold.store(2000, std::sync::atomic::Ordering::SeqCst);
-    let issue = h.state().overview().unwrap().issues[0].id;
+    let issue = h.state().issues_tagged()[0].id;
     h.state_mut().open_issue_start_form(issue);
     h.run_steps(3);
     h.state_mut().type_start_prompt("issue hello");

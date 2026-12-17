@@ -2807,6 +2807,8 @@ pub struct Overview {
     pub projects: Vec<Project>,
     pub worktrees: Vec<Worktree>,
     pub issues: Vec<Issue>,
+    #[serde(default)]
+    pub list_issues: Vec<IssueList>,
     pub sessions: Vec<Session>,
     /// The standing supervisor chat, once it has been opened. It belongs to no listed project.
     #[serde(default)]
@@ -2844,8 +2846,117 @@ pub struct IssueTally {
 pub const OVERVIEW_PATH: &str = "/api/overview?issues=open";
 pub const DONE_PAGE: usize = 100;
 
+pub fn overview_path(list: bool) -> String {
+    if list { format!("{OVERVIEW_PATH}&list=1") } else { OVERVIEW_PATH.to_string() }
+}
+
+pub fn overview_list_path() -> String {
+    overview_path(true)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IssueList {
+    pub id: Id,
+    pub project_id: Id,
+    pub title: String,
+    pub state: IssueState,
+    pub priority: i64,
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub goal: Option<String>,
+    #[serde(default)]
+    pub off_vision: bool,
+    #[serde(default)]
+    pub source: IssueSource,
+    #[serde(default)]
+    pub external_number: Option<i64>,
+    #[serde(default)]
+    pub external_author: Option<String>,
+    #[serde(default)]
+    pub trust: Trust,
+    #[serde(default)]
+    pub model_level: Option<ModelLevel>,
+    #[serde(default)]
+    pub body_length: Option<usize>,
+    #[serde(default)]
+    pub waiting_on: Vec<Id>,
+    #[serde(default)]
+    pub has_edges: Option<bool>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl From<&Issue> for IssueList {
+    fn from(i: &Issue) -> IssueList {
+        IssueList {
+            has_edges: Some(true),
+            id: i.id,
+            project_id: i.project_id,
+            title: i.title.clone(),
+            state: i.state,
+            priority: i.priority,
+            labels: i.labels.clone(),
+            goal: i.goal.clone(),
+            off_vision: i.off_vision,
+            source: i.source,
+            external_number: i.external_number,
+            external_author: i.external_author.clone(),
+            trust: i.trust,
+            model_level: i.model_level,
+            body_length: Some(i.body.chars().count()),
+            waiting_on: i.waiting_on.clone(),
+            created_at: i.created_at,
+            updated_at: i.updated_at,
+        }
+    }
+}
+
+impl IssueList {
+    pub fn into_issue(self) -> Issue {
+        Issue {
+            id: self.id,
+            project_id: self.project_id,
+            title: self.title,
+            body: String::new(),
+            state: self.state,
+            priority: self.priority,
+            labels: self.labels,
+            goal: self.goal,
+            off_vision: self.off_vision,
+            depends_on: Vec::new(),
+            waiting_on: self.waiting_on,
+            blocks: Vec::new(),
+            source: self.source,
+            external_number: self.external_number,
+            external_url: None,
+            external_author: self.external_author,
+            external_updated_at: None,
+            trust: self.trust,
+            ready_by: None,
+            held: None,
+            model_level: self.model_level,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
 pub fn issue_page_path(project: Option<Id>, state: IssueState, cursor: Option<Id>, limit: usize) -> String {
     let mut path = format!("/api/issues?state={}&summary=true&limit={limit}", state.as_str());
+    if let Some(p) = project {
+        path.push_str(&format!("&project={p}"));
+    }
+    if let Some(c) = cursor {
+        path.push_str(&format!("&cursor={c}"));
+    }
+    path
+}
+
+pub fn issue_rows_path(project: Option<Id>, state: Option<IssueState>, cursor: Option<Id>, limit: usize) -> String {
+    let mut path = format!("/api/issues?rows=1&limit={limit}");
+    if let Some(s) = state {
+        path.push_str(&format!("&state={}", s.as_str()));
+    }
     if let Some(p) = project {
         path.push_str(&format!("&project={p}"));
     }
@@ -3489,6 +3600,8 @@ pub struct TriagePatch {
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
 pub const ROW_TEXT_CHARS: usize = 160;
 pub const API_VERSION: u32 = 46;
+pub const API_OVERVIEW_LIST_ISSUES: u32 = 46;
+pub const API_CHANGE_FEED_GROUPED: u32 = 46;
 pub const API_HOST_SLOTS: u32 = slots::API_HOST_SLOTS;
 pub const API_SHIP_REMOTE: u32 = 46;
 pub const API_MODELS: u32 = models::API_MODELS;
@@ -3577,6 +3690,17 @@ pub struct ChangesFeed {
     pub cursor: Id,
     #[serde(default)]
     pub changes: Vec<Value>,
+    #[serde(default)]
+    pub entries: Vec<ChangeEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChangeEntry {
+    pub kind: String,
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub last_id: Id,
+    pub rows: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

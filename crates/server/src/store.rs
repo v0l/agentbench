@@ -1,9 +1,10 @@
 use agentbench_core::{
-    AutoMerge, Automation, Comment, Entry, Id, Issue, IssuePatch, IssueSource, IssueState, Message, MergeMethod, MergeMode, PostMode, PrCheck, PullRequest, Tracker, Trust, NewComment, NewIssue,
+    AutoMerge, Automation, ChangeEntry, Comment, Entry, Id, Issue, IssuePatch, IssueSource, IssueState, Message, MergeMethod, MergeMode, PostMode, PrCheck, PullRequest, Tracker, Trust, NewComment, NewIssue,
     Project, ProjectPatch, Risky, Session, SessionId, SessionStatus, Usage, Vision, VisionBody, Worktree,
 };
 use crate::memory::{Memory, Scope};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -373,6 +374,13 @@ CREATE TABLE issue_waits (
     merge_ms INTEGER,
     nosession_ms INTEGER
 );
+"#,
+    r#"
+CREATE INDEX IF NOT EXISTS changes_id ON changes(id);
+CREATE INDEX IF NOT EXISTS changes_kind_ref_id ON changes(kind, ref_id, id);
+CREATE INDEX IF NOT EXISTS verdicts_session_id ON verdicts(session, id);
+CREATE INDEX IF NOT EXISTS issues_state ON issues(state, project_id);
+CREATE INDEX IF NOT EXISTS worktrees_path ON worktrees(path);
 "#,
 ];
 
@@ -843,25 +851,43 @@ pub struct SeenTree {
 
 #[derive(Clone)]
 pub struct Store {
+    readers: Arc<Vec<Mutex<Connection>>>,
     conn: Arc<Mutex<Connection>>,
     memory: Arc<Memory>,
+    path: Option<std::path::PathBuf>,
+    cached_settings: Arc<Mutex<HashMap<String, String>>>,
 }
 
 #[derive(Clone)]
 pub struct WeakStore {
     conn: std::sync::Weak<Mutex<Connection>>,
+    readers: std::sync::Weak<Vec<Mutex<Connection>>>,
     memory: std::sync::Weak<Memory>,
+    path: Option<std::path::PathBuf>,
+    cached_settings: std::sync::Weak<Mutex<HashMap<String, String>>>,
 }
 
 impl WeakStore {
     pub fn upgrade(&self) -> Option<Store> {
-        Some(Store { conn: self.conn.upgrade()?, memory: self.memory.upgrade()? })
+        Some(Store {
+            conn: self.conn.upgrade()?,
+            readers: self.readers.upgrade()?,
+            memory: self.memory.upgrade()?,
+            path: self.path.clone(),
+            cached_settings: self.cached_settings.upgrade()?,
+        })
     }
 }
 
 impl Store {
     pub fn downgrade(&self) -> WeakStore {
-        WeakStore { conn: Arc::downgrade(&self.conn), memory: Arc::downgrade(&self.memory) }
+        WeakStore {
+            conn: Arc::downgrade(&self.conn),
+            readers: Arc::downgrade(&self.readers),
+            memory: Arc::downgrade(&self.memory),
+            path: self.path.clone(),
+            cached_settings: Arc::downgrade(&self.cached_settings),
+        }
     }
 }
 
@@ -890,6 +916,10 @@ fn proposal_row(row: &Row) -> rusqlite::Result<Option<agentbench_core::Proposal>
 }
 
 const ISSUE_SUMMARY: &str = "id, project_id, title, '' AS body, state, priority, labels, goal, off_vision, source, external_number, external_url, external_author, external_updated_at, trust, ready_by, held, model_level, created_at, updated_at";
+const ISSUE_LIST: &str = "id, project_id, title, '' AS body, state, priority, labels, goal, off_vision, source, external_number, external_url, external_author, external_updated_at, trust, ready_by, held, model_level, created_at, updated_at, length(body) AS body_length";
+
+pub const ISSUE_LIST_PROBE: &str = ISSUE_LIST;
+pub const SESSION_PROBE: &str = SESSION_SELECT;
 
 #[derive(Clone, Debug, Default)]
 pub struct IssuePage {
@@ -1087,6 +1117,22 @@ fn dep_path(conn: &Connection, from: Id, to: Id) -> rusqlite::Result<Option<Vec<
     Ok(None)
 }
 
+fn fill_rows(conn: &Connection, rows: &mut [agentbench_core::IssueList]) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT d.issue_id, d.depends_on, COALESCE(i.state, 'done') FROM issue_deps d LEFT JOIN issues i ON i.id = d.depends_on ORDER BY d.depends_on",
+    )?;
+    let edges: Vec<(Id, Id, String)> =
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    for row in rows.iter_mut() {
+        for (from, on, state) in &edges {
+            if *from == row.id && state != "done" {
+                row.waiting_on.push(*on);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn fill_deps(conn: &Connection, issues: &mut [Issue]) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare(
         "SELECT d.issue_id, d.depends_on, COALESCE(i.state, 'done') FROM issue_deps d LEFT JOIN issues i ON i.id = d.depends_on ORDER BY d.depends_on",
@@ -1138,6 +1184,53 @@ fn message_row(row: &Row) -> rusqlite::Result<Message> {
             .and_then(|r| serde_json::from_str(&r).ok()),
         client_ids: Vec::new(),
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionSettings {
+    pub cache_kib: i64,
+    pub mmap_bytes: u64,
+    pub reason: String,
+}
+
+pub fn connection_settings(db_bytes: u64, available: Option<u64>) -> ConnectionSettings {
+    const FLOOR_KIB: i64 = 4 * 1024;
+    const SHARE: u64 = 4;
+    let give = available.unwrap_or(0) / SHARE;
+    let from_memory = (give / 1024) as i64;
+    let from_file = (db_bytes / SHARE / 1024) as i64;
+    let cache_kib = from_memory.min(from_file).max(FLOOR_KIB);
+    let mmap_bytes = db_bytes / SHARE;
+    let reason = format!(
+        "cache {cache_kib} KiB is the smaller of a quarter of {} free memory and a quarter of {} bytes of database, and not under {} KiB; the mapping is a quarter of the database",
+        available.map(|n| n.to_string()).unwrap_or_else(|| "no reading".to_string()),
+        db_bytes,
+        FLOOR_KIB
+    );
+    ConnectionSettings { cache_kib, mmap_bytes, reason }
+}
+
+pub fn pragmas(s: &ConnectionSettings) -> Vec<(String, String, String)> {
+    vec![
+        ("journal_mode".into(), "WAL".into(), "a read never waits for the writer".into()),
+        ("foreign_keys".into(), "OFF".into(), "the schema migrates table by table".into()),
+        (
+            "busy_timeout".into(),
+            "5000".into(),
+            "a writer waits for the read lock instead of failing".into(),
+        ),
+        (
+            "temp_store".into(),
+            "MEMORY".into(),
+            "a sort spills to memory, not to the disk of a busy host".into(),
+        ),
+        (
+            "cache_size".into(),
+            format!("{}", -s.cache_kib),
+            format!("a negative number is kibibytes: {}", s.reason),
+        ),
+        ("mmap_size".into(), s.mmap_bytes.to_string(), s.reason.clone()),
+    ]
 }
 
 fn not_found(what: &str, id: impl std::fmt::Display) -> StoreError {
@@ -1246,6 +1339,19 @@ impl Store {
         Store::setup(Connection::open_in_memory()?, Memory::temporary(), None)
     }
 
+    pub fn open_read_only(path: &Path) -> Result<Store> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        let store = Store {
+            conn: Arc::new(Mutex::new(conn)),
+            readers: Arc::new(Vec::new()),
+            memory: Arc::new(Memory::temporary()),
+            path: Some(path.to_path_buf()),
+            cached_settings: Arc::new(Mutex::new(HashMap::new())),
+        };
+        Ok(store)
+    }
+
     fn archive_legacy_notes(conn: &Connection, dir: Option<&Path>) -> Result<()> {
         let has = |table: &str| -> Result<bool> {
             Ok(conn.query_row(
@@ -1327,11 +1433,15 @@ impl Store {
     }
 
     fn setup(conn: Connection, memory: Memory, dir: Option<&Path>) -> Result<Store> {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "foreign_keys", "OFF")?;
-        conn.pragma_update(None, "busy_timeout", 5000)?;
-        conn.pragma_update(None, "temp_store", "MEMORY")?;
-        conn.pragma_update(None, "cache_size", -65536)?;
+        let settings = {
+            let bytes = dir.map(|d| d.join("agentbench.db")).and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
+            connection_settings(bytes, crate::host::mem_available())
+        };
+        tracing::info!("store connection: {}", settings.reason);
+        for (name, value, why) in pragmas(&settings) {
+            tracing::debug!("pragma {name} = {value}: {why}");
+            conn.pragma_update(None, &name, &value)?;
+        }
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if (version.max(0) as usize) < SCHEMA.len() {
             Store::archive_legacy_notes(&conn, dir)?;
@@ -1372,7 +1482,17 @@ impl Store {
             conn.execute_batch("ALTER TABLE pull_requests ADD COLUMN trust TEXT NOT NULL DEFAULT 'trusted';")?;
         }
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        let store = Store { conn: Arc::new(Mutex::new(conn)), memory: Arc::new(memory) };
+        let readers = match (dir, conn.path()) {
+            (Some(_), Some(file)) if !file.is_empty() => Store::open_readers(Path::new(file), &settings),
+            _ => Vec::new(),
+        };
+        let store = Store {
+            conn: Arc::new(Mutex::new(conn)),
+            readers: Arc::new(readers),
+            memory: Arc::new(memory),
+            path: dir.map(|d| d.join("agentbench.db")),
+            cached_settings: Arc::new(Mutex::new(HashMap::new())),
+        };
         if store.setting(WIRE_TRANSCRIPTS)?.is_none() {
             store.convert_native_transcripts()?;
         }
@@ -1418,6 +1538,48 @@ impl Store {
         self.db()
     }
 
+    fn open_readers(path: &Path, settings: &ConnectionSettings) -> Vec<Mutex<Connection>> {
+        let wanted = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let mut shared = settings.clone();
+        shared.cache_kib = (settings.cache_kib / (wanted as i64 + 1)).max(1024);
+        let settings = &shared;
+        let mut readers = Vec::new();
+        for _ in 0..wanted {
+            let opened = Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .and_then(|c| {
+                for (name, value, _) in pragmas(settings) {
+                    if name != "journal_mode" && name != "foreign_keys" {
+                        c.pragma_update(None, &name, &value)?;
+                    }
+                }
+                Ok(c)
+            });
+            match opened {
+                Ok(c) => readers.push(Mutex::new(c)),
+                Err(e) => {
+                    tracing::warn!("read connection not opened, reads share the writer: {e}");
+                    return Vec::new();
+                }
+            }
+        }
+        readers
+    }
+
+    pub(crate) fn read_db(&self) -> MutexGuard<'_, Connection> {
+        for reader in self.readers.iter() {
+            if let Ok(guard) = reader.try_lock() {
+                return guard;
+            }
+        }
+        match self.readers.first() {
+            Some(reader) => reader.lock().unwrap_or_else(|e| e.into_inner()),
+            None => self.db(),
+        }
+    }
+
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1431,7 +1593,11 @@ impl Store {
     }
 
     pub fn cursor(&self) -> Result<Id> {
-        Ok(self.db().query_row("SELECT COALESCE(MAX(id), 0) FROM changes", [], |r| r.get(0))?)
+        Ok(self.read_db().query_row("SELECT COALESCE(MAX(id), 0) FROM changes", [], |r| r.get(0))?)
+    }
+
+    pub fn db_path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     pub fn usage_changed(&self) -> Result<()> {
@@ -1467,11 +1633,59 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn changes_grouped(&self, cursor: Id, limit: usize) -> Result<(Id, Vec<ChangeEntry>)> {
+        let db = self.read_db();
+        let mut rows = db.prepare("SELECT id, kind, ref_id FROM changes WHERE id > ?1 ORDER BY id LIMIT ?2")?;
+        let mut out: Vec<ChangeEntry> = Vec::new();
+        let mut seen: HashMap<(String, String), usize> = HashMap::new();
+        for row in rows.query_map(params![cursor, limit as i64], |r| {
+            Ok((r.get::<_, Id>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })? {
+            let (id, kind, r#ref) = row?;
+            match seen.get_mut(&(kind.clone(), r#ref.clone())) {
+                Some(slot) => out[*slot].rows += 1,
+                None => {
+                    seen.insert((kind.clone(), r#ref.clone()), out.len());
+                    out.push(ChangeEntry { kind, r#ref, last_id: id, rows: 1 });
+                }
+            }
+        }
+        let cursor = out.first().map(|e| e.last_id).unwrap_or(cursor);
+        Ok((cursor, out))
+    }
+
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .db()
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
             .optional()?)
+    }
+
+    pub fn settings(&self, keys: &[String]) -> Result<HashMap<String, String>> {
+        if keys.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let db = self.db();
+        let cached = self.cached_settings.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map: HashMap<String, String> =
+            keys.iter().filter_map(|k| cached.get(k).map(|v| (k.clone(), v.clone()))).collect();
+        let missing: Vec<String> = keys.iter().filter(|k| !map.contains_key(*k)).cloned().collect();
+        drop(cached);
+        if missing.is_empty() {
+            return Ok(map);
+        }
+        let marks = vec!["?"; missing.len()].join(",");
+        let sql = format!("SELECT key, value FROM settings WHERE key IN ({marks})");
+        let mut stmt = db.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(missing.iter()), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut cached = self.cached_settings.lock().unwrap_or_else(|e| e.into_inner());
+        for (key, value) in rows.collect::<rusqlite::Result<Vec<_>>>()? {
+            cached.insert(key.clone(), value.clone());
+            map.insert(key, value);
+        }
+        Ok(map)
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
@@ -1480,16 +1694,25 @@ impl Store {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )?;
+        self.cached_settings.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
         Ok(())
+    }
+
+    pub fn query_plan(&self, sql: &str) -> Result<String> {
+        let db = self.db();
+        let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(3))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.join("\n"))
     }
 
     pub fn delete_setting(&self, key: &str) -> Result<()> {
         self.db().execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        self.cached_settings.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
         Ok(())
     }
 
     pub fn projects(&self) -> Result<Vec<Project>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt =
             db.prepare("SELECT * FROM projects ORDER BY home DESC, supervisor DESC, name")?;
         let rows = stmt.query_map([], project_row)?;
@@ -1749,7 +1972,7 @@ impl Store {
     }
 
     pub fn worktrees(&self, project_id: Option<Id>) -> Result<Vec<Worktree>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt = db.prepare(
             "SELECT w.*, n.node_id AS node, (SELECT nd.name FROM nodes nd WHERE nd.id = n.node_id) AS node_name FROM worktrees w LEFT JOIN worktree_nodes n ON n.path = w.path WHERE (?1 IS NULL OR w.project_id = ?1)
              ORDER BY w.project_id, w.main DESC, w.branch, w.path",
@@ -1921,7 +2144,7 @@ impl Store {
     }
 
     pub fn issues(&self) -> Result<Vec<Issue>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt =
             db.prepare("SELECT * FROM issues ORDER BY priority DESC, updated_at DESC")?;
         let rows = stmt.query_map([], issue_row)?;
@@ -1931,8 +2154,42 @@ impl Store {
         Ok(issues)
     }
 
+    pub fn open_issue_list_rows(&self) -> Result<Vec<agentbench_core::IssueList>> {
+        let db = self.read_db();
+        let sql = format!("SELECT {ISSUE_LIST} FROM issues WHERE state != 'done' ORDER BY priority DESC, updated_at DESC");
+        let mut stmt = db.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            Ok(agentbench_core::IssueList {
+                id: r.get("id")?,
+                project_id: r.get("project_id")?,
+                title: r.get("title")?,
+                state: IssueState::parse(&r.get::<_, String>("state")?).unwrap_or(IssueState::Backlog),
+                priority: r.get("priority")?,
+                labels: serde_json::from_str(&r.get::<_, String>("labels")?).unwrap_or_default(),
+                goal: r.get("goal")?,
+                off_vision: r.get::<_, i64>("off_vision")? != 0,
+                source: IssueSource::parse(&r.get::<_, String>("source")?),
+                external_number: r.get("external_number")?,
+                external_author: r.get("external_author")?,
+                trust: Trust::parse(&r.get::<_, String>("trust")?),
+                model_level: r
+                    .get::<_, Option<String>>("model_level")?
+                    .as_deref()
+                    .and_then(agentbench_core::ModelLevel::parse),
+                body_length: r.get::<_, Option<i64>>("body_length").ok().flatten().map(|n| n as usize),
+                waiting_on: Vec::new(),
+                has_edges: Some(true),
+                created_at: r.get("created_at")?,
+                updated_at: r.get("updated_at")?,
+            })
+        })?;
+        let mut out: Vec<agentbench_core::IssueList> = rows.collect::<rusqlite::Result<_>>()?;
+        fill_rows(&db, &mut out)?;
+        Ok(out)
+    }
+
     pub fn open_issue_summaries(&self) -> Result<Vec<Issue>> {
-        let db = self.db();
+        let db = self.read_db();
         let sql = format!(
             "SELECT {ISSUE_SUMMARY} FROM issues WHERE state != 'done' ORDER BY priority DESC, updated_at DESC"
         );
@@ -1941,6 +2198,46 @@ impl Store {
         drop(stmt);
         fill_deps(&db, &mut issues)?;
         Ok(issues)
+    }
+
+    pub fn issue_rows(&self, page: &IssuePage) -> Result<Vec<agentbench_core::IssueList>> {
+        let db = self.db();
+        let sql = format!(
+            "SELECT {ISSUE_LIST} FROM issues WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR project_id = ?2) AND (?3 IS NULL OR id < ?3) ORDER BY id DESC LIMIT ?4 OFFSET ?5"
+        );
+        let mut stmt = db.prepare(&sql)?;
+        let wanted: Option<&str> = page.state.and_then(|s| (s != agentbench_core::IssueState::Unknown).then(|| s.as_str()));
+        let rows = stmt.query_map(
+            params![wanted, page.project, page.cursor, page.limit as i64, page.offset as i64],
+            |r| {
+                Ok(agentbench_core::IssueList {
+                    id: r.get("id")?,
+                    project_id: r.get("project_id")?,
+                    title: r.get("title")?,
+                    state: IssueState::parse(&r.get::<_, String>("state")?).unwrap_or(IssueState::Backlog),
+                    priority: r.get("priority")?,
+                    labels: serde_json::from_str(&r.get::<_, String>("labels")?).unwrap_or_default(),
+                    goal: r.get("goal")?,
+                    off_vision: r.get::<_, i64>("off_vision")? != 0,
+                    source: IssueSource::parse(&r.get::<_, String>("source")?),
+                    external_number: r.get("external_number")?,
+                    external_author: r.get("external_author")?,
+                    trust: Trust::parse(&r.get::<_, String>("trust")?),
+                    model_level: r
+                        .get::<_, Option<String>>("model_level")?
+                        .as_deref()
+                        .and_then(agentbench_core::ModelLevel::parse),
+                    body_length: r.get::<_, Option<i64>>("body_length").ok().flatten().map(|n| n as usize),
+                    waiting_on: Vec::new(),
+                    has_edges: Some(true),
+                    created_at: r.get("created_at")?,
+                    updated_at: r.get("updated_at")?,
+                })
+            },
+        )?;
+        let mut out: Vec<agentbench_core::IssueList> = rows.collect::<rusqlite::Result<_>>()?;
+        fill_rows(&db, &mut out)?;
+        Ok(out)
     }
 
     pub fn issue_page(&self, page: &IssuePage) -> Result<Vec<Issue>> {
@@ -1962,7 +2259,7 @@ impl Store {
     }
 
     pub fn issue_tally(&self) -> Result<Vec<agentbench_core::IssueTally>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt = db.prepare(
             "SELECT project_id, goal, state, COUNT(*), MAX(updated_at) FROM issues GROUP BY project_id, goal, state ORDER BY project_id, goal, state",
         )?;
@@ -2678,7 +2975,7 @@ impl Store {
     }
 
     pub fn sessions(&self) -> Result<Vec<Session>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt = db.prepare(&format!("{SESSION_SELECT} ORDER BY s.updated_at DESC"))?;
         let rows = stmt.query_map([], session_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -4278,7 +4575,7 @@ mod tests {
 
     fn issue(store: &Store, project_id: Id, title: &str) -> Issue {
         store
-            .add_issue(&NewIssue { project_id, title: title.into(), ..Default::default() })
+            .add_issue(&NewIssue { project_id, title: title.into(), body: "the details".into(), ..Default::default() })
             .unwrap()
     }
 
@@ -4931,6 +5228,147 @@ mod tests {
             s.changes_since(c1).unwrap(),
             vec![(c1 + 1, "issue".to_string(), i.id.to_string())]
         );
+    }
+
+    #[test]
+    fn the_grouped_feed_gives_one_entry_per_thing_and_an_old_cursor_sees_every_row() {
+        let s = Store::memory().unwrap();
+        let (p, _) = project(&s, "/r");
+        let i = issue(&s, p.id, "a");
+        let sess = s.add_session(p.id, "pi", "t", None, None).unwrap();
+        for n in 0..5 {
+            s.add_message(sess.id, &agentbench_core::Entry::user(format!("row {n}"))).unwrap();
+        }
+        s.add_comment(i.id, &NewComment { author: None, body: "x".into() }).unwrap();
+        let before = s.cursor().unwrap();
+
+        let (cursor, entries) = s.changes_grouped(0, 1000).unwrap();
+        assert!(cursor > 0);
+        assert!(entries.len() < 8, "{} entries for one issue, one chat and one comment", entries.len());
+        let per_thing: std::collections::HashSet<(String, String)> =
+            entries.iter().map(|e| (e.kind.clone(), e.r#ref.clone())).collect();
+        assert_eq!(per_thing.len(), entries.len(), "one entry per thing");
+        let message = entries.iter().find(|e| e.kind == "message").expect("the messages of one chat are one entry");
+        assert_eq!(message.r#ref, sess.id.to_string());
+        assert!(message.rows >= 5, "{} rows for that chat", message.rows);
+
+        let full = s.changes_since(0).unwrap();
+        let covered: std::collections::HashSet<Id> = full.iter().map(|(id, _, _)| *id).collect();
+        let next = s.changes_since(cursor).unwrap();
+        let missed: Vec<Id> = full
+            .iter()
+            .filter(|(id, _, _)| *id <= cursor && !next.iter().any(|(n, _, _)| n == id))
+            .map(|(id, _, _)| *id)
+            .filter(|id| !covered.contains(id))
+            .collect();
+        assert!(missed.is_empty(), "{missed:?} rows below the handed back cursor were not read by anyone");
+        assert!(before > 0);
+    }
+
+    #[test]
+    fn nothing_is_deleted_by_the_new_reads() {
+        let s = Store::memory().unwrap();
+        let (p, _) = project(&s, "/r");
+        let i = issue(&s, p.id, "a");
+        let sess = s.add_session(p.id, "pi", "t", None, None).unwrap();
+        for n in 0..3 {
+            s.add_message(sess.id, &agentbench_core::Entry::user(format!("row {n}"))).unwrap();
+        }
+        let count = |sql: &str| -> i64 {
+            s.db().query_row(sql, [], |r| r.get(0)).unwrap()
+        };
+        let tables = ["changes", "messages", "issues", "comments", "sessions", "projects", "verdicts"];
+        let before: Vec<i64> = tables.iter().map(|t| count(&format!("SELECT COUNT(*) FROM {t}"))).collect();
+        for _ in 0..3 {
+            s.open_issue_list_rows().unwrap();
+            let listed = s.open_issue_list_rows().unwrap();
+            assert!(listed.iter().all(|r| r.body_length.unwrap_or(0) > 0), "{listed:?}");
+            s.open_issue_summaries().unwrap();
+            s.issues().unwrap();
+            s.issue_tally().unwrap();
+            s.changes_grouped(0, 1000).unwrap();
+            s.changes_since(0).unwrap();
+            s.settings(&[format!("no_plan_{}", sess.id)]).unwrap();
+            s.query_plan("SELECT id, kind, ref_id FROM changes WHERE id > 0 ORDER BY id LIMIT 1000").unwrap();
+        }
+        let after: Vec<i64> = tables.iter().map(|t| count(&format!("SELECT COUNT(*) FROM {t}"))).collect();
+        assert_eq!(before, after);
+        assert_eq!(count(&format!("SELECT COUNT(*) FROM comments WHERE issue_id = {}", i.id)), 0);
+    }
+
+    #[test]
+    fn a_read_connection_sees_every_write_and_no_row_goes_in_a_full_read_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("agentbench.db")).unwrap();
+        assert!(!s.readers.is_empty(), "a file store opens read connections");
+        let (p, _) = project(&s, "/r");
+        let sess = s.add_session(p.id, "pi", "t", None, None).unwrap();
+        let held = s.db();
+        let cursor = s.cursor().unwrap();
+        drop(held);
+        s.add_message(sess.id, &agentbench_core::Entry::user("row")).unwrap();
+        assert!(s.cursor().unwrap() > cursor, "a read sees the write just made");
+        let tables: Vec<String> = {
+            let db = s.db();
+            let mut stmt = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").unwrap();
+            stmt.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        };
+        let counts = |s: &Store| -> Vec<i64> {
+            tables.iter().map(|t| s.db().query_row(&format!("SELECT COUNT(*) FROM \"{t}\""), [], |r| r.get(0)).unwrap()).collect()
+        };
+        let before = counts(&s);
+        let writer = s.db();
+        s.sessions().unwrap();
+        s.projects().unwrap();
+        s.open_issue_list_rows().unwrap();
+        s.changes_grouped(0, 1000).unwrap();
+        drop(writer);
+        s.issues().unwrap();
+        assert_eq!(before, counts(&s), "every table keeps every row");
+    }
+
+    #[test]
+    fn a_closed_store_leaves_every_row_in_the_main_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("agentbench.db");
+        let s = Store::open(&db).unwrap();
+        let (p, _) = project(&s, "/r");
+        s.add_session(p.id, "pi", "t", None, None).unwrap();
+        drop(s);
+        assert!(!dir.path().join("agentbench.db-wal").exists() || std::fs::metadata(dir.path().join("agentbench.db-wal")).unwrap().len() == 0, "the log was merged on close");
+        let copy = dir.path().join("copy.db");
+        std::fs::copy(&db, &copy).unwrap();
+        let c = Store::open(&copy).unwrap();
+        assert_eq!(c.sessions().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_read_queries_use_the_indexes() {
+        let s = Store::memory().unwrap();
+        let (p, _) = project(&s, "/r");
+        let sess = s.add_session(p.id, "pi", "t", None, None).unwrap();
+        s.add_message(sess.id, &agentbench_core::Entry::user("a row")).unwrap();
+        let checked = [
+            (
+                "SELECT id, kind, ref_id FROM changes WHERE id > 5 ORDER BY id LIMIT 1000",
+                "SEARCH changes USING INTEGER PRIMARY KEY",
+            ),
+            ("SELECT value FROM settings WHERE key = 'no_plan_1'", "sqlite_autoindex_settings_1"),
+            (
+                "SELECT * FROM verdicts WHERE session = '7' ORDER BY id DESC LIMIT 1",
+                "verdicts_session_id",
+            ),
+            ("SELECT * FROM issues WHERE state != 'done' ORDER BY priority DESC", "issues"),
+            ("SELECT * FROM messages WHERE session_id = 1 ORDER BY id", "messages_session"),
+        ];
+        let mut missing = Vec::new();
+        for (sql, want) in checked {
+            let plan = s.query_plan(sql).unwrap();
+            if !plan.contains(want) {
+                missing.push(format!("{sql}\n  wanted {want}, plan: {}", plan.replace('\n', " | ")));
+            }
+        }
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
     }
 
     #[test]

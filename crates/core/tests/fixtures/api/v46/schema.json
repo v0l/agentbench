@@ -137,7 +137,8 @@
         "ref": "string"
       }
     ],
-    "cursor": "number"
+    "cursor": "number",
+    "entries": []
   },
   "github_settings": {
     "poll_secs": "number"
@@ -588,6 +589,283 @@
       }
     ],
     "leases": [],
+    "list_issues": [],
+    "min_client_api": "number",
+    "projects": [
+      {
+        "automation": "null",
+        "automerge": "string",
+        "branch": "string",
+        "created_at": "number",
+        "default_branch": "null",
+        "deploy": "null",
+        "devices": [],
+        "folder": "bool",
+        "home": "bool",
+        "id": "number",
+        "judge_unset_goals": "null",
+        "merge_method": "string",
+        "merge_mode": "string",
+        "model_levels": {
+          "high": "string",
+          "low": "string",
+          "med": "string"
+        },
+        "name": "string",
+        "open_pull_requests": "string",
+        "path": "string",
+        "paused": "null",
+        "pinned": "bool",
+        "post_mode": "string",
+        "remote": "null",
+        "risky": [],
+        "ship_remote": "null",
+        "sign_commits": "bool",
+        "supervisor": "bool",
+        "tags": [],
+        "top_model": "string",
+        "tracker": {
+          "kind": "string"
+        }
+      }
+    ],
+    "sessions": [
+      {
+        "agent": "string",
+        "agent_session": "null",
+        "created_at": "number",
+        "cwd": "string",
+        "effort": "null",
+        "id": "string",
+        "issue_id": "null",
+        "model": "null",
+        "node": "string",
+        "parent": "null",
+        "project_id": "number",
+        "status": "string",
+        "stopped_by": "null",
+        "title": "string",
+        "updated_at": "number",
+        "usage": {
+          "bash_edits": "number",
+          "bash_sleeps": "number",
+          "cache_read_tokens": "number",
+          "cache_write_tokens": "number",
+          "context": "number",
+          "cost_usd": "number",
+          "ctx_kept_bytes": "number",
+          "ctx_resumed_bytes": "number",
+          "ctx_saved_bytes": "number",
+          "ctx_searched_bytes": "number",
+          "effort": "string",
+          "file_edits": "number",
+          "host": "string",
+          "input_tokens": "number",
+          "lsp": [],
+          "max_tokens": "number",
+          "model": "string",
+          "output_tokens": "number",
+          "turns": "number",
+          "window": "number"
+        },
+        "worktree_id": "number"
+      }
+    ],
+    "supervisor": "null",
+    "triage": {
+      "budget_tokens": "number",
+      "every_hours": "number",
+      "last_run": "null",
+      "last_status": "string",
+      "notes": [],
+      "proposals": [],
+      "running": "bool"
+    },
+    "usage": {
+      "quotas": [],
+      "spend": {
+        "projects": [],
+        "today_usd": "number",
+        "total_usd": "number"
+      }
+    },
+    "version": "string",
+    "visions": [],
+    "worktrees": [
+      {
+        "base": "null",
+        "branch": "string",
+        "created_at": "number",
+        "head": "string",
+        "id": "number",
+        "main": "bool",
+        "missing": "bool",
+        "node": "number",
+        "node_name": "string",
+        "owned": "bool",
+        "path": "string",
+        "project_id": "number"
+      }
+    ]
+  },
+  "overview_list": {
+    "agents": [
+      {
+        "about": "string",
+        "available": "bool",
+        "label": "string",
+        "name": "string",
+        "resumable": "bool",
+        "rewinds": "bool"
+      }
+    ],
+    "agents_disabled": "null",
+    "api_version": "number",
+    "autopilot": {
+      "activity": [],
+      "auto_close": "bool",
+      "auto_escalate": "bool",
+      "cap": "number",
+      "check_in_all": "bool",
+      "check_in_minutes": "number",
+      "combined_cap": "number",
+      "default_level": "string",
+      "disk_low_free": "number",
+      "enabled": "bool",
+      "escalate_after_rework": "bool",
+      "escalate_level": "string",
+      "groom": "bool",
+      "groom_hours": "number",
+      "host_caps": [],
+      "idle": "bool",
+      "idle_minutes": "number",
+      "intake_per_hour": "number",
+      "judge_unset_goals": "bool",
+      "kept_worktrees": [],
+      "max_nudges": "number",
+      "nodes": [],
+      "paused_projects": [],
+      "pressure": {
+        "areas": [],
+        "configured_cap": "number",
+        "effective_cap": "number",
+        "enabled": "bool",
+        "ignored": "string",
+        "intentional": "string",
+        "lines": {
+          "cpu": "number",
+          "disk": "number",
+          "hold_secs": "number",
+          "ram": "number",
+          "settings": {
+            "cpu": "string",
+            "disk": "string",
+            "hold": "string",
+            "ram": "string"
+          }
+        },
+        "lsp_resident": "number",
+        "lsp_servers": "number",
+        "measures": [
+          {
+            "line": "number",
+            "measure": "string",
+            "note": "string",
+            "sixty": "null",
+            "ten": "null"
+          }
+        ],
+        "not_workers": "bool",
+        "readings": {
+          "cpu_busy10": "null",
+          "cpu_some10": "null",
+          "cpu_some60": "null",
+          "disks": [],
+          "io_devices": [],
+          "io_full10": "null",
+          "io_full60": "null",
+          "io_some10": "null",
+          "io_some60": "null",
+          "known": "bool",
+          "load_per_core": "null",
+          "mem_available": "null",
+          "mem_total": "null",
+          "memory_full10": "null",
+          "memory_full60": "null",
+          "memory_some10": "null",
+          "memory_some60": "null",
+          "swap_device": "null",
+          "swap_in_rate": "null",
+          "swap_out_rate": "null",
+          "swap_total": "null",
+          "swap_used": "null",
+          "worker_resident": "null"
+        },
+        "reason": "string",
+        "reason_detail": "string",
+        "since": "number",
+        "state": "string"
+      },
+      "pressure_cpu_pct": "number",
+      "pressure_disk_pct": "number",
+      "pressure_hold_secs": "number",
+      "pressure_intentional": [],
+      "pressure_ram_pct": "number",
+      "project_cap": "number",
+      "stuck_compactions": "number",
+      "stuck_failed_runs": "number",
+      "stuck_minutes": "number",
+      "stuck_no_commit_minutes": "number",
+      "untrusted_turns_per_day": "number",
+      "untrusted_turns_today": "number",
+      "waiting_for_host": [],
+      "workers": "number"
+    },
+    "cursor": "number",
+    "host": {
+      "cores": "number",
+      "disk_free": "number",
+      "disk_total": "number",
+      "load": "number",
+      "mem_total": "number",
+      "mem_used": "number",
+      "nodes": []
+    },
+    "issue_tally": [
+      {
+        "count": "number",
+        "goal": "null",
+        "project_id": "number",
+        "state": "string",
+        "updated_at": "number"
+      }
+    ],
+    "issues": [],
+    "leases": [],
+    "list_issues": [
+      {
+        "body_length": "number",
+        "created_at": "number",
+        "external_author": "null",
+        "external_number": "null",
+        "goal": "null",
+        "has_edges": "null",
+        "id": "number",
+        "labels": [
+          "string"
+        ],
+        "model_level": "string",
+        "off_vision": "bool",
+        "priority": "number",
+        "project_id": "number",
+        "source": "string",
+        "state": "string",
+        "title": "string",
+        "trust": "string",
+        "updated_at": "number",
+        "waiting_on": []
+      }
+    ],
     "min_client_api": "number",
     "projects": [
       {
@@ -882,6 +1160,7 @@
       }
     ],
     "leases": [],
+    "list_issues": [],
     "min_client_api": "number",
     "projects": [
       {

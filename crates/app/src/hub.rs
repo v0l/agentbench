@@ -117,6 +117,7 @@ fn merge(links: &[Link], focus: Option<u32>, supervisor: u32) -> Option<Overview
     out.projects.clear();
     out.worktrees.clear();
     out.issues.clear();
+    out.list_issues.clear();
     out.issue_tally.clear();
     out.sessions.clear();
     out.visions.clear();
@@ -154,6 +155,11 @@ fn merge(links: &[Link], focus: Option<u32>, supervisor: u32) -> Option<Overview
         out.issues.extend(o.issues.iter().cloned().map(|mut i| {
             retag_issue(&mut i, s);
             i
+        }));
+        out.list_issues.extend(o.list_issues.iter().cloned().map(|mut r| {
+            r.id = tag(s, r.id);
+            r.project_id = tag(s, r.project_id);
+            r
         }));
         out.issue_tally.extend(o.issue_tally.iter().cloned().map(|mut t| {
             t.project_id = tag(s, t.project_id);
@@ -423,6 +429,11 @@ impl Hub {
                         retag_issue(&mut issue, slot);
                         out.push(Reply::Issue(issue));
                     }
+                    Reply::IssueRows(rows) => {
+                        let rows: Vec<agentbench_core::IssueList> =
+                            rows.into_iter().map(|mut r| { r.id = tag(slot, r.id); r.project_id = tag(slot, r.project_id); r }).collect();
+                        out.push(Reply::IssueRows(rows));
+                    }
                     Reply::IssuePage(key, mut list) => {
                         list.iter_mut().for_each(|issue| retag_issue(issue, slot));
                         let key = IssuePageKey { project: key.project.map(|p| tag(slot, p)), slot, ..key };
@@ -461,8 +472,7 @@ impl Hub {
                             c.issue_id = tag(slot, c.issue_id);
                         }
                         out.push(Reply::Comments(tag(slot, id), list));
-                    }
-                    Reply::IssueWork(id, w) => out.push(Reply::IssueWork(tag(slot, id), w)),
+                    }                    Reply::IssueWork(id, w) => out.push(Reply::IssueWork(tag(slot, id), w)),
                     Reply::WorkSummary(id, s) => out.push(Reply::WorkSummary(tag(slot, id), s)),
                     Reply::Notes(id, n) => out.push(Reply::Notes(tag(slot, id), n)),
                     Reply::Prompts(id, p) => out.push(Reply::Prompts(tag(slot, id), p)),
