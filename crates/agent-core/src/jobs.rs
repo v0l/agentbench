@@ -110,19 +110,26 @@ pub mod scope {
         wrap_in(cmd, mb, None)
     }
 
-    const STOP_QUEUED: &str = "stop' job queued\\|was already loaded";
     const RETRY_DELAYS: &str = "0.01 0.02 0.04 0.08 0.16 0.32";
+    pub const SYSTEMCTL_ENV: &str = "AGENTBENCH_SYSTEMCTL";
+
+    const START_SLICE: &str = "\"$p\" --user --scope --quiet --slice=\"$s\" \"$@\" 2>\"$e\" 3>&2; rc=$?; \
+         if [ $rc -eq 0 ]; then rm -f \"$e\"; exit 0; fi; \
+         if [ $rc -gt 128 ]; then rm -f \"$e\"; kill -$((rc-128)) $$; fi; \
+         if ! grep -q -e \"stop' job queued\" -e \"was already loaded\" \"$e\"; then cat \"$e\" >&2; rm -f \"$e\"; exit $rc; fi; ";
+
+    const WAIT_FOR_STOP: &str = "c=${AGENTBENCH_SYSTEMCTL:-systemctl}; \
+         n=$(\"$c\" --user show -p TimeoutStopUSec --value \"$s\" 2>/dev/null | awk '{ t=0; for (i=1;i<=NF;i++) { v=$i+0; u=$i; sub(/^[0-9.]+/,\"\",u); \
+         if (u==\"us\") t+=v/1000000; else if (u==\"ms\") t+=v/1000; else if (u==\"s\") t+=v; else if (u==\"min\") t+=v*60; else if (u==\"h\") t+=v*3600 } print int(t*4) }'); \
+         n=${n:-0}; \
+         while [ \"$n\" -gt 0 ] && [ \"$(\"$c\" --user is-active \"$s\" 2>/dev/null)\" = deactivating ]; do sleep 0.25; n=$((n-1)); done; ";
 
     fn retry_script() -> String {
         format!(
             "p=$1; s=$2; shift 2; e=$(mktemp) || exit 1; \
-             for d in {RETRY_DELAYS}; do \
-             \"$p\" --user --scope --quiet --slice=\"$s\" \"$@\" 2>\"$e\" 3>&2; rc=$?; \
-             if [ $rc -eq 0 ]; then rm -f \"$e\"; exit 0; fi; \
-             if [ $rc -gt 128 ]; then rm -f \"$e\"; kill -$((rc-128)) $$; fi; \
-             if ! grep -q \"{STOP_QUEUED}\" \"$e\"; then cat \"$e\" >&2; rm -f \"$e\"; exit $rc; fi; \
-             sleep $d; done; rm -f \"$e\"; \
-             echo \"agentbench: worker slice $s kept a stop job queued, running without it\" >&2; \
+             for d in {RETRY_DELAYS}; do {START_SLICE} sleep $d; done; \
+             {WAIT_FOR_STOP}{START_SLICE} rm -f \"$e\"; \
+             echo \"agentbench: ran without a memory scope: the slice $s was stopping\" >&2; \
              exec 3>&2 \"$p\" --user --scope --quiet \"$@\""
         )
     }
@@ -528,7 +535,7 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nn=$(cat {c})\necho $((n+1)) > {c}\nif [ \"$n\" -lt {failures} ]; then echo \"{message}\" >&2; exit 1; fi\nwhile [ \"$1\" != -- ]; do shift; done; shift\nexec \"$@\"\n",
+                "#!/bin/sh\nn=$(cat {c})\necho $((n+1)) > {c}\nif [ \"$n\" -lt {failures} ] && case \"$*\" in *--slice*) true;; *) false;; esac; then echo \"{message}\" >&2; exit 1; fi\nwhile [ \"$1\" != -- ]; do shift; done; shift\nexec \"$@\"\n",
                 c = counter.display()
             ),
         )
@@ -538,9 +545,34 @@ mod tests {
     }
 
     async fn run_wrapped(program: &str, slice: Option<&str>, script: &str) -> (Option<i32>, String, String) {
+        run_wrapped_with(program, None, slice, script).await
+    }
+
+    fn fake_systemctl(dir: &Path, deactivating_polls: usize) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let counter = dir.join("polls");
+        std::fs::write(&counter, "0").unwrap();
+        let script = dir.join("systemctl");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncase \"$2\" in show) echo 2s;; is-active) n=$(cat {c}); echo $((n+1)) > {c}; if [ \"$n\" -lt {deactivating_polls} ]; then echo deactivating; else echo inactive; fi;; esac\n",
+                c = counter.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script.display().to_string()
+    }
+
+    async fn run_wrapped_with(program: &str, systemctl: Option<&str>, slice: Option<&str>, script: &str) -> (Option<i32>, String, String) {
         let mut inner = tokio::process::Command::new("sh");
         inner.args(["-c", script]);
-        let out = scope::wrap_program(program, inner, 64, slice).output().await.unwrap();
+        let mut wrapped = scope::wrap_program(program, inner, 64, slice);
+        if let Some(c) = systemctl {
+            wrapped.env(scope::SYSTEMCTL_ENV, c);
+        }
+        let out = wrapped.output().await.unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).into(), String::from_utf8_lossy(&out.stderr).into())
     }
 
@@ -569,11 +601,35 @@ mod tests {
     #[tokio::test]
     async fn a_slice_that_keeps_its_stop_job_runs_the_command_without_the_slice() {
         let dir = tempfile::tempdir().unwrap();
-        let program = fake_systemd_run(dir.path(), 6);
-        let (code, out, err) = run_wrapped(&program, Some("agentbench-workers-t2680.slice"), "echo hi").await;
+        let program = fake_systemd_run(dir.path(), 100);
+        let systemctl = fake_systemctl(dir.path(), 0);
+        let (code, out, err) = run_wrapped_with(&program, Some(&systemctl), Some("agentbench-workers-t2680.slice"), "echo hi").await;
         assert_eq!((code, out.as_str()), (Some(0), "hi\n"));
-        assert!(err.contains("running without it"), "{err}");
+        assert!(err.contains("ran without a memory scope"), "{err}");
+        assert_eq!(starts(dir.path()), "8");
+    }
+
+    #[tokio::test]
+    async fn a_stop_job_longer_than_the_retries_is_waited_for_and_the_scope_then_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_systemd_run(dir.path(), 6);
+        let systemctl = fake_systemctl(dir.path(), 2);
+        let (code, out, err) = run_wrapped_with(&program, Some(&systemctl), Some("agentbench-workers-t2680.slice"), "echo hi").await;
+        assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "hi\n", ""));
         assert_eq!(starts(dir.path()), "7");
+        assert_eq!(std::fs::read_to_string(dir.path().join("polls")).unwrap().trim(), "3");
+    }
+
+    #[tokio::test]
+    async fn the_next_command_after_a_killed_scope_still_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_systemd_run(dir.path(), 9);
+        let systemctl = fake_systemctl(dir.path(), 1);
+        let slice = Some("agentbench-workers-t2680.slice");
+        let (code, out, _) = run_wrapped_with(&program, Some(&systemctl), slice, "echo hi").await;
+        assert_eq!((code, out.as_str()), (Some(0), "hi\n"));
+        let (code, out, _) = run_wrapped_with(&program, Some(&systemctl), slice, "echo again").await;
+        assert_eq!((code, out.as_str()), (Some(0), "again\n"));
     }
 
     #[tokio::test]
