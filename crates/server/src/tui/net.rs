@@ -147,7 +147,7 @@ impl Net {
     }
 
     pub async fn overview(&self) -> Result<Overview, String> {
-        self.get(agentbench_core::OVERVIEW_PATH).await
+        self.get(&agentbench_core::overview_list_path()).await
     }
 
     pub async fn sessions(&self) -> Result<Vec<Session>, String> {

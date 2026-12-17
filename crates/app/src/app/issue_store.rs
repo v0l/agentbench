@@ -7,6 +7,7 @@ pub(super) struct IssueStore {
     asked: HashSet<(Id, i64)>,
     looked_up: HashMap<Id, Instant>,
     done: HashMap<Id, Issue>,
+    rows: HashMap<Id, agentbench_core::IssueList>,
     pages: HashMap<IssuePageKey, DonePage>,
 }
 
@@ -21,6 +22,11 @@ struct DonePage {
 
 impl IssueStore {
     pub(super) fn fill(&self, o: &mut Overview) {
+        for row in o.list_issues.iter_mut() {
+            if let Some(full) = self.bodies.get(&row.id).filter(|f| f.updated_at == row.updated_at) {
+                row.body_length = Some(full.body.chars().count());
+            }
+        }
         for i in o.issues.iter_mut().filter(|i| i.body.is_empty()) {
             if let Some(full) = self.bodies.get(&i.id).filter(|f| f.updated_at == i.updated_at) {
                 i.body = full.body.clone();
@@ -71,6 +77,39 @@ impl IssueStore {
     pub(super) fn done_complete(&self, key: &IssuePageKey) -> bool {
         self.pages.get(key).is_some_and(|p| p.end)
     }
+
+    pub(super) fn body_of(&self, row: &agentbench_core::IssueList) -> Option<&str> {
+        let full = self.held(row.id)?;
+        (full.updated_at == row.updated_at).then_some(full.body.as_str())
+    }
+
+    pub(super) fn held(&self, id: Id) -> Option<&Issue> {
+        self.bodies.get(&id)
+    }
+
+    pub(super) fn done_values(&self) -> Vec<Issue> {
+        let mut out: Vec<Issue> = self.done.values().cloned().collect();
+        out.sort_by_key(|i| std::cmp::Reverse(i.id));
+        out
+    }
+
+    pub(super) fn take_rows(&mut self, rows: Vec<agentbench_core::IssueList>) {
+        for row in rows {
+            self.rows.insert(row.id, row);
+        }
+    }
+
+    pub(super) fn extra_rows(&self) -> Vec<agentbench_core::IssueList> {
+        self.rows.values().cloned().collect()
+    }
+
+    pub(super) fn debug_rows(&self) -> Vec<String> {
+        self.bodies.iter().map(|(id, i)| format!("{id}:{}:{}", i.updated_at, i.depends_on.len())).collect()
+    }
+
+    pub(super) fn page_ends(&self) -> Vec<String> {
+        self.pages.iter().map(|(k, p)| format!("{k:?}:{}:{}", p.loading, p.end)).collect()
+    }
 }
 
 impl App {
@@ -78,6 +117,7 @@ impl App {
         match reply {
             Reply::Issue(issue) => self.issue_store.take_body(issue),
             Reply::IssuePage(key, list) => self.issue_store.take_page(key, list),
+            Reply::IssueRows(rows) => self.issue_store.take_rows(rows),
             _ => return,
         }
         if let Some(mut o) = self.overview.take() {
@@ -190,8 +230,7 @@ mod tests {
         }))
         .unwrap();
         o.issue_tally = agentbench_core::tally_issues(&issues);
-        o.issues = issues.into_iter().filter(|i| i.state.is_open()).map(Issue::summary).collect();
-        o
+        o.issues = issues.into_iter().filter(|i| i.state.is_open()).map(Issue::summary).collect();        o
     }
 
     #[test]
@@ -204,6 +243,26 @@ mod tests {
         let mut later = slim(vec![issue(1, IssueState::Todo, "new details", 6)]);
         s.fill(&mut later);
         assert_eq!(later.issues[0].body, "", "a stale body is not shown");
+    }
+
+    fn listed(issues: Vec<Issue>) -> Overview {
+        let mut o = slim(issues.clone());
+        o.issues.clear();
+        o.list_issues = issues.iter().map(agentbench_core::IssueList::from).collect();
+        o
+    }
+
+    #[test]
+    fn a_listed_issue_shows_its_body_once_it_has_been_fetched() {
+        let mut s = IssueStore::default();
+        let o = listed(vec![issue(1, IssueState::Todo, "the details", 5)]);
+        assert!(o.list_issues[0].body_length.unwrap_or(0) > 0);
+        s.take_body(issue(1, IssueState::Todo, "the details", 5));
+        s.fill(&mut o.clone());
+        let row = &o.list_issues[0];
+        assert_eq!(s.body_of(row), Some("the details"));
+        s.take_body(issue(1, IssueState::Todo, "new details", 6));
+        assert_eq!(s.body_of(row), None, "a body from an older version of the issue is not shown");
     }
 
     #[test]

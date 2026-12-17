@@ -407,6 +407,7 @@ impl App {
         let Some(o) = &self.overview else {
             return;
         };
+        let issue = self.start.as_ref().and_then(|s| s.issue).and_then(|id| self.issues_tagged().into_iter().find(|i| i.id == id));
         let Some(s) = &mut self.start else {
             return;
         };
@@ -434,7 +435,6 @@ impl App {
                 )
             })
             .collect();
-        let issue = s.issue.and_then(|id| o.issues.iter().find(|i| i.id == id)).cloned();
         let project = o
             .projects
             .iter()

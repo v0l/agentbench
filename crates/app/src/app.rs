@@ -287,7 +287,7 @@ fn sort_issues(issues: &mut [&Issue], by: Sort) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
     Project,
     Everything,
@@ -390,7 +390,7 @@ impl VisionEdit {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filter {
     Open,
     All,
@@ -1511,8 +1511,8 @@ impl App {
     }
 
     pub fn open_issue_start_form(&mut self, issue: Id) {
-        let issue = self.overview.as_ref().and_then(|o| o.issues.iter().find(|i| i.id == issue).cloned());
-        if let Some(issue) = issue {
+        let found = self.listed_issues().into_iter().find(|i| i.id == issue);
+        if let Some(issue) = found {
             self.open_start(Some(&issue));
         }
     }
@@ -3184,6 +3184,100 @@ impl App {
         self.overview.as_ref()
     }
 
+    pub fn listed_issues(&self) -> Vec<Issue> {
+        let Some(o) = self.overview.as_ref() else { return Vec::new() };
+        if o.list_issues.is_empty() {
+            return o.issues.clone();
+        }
+        o.list_issues.iter().map(|row| self.issue_with_body(row)).collect()
+    }
+
+    pub fn issues_tagged(&self) -> Vec<Issue> {
+        let Some(o) = self.overview.as_ref() else { return Vec::new() };
+        let mut out = self.listed_issues();
+        if !o.list_issues.is_empty() {
+            let have: std::collections::HashSet<Id> = out.iter().map(|i| i.id).collect();
+            out.extend(
+                self.issue_store
+                    .extra_rows()
+                    .into_iter()
+                    .map(|r| r.into_issue())
+                    .chain(self.issue_store.done_values())
+                    .filter(|i| !have.contains(&i.id)),
+            );
+        }
+        let open: std::collections::HashSet<Id> = out.iter().map(|i| i.id).collect();
+        for id in o.issues.iter().map(|i| i.id).filter(|id| !open.contains(id)) {
+            out.push(o.issues.iter().find(|i| i.id == id).expect("the id came from that list").clone());
+        }
+        for i in out.iter_mut() {
+            if let Some(full) = self.issue_store.held(i.id).filter(|f| f.updated_at == i.updated_at) {
+                if i.depends_on.is_empty() {
+                    i.depends_on = full.depends_on.clone();
+                }
+                if i.blocks.is_empty() {
+                    i.blocks = full.blocks.clone();
+                }
+                if i.body.is_empty() {
+                    i.body = full.body.clone();
+                }
+            }
+        }
+        out
+    }
+
+    pub fn issue_store_rows(&self) -> Vec<String> {
+        self.issue_store.debug_rows()
+    }
+
+    pub fn wants_bodies(&self) -> bool {
+        let words = ["body", "description", "details"];
+        self.query.split_whitespace().any(|w| words.contains(&w))
+    }
+
+    pub fn fetch_missing_bodies(&mut self) {
+        if !self.wants_bodies() {
+            return;
+        }
+        let Some(o) = self.overview.as_ref() else { return };
+        let wanted: Vec<Id> = o
+            .list_issues
+            .iter()
+            .filter(|row| self.issue_store.body_of(row).is_none())
+            .map(|row| row.id)
+            .collect();
+        for id in wanted {
+            self.want_body_row(id);
+        }
+    }
+
+    fn want_body_row(&mut self, id: Id) {
+        if let Some(c) = &mut self.client {
+            c.issue(id);
+        }
+    }
+
+    fn want_edges(&mut self) {
+        let Some(o) = self.overview.as_ref() else { return };
+        let wanted: Vec<Id> = o
+            .list_issues
+            .iter()
+            .filter(|r| !r.has_edges.unwrap_or(false) && self.issue_store.held(r.id).is_none())
+            .map(|r| r.id)
+            .collect();
+        for id in wanted {
+            self.want_body_row(id);
+        }
+    }
+
+    fn issue_with_body(&self, row: &agentbench_core::IssueList) -> Issue {
+        let mut issue = row.clone().into_issue();
+        if let Some(body) = self.issue_store.body_of(row) {
+            issue.body = body.to_string();
+        }
+        issue
+    }
+
     fn current_session(&self) -> Option<&Session> {
         self.session_by_id(self.session?)
     }
@@ -3316,6 +3410,13 @@ impl App {
     }
 
     fn fetch_shown(&mut self) {
+        self.fetch_missing_bodies();
+        if let Some(pid) = self.project
+            && self.server_has(pid, agentbench_core::API_OVERVIEW_LIST_ISSUES)
+            && let Some(c) = &mut self.client
+        {
+            c.issue_rows(pid, None);
+        }
         for sid in self.shown() {
             self.fetch_messages(sid);
         }
@@ -3407,6 +3508,7 @@ impl App {
                 // outlive its session or the next chat to take the id would show it.
                 self.transcripts.retain(|id, _| o.sessions.iter().any(|x| x.id == *id));
                 let done_before = self.overview.as_ref().map(done_tally);
+                let want = self.detail;
                 self.issue_store.fill(&mut o);
                 let done_now = done_tally(&o);
                 self.overview = Some(o);
@@ -3425,6 +3527,11 @@ impl App {
                 {
                     c.comments(iid);
                 }
+                if let Some(iid) = want.filter(|id| *id != self.issue.unwrap_or_default())
+                    && let Some(c) = &mut self.client
+                {
+                    c.issue(iid);
+                }
                 if let Some(iid) = self.issue {
                     self.ask_work(iid);
                 }
@@ -3434,7 +3541,7 @@ impl App {
                 self.cursor = Some(cursor);
                 self.fetch_shown();
             }
-            r @ (Reply::Issue(_) | Reply::IssuePage(..)) => self.issue_reply(r),
+            r @ (Reply::Issue(_) | Reply::IssuePage(..) | Reply::IssueRows(_)) => self.issue_reply(r),
             Reply::Changed(cursor) => {
                 self.watching = false;
                 if Some(cursor) != self.cursor {
@@ -4283,10 +4390,28 @@ impl App {
     pub fn open_issue_pane(&mut self, id: Id) {
         self.detail = Some(id);
         self.tab = Tab::Issues;
+        if let Some(c) = &mut self.client {
+            c.issue(id);
+        }
+    }
+
+    pub fn open_issue_pane_clicked(&mut self, issue: &agentbench_core::Issue) -> bool {
+        self.open_issue_pane(issue.id);
+        if let Some(c) = &mut self.client {
+            c.comments(issue.id);
+        }
+        true
     }
 
     pub fn open_issue(&mut self, id: Id) {
         self.issue = Some(id);
+    }
+
+    pub fn issue_pane_labels(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        out.push(format!("done pages {:?}", self.issue_store.page_ends()));
+        out.push(format!("detail {:?}", self.detail));
+        out
     }
 
     pub fn group_by_goal(&mut self) {
@@ -4333,12 +4458,16 @@ impl App {
 
     fn issues(&mut self, ui: &mut Ui) {
         if let Some(id) = self.detail {
-            let found = self.overview.as_ref().and_then(|o| o.issues.iter().find(|i| i.id == id));
-            match found.cloned() {
+            let found = self.listed_issues().into_iter().find(|i| i.id == id);
+            match found {
                 Some(issue) => return self.issue_pane(ui, issue),
                 None if self.awaiting_issue(id) => {
                     hint(ui, "loading the issue");
                     return;
+                }
+                None if self.issue_store.held(id).is_some() => {
+                    let issue = self.issues_tagged().into_iter().find(|i| i.id == id).expect("held");
+                    return self.issue_pane(ui, issue);
                 }
                 None => self.detail = None,
             }
@@ -4368,13 +4497,12 @@ impl App {
             .filter(|p| self.tag_filter.is_empty() || p.tags.contains(&self.tag_filter))
             .map(|p| p.id)
             .collect();
-        let all: Vec<Issue> = o
-            .issues
-            .iter()
+        let all: Vec<Issue> = self
+            .issues_tagged()
+            .into_iter()
             .filter(
                 |i| if everything { tagged.contains(&i.project_id) } else { i.project_id == pid },
             )
-            .cloned()
             .collect();
         ui.push_id("scope", |ui| {
             segments(
@@ -4559,11 +4687,7 @@ impl App {
     }
 
     pub fn move_issue(&mut self, id: Id, state: IssueState) {
-        let current = self
-            .overview
-            .as_ref()
-            .and_then(|o| o.issues.iter().find(|i| i.id == id))
-            .map(|i| i.state);
+        let current = self.issues_tagged().into_iter().find(|i| i.id == id).map(|i| i.state);
         if current.is_some_and(|c| c != state)
             && let Some(c) = &mut self.client
         {
@@ -4973,11 +5097,7 @@ impl App {
         if !self.server_has(issue.id, agentbench_core::API_ISSUE_DEPS) {
             return;
         }
-        let states: HashMap<Id, IssueState> = self
-            .overview
-            .as_ref()
-            .map(|o| o.issues.iter().map(|i| (i.id, i.state)).collect())
-            .unwrap_or_default();
+        let states: HashMap<Id, IssueState> = self.issues_tagged().into_iter().map(|i| (i.id, i.state)).collect();
         let word = |id: &Id| match states.get(id) {
             Some(s) => format!("#{} ({})", crate::hub::untag(*id), s.as_str()),
             None => format!("#{} (done)", crate::hub::untag(*id)),
@@ -5007,10 +5127,10 @@ impl App {
                 .show_ui(ui, |ui| {
                     for id in shown.iter().take(200) {
                         let title = self
-                            .overview
-                            .as_ref()
-                            .and_then(|o| o.issues.iter().find(|i| i.id == *id))
-                            .map(|i| i.title.clone())
+                            .issues_tagged()
+                            .into_iter()
+                            .find(|i| i.id == *id)
+                            .map(|i| i.title)
                             .unwrap_or_default();
                         let label = format!("#{} {}", crate::hub::untag(*id), title);
                         if ui.selectable_label(false, label).clicked() {

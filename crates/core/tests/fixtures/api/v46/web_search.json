@@ -1,0 +1,29 @@
+{
+  "configured_in": "[web_search] in agentbench.toml",
+  "providers": [
+    {
+      "avg_ms": 420,
+      "dead": false,
+      "empty": 0,
+      "failed": 0,
+      "group": "keyed",
+      "junk": 1,
+      "last_error": "",
+      "name": "Brave API",
+      "ok": 3,
+      "problem": "Brave API needs a key: set BRAVE_SEARCH_API_KEY"
+    },
+    {
+      "avg_ms": 420,
+      "dead": false,
+      "empty": 0,
+      "failed": 0,
+      "group": "scraper",
+      "junk": 1,
+      "last_error": "",
+      "name": "DuckDuckGo",
+      "ok": 3,
+      "problem": ""
+    }
+  ]
+}

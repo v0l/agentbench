@@ -1,0 +1,30 @@
+{
+  "changes": [],
+  "cursor": 2,
+  "entries": [
+    {
+      "kind": "project",
+      "last_id": 2,
+      "ref": "1",
+      "rows": 2
+    },
+    {
+      "kind": "issue",
+      "last_id": 4,
+      "ref": "1",
+      "rows": 2
+    },
+    {
+      "kind": "session",
+      "last_id": 9,
+      "ref": "be9bb6f7-def3-4485-9437-5642643253bf",
+      "rows": 3
+    },
+    {
+      "kind": "message",
+      "last_id": 15,
+      "ref": "be9bb6f7-def3-4485-9437-5642643253bf",
+      "rows": 8
+    }
+  ]
+}

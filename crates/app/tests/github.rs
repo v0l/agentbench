@@ -127,6 +127,29 @@ fn open_github(h: &mut Harness<'_, App>, project: i64, tab: GhTab) {
     });
 }
 
+#[test]
+fn the_github_group_reads_the_issues_the_server_listed() {
+    let mut o = recorded_overview();
+    let template = o["issues"][0].clone();
+    let mut mirrored = template.clone();
+    mirrored["id"] = serde_json::json!(41);
+    mirrored["source"] = serde_json::json!("github");
+    mirrored["external_number"] = serde_json::json!(41);
+    mirrored["external_author"] = serde_json::json!("alice");
+    mirrored["title"] = serde_json::json!("Crash when the config file is empty");
+    let mut kept = template.clone();
+    kept["id"] = serde_json::json!(42);
+    kept["title"] = serde_json::json!("Tidy the internal notes");
+    o["list_issues"] = serde_json::json!([mirrored, kept]);
+    o["issues"] = serde_json::json!([]);
+    let mut h = harness_at(canned_server(o.to_string()), [1280.0, 800.0]);
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    let listed = h.state().issues_tagged();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(listed.iter().any(|i| i.external_number == Some(41)), "{listed:?}");
+    assert!(listed.iter().any(|i| i.title == "Tidy the internal notes"), "{listed:?}");
+}
+
 fn off_screen(h: &Harness<'_, App>, size: [f32; 2]) -> Vec<String> {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]));
     h.root()
@@ -210,6 +233,9 @@ fn a_github_project_lists_its_issues_with_trust_labels_and_the_internal_group() 
         open_github(&mut h, g.project, GhTab::Issues);
         h.run_steps(4);
         shot(&mut h, &format!("github-issues-{}", size[0]));
+        let github_row = h.query_all_by_label_contains("Crash when the config file is empty").count();
+        let internal_row = h.query_all_by_label_contains("Tidy the internal notes").count();
+        assert!(github_row >= 1 && internal_row >= 1, "at {size:?}: {github_row} github rows, {internal_row} internal");
         h.get_by_label("github project");
         h.get_by_label("github issue #41 Crash when the config file is empty");
         assert!(h.query_all_by_label("outside contributor").count() >= 1, "the stranger's issue carries the badge");

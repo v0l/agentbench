@@ -779,17 +779,23 @@ impl Runner {
     }
 
     pub fn with_queued(&self, mut sessions: Vec<Session>) -> Vec<Session> {
+        if sessions.is_empty() {
+            return sessions;
+        }
+        let keys: Vec<String> = sessions
+            .iter()
+            .flat_map(|s| {
+                [format!("no_plan_{}", s.id), format!("check_in_stuck_{}", s.id), format!("quota_pause_{}", s.id)]
+            })
+            .collect();
+        let settings = self.store.settings(&keys).unwrap_or_default();
         for s in &mut sessions {
+            let key = |what: &str| settings.get(&format!("{what}_{}", s.id)).cloned();
             s.queued = self.queued(s.id);
-            s.no_plan_reads = self
-                .store
-                .setting(&format!("no_plan_{}", s.id))
-                .ok()
-                .flatten()
-                .and_then(|n| n.parse().ok());
+            s.no_plan_reads = key("no_plan").and_then(|n| n.parse().ok());
             s.deferred = self.store.deferred_count(s.id).unwrap_or_default();
-            s.paused_until = crate::quota::paused_until(&self.store, s.id);
-            s.stuck = crate::checkin::is_stuck(&self.store, s.id);
+            s.paused_until = key("quota_pause").and_then(|t| t.parse().ok());
+            s.stuck = key("check_in_stuck").as_deref() == Some("1");
             s.node_lost = !s.node.is_empty() && self.node_lost_for(s.id);
             s.verdict = self
                 .store
