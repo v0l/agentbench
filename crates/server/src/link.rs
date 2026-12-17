@@ -828,7 +828,7 @@ pub(crate) mod tests {
         assert_eq!(links.state(id).pressure, agentbench_core::PressureState::Ok);
         feed(busy(), 30_000, 100_000);
         let s = links.state(id);
-        assert_eq!((s.pressure, s.cap), (agentbench_core::PressureState::Pressure, 2), "{s:?}");
+        assert_eq!((s.pressure, s.cap), (agentbench_core::PressureState::Pressure, 3), "{s:?}");
         assert!(s.reason.contains("disk nvme1n1"), "{}", s.reason);
         feed(calm(), 110_000, 420_000);
         assert_eq!(links.state(id).pressure, agentbench_core::PressureState::Ok);

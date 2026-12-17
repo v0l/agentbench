@@ -12,6 +12,28 @@ pub fn node_cap(store: &Store) -> u32 {
     crate::autopilot::number(store, NODE_CAP, global)
 }
 
+pub fn combined_cap(runner: &Runner, configured: u32, primary_cap: u32) -> u32 {
+    let nodes: u32 = node_hosts(runner)
+        .iter()
+        .filter(|h| h.online && !matches!(h.state, PressureState::Critical | PressureState::Unknown) && !h.reason.starts_with("drained") && !excluded_node(runner, h.id))
+        .map(|h| h.cap)
+        .sum();
+    primary_cap.saturating_add(nodes).min(configured)
+}
+
+fn excluded_node(runner: &Runner, id: Id) -> bool {
+    let store = runner.store();
+    store.nodes().unwrap_or_default().iter().any(|n| n.id == id && (n.drained || crate::link::excluded(store, &n.name)))
+}
+
+pub fn refusals(runner: &Runner, primary_state: PressureState, primary_reason: &str) -> String {
+    let mut parts = vec![format!("primary {}{}", primary_state.as_str(), if primary_reason.is_empty() { String::new() } else { format!(" ({primary_reason})") })];
+    for h in node_hosts(runner) {
+        parts.push(format!("{} {}{}", h.name, if h.online { h.state.as_str() } else { "offline" }, if h.reason.is_empty() { String::new() } else { format!(" ({})", h.reason) }));
+    }
+    parts.join("; ")
+}
+
 pub(crate) fn running_by_node(runner: &Runner) -> HashMap<Id, u32> {
     let store = runner.store();
     let mut out: HashMap<Id, u32> = HashMap::new();
