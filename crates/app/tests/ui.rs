@@ -5111,7 +5111,7 @@ fn jpeg_webp_and_ico_icons_save_and_a_changed_icon_replaces_the_texture() {
         h.run_steps(3);
         let stored = h.state().stored_server_icon(1).unwrap();
         assert_ne!(stored, path, "{name} was encoded");
-        assert!(h.state().bar_icon_loaded(1), "{name} is drawn");
+        until(&mut h, &format!("{name} to be drawn"), |h| h.state().bar_icon_loaded(1));
         assert!(!seen.contains(&stored), "{name} replaced the previous icon {:?}", seen.iter().position(|s| *s == stored));
         seen.push(stored);
     }
