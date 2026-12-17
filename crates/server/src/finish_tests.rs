@@ -204,3 +204,41 @@ fn replay_recorded_issues() {
     }
     println!("REPLAY seen {seen} back {back}");
 }
+
+#[test]
+fn separate_test_and_clippy_runs_pass_a_combined_gate() {
+    let gate = "cargo test && cargo clippy --workspace -- -D warnings";
+    let runs = [green(), run("cargo clippy --workspace -- -D warnings", "Finished dev profile", false)];
+    let mut i = input(&runs, "DONE #1");
+    i.gate = Some(gate);
+    assert!(evaluate(&i).summary.missing().is_none());
+}
+
+#[test]
+fn a_ci_script_that_runs_nextest_and_clippy_passes() {
+    let out = "Checking x\nclippy ok\n     Summary [  12s] 2677 tests run: 2677 passed, 0 skipped";
+    let runs = [run("scripts/ci-local.sh", out, false)];
+    let mut i = input(&runs, "DONE #1");
+    i.gate = Some("cargo test && cargo clippy --workspace");
+    assert!(evaluate(&i).summary.missing().is_none(), "{:?}", evaluate(&i).summary);
+}
+
+#[test]
+fn a_missing_gate_names_the_commands_it_looked_at() {
+    let runs = [run("git status", "clean", false)];
+    let text = evaluate(&input(&runs, "DONE #1")).summary.missing().unwrap().to_string();
+    assert!(text.contains("`git status` (not a whole project run)"), "{text}");
+}
+
+#[test]
+fn red_then_green_is_found_by_test_name_across_commands() {
+    let mut i = input(&[], "DONE #1");
+    i.bug_fix = true;
+    let runs = [
+        run("cargo test -p a fixes_it", "test fixes_it ... FAILED\ntest result: FAILED. 0 passed; 1 failed", true),
+        run("cargo test -p a -- fixes_it --nocapture", "test fixes_it ... ok\ntest result: ok. 1 passed", false),
+        green(),
+    ];
+    i.runs = &runs;
+    assert!(evaluate(&i).red_then_green.missing().is_none());
+}

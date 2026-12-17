@@ -98,7 +98,7 @@ fn clippy_part(gate: &str) -> Option<&str> {
 
 fn clippy_check(gate: &str, runs: &[Run]) -> Option<Check> {
     let part = clippy_part(gate)?;
-    let last = runs.iter().rfind(|r| r.command.contains("clippy") && weight(r) >= Weight::Narrow);
+    let last = runs.iter().rfind(|r| (r.command.contains("clippy") || (r.output.contains("clippy") && weight(r) == Weight::Broad)) && weight(r) >= Weight::Narrow);
     match last {
         Some(r) if !r.failed => None,
         Some(_) => Some(Check::Missing(format!("the last clippy run failed; fix the warnings and run `{part}` again until it passes"))),
@@ -113,7 +113,10 @@ fn summary_check(gate: Option<&str>, runs: &[Run]) -> Check {
     }
     let mine: Vec<&Run> = runs.iter().filter(|r| weight(r) == Weight::Broad && summary_of(r).is_some()).collect();
     let Some(last) = mine.last() else {
-        return Check::Missing(format!("no whole project gate run (`{gate}`) with a summary line appears in your transcript; run it and quote its summary line"));
+        return Check::Missing(format!(
+            "no whole project gate run (`{gate}`) with a summary line appears in your transcript; run it and quote its summary line. Commands looked at: {}",
+            looked_at(runs)
+        ));
     };
     if last.failed {
         return Check::Missing(format!("the last whole project run failed; fix it and run `{gate}` again until it passes"));
@@ -124,6 +127,49 @@ fn summary_check(gate: Option<&str>, runs: &[Run]) -> Check {
     }
 }
 
+fn looked_at(runs: &[Run]) -> String {
+    if runs.is_empty() {
+        return "none".into();
+    }
+    runs.iter()
+        .rev()
+        .take(6)
+        .map(|r| {
+            let why = if weight(r) != Weight::Broad {
+                "not a whole project run"
+            } else if summary_of(r).is_none() {
+                "no summary line in its output"
+            } else {
+                "ok"
+            };
+            format!("`{}` ({why})", r.command.chars().take(80).collect::<String>())
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn failed_test_names(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            if let Some(rest) = l.strip_prefix("test ") {
+                return rest.strip_suffix(" ... FAILED").map(str::to_string);
+            }
+            let rest = l.strip_prefix("FAIL ")?;
+            rest.split_once(']').map(|(_, n)| n.trim().to_string())
+        })
+        .collect()
+}
+
+fn passes_test(output: &str, name: &str) -> bool {
+    output.lines().any(|l| {
+        let l = l.trim();
+        l.strip_prefix("test ").and_then(|r| r.strip_suffix(" ... ok")) == Some(name)
+            || l.strip_prefix("PASS ").and_then(|r| r.split_once(']')).is_some_and(|(_, n)| n.trim() == name)
+    })
+}
+
 fn red_then_green_check(bug_fix: bool, runs: &[Run]) -> Check {
     if !bug_fix {
         return Check::NotRequired("not a bug fix".into());
@@ -132,6 +178,9 @@ fn red_then_green_check(bug_fix: bool, runs: &[Run]) -> Check {
     for (i, red) in tests.iter().enumerate().filter(|(_, r)| r.failed) {
         if tests.iter().skip(i + 1).any(|g| !g.failed && g.command == red.command) {
             return Check::Passed(format!("`{}` failed first, then passed", red.command.chars().take(120).collect::<String>()));
+        }
+        if let Some(name) = failed_test_names(&red.output).into_iter().find(|n| tests.iter().skip(i + 1).any(|g| passes_test(&g.output, n))) {
+            return Check::Passed(format!("test {name} failed first, then passed"));
         }
     }
     Check::Missing("a bug fix needs a test that you ran failing first and then passing with the same command; show that red run and the green run".into())
