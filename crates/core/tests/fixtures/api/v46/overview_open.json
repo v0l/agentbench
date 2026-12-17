@@ -150,11 +150,11 @@
   "cursor": 9,
   "host": {
     "cores": 48,
-    "disk_free": 566256046080,
+    "disk_free": 577546776576,
     "disk_total": 3935812239360,
-    "load": 20.55,
+    "load": 77.87,
     "mem_total": 66741596160,
-    "mem_used": 52950466560,
+    "mem_used": 55673212928,
     "nodes": []
   },
   "issue_tally": [
@@ -163,14 +163,14 @@
       "goal": null,
       "project_id": 1,
       "state": "doing",
-      "updated_at": 1797501301118
+      "updated_at": 1797506996707
     }
   ],
   "issues": [
     {
       "blocks": [],
       "body": "",
-      "created_at": 1797501301118,
+      "created_at": 1797506996706,
       "depends_on": [],
       "external_author": null,
       "external_number": null,
@@ -191,7 +191,7 @@
       "state": "doing",
       "title": "Fix it",
       "trust": "trusted",
-      "updated_at": 1797501301118,
+      "updated_at": 1797506996707,
       "waiting_on": []
     }
   ],
@@ -202,7 +202,7 @@
       "automation": null,
       "automerge": "off",
       "branch": "main",
-      "created_at": 1797501301118,
+      "created_at": 1797506996705,
       "default_branch": null,
       "deploy": null,
       "devices": [],
@@ -218,7 +218,7 @@
         "med": ""
       },
       "name": "demo",
-      "path": "/tmp/.tmpWPdbIY/demo",
+      "path": "/tmp/.tmpLoqc1R/demo",
       "paused": null,
       "pinned": false,
       "post_mode": "draft",
@@ -227,6 +227,7 @@
       "sign_commits": false,
       "supervisor": false,
       "tags": [],
+      "top_model": "",
       "tracker": {
         "kind": "internal"
       }
@@ -236,10 +237,10 @@
     {
       "agent": "echo",
       "agent_session": null,
-      "created_at": 1797501301119,
-      "cwd": "/tmp/.tmpWPdbIY/demo",
+      "created_at": 1797506996707,
+      "cwd": "/tmp/.tmpLoqc1R/demo",
       "effort": null,
-      "id": "5d6e4347-5151-4a5a-89e1-e26a76e1f163",
+      "id": "ec1dd55a-7ed4-41f0-a00e-92d21725cc1f",
       "issue_id": null,
       "model": null,
       "node": "",
@@ -248,7 +249,7 @@
       "status": "idle",
       "stopped_by": null,
       "title": "hello",
-      "updated_at": 1797501301121,
+      "updated_at": 1797506996710,
       "usage": {
         "bash_edits": 0,
         "bash_sleeps": 0,
@@ -298,15 +299,15 @@
     {
       "base": null,
       "branch": "main",
-      "created_at": 1797501301118,
-      "head": "f10da2ac9bd2f63a85e3059f3d8b99627cdae3b2",
+      "created_at": 1797506996706,
+      "head": "2db143c363e5e9665917af818752279fd35174a6",
       "id": 1,
       "main": true,
       "missing": false,
       "node": 0,
       "node_name": "",
       "owned": false,
-      "path": "/tmp/.tmpWPdbIY/demo",
+      "path": "/tmp/.tmpLoqc1R/demo",
       "project_id": 1
     }
   ]
