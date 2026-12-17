@@ -1779,12 +1779,12 @@ impl Runner {
         let busy = |id: &SessionId| self.store.session(*id).is_ok_and(|s| s.status.busy());
         let waited: Vec<SessionId> =
             self.live().keys().copied().filter(|id| Some(*id) != except).filter(busy).collect();
-        let deadline = Instant::now() + limit;
+        let deadline = tokio::time::Instant::now() + limit;
         let left = || -> Vec<SessionId> {
             let live = self.live();
             waited.iter().copied().filter(|id| live.contains_key(id)).collect()
         };
-        while !left().is_empty() && Instant::now() < deadline {
+        while !left().is_empty() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let cut = left();
@@ -1814,8 +1814,8 @@ impl Runner {
                     l.stop.cancel();
                 }
             }
-            let wind_down = Instant::now() + WIND_DOWN;
-            while !left().is_empty() && Instant::now() < wind_down {
+            let wind_down = tokio::time::Instant::now() + WIND_DOWN;
+            while !left().is_empty() && tokio::time::Instant::now() < wind_down {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }
@@ -6316,8 +6316,8 @@ mod deferred_tests {
         }
         async fn run(&self, turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
             self.log.lock().unwrap().push(format!("turn: {}", turn.prompt));
-            let end = Instant::now() + Duration::from_millis(self.ms);
-            while Instant::now() < end {
+            let end = tokio::time::Instant::now() + Duration::from_millis(self.ms);
+            while tokio::time::Instant::now() < end {
                 if let Some(s) = io.steer() {
                     self.log.lock().unwrap().push(format!("steer: {}", s.text));
                 }
@@ -7092,7 +7092,7 @@ mod deferred_tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_turn_that_outlives_the_drain_is_interrupted_and_resumed_with_the_note() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db.sqlite");
