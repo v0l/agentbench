@@ -881,6 +881,8 @@ On Android, push to talk sends the text by itself: after a take is turned into t
 | `POST /api/sessions/{id}/release`, `/adopt` | take a session from the supervisor, or hand it back |
 | `POST /api/sessions/{id}/interrupt` | stop the turn; replies `{interrupted, queued}` with the unread messages it took back |
 
+Ship settings per project (`PATCH /api/projects/{id}` or `agentbench projects set-ship-remote` and `set-open-pull-requests`): `ship_remote` names the git remote ship pushes to, branch pushes and pull requests included; unset is origin, else the first remote. `open_pull_requests` is what happens when the main branch push is refused as protected: `protected_only` (the default) pushes the issue branch and opens one pull request with the commit subject as its title; `never` refuses with the reason instead; `always` opens a pull request on every ship, main never pushed.
+
 Sessions are named by UUID, so a deleted chat's id is never handed to a new one.
 Projects, worktrees, issues and messages keep plain numbers.
 

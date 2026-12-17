@@ -26,7 +26,6 @@
     "cap": 4,
     "check_in_all": false,
     "check_in_minutes": 30,
-    "combined_cap": 4,
     "default_level": "delegate",
     "disk_low_free": 0,
     "enabled": false,
@@ -34,21 +33,6 @@
     "escalate_level": "",
     "groom": true,
     "groom_hours": 24,
-    "host_caps": [
-      {
-        "cap": 4,
-        "configured": 4,
-        "cooldown": "",
-        "drained": false,
-        "held_back": 0,
-        "held_why": "",
-        "name": "primary",
-        "online": true,
-        "running": 0,
-        "state": "ok",
-        "status": "ok"
-      }
-    ],
     "idle": false,
     "idle_minutes": 60,
     "intake_per_hour": 20,
@@ -68,13 +52,7 @@
         "cpu": 80.0,
         "disk": 80.0,
         "hold_secs": 60,
-        "ram": 80.0,
-        "settings": {
-          "cpu": "pressure_cpu_pct",
-          "disk": "pressure_disk_pct",
-          "hold": "pressure_hold_secs",
-          "ram": "pressure_ram_pct"
-        }
+        "ram": 80.0
       },
       "lsp_resident": 0,
       "lsp_servers": 0,
@@ -149,12 +127,12 @@
   },
   "cursor": 9,
   "host": {
-    "cores": 48,
-    "disk_free": 577546776576,
-    "disk_total": 3935812239360,
-    "load": 77.87,
-    "mem_total": 66741596160,
-    "mem_used": 55673212928,
+    "cores": 30,
+    "disk_free": 1327352713216,
+    "disk_total": 1899465883648,
+    "load": 26.44,
+    "mem_total": 67157086208,
+    "mem_used": 8486162432,
     "nodes": []
   },
   "issue_tally": [
@@ -163,14 +141,14 @@
       "goal": null,
       "project_id": 1,
       "state": "doing",
-      "updated_at": 1797506996707
+      "updated_at": 1797510345859
     }
   ],
   "issues": [
     {
       "blocks": [],
       "body": "",
-      "created_at": 1797506996706,
+      "created_at": 1797510345859,
       "depends_on": [],
       "external_author": null,
       "external_number": null,
@@ -191,7 +169,7 @@
       "state": "doing",
       "title": "Fix it",
       "trust": "trusted",
-      "updated_at": 1797506996707,
+      "updated_at": 1797510345859,
       "waiting_on": []
     }
   ],
@@ -202,7 +180,7 @@
       "automation": null,
       "automerge": "off",
       "branch": "main",
-      "created_at": 1797506996705,
+      "created_at": 1797510345857,
       "default_branch": null,
       "deploy": null,
       "devices": [],
@@ -218,12 +196,14 @@
         "med": ""
       },
       "name": "demo",
-      "path": "/tmp/.tmpLoqc1R/demo",
+      "open_pull_requests": "protected",
+      "path": "/home/agentbench/.cache/agentbench/tmp/826f907e-724c-4192-9800-4a0c41565e7c/.tmpWMioFT/demo",
       "paused": null,
       "pinned": false,
       "post_mode": "draft",
       "remote": null,
       "risky": [],
+      "ship_remote": null,
       "sign_commits": false,
       "supervisor": false,
       "tags": [],
@@ -237,10 +217,10 @@
     {
       "agent": "echo",
       "agent_session": null,
-      "created_at": 1797506996707,
-      "cwd": "/tmp/.tmpLoqc1R/demo",
+      "created_at": 1797510345860,
+      "cwd": "/home/agentbench/.cache/agentbench/tmp/826f907e-724c-4192-9800-4a0c41565e7c/.tmpWMioFT/demo",
       "effort": null,
-      "id": "ec1dd55a-7ed4-41f0-a00e-92d21725cc1f",
+      "id": "94ace21b-1d73-4b1d-8aaf-6d3a5aacff4e",
       "issue_id": null,
       "model": null,
       "node": "",
@@ -249,7 +229,7 @@
       "status": "idle",
       "stopped_by": null,
       "title": "hello",
-      "updated_at": 1797506996710,
+      "updated_at": 1797510345865,
       "usage": {
         "bash_edits": 0,
         "bash_sleeps": 0,
@@ -299,15 +279,15 @@
     {
       "base": null,
       "branch": "main",
-      "created_at": 1797506996706,
-      "head": "2db143c363e5e9665917af818752279fd35174a6",
+      "created_at": 1797510345857,
+      "head": "0b54ac7109b75bd0dd8e5d42b5df886ce6285179",
       "id": 1,
       "main": true,
       "missing": false,
       "node": 0,
       "node_name": "",
       "owned": false,
-      "path": "/tmp/.tmpLoqc1R/demo",
+      "path": "/home/agentbench/.cache/agentbench/tmp/826f907e-724c-4192-9800-4a0c41565e7c/.tmpWMioFT/demo",
       "project_id": 1
     }
   ]

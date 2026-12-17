@@ -464,8 +464,8 @@ fn merged_into_default_uncached(main: &Path, rev: &str, default: &str) -> bool {
     })
 }
 
-pub fn in_origin(main: &Path, rev: &str, default: &str) -> Option<String> {
-    let remote = push_remote(main)?;
+pub fn in_origin(main: &Path, rev: &str, default: &str, remote: Option<&str>) -> Option<String> {
+    let remote = remote.map(str::to_string).or_else(|| push_remote(main))?;
     let _ = git(
         main,
         &[
@@ -732,6 +732,10 @@ pub fn remote_branch_tip(main: &Path, remote: &str, branch: &str) -> Option<Stri
     out.split_whitespace().next().map(str::to_string)
 }
 
+pub fn log_one(dir: &Path, args: &[&str]) -> Option<String> {
+    git(dir, args).ok().map(|s| s.trim().to_string())
+}
+
 pub fn dirty_files(path: &Path, limit: usize) -> Vec<String> {
     git(path, &["status", "--short"])
         .map(|o| o.lines().take(limit).map(|l| l.trim().to_string()).collect())
@@ -832,9 +836,15 @@ pub fn diff_stat(dir: &Path, base: &str) -> Result<String, String> {
     git(dir, &["diff", "--stat", &format!("{base}...HEAD")])
 }
 
+pub fn remote_names(main: &Path) -> Vec<String> {
+    git(main, &["remote"])
+        .ok()
+        .map(|r| r.lines().map(str::trim).filter(|r| !r.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 pub fn push_remote(main: &Path) -> Option<String> {
-    let remotes = git(main, &["remote"]).ok()?;
-    let names: Vec<&str> = remotes.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
+    let names = remote_names(main);
     names.iter().find(|r| **r == "origin").or(names.first()).map(|r| r.to_string())
 }
 

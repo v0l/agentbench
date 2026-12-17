@@ -6,7 +6,6 @@
     "cap": "number",
     "check_in_all": "bool",
     "check_in_minutes": "number",
-    "combined_cap": "number",
     "default_level": "string",
     "disk_low_free": "number",
     "enabled": "bool",
@@ -14,21 +13,6 @@
     "escalate_level": "string",
     "groom": "bool",
     "groom_hours": "number",
-    "host_caps": [
-      {
-        "cap": "number",
-        "configured": "number",
-        "cooldown": "string",
-        "drained": "bool",
-        "held_back": "number",
-        "held_why": "string",
-        "name": "string",
-        "online": "bool",
-        "running": "number",
-        "state": "string",
-        "status": "string"
-      }
-    ],
     "idle": "bool",
     "idle_minutes": "number",
     "intake_per_hour": "number",
@@ -72,13 +56,7 @@
         "cpu": "number",
         "disk": "number",
         "hold_secs": "number",
-        "ram": "number",
-        "settings": {
-          "cpu": "string",
-          "disk": "string",
-          "hold": "string",
-          "ram": "string"
-        }
+        "ram": "number"
       },
       "lsp_resident": "number",
       "lsp_servers": "number",
@@ -278,10 +256,10 @@
       "unattributed_ms": "null",
       "waiting_ms": "number",
       "waits": {
-        "idle_between_turns_ms": "null",
+        "idle_between_turns_ms": "number",
         "judge_wait_ms": "null",
         "merge_wait_ms": "null",
-        "no_session_ms": "null",
+        "no_session_ms": "number",
         "queued_ms": "null",
         "queued_reason": "string"
       }
@@ -440,7 +418,6 @@
       "cap": "number",
       "check_in_all": "bool",
       "check_in_minutes": "number",
-      "combined_cap": "number",
       "default_level": "string",
       "disk_low_free": "number",
       "enabled": "bool",
@@ -448,21 +425,6 @@
       "escalate_level": "string",
       "groom": "bool",
       "groom_hours": "number",
-      "host_caps": [
-        {
-          "cap": "number",
-          "configured": "number",
-          "cooldown": "string",
-          "drained": "bool",
-          "held_back": "number",
-          "held_why": "string",
-          "name": "string",
-          "online": "bool",
-          "running": "number",
-          "state": "string",
-          "status": "string"
-        }
-      ],
       "idle": "bool",
       "idle_minutes": "number",
       "intake_per_hour": "number",
@@ -482,13 +444,7 @@
           "cpu": "number",
           "disk": "number",
           "hold_secs": "number",
-          "ram": "number",
-          "settings": {
-            "cpu": "string",
-            "disk": "string",
-            "hold": "string",
-            "ram": "string"
-          }
+          "ram": "number"
         },
         "lsp_resident": "number",
         "lsp_servers": "number",
@@ -610,12 +566,14 @@
           "med": "string"
         },
         "name": "string",
+        "open_pull_requests": "string",
         "path": "string",
         "paused": "null",
         "pinned": "bool",
         "post_mode": "string",
         "remote": "null",
         "risky": [],
+        "ship_remote": "null",
         "sign_commits": "bool",
         "supervisor": "bool",
         "tags": [],
@@ -724,7 +682,6 @@
       "cap": "number",
       "check_in_all": "bool",
       "check_in_minutes": "number",
-      "combined_cap": "number",
       "default_level": "string",
       "disk_low_free": "number",
       "enabled": "bool",
@@ -732,21 +689,6 @@
       "escalate_level": "string",
       "groom": "bool",
       "groom_hours": "number",
-      "host_caps": [
-        {
-          "cap": "number",
-          "configured": "number",
-          "cooldown": "string",
-          "drained": "bool",
-          "held_back": "number",
-          "held_why": "string",
-          "name": "string",
-          "online": "bool",
-          "running": "number",
-          "state": "string",
-          "status": "string"
-        }
-      ],
       "idle": "bool",
       "idle_minutes": "number",
       "intake_per_hour": "number",
@@ -766,13 +708,7 @@
           "cpu": "number",
           "disk": "number",
           "hold_secs": "number",
-          "ram": "number",
-          "settings": {
-            "cpu": "string",
-            "disk": "string",
-            "hold": "string",
-            "ram": "string"
-          }
+          "ram": "number"
         },
         "lsp_resident": "number",
         "lsp_servers": "number",
@@ -902,12 +838,14 @@
           "med": "string"
         },
         "name": "string",
+        "open_pull_requests": "string",
         "path": "string",
         "paused": "null",
         "pinned": "bool",
         "post_mode": "string",
         "remote": "null",
         "risky": [],
+        "ship_remote": "null",
         "sign_commits": "bool",
         "supervisor": "bool",
         "tags": [],

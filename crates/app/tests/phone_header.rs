@@ -4,7 +4,7 @@ use egui_kittest::Harness;
 mod common;
 use common::*;
 
-const DESKTOP_HEADER: f32 = 133.0;
+const DESKTOP_HEADER: f32 = 121.0;
 const TITLE: &str = "Worker retries the failed tool call after the provider drops the stream mid reply";
 
 fn quota(model: &str, now: i64) -> agentbench_core::Quota {
@@ -62,6 +62,7 @@ fn ink_bands(img: &image::RgbaImage, top: u32, bottom: u32) -> Vec<(u32, u32)> {
 }
 
 fn measure(size: [f32; 2], name: &str) -> (f32, Vec<(u32, u32)>) {
+    agentbench::app::fail_font_scan_for_test();
     let (_rig, mut h, sid) = open_busy_session(size);
     shot(&mut h, name);
     let top = h.state().transcript_view_top(sid);

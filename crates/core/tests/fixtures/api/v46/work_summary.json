@@ -1,5 +1,6 @@
 {
   "by": "label",
+  "cuts": null,
   "groups": [
     {
       "active_ms": {
@@ -8,6 +9,13 @@
         "median": 600000.0,
         "p25": 600000.0,
         "p75": 600000.0
+      },
+      "broad_cycle_pct": {
+        "count": 1,
+        "max": 0.0,
+        "median": 0.0,
+        "p25": 0.0,
+        "p75": 0.0
       },
       "cost_usd": {
         "count": 1,
@@ -24,6 +32,7 @@
         "p25": 3600000.0,
         "p75": 3600000.0
       },
+      "first_pass_pct": 100.0,
       "input_tokens": {
         "count": 1,
         "max": 4000.0,
@@ -39,6 +48,20 @@
         "p75": 0.0
       },
       "key": "bug",
+      "narrow_pct": {
+        "count": 1,
+        "max": 0.0,
+        "median": 0.0,
+        "p25": 0.0,
+        "p75": 0.0
+      },
+      "other_pct": {
+        "count": 1,
+        "max": 0.0,
+        "median": 0.0,
+        "p25": 0.0,
+        "p75": 0.0
+      },
       "output_tokens": {
         "count": 1,
         "max": 300.0,
@@ -47,5 +70,26 @@
         "p75": 300.0
       }
     }
-  ]
+  ],
+  "phases": {
+    "active_ms": 600000,
+    "elapsed_ms": 3600000,
+    "flagged": 0,
+    "harness_wait_ms": 0,
+    "idle_between_turns_ms": 3000000,
+    "issues": 1,
+    "judge_wait_ms": 0,
+    "merge_wait_ms": 0,
+    "no_session_ms": 0,
+    "provider_wait_ms": 0,
+    "queued_ms": 0,
+    "unattributed_ms": 0,
+    "uncomputable_issues": 1,
+    "uncomputable_ms": 3000000,
+    "unknown_idle": 0,
+    "unknown_judge": 1,
+    "unknown_merge": 1,
+    "unknown_no_session": 0,
+    "unknown_queued": 1
+  }
 }
