@@ -5,6 +5,7 @@ use super::pool::{Pool, Slot};
 use super::spawn::{self, Confine};
 use super::tools::{self as files, flag};
 use super::workspace::Workspace;
+use futures_util::future::{BoxFuture, join_all};
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -383,6 +384,33 @@ pub struct Code {
     scans: Mutex<HashMap<PathBuf, Scan>>,
     /// Why a server last would not start, by server and folder, until it does.
     failures: Mutex<HashMap<Key, String>>,
+    wait: Duration,
+}
+
+struct Failure {
+    name: String,
+    dir: PathBuf,
+    cause: String,
+}
+
+impl Failure {
+    fn line(&self, root: &Path) -> String {
+        let at = show(&self.dir, root);
+        let at = if at == "." { at } else { format!("{at}/") };
+        format!("{} at {at}: {}", self.name, self.cause)
+    }
+}
+
+fn failure_lines(failed: &[Failure], root: &Path) -> Vec<String> {
+    failed.iter().map(|f| format!("[{}]", f.line(root))).collect()
+}
+
+fn joined_causes(failed: &[Failure], root: &Path) -> String {
+    failed.iter().map(|f| f.line(root)).collect::<Vec<_>>().join("; ")
+}
+
+fn has_failed(failed: &[Failure], spec: &ServerSpec, dir: &Path) -> bool {
+    failed.iter().any(|f| f.name == spec.name && f.dir == dir)
 }
 
 /// When a project was last scanned, and what was found.
@@ -426,7 +454,13 @@ impl Code {
             restarts: Mutex::default(),
             scans: Mutex::default(),
             failures: Mutex::default(),
+            wait: INDEXING + START,
         }
+    }
+
+    pub fn with_wait(mut self, wait: Duration) -> Code {
+        self.wait = wait;
+        self
     }
 
     pub fn with_pool(mut self, pool: Arc<Pool>) -> Code {
@@ -590,7 +624,10 @@ impl Code {
             } else if let Some(live) = live {
                 match live.client.get() {
                     None => (Health::Starting, String::new()),
-                    Some(Ok(c)) => (c.health(), String::new()),
+                    Some(Ok(c)) => match failure {
+                        Some(e) if c.alive() => (Health::Failed, e),
+                        _ => (c.health(), String::new()),
+                    },
                     Some(Err(e)) => (Health::Failed, e.clone()),
                 }
             } else if let Some(e) = failure {
@@ -871,15 +908,105 @@ impl Code {
         }
     }
 
-    /// The server for the file `path`, started and told about the file's language.
-    async fn for_path(
+    async fn bounded<T>(
+        &self,
+        work: impl std::future::Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        match tokio::time::timeout(self.wait, work).await {
+            Ok(r) => r,
+            Err(_) => Err(format!("timed out after {} s", self.wait.as_secs())),
+        }
+    }
+
+    fn fail(&self, spec: &ServerSpec, dir: &Path, cause: String, failed: &mut Vec<Failure>) {
+        lock(&self.failures).insert((spec.name.clone(), dir.to_path_buf()), cause.clone());
+        failed.push(Failure { name: spec.name.clone(), dir: dir.to_path_buf(), cause });
+    }
+
+    fn candidates(&self, file: &Path, root: &Path) -> Vec<(ServerSpec, PathBuf)> {
+        let Some(picked) = self.pick(file, root) else { return Vec::new() };
+        let detected = self.detect(root);
+        let mut out = vec![(picked.spec.clone(), picked.dir)];
+        for (i, spec) in self.servers.iter().enumerate() {
+            if spec.name == picked.spec.name || !spec.overlaps(&picked.spec) || !spec.serves(file) {
+                continue;
+            }
+            let dir = detected
+                .iter()
+                .find(|d| d.server == i && file.starts_with(&d.dir))
+                .map_or_else(|| root.to_path_buf(), |d| d.dir.clone());
+            if spec.installed(&dir) {
+                out.push((spec.clone(), dir));
+            }
+        }
+        out
+    }
+
+    async fn ask_file<'a, T, F>(
         self: &Arc<Self>,
-        path: &Path,
+        file: &Path,
         root: &Path,
-    ) -> Result<(Arc<Client>, String), String> {
-        let p = self.pick(path, root).ok_or_else(|| self.no_server(path))?;
-        let client = self.client(&p.spec, &p.dir).await?;
-        Ok((client, p.spec.language_of(path)))
+        failed: &mut Vec<Failure>,
+        ask: F,
+    ) -> Result<T, String>
+    where
+        F: Fn(Arc<Client>, String) -> BoxFuture<'a, Result<T, String>>,
+    {
+        let candidates = self.candidates(file, root);
+        if candidates.is_empty() {
+            return Err(self.no_server(file));
+        }
+        for (spec, dir) in &candidates {
+            if has_failed(failed, spec, dir) {
+                continue;
+            }
+            let lang = spec.language_of(file);
+            let got = self
+                .bounded(async {
+                    let client = self.client(spec, dir).await?;
+                    ask(client, lang).await
+                })
+                .await;
+            match got {
+                Ok(v) => return Ok(v),
+                Err(e) => self.fail(spec, dir, e, failed),
+            }
+        }
+        Err(joined_causes(failed, root))
+    }
+
+    async fn ask_find(
+        self: &Arc<Self>,
+        spec: &ServerSpec,
+        dir: &Path,
+        scope: &Path,
+        name: &str,
+        stop: &CancellationToken,
+    ) -> Result<(Arc<Client>, Vec<Found>, bool), String> {
+        self.bounded(async {
+            let client = self.client(spec, dir).await?;
+            let ready = client.ready(INDEXING, stop).await;
+            let found = if scope.is_file() {
+                in_file(&client, spec, scope, name, stop).await?
+            } else {
+                client.find(name, stop).await?
+            };
+            Ok((client, found, !ready))
+        })
+        .await
+    }
+
+    async fn symbols_of(
+        self: &Arc<Self>,
+        file: &Path,
+        root: &Path,
+        stop: &CancellationToken,
+        failed: &mut Vec<Failure>,
+    ) -> Result<Arc<Vec<Sym>>, String> {
+        self.ask_file(file, root, failed, |client, lang| {
+            Box::pin(async move { client.symbols(file, &lang, stop).await })
+        })
+        .await
     }
 
     fn no_server(&self, path: &Path) -> String {
@@ -911,26 +1038,13 @@ impl Code {
         let depth = files::number(args, &["depth"]);
         let mut lines: Vec<String> = Vec::new();
         let mut skipped = Vec::new();
+        let mut failed: Vec<Failure> = Vec::new();
         if at.is_file() {
-            let (client, lang) = self.for_path(&at, root).await?;
-            let syms = client.symbols(&at, &lang, stop).await?;
+            let syms = self.symbols_of(&at, root, stop, &mut failed).await?;
             lines.push(format!("{}  ({} lines)", show(&at, root), count_lines(&at)));
             tree(&syms, depth.unwrap_or(6), 1, &mut lines);
         } else {
-            let mut found: Vec<PathBuf> = Vec::new();
-            let walk = WalkBuilder::new(&at)
-                .hidden(false)
-                .require_git(false)
-                .follow_links(false)
-                .max_depth(Some(12))
-                .sort_by_file_name(|a, b| a.cmp(b))
-                .filter_entry(|e| !SKIPPED.iter().any(|s| e.file_name() == *s))
-                .build();
-            for e in walk.flatten() {
-                if e.file_type().is_some_and(|t| t.is_file()) && self.serves_any(e.path()) {
-                    found.push(e.path().to_path_buf());
-                }
-            }
+            let mut found = self.served_files(&at);
             if found.is_empty() {
                 return Err(format!(
                     "{} holds no source files a language server is set up for",
@@ -944,13 +1058,14 @@ impl Code {
                     skipped.push(show(f, root));
                     continue;
                 }
-                let (client, lang) = match self.for_path(f, root).await {
-                    Ok(c) => c,
-                    Err(e) => return Err(e),
+                let Ok(syms) = self.symbols_of(f, root, stop, &mut failed).await else {
+                    continue;
                 };
-                let syms = client.symbols(f, &lang, stop).await?;
                 lines.push(show(f, root));
                 tree(&syms, depth.unwrap_or(1), 1, &mut lines);
+            }
+            if lines.is_empty() && !failed.is_empty() {
+                return Err(joined_causes(&failed, root));
             }
             if total > found.len() {
                 skipped.push(format!("{} more files", total - found.len()));
@@ -959,6 +1074,10 @@ impl Code {
         let mut out = cap_lines(lines, OUTLINE_LINES, "outline a smaller folder or one file");
         if !skipped.is_empty() {
             out.push_str(&format!("\n[not shown: {}]", skipped.join(", ")));
+        }
+        for line in failure_lines(&failed, root) {
+            out.push('\n');
+            out.push_str(&line);
         }
         Ok(out)
     }
@@ -1002,8 +1121,11 @@ impl Code {
 
         // which servers to ask
         let specs: Vec<(ServerSpec, PathBuf)> = if scope.is_file() {
-            let p = self.pick(&scope, root).ok_or_else(|| self.no_server(&scope))?;
-            vec![(p.spec, p.dir)]
+            let list = self.candidates(&scope, root);
+            if list.is_empty() {
+                return Err(self.no_server(&scope));
+            }
+            list
         } else {
             self.for_project(root)
                 .into_iter()
@@ -1026,23 +1148,36 @@ impl Code {
         let mut exact: Vec<(Arc<Client>, ServerSpec, Found)> = Vec::new();
         let mut near: Vec<Found> = Vec::new();
         let mut waiting = false;
-        let mut errors: Vec<String> = Vec::new();
-        for (spec, dir) in &specs {
-            let client = match self.client(spec, dir).await {
-                Ok(c) => c,
-                Err(e) => {
-                    errors.push(e);
-                    continue;
+        let mut failed: Vec<Failure> = Vec::new();
+        let mut answers: Vec<(ServerSpec, Arc<Client>, Vec<Found>)> = Vec::new();
+        if scope.is_file() {
+            for (spec, dir) in &specs {
+                match self.ask_find(spec, dir, &scope, &name, stop).await {
+                    Ok((client, found, slow)) => {
+                        waiting |= slow;
+                        answers.push((spec.clone(), client, found));
+                        break;
+                    }
+                    Err(e) => self.fail(spec, dir, e, &mut failed),
                 }
-            };
-            if !client.ready(INDEXING, stop).await {
-                waiting = true;
             }
-            let found = if scope.is_file() {
-                in_file(&client, spec, &scope, &name, stop).await?
-            } else {
-                client.find(&name, stop).await?
-            };
+        } else {
+            let asked =
+                join_all(specs.iter().map(|(spec, dir)| self.ask_find(spec, dir, &scope, &name, stop))).await;
+            for ((spec, dir), got) in specs.iter().zip(asked) {
+                match got {
+                    Ok((client, found, slow)) => {
+                        waiting |= slow;
+                        answers.push((spec.clone(), client, found));
+                    }
+                    Err(e) => self.fail(spec, dir, e, &mut failed),
+                }
+            }
+        }
+        if answers.is_empty() && !failed.is_empty() {
+            return Err(joined_causes(&failed, root));
+        }
+        for (spec, client, found) in answers {
             for f in found {
                 if !deps && !is_local(&f.path, root) {
                     continue;
@@ -1060,15 +1195,27 @@ impl Code {
                 }
             }
         }
-        if exact.is_empty() && !errors.is_empty() && near.is_empty() {
-            return Err(errors.join("; "));
-        }
 
         // narrow the exact hits by the qualifier and the kind, which need the file's units
         let mut hits: Vec<Hit> = Vec::new();
-        for (client, spec, found) in exact {
+        let narrowed = join_all(exact.into_iter().map(|(client, spec, found)| async move {
             let lang = spec.language_of(&found.path);
-            let syms = client.symbols(&found.path, &lang, stop).await?;
+            let got = self.bounded(client.symbols(&found.path, &lang, stop)).await;
+            (client, spec, found, lang, got)
+        }))
+        .await;
+        for (client, spec, found, lang, got) in narrowed {
+            let syms = match got {
+                Ok(s) => s,
+                Err(e) => {
+                    if let Some(dir) = specs.iter().find(|(s, _)| s.name == spec.name).map(|(_, d)| d)
+                        && !has_failed(&failed, &spec, dir)
+                    {
+                        self.fail(&spec, dir, e, &mut failed);
+                    }
+                    continue;
+                }
+            };
             let Some(i) = locate(&syms, &found) else { continue };
             if let Some(k) = &kinds
                 && !k.contains(&syms[i].kind)
@@ -1111,7 +1258,7 @@ impl Code {
             if waiting {
                 out.push(indexing_note());
             }
-            out.extend(errors);
+            out.extend(failure_lines(&failed, root));
             return Ok(out.join("\n"));
         }
 
@@ -1142,10 +1289,29 @@ impl Code {
         while out.last().is_some_and(String::is_empty) {
             out.pop();
         }
+        out.extend(failure_lines(&failed, root));
         Ok(out.join("\n"))
     }
 
     // ---- code_diagnostics ------------------------------------------------------------------
+
+    fn served_files(&self, at: &Path) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = Vec::new();
+        let walk = WalkBuilder::new(at)
+            .hidden(false)
+            .require_git(false)
+            .follow_links(false)
+            .max_depth(Some(12))
+            .sort_by_file_name(|a, b| a.cmp(b))
+            .filter_entry(|e| !SKIPPED.iter().any(|s| e.file_name() == *s))
+            .build();
+        for e in walk.flatten() {
+            if e.file_type().is_some_and(|t| t.is_file()) && self.serves_any(e.path()) {
+                found.push(e.path().to_path_buf());
+            }
+        }
+        found
+    }
 
     async fn diagnostics(
         self: &Arc<Self>,
@@ -1162,7 +1328,7 @@ impl Code {
             paths.push(p.to_string());
         }
         if paths.is_empty() {
-            return Err("missing `path`: the file to check".into());
+            paths.push(".".into());
         }
         let floor = match files::text(args, &["severity", "min_severity"]).unwrap_or("warning") {
             "error" | "errors" => 1,
@@ -1171,14 +1337,44 @@ impl Code {
             _ => 4,
         };
         let mut out = Vec::new();
+        let mut failed: Vec<Failure> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let mut files: Vec<PathBuf> = Vec::new();
         for p in paths {
-            let file = canonical(&ws.resolve_for(&p, Access::Read)?)?;
+            let at = canonical(&ws.resolve_for(&p, Access::Read)?)?;
+            if at.is_dir() {
+                let mut inside = self.served_files(&at);
+                inside.truncate(OUTLINE_FILES);
+                if inside.is_empty() {
+                    return Err(format!("{} holds no source files a language server is set up for", show(&at, root)));
+                }
+                files.extend(inside);
+            } else {
+                files.push(at);
+            }
+        }
+        for file in files {
             if !file.is_file() {
                 return Err(format!("{} is not a file", show(&file, root)));
             }
-            let (client, lang) = self.for_path(&file, root).await?;
-            let ready = client.ready(INDEXING, stop).await;
-            let all = client.diagnostics(&file, &lang, stop).await?;
+            let got = self
+                .ask_file(&file, root, &mut failed, |client, lang| {
+                    let file = file.clone();
+                    Box::pin(async move {
+                        let ready = client.ready(INDEXING, stop).await;
+                        let all = client.diagnostics(&file, &lang, stop).await?;
+                        Ok((ready, all))
+                    })
+                })
+                .await;
+            let (ready, all) = match got {
+                Ok(r) => r,
+                Err(e) => {
+                    out.push(format!("{}: not checked", show(&file, root)));
+                    errors.push(e);
+                    continue;
+                }
+            };
             let mut list: Vec<Diag> = all.into_iter().filter(|d| d.severity <= floor).collect();
             list.sort_by_key(|d| (d.pos, d.severity));
             if list.is_empty() {
@@ -1191,6 +1387,11 @@ impl Code {
                 out.push(indexing_note());
             }
         }
+        if errors.len() == out.len() && !errors.is_empty() {
+            errors.dedup();
+            return Err(errors.join("; "));
+        }
+        out.extend(failure_lines(&failed, root));
         Ok(out.join("\n"))
     }
 
@@ -2197,9 +2398,21 @@ while IFS= read -r line; do
       [[ $body =~ \"method\":\"([^\"]+)\" ]] && method=${BASH_REMATCH[1]}
       [ -z "$id" ] && continue
       case "$method" in
-        initialize) result='{"capabilities":{"documentSymbolProvider":true}}' ;;
+        initialize) result='{"capabilities":{"documentSymbolProvider":true,"diagnosticProvider":{}}}' ;;
+        workspace/symbol) result="[{\"name\":\"thing\",\"kind\":12,\"location\":{\"uri\":\"file://$PWD/$2\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":5}}}}]" ;;
+        textDocument/diagnostic) result='{"kind":"full","items":[]}' ;;
         textDocument/documentSymbol) result='[{"name":"thing","kind":12,"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":5}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":5}}}]' ;;
         *) result=null ;;
+      esac
+      case "$method" in
+        workspace/symbol|textDocument/documentSymbol|textDocument/diagnostic)
+          [ "$1" = hang ] && continue
+          [ "$1" = crash ] && exit 1
+          if [ "$1" = err ]; then
+            reply="{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"boom\"}}"
+            printf 'Content-Length: %d\r\n\r\n%s' "${#reply}" "$reply"
+            continue
+          fi ;;
       esac
       reply="{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
       printf 'Content-Length: %d\r\n\r\n%s' "${#reply}" "$reply"
@@ -2417,6 +2630,163 @@ done
         let out = outline(&f, "s", &ws, "a.fk").await.unwrap();
         assert!(out.contains("language server restarted"), "{out}");
         assert!(out.contains("killed by its memory cap (lsp_memory_mb 64)"), "{out}");
+    }
+
+    #[cfg(unix)]
+    fn mixed(servers: &[(&str, &str, &str)], wait: Duration) -> (Fake, tempfile::TempDir, Workspace) {
+        let script = tempfile::tempdir().unwrap();
+        let path = script.path().join("fake-lsp.sh");
+        fs::write(&path, FAKE).unwrap();
+        let mut files: Vec<String> = Vec::new();
+        let lsp: Vec<ServerSpec> = servers
+            .iter()
+            .map(|(name, mode, ext)| {
+                files.push(format!("{name}/{name}.toml"));
+                files.push(format!("{name}/f.{ext}"));
+                ServerSpec {
+                    name: (*name).into(),
+                    command: "bash".into(),
+                    args: vec![path.display().to_string(), (*mode).into(), format!("f.{ext}")],
+                    extensions: vec![(*ext).into()],
+                    markers: vec![format!("{name}.toml")],
+                    ..ServerSpec::default()
+                }
+            })
+            .collect();
+        let pool = Pool::new(quick());
+        let code = Arc::new(
+            Code::new(Settings { lsp, confine: Confine::Open { env: Vec::new() }, ..Settings::default() })
+                .with_pool(pool.clone())
+                .with_wait(wait),
+        );
+        let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+        let dir = project(&refs);
+        let ws = Workspace::open(dir.path()).unwrap();
+        (Fake { code, pool, _script: script }, dir, ws)
+    }
+
+    #[cfg(unix)]
+    async fn ask(f: &Fake, tool: &str, args: Value, ws: &Workspace) -> Result<String, String> {
+        f.code.run_as("s", tool, &args, ws, &CancellationToken::new()).await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn find_answers_from_the_healthy_server_and_names_the_one_that_failed() {
+        let (f, dir, ws) = mixed(&[("good", "ok", "fk"), ("bad", "err", "gk")], Duration::from_secs(20));
+        let out = ask(&f, "code_find", json!({"name": "thing", "refs": false}), &ws).await.unwrap();
+        assert!(out.contains("fn thing  good/f.fk"), "{out}");
+        assert!(out.contains("[bad at bad/: "), "{out}");
+        let status = f.code.status(dir.path());
+        let bad = status.iter().find(|s| s.name == "bad").unwrap();
+        assert_eq!(bad.health, Health::Failed, "{status:?}");
+        let good = status.iter().find(|s| s.name == "good").unwrap();
+        assert_ne!(good.health, Health::Failed);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn find_says_which_server_timed_out_and_still_answers() {
+        let (f, _dir, ws) =
+            mixed(&[("good", "ok", "fk"), ("slow", "hang", "gk")], Duration::from_secs(2));
+        let started = Instant::now();
+        let out = ask(&f, "code_find", json!({"name": "thing", "refs": false}), &ws).await.unwrap();
+        assert!(out.contains("fn thing  good/f.fk"), "{out}");
+        assert!(out.contains("[slow at slow/: timed out after 2 s]"), "{out}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn find_fails_naming_every_server_when_all_fail() {
+        let (f, _dir, ws) = mixed(&[("one", "err", "fk"), ("two", "err", "gk")], Duration::from_secs(20));
+        let err = ask(&f, "code_find", json!({"name": "thing"}), &ws).await.unwrap_err();
+        assert!(err.contains("one at one/") && err.contains("two at two/"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_crash_in_the_middle_of_three_languages_leaves_the_other_two_answering() {
+        let (f, _dir, ws) = mixed(
+            &[("aa", "ok", "fk"), ("mm", "err", "gk"), ("zz", "ok", "hk")],
+            Duration::from_secs(20),
+        );
+        let out = ask(&f, "code_find", json!({"name": "thing", "refs": false}), &ws).await.unwrap();
+        assert!(out.contains("aa/f.fk") && out.contains("zz/f.hk"), "{out}");
+        assert!(out.contains("[mm at mm/: ") && !out.contains("[aa at") && !out.contains("[zz at"), "{out}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn outline_of_a_folder_lists_what_answered_and_the_failed_server() {
+        let (f, _dir, ws) = mixed(&[("good", "ok", "fk"), ("bad", "err", "gk")], Duration::from_secs(20));
+        let out = ask(&f, "code_outline", json!({"path": "."}), &ws).await.unwrap();
+        assert!(out.contains("good/f.fk") && out.contains("thing"), "{out}");
+        assert!(out.contains("[bad at bad/: "), "{out}");
+        let (f, _dir, ws) = mixed(&[("one", "err", "fk"), ("two", "err", "gk")], Duration::from_secs(20));
+        let err = ask(&f, "code_outline", json!({"path": "."}), &ws).await.unwrap_err();
+        assert!(err.contains("one at one/") && err.contains("two at two/"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_falls_back_to_another_server_of_the_same_extension() {
+        let (f, _dir, ws) = mixed(&[("first", "err", "fk"), ("second", "ok", "fk")], Duration::from_secs(20));
+        let out = ask(&f, "code_diagnostics", json!({"path": "first/f.fk"}), &ws).await.unwrap();
+        assert!(out.contains("no problems"), "{out}");
+        assert!(out.contains("[first at first/: "), "{out}");
+        let out = ask(&f, "code_outline", json!({"path": "first/f.fk"}), &ws).await.unwrap();
+        assert!(out.contains("thing") && out.contains("[first at first/: "), "{out}");
+        let out = ask(&f, "code_find", json!({"name": "thing", "path": "first/f.fk", "refs": false}), &ws)
+            .await
+            .unwrap();
+        assert!(out.contains("fn thing"), "{out}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_single_file_with_no_other_server_keeps_its_error() {
+        let (f, _dir, ws) = mixed(&[("only", "err", "fk")], Duration::from_secs(20));
+        let err = ask(&f, "code_diagnostics", json!({"path": "only/f.fk"}), &ws).await.unwrap_err();
+        assert!(err.contains("only at only/"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn diagnostics_answers_from_the_healthy_server_and_names_the_one_that_failed() {
+        let (f, _dir, ws) = mixed(&[("good", "ok", "fk"), ("bad", "err", "gk")], Duration::from_secs(20));
+        let out = ask(&f, "code_diagnostics", json!({}), &ws).await.unwrap();
+        assert!(out.contains("good/f.fk: no problems"), "{out}");
+        assert!(out.contains("[bad at bad/: "), "{out}");
+        let both = mixed(&[("one", "err", "fk"), ("two", "err", "gk")], Duration::from_secs(20));
+        let err = ask(&both.0, "code_diagnostics", json!({"path": "."}), &both.2).await.unwrap_err();
+        assert!(err.contains("one at one/") && err.contains("two at two/"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn diagnostics_says_which_server_timed_out_and_still_answers() {
+        let (f, _dir, ws) =
+            mixed(&[("good", "ok", "fk"), ("slow", "hang", "gk")], Duration::from_secs(2));
+        let out = ask(&f, "code_diagnostics", json!({"path": "."}), &ws).await.unwrap();
+        assert!(out.contains("good/f.fk: no problems"), "{out}");
+        assert!(out.contains("[slow at slow/: timed out after 2 s]"), "{out}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_crashed_server_is_not_asked_again_in_the_same_call_and_restarts_on_the_next() {
+        let (f, dir, ws) = mixed(&[("good", "ok", "fk"), ("dead", "crash", "gk")], Duration::from_secs(20));
+        fs::write(dir.path().join("dead/g.gk"), "").unwrap();
+        let out = ask(&f, "code_outline", json!({"path": "."}), &ws).await.unwrap();
+        assert!(out.contains("good/f.fk"), "{out}");
+        assert_eq!(out.matches("[dead at dead/: ").count(), 1, "{out}");
+        assert_eq!(f.code.launches(), 2, "one start for each server, none for the second file");
+        let status = f.code.status(dir.path());
+        assert_eq!(status.iter().find(|s| s.name == "dead").unwrap().health, Health::Failed, "{status:?}");
+        let again = ask(&f, "code_outline", json!({"path": "."}), &ws).await.unwrap();
+        assert!(again.contains("good/f.fk") && again.contains("[dead at dead/: "), "{again}");
+        assert_eq!(f.code.launches(), 3, "the retired server is started afresh by the next call");
     }
 
     #[cfg(unix)]
