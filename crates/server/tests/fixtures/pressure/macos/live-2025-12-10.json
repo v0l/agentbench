@@ -16,5 +16,5 @@
     "cpu_busy10": 19.80057,
     "mem_total": 17179869184
   },
-  "expect": {"state": "pressure", "pressure": true, "admit": true, "effective_cap": 4}
+  "expect": {"state": "pressure", "pressure": true, "admit": true, "effective_cap": 7}
 }

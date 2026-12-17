@@ -114,6 +114,7 @@ fn readings(row: &Row) -> Readings {
         swap_space_pct: row.swap_space,
         swap_rate: Some(row.swap_rate),
         mem_available: Some(25 * GIB),
+        mem_total: Some(64 * GIB),
         largest_worker: Some(4 * GIB),
         memory_stall: Some((0.0, 0.0)),
         owners: [
@@ -139,7 +140,7 @@ fn drive(row: &Row, r: &Readings, l: &Limits) -> History {
     let mut h = History::default();
     let mut t = 0;
     while t <= row.hold_secs * 1000 {
-        h.observe(r, l, row.cap, t);
+        h.observe(r, l, t);
         t += 1000;
     }
     h
@@ -159,52 +160,42 @@ fn rows() -> Vec<Row> {
         Row::new("disk 80 held 59 s").disk(80.0, 80.0).hold(59),
         Row::new("cpu 80 held 59 s").cpu(80.0, 80.0).hold(59),
         Row::new("ram 80 held 59 s").ram(80.0, 80.0).hold(59),
-        Row::new("disk 80 held 60 s").disk(80.0, 80.0).hold(60).expect(true, 4, m(Measure::Disk)),
-        Row::new("cpu 80 held 60 s").cpu(80.0, 80.0).hold(60).expect(true, 4, m(Measure::Cpu)),
-        Row::new("ram 80 held 60 s").ram(80.0, 80.0).hold(60).expect(true, 4, m(Measure::Ram)),
+        Row::new("disk 80 held 60 s").disk(80.0, 80.0).hold(60).expect(true, 7, m(Measure::Disk)),
+        Row::new("cpu 80 held 60 s").cpu(80.0, 80.0).hold(60).expect(true, 7, m(Measure::Cpu)),
+        Row::new("ram 80 held 60 s").ram(80.0, 80.0).hold(60).expect(true, 7, m(Measure::Ram)),
         Row::new("85 on the 10 s average only").disk(85.0, 40.0).cpu(85.0, 40.0).ram(85.0, 40.0),
         Row::new("85 on the 60 s average only").disk(40.0, 85.0).cpu(40.0, 85.0).ram(40.0, 85.0),
         Row::new("a 30 s spike").disk(95.0, 95.0).hold(30),
         Row::new("an ignored device at 99"),
-        Row::new("a counted device at 99").disk(99.0, 99.0).expect(true, 4, m(Measure::Disk)),
+        Row::new("a counted device at 99").disk(99.0, 99.0).expect(true, 7, m(Measure::Disk)),
         Row::new("swap activity high with ram and disk under 80")
             .swap(90_000.0, 40.0)
             .ram(70.0, 70.0)
             .disk(60.0, 60.0),
         Row::new("swap space at 86 percent").swap(100.0, 86.0).expect(
-            true,
-            4,
-            m(Measure::SwapSpace),
+            true, 7, m(Measure::SwapSpace),
         ),
         Row::new("pressure with 0 running admits one").disk(90.0, 90.0).expect(
-            true,
-            4,
-            m(Measure::Disk),
+            true, 7, m(Measure::Disk),
         ),
-        Row::new("pressure with 3 running at the halved cap of 3")
+        Row::new("pressure with 3 running at the one slot held back")
             .disk(90.0, 90.0)
             .running(3)
             .ours()
-            .expect(false, 3, m(Measure::Disk)),
+            .expect(true, 5, m(Measure::Disk)),
         Row::new("pressure with 1 running and room").disk(90.0, 90.0).running(1).expect(
-            true,
-            4,
-            m(Measure::Disk),
+            true, 7, m(Measure::Disk),
         ),
         Row::new("pressure, cap 1, 0 running").disk(90.0, 90.0).expect(true, 1, m(Measure::Disk)),
         Row::new("foreign load above the line").disk(90.0, 90.0).running(2).expect(
-            true,
-            4,
-            m(Measure::Disk),
+            true, 7, m(Measure::Disk),
         ),
         Row::new("foreign load never cuts below the running count")
             .cpu(90.0, 90.0)
             .running(8)
             .expect(false, 8, m(Measure::Cpu)),
         Row::new("our own sessions above the line").cpu(90.0, 90.0).running(4).ours().expect(
-            false,
-            4,
-            m(Measure::Cpu),
+            true, 7, m(Measure::Cpu),
         ),
         Row::new("disk reading absent"),
         Row::new("cpu reading absent"),
@@ -216,7 +207,7 @@ fn rows() -> Vec<Row> {
             .disk(55.0, 55.0)
             .line(50.0, 80.0, 80.0)
             .hold(60)
-            .expect(true, 4, m(Measure::Disk)),
+            .expect(true, 7, m(Measure::Disk)),
         Row::new("a line of 100 never blocks")
             .disk(100.0, 100.0)
             .cpu(100.0, 100.0)
@@ -225,7 +216,7 @@ fn rows() -> Vec<Row> {
         Row::new("a line of 1 blocks on any sustained load")
             .disk(2.0, 2.0)
             .line(1.0, 80.0, 80.0)
-            .expect(true, 4, m(Measure::Disk)),
+            .expect(true, 7, m(Measure::Disk)),
     ]
 }
 
@@ -238,7 +229,7 @@ fn adjust(row: &mut Row) {
         "every reading absent" => (row.disk, row.cpu, row.ram) = (None, None, None),
         "a windows style host with memory only" => (row.disk, row.cpu) = (None, None),
         "pressure, cap 1, 0 running" => row.cap = 1,
-        "pressure with 3 running at the halved cap of 3" => row.cap = 6,
+        "pressure with 3 running at the one slot held back" => row.cap = 6,
         "foreign load never cuts below the running count" => row.cap = 8,
         _ => {}
     }
@@ -330,7 +321,7 @@ fn critical_memory_refuses_every_start() {
     let mut h = History::default();
     let mut t = 0;
     while t <= 60_000 {
-        h.observe(&r, &l, 8, t);
+        h.observe(&r, &l, t);
         t += 1000;
     }
     let d = admission(&r, &l, 0, 8, &h);
@@ -429,7 +420,7 @@ fn all_over_the_line_and_held_never_admits_more_than_the_effective_cap() {
         let h = drive(&row, &r, &l);
         let d = admission(&r, &l, row.running, row.cap, &h);
         let ceiling =
-            (row.cap / 2).max(1).max(if row.foreign { row.running.min(row.cap) } else { 0 });
+            row.cap.saturating_sub(1).max(1).max(if row.foreign { row.running.min(row.cap) } else { 0 });
         assert!(
             d.effective_cap <= ceiling.min(row.cap),
             "case {i}: {d:?} cap {} running {}",

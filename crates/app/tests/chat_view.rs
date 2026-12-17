@@ -24,7 +24,7 @@ fn opened(size: [f32; 2], turns: usize) -> (Rig, agentbench_core::Session, Harne
     let mut h = harness_at(rig.url.clone(), size);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == turns * 5);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == turns * 5);
     h.run_steps(4);
     (rig, s, h)
 }
@@ -111,7 +111,7 @@ fn searching_all_chats_lists_the_session_and_opens_it() {
     let mut h = harness_at(rig.url.clone(), [1280.0, 800.0]);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(b.id, b.project_id);
-    until(&mut h, "the transcript", |h| h.state().transcript_len(b.id) == 5);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(b.id) == 5);
     h.state_mut().open_chat_search(b.id);
     h.state_mut().search_all(b.id, "turn 1");
     until(&mut h, "the results", |h| h.state().search_hits().is_some_and(|f| f.query == "turn 1"));

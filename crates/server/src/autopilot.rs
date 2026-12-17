@@ -245,8 +245,14 @@ pub fn state_for(runner: &Runner) -> AutopilotState {
     }
     let watching = crate::pressure::enabled(store);
     let running = crate::placing::running_by_node(runner).get(&0).copied().unwrap_or(0);
-    let monitor = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
-    st.pressure = Some(monitor.current(st.cap, running, &limits)).map(|mut p| {
+    let mut pressure = {
+        let monitor = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
+        monitor.current(st.cap, running, &limits)
+    };
+    if watching {
+        pressure.effective_cap = crate::placing::combined_cap(runner, st.cap, pressure.effective_cap);
+    }
+    st.pressure = Some(pressure).map(|mut p| {
         p.enabled &= watching;
         p.lsp_servers = lsp.servers as u32;
         p.lsp_resident = lsp.bytes;
@@ -1125,15 +1131,12 @@ impl Autopilot {
                     let line = match to {
                         PressureState::Critical => format!("host pressure {} to critical on the primary: {reason}; no new workers start (0 of {configured})", from.as_str()),
                         PressureState::Pressure => format!("host pressure {} to pressure on the primary: {reason}; scaled to {cap} of {configured} workers", from.as_str()),
-                        _ => format!("host pressure cleared on the primary ({reason}); recovering one worker every {} min, now {cap} of {configured}", limits.step_ms / 60_000),
+                        _ => format!("host pressure cleared on the primary ({reason}); all {configured} workers allowed again"),
                     };
                     self.log(None, None, &line);
                     if *from == PressureState::Critical {
                         self.resume_after_pressure(0);
                     }
-                }
-                Event::Step { cap } => {
-                    self.log(None, None, &format!("host pressure recovery: {cap} of {configured} workers"));
                 }
             }
         }
@@ -2248,10 +2251,16 @@ impl Autopilot {
             None => self.resume_note(false),
         }
         let configured = number(store, CAP, DEFAULT_CAP);
-        let cap = self.effective_cap(configured);
+        let primary_cap = self.effective_cap(configured);
+        let cap = crate::placing::combined_cap(&self.runner, configured, primary_cap);
         if cap == 0 {
+            let (state, reason) = {
+                let m = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
+                (m.state(), m.reason().to_string())
+            };
+            let why = crate::placing::refusals(&self.runner, state, &reason);
             for i in store.issues().unwrap_or_default().iter().filter(|i| i.state == IssueState::Todo && i.goal.is_some()) {
-                self.log_once(Some(i.project_id), Some(i.id), &format!("queued #{}: host pressure holds the worker cap at 0", i.id));
+                self.log_once(Some(i.project_id), Some(i.id), &format!("queued #{}: every host holds the worker cap at 0: {why}", i.id));
             }
             return;
         }
@@ -2400,7 +2409,7 @@ impl Autopilot {
                 }
             }
             let comments = store.comments(issue.id).unwrap_or_default();
-            let place = match self.place_issue(issue, cap, &started_on) {
+            let place = match self.place_issue(issue, primary_cap, &started_on) {
                 Some(p) => p,
                 None => continue,
             };
@@ -3963,6 +3972,55 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn both_hosts_critical_start_nothing_and_the_line_names_both() {
+        use crate::pressure::tests::heavy;
+        let r = rig(LONG);
+        let id = pair_builder(&r);
+        let home = tempfile::tempdir().unwrap();
+        let conn = bring_online(&r, id, home.path());
+        let limits = crate::pressure::limits(&r.store);
+        todo(&r, "a", 0, &[]);
+        apply(&r.store, &AutopilotPatch { enabled: Some(true), cap: Some(4), project_cap: Some(5), ..Default::default() }).unwrap();
+        set_level(&r.store, r.project, Some(Automation::Autowork));
+        let mut t = 0;
+        while t <= 200 * S {
+            r.ap.runner.links.note(id, conn, heavy(), 0, &limits, 4, t);
+            r.ap.observe_pressure(heavy(), t);
+            t += 10 * S;
+        }
+        r.ap.tick();
+        assert!(r.store.workers().unwrap().is_empty());
+        let line = feed(&r).into_iter().find(|l| l.contains("every host holds the worker cap at 0")).expect("line");
+        assert!(line.contains("primary critical") && line.contains("builder critical"), "{line}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_critical_primary_does_not_stop_starts_on_a_free_node() {
+        use crate::pressure::tests::{calm, heavy};
+        let r = rig(LONG);
+        let id = pair_builder(&r);
+        let home = tempfile::tempdir().unwrap();
+        let conn = bring_online(&r, id, home.path());
+        let limits = crate::pressure::limits(&r.store);
+        for t in ["a", "b"] {
+            todo(&r, t, 0, &[]);
+        }
+        apply(&r.store, &AutopilotPatch { enabled: Some(true), cap: Some(4), project_cap: Some(5), ..Default::default() }).unwrap();
+        set_level(&r.store, r.project, Some(Automation::Autowork));
+        let mut t = 0;
+        while t <= 200 * S {
+            r.ap.runner.links.note(id, conn, agentbench_core::PressureReadings { mem_available: Some(40 << 30), ..calm() }, 0, &limits, 4, t);
+            r.ap.observe_pressure(heavy(), t);
+            t += 10 * S;
+        }
+        assert_eq!(crate::placing::combined_cap(&r.ap.runner, 4, 0), 4);
+        r.ap.tick();
+        let on_node = r.store.workers().unwrap().iter().filter(|w| r.store.worktree(r.store.session(w.session).unwrap().worktree_id).unwrap().node != 0).count();
+        assert_eq!(on_node, 2, "{:?}", feed(&r));
+        assert!(!feed(&r).iter().any(|l| l.contains("worker cap reached") || l.contains("holds the worker cap at 0")), "{:?}", feed(&r));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn four_issues_start_two_on_the_primary_and_two_on_the_node() {
         use crate::pressure::tests::calm;
         let r = rig(LONG);
@@ -4121,15 +4179,15 @@ mod tests {
         load(&r, &busy(), 0, 60 * S);
         r.ap.tick();
         r.ap.tick();
-        assert_eq!(running_issues(&r), 2, "half of the cap of 4");
+        assert_eq!(running_issues(&r), 3, "one slot held back from 4");
         let st = state_for(&r.ap.runner);
         let p = st.pressure.clone().unwrap();
-        assert_eq!((p.state, p.effective_cap, p.configured_cap), (agentbench_core::PressureState::Pressure, 2, 4));
+        assert_eq!((p.state, p.effective_cap, p.configured_cap), (agentbench_core::PressureState::Pressure, 3, 4));
         assert!(p.reason.starts_with("disk nvme1n1 (/mnt/data) busy 90 percent over 10 s and 90 percent over 60 s"), "{}", p.reason);
-        assert!(st.status_line().contains("scaled to 2 of 4: disk nvme1n1"), "{}", st.status_line());
+        assert!(st.status_line().contains("scaled to 3 of 4: disk nvme1n1"), "{}", st.status_line());
         let changes: Vec<String> = feed(&r).into_iter().filter(|l| l.contains("host pressure ok to pressure on the primary")).collect();
         assert_eq!(changes.len(), 1, "{changes:?}");
-        assert!(changes[0].contains("disk nvme1n1") && changes[0].contains("scaled to 2 of 4"), "{}", changes[0]);
+        assert!(changes[0].contains("disk nvme1n1") && changes[0].contains("scaled to 3 of 4"), "{}", changes[0]);
     }
 
     #[tokio::test]
@@ -4196,7 +4254,7 @@ mod tests {
     async fn the_same_miner_unlisted_scales_and_tells_workers_to_keep_working() {
         let r = pressure_rig(2, 6);
         let sids = mine(&r, false);
-        assert_eq!(running_issues(&r), 2, "halved to 2 of 4");
+        assert_eq!(running_issues(&r), 3, "one slot held back from 4");
         for sid in &sids {
             let texts = pause_texts(&r, *sid);
             assert_eq!(texts.len(), 1, "{texts:?}");
@@ -4234,30 +4292,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clearing_needs_the_cooldown_and_recovers_one_worker_every_two_minutes() {
+    async fn clearing_needs_the_cooldown_and_then_the_whole_cap_returns_at_once() {
         use crate::pressure::tests::{busy, calm};
         let r = pressure_rig(4, 8);
         load(&r, &busy(), 0, 60 * S);
         r.ap.tick();
-        assert_eq!(running_issues(&r), 2);
+        assert_eq!(running_issues(&r), 3);
         load(&r, &calm(), 70 * S, 360 * S);
         r.ap.tick();
-        assert_eq!(running_issues(&r), 2, "still in the cooldown");
+        assert_eq!(running_issues(&r), 3, "still in the cooldown");
         load(&r, &calm(), 370 * S, 370 * S);
         r.ap.tick();
-        assert_eq!(running_issues(&r), 2, "cleared, but at the halved cap");
-        load(&r, &calm(), 380 * S, 480 * S);
-        r.ap.tick();
-        assert_eq!(running_issues(&r), 2);
-        load(&r, &calm(), 490 * S, 490 * S);
-        r.ap.tick();
-        assert_eq!(running_issues(&r), 3, "one more after two minutes");
-        load(&r, &calm(), 500 * S, 610 * S);
-        r.ap.tick();
-        assert_eq!(running_issues(&r), 4, "and the next two minutes later");
+        assert_eq!(running_issues(&r), 4, "cleared, the whole cap at once");
         let feed = feed(&r);
         assert!(feed.iter().any(|l| l.contains("host pressure cleared")), "{feed:?}");
-        assert!(feed.iter().any(|l| l.contains("host pressure recovery: 4 of 4")), "{feed:?}");
         let notices = load_notices(&r);
         assert_eq!(notices.len(), 1, "one notice per episode: {notices:?}");
     }

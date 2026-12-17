@@ -319,7 +319,7 @@ fn built(h: Harness<'static, App>) -> Built {
 fn chat_of(r: &Rich, cfg: Cfg, id: SessionId, rows: usize) -> Harness<'static, App> {
     let mut h = open_rich(r, cfg);
     h.state_mut().open_session(id, r.project);
-    until(&mut h, "the transcript", |h| h.state().transcript_len(id) >= rows);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(id) >= rows);
     h.run_steps(4);
     h
 }
@@ -330,7 +330,7 @@ fn supervisor(r: &Rich, cfg: Cfg) -> Harness<'static, App> {
     let sid = h.state().supervisor_chat().unwrap();
     assert_eq!(sid, r.supervisor);
     h.state_mut().open_supervisor_chat(sid);
-    until(&mut h, "the transcript", |h| h.state().transcript_len(r.supervisor) >= 2);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(r.supervisor) >= 2);
     until(&mut h, "the autopilot", |h| h.state().autopilot().is_some_and(|a| a.enabled));
     h.run_steps(4);
     h

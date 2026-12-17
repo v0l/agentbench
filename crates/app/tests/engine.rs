@@ -444,7 +444,7 @@ fn a_missing_model_says_what_is_missing_and_falls_back_to_text_to_speech() {
     assert_eq!(h.state().voice_test_engine().starts, 0);
     let sid = h.state().supervisor_chat().unwrap();
     h.state_mut().voice_test_send("what are the workers doing");
-    until(&mut h, "the reply", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: ")));
+    until_quiet(&mut h, "the reply", |h| h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: ")));
     let mut spoken = Vec::new();
     let t = Instant::now();
     while spoken.is_empty() && t.elapsed() < Duration::from_secs(20) {

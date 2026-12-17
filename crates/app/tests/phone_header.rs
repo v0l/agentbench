@@ -26,7 +26,7 @@ fn open_busy_session(size: [f32; 2]) -> (Rig, Harness<'static, App>, agentbench_
     let mut h = harness_at(rig.url.clone(), size);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(session.id, session.project_id);
-    until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
     let now = agentbench_core::now_ms();
     let mut o = h.state().overview().unwrap().clone();
     o.usage = Some(agentbench_core::UsageReport {
