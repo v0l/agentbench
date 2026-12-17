@@ -5244,10 +5244,17 @@ mod tests {
         on(&r);
         set_level(&r.store, r.project, Some(Automation::Ship));
         r.ap.runner.tools().call("start_session", &forced, r.boss.unwrap()).unwrap();
-        settle(&r).await;
-        for _ in 0..3 {
+        let marked = |r: &Rig| {
+            r.store.workers().unwrap().is_empty()
+                && r.store.comments(a).unwrap().iter().any(|c| c.body.contains("lacks gpu"))
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !marked(&r) {
+            assert!(std::time::Instant::now() < deadline, "the node was never marked");
             r.ap.tick();
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
+        settle(&r).await;
         assert!(r.store.workers().unwrap().is_empty());
         assert_eq!(r.store.issue(a).unwrap().state, IssueState::Todo);
         assert!(crate::needs::unplaceable(&r.store, a, id).is_some());
