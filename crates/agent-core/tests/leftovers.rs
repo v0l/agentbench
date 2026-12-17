@@ -12,7 +12,6 @@ const OTHER: &str = "ableftB";
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn guard() -> Option<std::sync::MutexGuard<'static, ()>> {
-    assert!(std::env::var("AGENTBENCH_SESSION").is_err(), "run these tests with AGENTBENCH_SESSION unset");
     if !scope::available() {
         return None;
     }
@@ -36,6 +35,7 @@ fn gone(pid: u32) -> bool {
 fn under_slice(root: &str, session: &str, marker: &str) -> Child {
     Command::new("systemd-run")
         .args(["--user", "--scope", "--quiet", &format!("--slice={}", slice_name_in(root, session)), "--", "sleep", marker])
+        .env_remove("AGENTBENCH_SESSION")
         .stdin(Stdio::null())
         .spawn()
         .unwrap()
