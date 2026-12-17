@@ -5078,8 +5078,7 @@ fn a_saved_workspace_icon_is_stored_encoded_and_drawn_in_the_bar_at_both_sizes()
         let stored = h.state().stored_server_icon(1).unwrap();
         assert_ne!(stored, path, "the path is replaced by the image");
         assert!(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &stored).is_ok());
-        h.run_steps(3);
-        assert!(h.state().bar_icon_loaded(1), "the bar holds a texture for the icon");
+        until(&mut h, "the bar to hold a texture for the icon", |h| h.state().bar_icon_loaded(1));
         until(&mut h, "the settings closed", |h| h.state().settings_loaded().is_none());
         h.run_steps(3);
         shot(&mut h, &format!("workspace-icon-after-{tag}"));
