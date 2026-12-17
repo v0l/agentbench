@@ -586,9 +586,19 @@ pub fn note_estimate(store: &Store, issue: &Issue) {
     if issue.body.trim().is_empty() || issue.goal.is_none() {
         return;
     }
+    let started = std::time::Instant::now();
     let Ok(estimate) = store.work_estimate(&store.work_query_for(issue)) else { return };
     let body = format!("Estimate from the record: {}", work::estimate_text(&estimate));
     let _ = store.add_comment(issue.id, &agentbench_core::NewComment { author: Some("estimate".into()), body });
+    tracing::info!(issue = issue.id, estimate_ms = started.elapsed().as_millis() as u64, "estimate comment written");
+}
+
+pub fn note_estimate_later(store: &Store, issue: &Issue) {
+    if issue.body.trim().is_empty() || issue.goal.is_none() {
+        return;
+    }
+    let (store, issue) = (store.clone(), issue.clone());
+    std::thread::spawn(move || note_estimate(&store, &issue));
 }
 
 pub fn parse_since(text: &str, now: i64) -> Option<i64> {

@@ -10,6 +10,7 @@ pub mod prompts;
 pub mod reply;
 pub mod supervisor_log;
 pub mod view;
+pub mod models;
 pub mod work;
 pub use approval::{
     API_APPROVALS, Approval, ApprovalChoice, ApprovalDecision, ApprovalKind, ChoiceKind, Decide, Fact, FactList,
@@ -20,6 +21,9 @@ pub use areas::{API_PRESSURE_AREAS, AreaReading, Contributor, ContributorKind, P
 pub use reply::{API_REPLY, MessageClosed, OpenMessage, Reply, ReplyStatus};
 pub use view::{API_SEARCH, ChatFilter, SearchHit, SearchResults};
 pub use supervisor_log::{LogItem, LogQuery, LogSettings, SupervisorLog};
+pub use models::{
+    ModelChoice, ModelPrice, ModelQuota, ModelRow, ModelTable, TOP_MODEL_SETTING, price_of, resolve_choice,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -326,6 +330,8 @@ pub struct Project {
     pub post_mode: PostMode,
     #[serde(default)]
     pub model_levels: ModelLevels,
+    #[serde(default)]
+    pub top_model: String,
     #[serde(default)]
     pub merge_mode: MergeMode,
     #[serde(default)]
@@ -1873,6 +1879,12 @@ pub struct ModelSettings {
     /// The share of the conversation, in percent, that a fold leaves as it was.
     #[serde(default = "default_fold_keep")]
     pub fold_keep: u64,
+    #[serde(default = "default_context_warn_share")]
+    pub context_warn_share: u64,
+    #[serde(default = "default_context_stop_share")]
+    pub context_stop_share: u64,
+    #[serde(default = "default_degenerate_completions")]
+    pub degenerate_completions: u64,
     /// The models the agent and the user can switch a chat to. Anything left
     /// empty in one uses the native agent's own setting.
     #[serde(default)]
@@ -1927,12 +1939,22 @@ pub fn host_of(url: &str) -> String {
     authority.rsplit('@').next().unwrap_or_default().to_string()
 }
 
+pub fn context_error(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    ["context window", "context length", "maximum context", "too many tokens", "context_length_exceeded"]
+        .iter()
+        .any(|s| e.contains(s))
+}
+
 /// The window assumed for a model whose server does not say.
 pub const DEFAULT_CONTEXT: u64 = 1_000_000;
 pub const DEFAULT_COMPACT_AT: u64 = 80;
 pub const DEFAULT_FOLD_IDLE_SECS: u64 = 240;
 pub const DEFAULT_FOLD_AT: u64 = 50;
 pub const DEFAULT_FOLD_KEEP: u64 = 40;
+pub const DEFAULT_CONTEXT_WARN_SHARE: u64 = 60;
+pub const DEFAULT_CONTEXT_STOP_SHARE: u64 = 85;
+pub const DEFAULT_DEGENERATE_COMPLETIONS: u64 = 3;
 
 fn default_fold_idle_secs() -> u64 {
     DEFAULT_FOLD_IDLE_SECS
@@ -1944,6 +1966,18 @@ fn default_fold_at() -> u64 {
 
 fn default_fold_keep() -> u64 {
     DEFAULT_FOLD_KEEP
+}
+
+fn default_context_warn_share() -> u64 {
+    DEFAULT_CONTEXT_WARN_SHARE
+}
+
+fn default_context_stop_share() -> u64 {
+    DEFAULT_CONTEXT_STOP_SHARE
+}
+
+fn default_degenerate_completions() -> u64 {
+    DEFAULT_DEGENERATE_COMPLETIONS
 }
 
 fn default_compact_at() -> u64 {
@@ -2239,6 +2273,8 @@ pub struct ProjectPatch {
     pub post_mode: Option<PostMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_levels: Option<ModelLevels>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub top_model: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_mode: Option<MergeMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2263,6 +2299,10 @@ pub struct SessionPatch {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_system: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Option<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -3495,6 +3535,7 @@ pub const ROW_TEXT_CHARS: usize = 160;
 pub const API_VERSION: u32 = 46;
 pub const API_OVERVIEW_LIST_ISSUES: u32 = 46;
 pub const API_CHANGE_FEED_GROUPED: u32 = 46;
+pub const API_MODELS: u32 = models::API_MODELS;
 pub const API_SLIM_OVERVIEW: u32 = 45;
 pub const API_PROJECT_PATH: u32 = 44;
 pub const API_DEVICES: u32 = 43;

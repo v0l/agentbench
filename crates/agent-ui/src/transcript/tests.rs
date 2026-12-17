@@ -51,6 +51,10 @@ fn an_excerpt_stops_at_forty_lines_and_counts_the_rest() {
 fn a_json_answer_is_laid_out_and_text_is_left_alone() {
     assert!(pretty("{\"a\":1}").contains('\n'));
     assert_eq!(pretty("$ gcad check\nok"), "$ gcad check\nok");
+    let partial = "fn thing  good/f.fk:1\n[bad at bad/: timed out after 120 s]";
+    assert_eq!(pretty(partial), partial);
+    let only_failure = "[bad at bad/: boom]";
+    assert_eq!(pretty(only_failure), only_failure);
 }
 
 #[test]

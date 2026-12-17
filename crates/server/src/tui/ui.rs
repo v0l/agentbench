@@ -625,7 +625,10 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
     }
     let spend = spend_text(app);
     let right = match &app.session {
-        Some(s) => format!("{}{}  {}", spend, s.agent, usage_text(&s.usage)),
+        Some(s) => {
+            let model = s.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| s.agent.clone());
+            format!("{spend}{model}  {}", usage_text(&s.usage))
+        }
         None => {
             let model = app.model.as_deref().map(|m| format!("  {m}")).unwrap_or_default();
             format!("{spend}{}{model}", app.agent)
@@ -770,7 +773,7 @@ fn overlay_lines(app: &App, width: usize) -> Vec<Line<'static>> {
                 rows.push(line(vec![
                     ((if on { "❯ " } else { "  " }).into(), style),
                     (truncate(&s.title, width.saturating_sub(18)), style),
-                    (format!("  {}", s.agent), dim()),
+                    (format!("  {}", s.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| s.agent.clone())), dim()),
                     (format!("  {}", s.status.as_str()), dim()),
                 ]));
             }
