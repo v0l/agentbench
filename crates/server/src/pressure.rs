@@ -332,10 +332,7 @@ impl Monitor {
             (Some(used), Some(total)) if total > 0 => Some(used as f32 * 100.0 / total as f32),
             _ => None,
         };
-        let swap_rate = match (r.swap_in_rate, r.swap_out_rate) {
-            (None, None) => None,
-            (i, o) => Some(i.unwrap_or(0.0) + o.unwrap_or(0.0)),
-        };
+        let swap_rate = r.swap_in_rate;
         Readings {
             cpu: windows(&self.cpu, now),
             ram: windows(&self.ram, now),
@@ -762,6 +759,22 @@ pub(crate) mod tests {
         let mut under = Monitor::default();
         run(&mut under, &PressureReadings { swap_used: Some(41_000_000_000), ..nearly_full_swap() }, 0, 300 * S);
         assert_eq!(under.state(), PressureState::Ok);
+    }
+
+    #[test]
+    fn stale_swap_pages_that_are_never_read_back_are_not_pressure() {
+        let r = PressureReadings {
+            swap_used: Some(45_000_000_000),
+            swap_in_rate: Some(0.0),
+            swap_out_rate: Some(5_000.0),
+            ..live_idle_host()
+        };
+        let mut m = Monitor::default();
+        assert!(run(&mut m, &r, 0, 600 * S).is_empty());
+        assert_eq!(m.state(), PressureState::Ok);
+        let reading = PressureReadings { swap_in_rate: Some(300.0), ..r };
+        run(&mut m, &reading, 700 * S, 900 * S);
+        assert_eq!(m.state(), PressureState::Pressure);
     }
 
     #[test]
