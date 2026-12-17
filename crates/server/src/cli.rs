@@ -1505,6 +1505,9 @@ pub fn autopilot_text(a: &agentbench_core::AutopilotState) -> String {
             a.pressure_disk_pct, a.pressure_cpu_pct, a.pressure_ram_pct, a.pressure_hold_secs
         ));
     }
+    if let Some(s) = a.slots_line() {
+        out.push_str(&format!("\n{s}"));
+    }
     if !a.pressure_intentional.is_empty() {
         out.push_str(&format!("\nintentional load: {}", a.pressure_intentional.join(", ")));
     }

@@ -67,7 +67,7 @@ fn owned_by_me(_: &std::fs::Metadata) -> bool {
     true
 }
 
-fn sweep_root(root: &Path, keep: &HashSet<String>, grace: Duration) -> usize {
+fn sweep_root(root: &Path, proc: &Path, keep: &HashSet<String>, grace: Duration) -> usize {
     let Ok(read) = std::fs::read_dir(root) else { return 0 };
     let mut removed = 0;
     for entry in read.flatten() {
@@ -80,8 +80,10 @@ fn sweep_root(root: &Path, keep: &HashSet<String>, grace: Duration) -> usize {
         if !owned_by_me(&meta) {
             continue;
         }
-        let young = meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|age| age < grace);
-        if young {
+        let newest = if meta.is_dir() { agent_core::builds::last_touched(&path) } else { meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0) };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or_default();
+        let young = now - newest < grace.as_millis() as i64;
+        if young || (meta.is_dir() && agent_core::builds::used_by(proc, &path).is_some()) {
             continue;
         }
         let gone = if meta.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
@@ -93,7 +95,11 @@ fn sweep_root(root: &Path, keep: &HashSet<String>, grace: Duration) -> usize {
 }
 
 pub fn sweep(home: &Path, keep: &HashSet<String>, grace: Duration) -> usize {
-    sweep_root(&tmp_root(home), keep, grace) + sweep_root(&target_root(home), keep, grace)
+    sweep_with_proc(home, Path::new("/proc"), keep, grace)
+}
+
+pub fn sweep_with_proc(home: &Path, proc: &Path, keep: &HashSet<String>, grace: Duration) -> usize {
+    sweep_root(&tmp_root(home), proc, keep, grace) + sweep_root(&target_root(home), proc, keep, grace)
 }
 
 #[cfg(unix)]
@@ -214,6 +220,36 @@ mod tests {
         assert!(!tmp_root(home.path()).join("stray").exists());
         assert_eq!(std::fs::read_to_string(&precious).unwrap(), "keep");
         assert_eq!(std::fs::read_to_string(outside_dir.join("inner.txt")).unwrap(), "keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_target_dir_with_a_fresh_debug_or_a_running_cargo_survives_an_old_top_mtime() {
+        let home = tempfile::tempdir().unwrap();
+        let proc = home.path().join("proc");
+        std::fs::create_dir_all(&proc).unwrap();
+        let fresh = target_for(home.path(), "fresh");
+        std::fs::create_dir_all(fresh.join("debug/deps")).unwrap();
+        std::fs::write(fresh.join("debug/deps/a.rlib"), "x").unwrap();
+        let busy = target_for(home.path(), "busy");
+        std::fs::create_dir_all(busy.join("debug")).unwrap();
+        let pid = proc.join("7");
+        std::fs::create_dir_all(&pid).unwrap();
+        std::fs::write(pid.join("environ"), format!("CARGO_TARGET_DIR={}", busy.display())).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(7200);
+        for p in [&fresh, &busy, &busy.join("debug")] {
+            std::fs::File::open(p).unwrap().set_modified(old).unwrap();
+        }
+        let dead = target_for(home.path(), "dead");
+        std::fs::create_dir_all(dead.join("debug")).unwrap();
+        for p in [&dead, &dead.join("debug")] {
+            std::fs::File::open(p).unwrap().set_modified(old).unwrap();
+        }
+        let removed = sweep_with_proc(home.path(), &proc, &HashSet::new(), GRACE);
+        assert_eq!(removed, 1);
+        assert!(fresh.join("debug/deps/a.rlib").exists());
+        assert!(busy.join("debug").exists());
+        assert!(!dead.exists());
     }
 
     #[test]

@@ -229,6 +229,35 @@ fn the_ignored_device_note_stays_on_one_line_at_phone_and_desktop_width() {
 }
 
 #[test]
+fn the_slots_line_shows_each_host_and_fits_at_desktop_and_phone_width() {
+    let line = "9 of 10 slots: primary 4 (1 held back: memory 6 GB over its line (pressure_ram_pct 80)), i9 5";
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        let (mut o, sid) = overview("pressure", false);
+        o["autopilot"]["combined_cap"] = 9.into();
+        o["autopilot"]["cap"] = 10.into();
+        o["autopilot"]["host_caps"] = serde_json::json!([
+            {"name": "primary", "state": "pressure", "status": "pressure", "online": true, "cap": 4, "configured": 5, "running": 3, "held_back": 1, "held_why": "memory 6 GB over its line (pressure_ram_pct 80)"},
+            {"name": "i9", "state": "ok", "status": "ok", "online": true, "cap": 5, "configured": 5, "running": 1}
+        ]);
+        let mut h = open(size, o, sid);
+        shot(&mut h, &format!("slots-{}", size[0] as u32));
+        let r = h.get_by_label_contains("9 of 10 slots").rect();
+        assert!(r.min.x >= 0.0 && r.max.x <= size[0] + 0.5, "slots line inside the window at {}: {r:?}", size[0]);
+        assert!(h.state().autopilot().unwrap().slots_line().unwrap() == line);
+        let toggle = h.get_by_label("autopilot toggle").rect();
+        assert!(!toggle.intersects(r), "slots line clear of the pause key at {}: {toggle:?} {r:?}", size[0]);
+    }
+}
+
+#[test]
+fn an_older_server_without_host_rows_shows_no_slots_line() {
+    let (o, sid) = overview("pressure", false);
+    let h = open([1280.0, 800.0], o, sid);
+    assert!(h.query_by_label_contains("slots").is_none());
+    assert_eq!(h.state().autopilot().unwrap().slots_line(), None);
+}
+
+#[test]
 fn an_older_server_without_areas_keeps_the_old_status_sentence() {
     let mut o = recorded_overview();
     let sid = o["sessions"][0]["id"].clone();

@@ -5,6 +5,7 @@
   "cap": 4,
   "check_in_all": false,
   "check_in_minutes": 0,
+  "combined_cap": 3,
   "default_level": "delegate",
   "disk_low_free": 0,
   "enabled": true,
@@ -12,6 +13,21 @@
   "escalate_level": "",
   "groom": false,
   "groom_hours": 0,
+  "host_caps": [
+    {
+      "cap": 1,
+      "configured": 2,
+      "cooldown": "",
+      "drained": false,
+      "held_back": 1,
+      "held_why": "memory 6 GB over its line (pressure_ram_pct 80)",
+      "name": "primary",
+      "online": true,
+      "running": 1,
+      "state": "pressure",
+      "status": "pressure"
+    }
+  ],
   "idle": false,
   "idle_minutes": 0,
   "intake_per_hour": 0,
@@ -77,7 +93,13 @@
       "cpu": 80.0,
       "disk": 80.0,
       "hold_secs": 60,
-      "ram": 80.0
+      "ram": 80.0,
+      "settings": {
+        "cpu": "pressure_cpu_pct",
+        "disk": "pressure_disk_pct",
+        "hold": "pressure_hold_secs",
+        "ram": "pressure_ram_pct"
+      }
     },
     "lsp_resident": 0,
     "lsp_servers": 0,

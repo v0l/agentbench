@@ -37,6 +37,15 @@ pub fn work_row(app: &App, width: usize) -> Option<Line<'static>> {
 }
 
 pub fn pressure_rows(app: &App, width: usize) -> Vec<Line<'static>> {
+    let slots = app.slots.as_ref().map(|s| line(piece(&truncate(s, width), dim())));
+    let mut rows = pressure_bars_rows(app, width);
+    if let Some(s) = slots {
+        rows.insert(0, s);
+    }
+    rows
+}
+
+fn pressure_bars_rows(app: &App, width: usize) -> Vec<Line<'static>> {
     let Some(p) = app.pressure.as_ref().filter(|p| !p.areas.is_empty()) else { return Vec::new() };
     let names: usize = p.areas.iter().map(|a| cols(&a.area.short().to_lowercase()) + 1).sum();
     let gaps = p.areas.len().saturating_sub(1) * 2;
@@ -1405,6 +1414,18 @@ mod tests {
     }
 
     #[test]
+    fn the_slots_line_shows_one_row_per_host_and_truncates_to_the_width() {
+        let mut a = app();
+        a.open(session(SessionStatus::Idle), vec![]);
+        a.slots = Some("9 of 10 slots: primary 4 (1 held back: memory 6 GB over its line (pressure_ram_pct 80)), i9 5".into());
+        let wide = joined(&render(&mut a, 120, 14));
+        assert!(wide.contains("9 of 10 slots: primary 4 (1 held back: memory 6 GB over its line (pressure_ram_pct 80)), i9 5"), "{wide}");
+        let narrow = render(&mut a, 30, 14);
+        assert!(narrow.iter().all(|r| r.chars().count() <= 30), "{narrow:?}");
+        assert!(joined(&narrow).contains("9 of 10 slots"), "{narrow:?}");
+    }
+
+    #[test]
     fn the_pressure_overlay_lists_the_lines_and_arrows_change_them() {
         use agentbench_core::{HostPressure, MeasureReading, PressureLines};
         use crate::tui::app::Cmd;
@@ -1413,7 +1434,7 @@ mod tests {
         a.open(session(SessionStatus::Idle), vec![]);
         a.pressure = Some(HostPressure {
             enabled: true,
-            lines: PressureLines { disk: 80.0, cpu: 80.0, ram: 80.0, hold_secs: 60 },
+            lines: PressureLines { disk: 80.0, cpu: 80.0, ram: 80.0, hold_secs: 60, settings: Default::default() },
             measures: vec![MeasureReading { measure: "disk".into(), ten: Some(49.0), sixty: Some(40.0), line: 80.0, note: String::new() }],
             ..Default::default()
         });
