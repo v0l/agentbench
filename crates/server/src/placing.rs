@@ -21,6 +21,40 @@ pub fn combined_cap(runner: &Runner, configured: u32, primary_cap: u32) -> u32 {
     primary_cap.saturating_add(nodes).min(configured)
 }
 
+pub fn node_host_caps(runner: &Runner) -> Vec<agentbench_core::slots::HostCap> {
+    let configured = node_cap(runner.store());
+    node_hosts(runner)
+        .into_iter()
+        .map(|h| {
+            let drained = h.reason.starts_with("drained") || excluded_node(runner, h.id);
+            let lost = h.reason == "node lost";
+            let status = if !h.online {
+                "offline"
+            } else if drained {
+                "drained"
+            } else {
+                h.state.as_str()
+            };
+            let counts = h.online && !drained && !matches!(h.state, PressureState::Critical | PressureState::Unknown);
+            let cap = if counts { h.cap } else { 0 };
+            let held = matches!(h.state, PressureState::Pressure) && counts;
+            agentbench_core::slots::HostCap {
+                name: h.name,
+                state: h.state,
+                status: status.into(),
+                online: h.online,
+                drained,
+                cap,
+                configured,
+                running: h.workers,
+                held_back: if held { configured.saturating_sub(cap) } else { 0 },
+                held_why: if lost || drained || !h.online || h.state == PressureState::Ok { String::new() } else { h.reason },
+                cooldown: String::new(),
+            }
+        })
+        .collect()
+}
+
 fn excluded_node(runner: &Runner, id: Id) -> bool {
     let store = runner.store();
     store.nodes().unwrap_or_default().iter().any(|n| n.id == id && (n.drained || crate::link::excluded(store, &n.name)))

@@ -2,7 +2,8 @@ use crate::admission::{self, DiskLoad, History, Measure, Readings, Whose};
 use crate::attribution::Culprits;
 use crate::store::Store;
 use agentbench_core::{
-    AreaReading, Contributor, HostPressure, MeasureReading, PressureArea, PressureLines, PressureReadings, PressureState, SessionId,
+    AreaReading, Contributor, HostPressure, MeasureReading, PressureArea, PressureLines, PressureReadings, PressureSettings, PressureState, SessionId,
+    slots::HostCap,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -408,6 +409,37 @@ impl Monitor {
         self.snapshot(configured, running, self.last_at, l)
     }
 
+    pub fn host_cap(&self, configured: u32, running: u32, l: &Limits) -> HostCap {
+        let d = self.decision(configured, running, self.last_at, l);
+        let state = self.history.state;
+        let held_back = match state {
+            PressureState::Pressure => configured.saturating_sub(d.effective_cap),
+            _ => 0,
+        };
+        let held_why = match state {
+            PressureState::Ok => String::new(),
+            _ => admission::held_why(&self.view, l, &self.history),
+        };
+        let cooldown = self
+            .history
+            .cooldown_left_ms(l)
+            .map(|ms| format!("cooling down, {} s left", (ms + 999) / 1000))
+            .unwrap_or_default();
+        HostCap {
+            name: "primary".into(),
+            state,
+            status: state.as_str().into(),
+            online: true,
+            drained: false,
+            cap: d.effective_cap,
+            configured,
+            running,
+            held_back,
+            held_why,
+            cooldown,
+        }
+    }
+
     pub fn snapshot(&self, configured: u32, running: u32, now: i64, l: &Limits) -> HostPressure {
         let d = self.decision(configured, running, now, l);
         let areas = self.areas(l, now);
@@ -427,6 +459,12 @@ impl Monitor {
                 cpu: l.line(Measure::Cpu),
                 ram: l.line(Measure::Ram),
                 hold_secs: (l.hold_ms / 1000) as u64,
+                settings: PressureSettings {
+                    disk: Measure::Disk.setting().into(),
+                    cpu: Measure::Cpu.setting().into(),
+                    ram: Measure::Ram.setting().into(),
+                    hold: "pressure_hold_secs".into(),
+                },
             },
             measures: self.measures(l),
             not_workers: self.history.foreign && self.history.state != PressureState::Ok,

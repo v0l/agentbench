@@ -1410,7 +1410,7 @@ mod tests {
         a.open(session(SessionStatus::Idle), vec![]);
         a.pressure = Some(HostPressure {
             enabled: true,
-            lines: PressureLines { disk: 80.0, cpu: 80.0, ram: 80.0, hold_secs: 60 },
+            lines: PressureLines { disk: 80.0, cpu: 80.0, ram: 80.0, hold_secs: 60, settings: Default::default() },
             measures: vec![MeasureReading { measure: "disk".into(), ten: Some(49.0), sixty: Some(40.0), line: 80.0, note: String::new() }],
             ..Default::default()
         });

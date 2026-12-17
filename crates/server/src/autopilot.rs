@@ -221,6 +221,8 @@ pub fn state(store: &Store) -> AutopilotState {
         pressure: None,
         kept_worktrees: crate::worktree_sweep::load_kept(store),
         nodes: Vec::new(),
+        host_caps: Vec::new(),
+        combined_cap: 0,
         waiting_for_host: Vec::new(),
         disk_low_free: 0,
         pressure_disk_pct: lines.disk_pct,
@@ -252,6 +254,17 @@ pub fn state_for(runner: &Runner) -> AutopilotState {
     if watching {
         pressure.effective_cap = crate::placing::combined_cap(runner, st.cap, pressure.effective_cap);
     }
+    st.combined_cap = pressure.effective_cap;
+    st.host_caps = {
+        let monitor = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
+        let mut primary = monitor.host_cap(st.cap, running, &limits);
+        if !watching {
+            primary.cap = st.cap;
+        }
+        let mut rows = vec![primary];
+        rows.extend(crate::placing::node_host_caps(runner));
+        rows
+    };
     st.pressure = Some(pressure).map(|mut p| {
         p.enabled &= watching;
         p.lsp_servers = lsp.servers as u32;
@@ -3994,6 +4007,66 @@ mod tests {
         let on_node = r.store.workers().unwrap().iter().filter(|w| r.store.worktree(r.store.session(w.session).unwrap().worktree_id).unwrap().node != 0).count();
         assert_eq!(on_node, 2, "{:?}", feed(&r));
         assert!(!feed(&r).iter().any(|l| l.contains("worker cap reached") || l.contains("holds the worker cap at 0")), "{:?}", feed(&r));
+    }
+
+    async fn host_rows(primary: Option<agentbench_core::PressureReadings>, node: Option<agentbench_core::PressureReadings>, drain: bool) -> agentbench_core::AutopilotState {
+        let r = rig(LONG);
+        let id = pair_builder(&r);
+        let home = tempfile::tempdir().unwrap();
+        let conn = node.as_ref().map(|_| bring_online(&r, id, home.path()));
+        let limits = crate::pressure::limits(&r.store);
+        apply(&r.store, &AutopilotPatch { enabled: Some(true), cap: Some(5), ..Default::default() }).unwrap();
+        if drain {
+            r.store.drain_node(id).unwrap();
+        }
+        let mut t = 0;
+        while t <= 200 * S {
+            if let (Some(n), Some(conn)) = (&node, conn) {
+                r.ap.runner.links.note(id, conn, n.clone(), 0, &limits, 5, t);
+            }
+            r.ap.observe_pressure(primary.clone().unwrap_or_else(crate::pressure::tests::calm), t);
+            t += 10 * S;
+        }
+        state_for(&r.ap.runner)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_answer_for_a_critical_primary_and_an_ok_node_is_the_nodes_cap() {
+        use crate::pressure::tests::{calm, heavy};
+        let a = host_rows(Some(heavy()), Some(calm()), false).await;
+        assert_eq!((a.cap, a.combined_cap), (5, 5), "{:?}", a.host_caps);
+        let names: Vec<_> = a.host_caps.iter().map(|h| (h.name.as_str(), h.status.as_str(), h.cap)).collect();
+        assert_eq!(names, [("primary", "critical", 0), ("builder", "ok", 5)]);
+        assert_eq!(a.slots_line().unwrap().split(", ").last(), Some("builder 5"), "{:?}", a.slots_line());
+        assert!(a.slots_line().unwrap().starts_with("5 of 5 slots: primary 0 (critical: "), "{:?}", a.slots_line());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_answer_for_two_critical_hosts_is_no_slots() {
+        use crate::pressure::tests::heavy;
+        let a = host_rows(Some(heavy()), Some(heavy()), false).await;
+        assert_eq!(a.combined_cap, 0, "{:?}", a.host_caps);
+        assert!(a.host_caps.iter().all(|h| h.cap == 0 && h.status == "critical"), "{:?}", a.host_caps);
+        assert!(a.slots_line().unwrap().starts_with("0 of 5 slots: primary 0 (critical"), "{:?}", a.slots_line());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_answer_for_an_offline_node_says_offline_and_counts_nothing() {
+        use crate::pressure::tests::calm;
+        let a = host_rows(Some(calm()), None, false).await;
+        let node = &a.host_caps[1];
+        assert_eq!((node.status.as_str(), node.cap, node.online), ("offline", 0, false));
+        assert_eq!(a.combined_cap, 5);
+        assert_eq!(a.slots_line().unwrap(), "5 of 5 slots: primary 5, builder 0 (offline)");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_answer_for_a_drained_node_says_drained_and_counts_nothing() {
+        use crate::pressure::tests::calm;
+        let a = host_rows(Some(calm()), Some(calm()), true).await;
+        let node = &a.host_caps[1];
+        assert_eq!((node.status.as_str(), node.cap, node.drained), ("drained", 0, true));
+        assert_eq!(a.slots_line().unwrap(), "5 of 5 slots: primary 5, builder 0 (drained)");
     }
 
     #[tokio::test(flavor = "multi_thread")]

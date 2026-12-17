@@ -66,6 +66,15 @@ pub enum Measure {
 }
 
 impl Measure {
+    pub fn setting(self) -> &'static str {
+        match self {
+            Measure::Disk => "pressure_disk_pct",
+            Measure::Cpu => "pressure_cpu_pct",
+            Measure::Ram => "pressure_ram_pct",
+            Measure::SwapSpace | Measure::CriticalMemory => "pressure_swap_full_pct",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Measure::Disk => "disk",
@@ -232,6 +241,13 @@ impl History {
         self.held.contains_key(&m)
     }
 
+    pub fn cooldown_left_ms(&self, l: &Limits) -> Option<i64> {
+        if self.state == PressureState::Ok {
+            return None;
+        }
+        self.calm_since.map(|at| (l.cooldown_ms - (self.now - at)).max(0))
+    }
+
     pub fn observe(
         &mut self,
         r: &Readings,
@@ -318,6 +334,31 @@ pub fn held_back(r: &Readings, l: &Limits, configured: u32) -> u32 {
         _ => 0,
     };
     by_memory.max(1).min(configured.saturating_sub(1))
+}
+
+pub fn held_why(r: &Readings, l: &Limits, h: &History) -> String {
+    let hits = hits(r, l);
+    let critical = critical_hits(r, l);
+    let hit = match h.state {
+        PressureState::Critical => critical.first().or(hits.first()),
+        _ => hits.iter().max_by(|a, b| a.sixty.total_cmp(&b.sixty)).or(critical.first()),
+    };
+    let Some(hit) = hit else { return String::new() };
+    let setting = hit.measure.setting();
+    match hit.measure {
+        Measure::Ram => match ram_excess_bytes(r, l) {
+            Some(bytes) => format!("memory {} over its line ({setting} {:.0})", gb_text(bytes), l.line(Measure::Ram)),
+            None => format!("memory over its line ({setting} {:.0})", l.line(Measure::Ram)),
+        },
+        Measure::Disk | Measure::Cpu => format!(
+            "{} {:.0} percent busy over 60 s, line {:.0} ({setting})",
+            hit.measure.label(),
+            hit.sixty,
+            l.line(hit.measure)
+        ),
+        Measure::SwapSpace => format!("swap space {:.0} percent full ({setting} {:.0})", hit.ten, l.line(Measure::SwapSpace)),
+        Measure::CriticalMemory => format!("{} ({setting} {:.0})", hit.detail, l.line(Measure::SwapSpace)),
+    }
 }
 
 pub fn pressure_cap(r: &Readings, l: &Limits, configured: u32) -> u32 {
