@@ -2828,7 +2828,7 @@ mod tests {
     fn the_connection_settings_come_from_the_database_and_the_memory() {
         let meg = 1024 * 1024;
         let cases: [(&str, u64, Option<u64>, i64, u64); 6] = [
-            ("the measured store and 4 GiB free", 669 * meg, Some(4 * 1024 * meg), (4 * 1024 * meg / 4 / 1024) as i64, 669 * meg / 4),
+            ("the measured store and 4 GiB free", 669 * meg, Some(4 * 1024 * meg), (669 * meg / 4 / 1024) as i64, 669 * meg / 4),
             ("a big database and little memory", 8 * 1024 * meg, Some(512 * meg), (512 * meg / 4 / 1024) as i64, 8 * 1024 * meg / 4),
             ("no memory reading", 100 * meg, None, 4 * 1024, 100 * meg / 4),
             ("a tiny database", 1024, Some(8 * 1024 * meg), 4 * 1024, 1024 / 4),

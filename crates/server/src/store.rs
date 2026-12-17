@@ -1188,7 +1188,7 @@ pub fn connection_settings(db_bytes: u64, available: Option<u64>) -> ConnectionS
     const SHARE: u64 = 4;
     let give = available.unwrap_or(0) / SHARE;
     let from_memory = (give / 1024) as i64;
-    let from_file = (db_bytes / SHARE) as i64;
+    let from_file = (db_bytes / SHARE / 1024) as i64;
     let cache_kib = from_memory.min(from_file).max(FLOOR_KIB);
     let mmap_bytes = db_bytes / SHARE;
     let reason = format!(
