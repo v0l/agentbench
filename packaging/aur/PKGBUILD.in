@@ -5,7 +5,7 @@ pkgdesc='Harness that runs coding agents in git worktrees with an issue tracker,
 arch=('x86_64' 'aarch64')
 url='https://github.com/v0l/agentbench'
 license=('GPL-3.0-only')
-depends=('glibc' 'alsa-lib' 'hicolor-icon-theme')
+depends=('glibc' 'alsa-lib' 'gcc-libs' 'hicolor-icon-theme')
 optdepends=('git: worktrees for agent sessions'
             'github-cli: GitHub issue and pull request sync'
             'ffmpeg: audio and video input'
