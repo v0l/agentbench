@@ -2802,6 +2802,8 @@ pub struct IssueList {
     pub body_length: Option<usize>,
     #[serde(default)]
     pub waiting_on: Vec<Id>,
+    #[serde(default)]
+    pub has_edges: Option<bool>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -2809,6 +2811,7 @@ pub struct IssueList {
 impl From<&Issue> for IssueList {
     fn from(i: &Issue) -> IssueList {
         IssueList {
+            has_edges: Some(true),
             id: i.id,
             project_id: i.project_id,
             title: i.title.clone(),

@@ -287,7 +287,7 @@ fn sort_issues(issues: &mut [&Issue], by: Sort) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
     Project,
     Everything,
@@ -390,7 +390,7 @@ impl VisionEdit {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filter {
     Open,
     All,
@@ -3206,7 +3206,24 @@ impl App {
         for id in o.issues.iter().map(|i| i.id).filter(|id| !open.contains(id)) {
             out.push(o.issues.iter().find(|i| i.id == id).expect("the id came from that list").clone());
         }
+        for i in out.iter_mut() {
+            if let Some(full) = self.issue_store.held(i.id).filter(|f| f.updated_at == i.updated_at) {
+                if i.depends_on.is_empty() {
+                    i.depends_on = full.depends_on.clone();
+                }
+                if i.blocks.is_empty() {
+                    i.blocks = full.blocks.clone();
+                }
+                if i.body.is_empty() {
+                    i.body = full.body.clone();
+                }
+            }
+        }
         out
+    }
+
+    pub fn issue_store_rows(&self) -> Vec<String> {
+        self.issue_store.debug_rows()
     }
 
     pub fn wants_bodies(&self) -> bool {
@@ -3233,6 +3250,19 @@ impl App {
     fn want_body_row(&mut self, id: Id) {
         if let Some(c) = &mut self.client {
             c.issue(id);
+        }
+    }
+
+    fn want_edges(&mut self) {
+        let Some(o) = self.overview.as_ref() else { return };
+        let wanted: Vec<Id> = o
+            .list_issues
+            .iter()
+            .filter(|r| !r.has_edges.unwrap_or(false) && self.issue_store.held(r.id).is_none())
+            .map(|r| r.id)
+            .collect();
+        for id in wanted {
+            self.want_body_row(id);
         }
     }
 
@@ -3474,6 +3504,7 @@ impl App {
                 // outlive its session or the next chat to take the id would show it.
                 self.transcripts.retain(|id, _| o.sessions.iter().any(|x| x.id == *id));
                 let done_before = self.overview.as_ref().map(done_tally);
+                let want = self.detail;
                 self.issue_store.fill(&mut o);
                 let done_now = done_tally(&o);
                 self.overview = Some(o);
@@ -3491,6 +3522,11 @@ impl App {
                     && let Some(c) = &mut self.client
                 {
                     c.comments(iid);
+                }
+                if let Some(iid) = want.filter(|id| *id != self.issue.unwrap_or_default())
+                    && let Some(c) = &mut self.client
+                {
+                    c.issue(iid);
                 }
                 if let Some(iid) = self.issue {
                     self.ask_work(iid);
@@ -4350,6 +4386,9 @@ impl App {
     pub fn open_issue_pane(&mut self, id: Id) {
         self.detail = Some(id);
         self.tab = Tab::Issues;
+        if let Some(c) = &mut self.client {
+            c.issue(id);
+        }
     }
 
     pub fn open_issue_pane_clicked(&mut self, issue: &agentbench_core::Issue) -> bool {
@@ -4362,6 +4401,13 @@ impl App {
 
     pub fn open_issue(&mut self, id: Id) {
         self.issue = Some(id);
+    }
+
+    pub fn issue_pane_labels(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        out.push(format!("done pages {:?}", self.issue_store.page_ends()));
+        out.push(format!("detail {:?}", self.detail));
+        out
     }
 
     pub fn group_by_goal(&mut self) {
@@ -4415,6 +4461,10 @@ impl App {
                     hint(ui, "loading the issue");
                     return;
                 }
+                None if self.issue_store.held(id).is_some() => {
+                    let issue = self.issues_tagged().into_iter().find(|i| i.id == id).expect("held");
+                    return self.issue_pane(ui, issue);
+                }
                 None => self.detail = None,
             }
         }
@@ -4444,7 +4494,7 @@ impl App {
             .map(|p| p.id)
             .collect();
         let all: Vec<Issue> = self
-            .listed_issues()
+            .issues_tagged()
             .into_iter()
             .filter(
                 |i| if everything { tagged.contains(&i.project_id) } else { i.project_id == pid },

@@ -244,10 +244,11 @@ fn the_board_pages_done_issues_and_an_opened_issue_loads_its_body() {
     );
     assert_eq!(o.issue_counts(project, None)[4], 3, "done issues are counted, not sent");
     h.state_mut().show_all_issues();
+    eprintln!("state before the page: {:?}", h.state().issue_pane_labels());
     until(&mut h, "the done issues", |h| {
-        h.state().overview().is_some_and(|o| o.list_issues.iter().filter(|i| i.title.starts_with("Finished")).count() == 3)
+        h.state().issues_tagged().iter().filter(|i| i.title.starts_with("Finished")).count() == 3
     });
-    until_label(&mut h, "done 3");
+    until(&mut h, "done 3", |h| h.query_all_by_label_contains("done 3").count() >= 1);
     h.state_mut().open_issue_pane(open.id);
     until(&mut h, "the body", |h| h.query_by_label_contains("OPEN BODY TEXT").is_some());
     shot(&mut h, "issue-body-on-demand");
@@ -4696,7 +4697,22 @@ fn the_issue_detail_lists_dependencies_and_edits_them() {
     click(&mut h, 283.0, 20.0);
     h.run_steps(3);
     h.state_mut().open_issue(mid);
+    h.state_mut().open_issue_pane(mid);
     h.run_steps(3);
+    let pane = h.state().issue_pane_labels();
+    eprintln!("detail state: {pane:?}");
+    assert!(
+        pane.iter().any(|l| l.contains(&format!("Zeta middle"))),
+        "the pane did not open: {pane:?}"
+    );
+    assert!(pane.iter().any(|l| l.contains(&format!("#{base}"))), "the dependency is not in the pane: {pane:?}");
+    for _ in 0..80 {
+        h.run_steps(1);
+        if h.query_all_by_label_contains(&format!("#{base} (doing)")).count() >= 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
     h.get_by_label_contains(&format!("#{base} (doing)"));
     h.get_by_label_contains(&format!("#{top} (backlog)"));
     h.get_by_label_contains("add dependency").click();
@@ -4708,6 +4724,8 @@ fn the_issue_detail_lists_dependencies_and_edits_them() {
     click_label(&mut h, &format!("x #{base}"));
     until(&mut h, "the dependency to be removed", |h| h.state().issues_tagged().iter().any(|i| i.id == mid && i.depends_on == [spare]));
     assert_eq!(rig.store.issue(mid).unwrap().depends_on, [spare]);
+    let kept = h.state().issues_tagged();
+    assert!(kept.iter().all(|i| !i.title.starts_with("Zeta")), "the held rows keep their places: {:?}", kept.len());
 }
 
 struct QuotaPauser;

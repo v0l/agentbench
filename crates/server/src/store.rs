@@ -2099,6 +2099,7 @@ impl Store {
                     .and_then(agentbench_core::ModelLevel::parse),
                 body_length: r.get::<_, Option<i64>>("body_length").ok().flatten().map(|n| n as usize),
                 waiting_on: Vec::new(),
+                has_edges: Some(true),
                 created_at: r.get("created_at")?,
                 updated_at: r.get("updated_at")?,
             })
@@ -2149,6 +2150,7 @@ impl Store {
                         .and_then(agentbench_core::ModelLevel::parse),
                     body_length: r.get::<_, Option<i64>>("body_length").ok().flatten().map(|n| n as usize),
                     waiting_on: Vec::new(),
+                    has_edges: Some(true),
                     created_at: r.get("created_at")?,
                     updated_at: r.get("updated_at")?,
                 })

@@ -79,8 +79,12 @@ impl IssueStore {
     }
 
     pub(super) fn body_of(&self, row: &agentbench_core::IssueList) -> Option<&str> {
-        let full = self.bodies.get(&row.id)?;
+        let full = self.held(row.id)?;
         (full.updated_at == row.updated_at).then_some(full.body.as_str())
+    }
+
+    pub(super) fn held(&self, id: Id) -> Option<&Issue> {
+        self.bodies.get(&id)
     }
 
     pub(super) fn done_values(&self) -> Vec<Issue> {
@@ -97,6 +101,14 @@ impl IssueStore {
 
     pub(super) fn extra_rows(&self) -> Vec<agentbench_core::IssueList> {
         self.rows.values().cloned().collect()
+    }
+
+    pub(super) fn debug_rows(&self) -> Vec<String> {
+        self.bodies.iter().map(|(id, i)| format!("{id}:{}:{}", i.updated_at, i.depends_on.len())).collect()
+    }
+
+    pub(super) fn page_ends(&self) -> Vec<String> {
+        self.pages.iter().map(|(k, p)| format!("{k:?}:{}:{}", p.loading, p.end)).collect()
     }
 }
 
