@@ -1997,7 +1997,13 @@ impl Autopilot {
             _ if self.paused_by_pressure(w.session, now) => {
                 self.log_once(Some(w.project), Some(w.issue), &format!("#{}: paused for host pressure, it gets the resume message when the host recovers", w.issue));
             }
-            _ => self.ask(w, session, now),
+            _ => {
+                if let Some(v) = store.latest_verdict(w.session).ok().flatten().filter(|v| !v.acted && v.head == head_of(store, session)) {
+                    self.act(w, session, &v);
+                } else {
+                    self.ask(w, session, now);
+                }
+            }
         }
     }
 
@@ -5451,6 +5457,18 @@ mod tests {
         r.ap.tick();
         assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing, "judged again, not reviewed");
         assert_eq!(boss_told(&r).await.len(), 2, "asked again after the follow-up");
+    }
+
+    #[tokio::test]
+    async fn a_followup_judged_before_the_autopilot_saw_the_turn_end_is_still_delivered() {
+        let (r, _a, sid) = finished_worker(LOOSE).await;
+        assert_eq!(r.store.workers().unwrap()[0].state, "working");
+        judge(&r, sid, "needs_followup", Some("Add X yourself, it is in scope.")).unwrap();
+        r.ap.tick();
+        settle(&r).await;
+        let sent = agentbench_core::shown(&r.store.messages(sid, 0).unwrap());
+        assert!(sent.iter().any(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("Add X yourself"))), "{:#?}", feed(&r));
+        assert!(last_reply(&r.store, sid).contains("Added X too"));
     }
 
     #[tokio::test]
