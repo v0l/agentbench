@@ -5572,6 +5572,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_followup_that_tell_accepts_without_a_turn_is_kept_open_for_every_sender_of_rework() {
+        let senders: [(&str, String, &str); 3] = [
+            ("act: needs_followup verdict", "Add X yourself".into(), "supervisor judged"),
+            ("merge: Unshipped::Conflict", rebase_request("a.rs"), "not merged: a.rs"),
+            ("merge_refused: explained refusal", "fix the branch".into(), "not merged (case)"),
+        ];
+        for (sender, text, line) in senders {
+            let (r, _a, sid) = finished_worker(LOOSE).await;
+            r.ap.tick();
+            let session = r.store.session(sid).unwrap();
+            let head = head_of(&r.store, &session);
+            r.store.add_verdict(sid, None, head.as_deref(), "needs_followup", "r", Some(&text), "", r.boss.unwrap()).unwrap();
+            r.store.settle_verdicts(sid).unwrap();
+            let w = r.store.workers().unwrap().remove(0);
+            r.ap.runner.swallow_tells.store(true, std::sync::atomic::Ordering::SeqCst);
+            r.ap.rework(&w, &session, &text, line);
+            r.ap.rework(&w, &session, &text, line);
+            let after = r.store.workers().unwrap().remove(0);
+            assert_eq!(after.followups, w.followups, "{sender}: the counter must not move");
+            assert_eq!(after.state, "held", "{sender}");
+            assert!(!r.store.latest_verdict(sid).unwrap().unwrap().acted, "{sender}: the verdict stays open");
+            let lines = feed(&r).iter().filter(|l| l.contains("could not deliver the follow-up")).count();
+            assert_eq!(lines, 1, "{sender}: {:#?}", feed(&r));
+            let notices = agentbench_core::shown(&r.store.messages(r.boss.unwrap(), 0).unwrap())
+                .into_iter()
+                .filter(|m| matches!(&m.entry, Entry::Notice { text } if text.contains("could not deliver the follow-up")))
+                .count();
+            assert_eq!(notices, 1, "{sender}");
+            r.ap.runner.swallow_tells.store(false, std::sync::atomic::Ordering::SeqCst);
+            r.ap.rework(&after, &session, &text, line);
+            settle(&r).await;
+            assert_eq!(r.store.workers().unwrap()[0].followups, w.followups + 1, "{sender}: delivered once");
+        }
+    }
+
+    #[tokio::test]
     async fn every_way_a_worker_finishes_ends_in_a_judge_request_or_a_logged_reason() {
         for (script, gate, restart) in [(DONE, false, false), (DONE, true, false), (DONE, false, true), (LOOSE, false, false)] {
             let (r, _a, sid) = finished_worker_with(script, gate).await;

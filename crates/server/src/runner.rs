@@ -180,6 +180,8 @@ pub struct Runner {
     resumed: Arc<Mutex<HashMap<SessionId, bool>>>,
     instance: Arc<str>,
     copy: Arc<Mutex<Option<String>>>,
+    #[cfg(test)]
+    pub(crate) swallow_tells: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) relaunch: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) restart: Arc<Notify>,
 }
@@ -312,6 +314,8 @@ impl Runner {
             resumed: Default::default(),
             instance: format!("{}:{}", std::process::id(), uuid::Uuid::new_v4().simple()).into(),
             copy: Default::default(),
+            #[cfg(test)]
+            swallow_tells: Default::default(),
             relaunch: Default::default(),
             restart: Default::default(),
         };
@@ -1004,6 +1008,10 @@ impl Runner {
     /// queue them, gets these only when it is idle, gathered into one digest; anyone else is
     /// steered with it as with any message.
     pub fn tell(&self, session: &Session, text: &str, origin: Origin) -> Result<(), StoreError> {
+        #[cfg(test)]
+        if self.swallow_tells.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
         if !self.queues_system(session) {
             let text = text.trim();
             if text.is_empty() {
