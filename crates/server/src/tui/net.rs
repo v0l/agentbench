@@ -5,7 +5,6 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 
-const PATIENCE: Duration = Duration::from_secs(20);
 pub const WATCH_WAIT: u64 = 20;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,7 +102,6 @@ impl Net {
         self.http
             .request(method, format!("{}{path}", self.server.base()))
             .bearer_auth(&self.server.token)
-            .timeout(PATIENCE)
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
@@ -174,7 +172,6 @@ impl Net {
         }
         let r = self
             .request(reqwest::Method::GET, &format!("/api/changes?since={since}&wait={WATCH_WAIT}"))
-            .timeout(Duration::from_secs(WATCH_WAIT + 10))
             .send()
             .await
             .map_err(|e| reason(&e))?;

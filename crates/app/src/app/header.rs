@@ -236,6 +236,7 @@ impl App {
         let secs = |d: Duration| d.as_secs() + 1;
         let (text, tint) = match self.link() {
             Link::Connected => ("connected".to_string(), OK),
+            Link::Waiting => ("waiting for the server".to_string(), WARN),
             Link::Reconnecting(d) if d.is_zero() => ("reconnecting".to_string(), WARN),
             Link::Reconnecting(d) => (format!("reconnecting in {}s", secs(d)), WARN),
             Link::Offline(d) => (format!("offline, retry in {}s", secs(d)), FAULT),

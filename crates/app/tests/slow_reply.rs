@@ -172,3 +172,78 @@ fn a_refused_token_still_says_so() {
         describe(&got)
     );
 }
+
+#[test]
+fn a_send_to_a_dead_server_is_flagged_offline_and_a_401_is_not_a_reset() {
+    let refused = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("127.0.0.1:{}", l.local_addr().unwrap().port())
+    };
+    let (mut c, woke) = client(refused);
+    let body = agentbench_core::SendMessage { text: "hi".into(), attachments: Vec::new(), voice: false, reply_to: None, client_id: Some("c1".into()) };
+    c.submit(agentbench_core::SessionId::default(), &body);
+    let got = replies(&mut c, &woke, Duration::from_secs(10));
+    assert!(matches!(got.as_slice(), [Reply::SendFailed(_, _, _, true)]), "{}", describe(&got));
+}
+
+#[test]
+fn only_the_three_transport_outcomes_make_an_offline_reply_and_no_client_timer_remains() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let client_src = std::fs::read_to_string(root.join("src/client.rs")).unwrap();
+    let producers = client_src.matches("Err(Reply::Offline(text))").count() + client_src.matches("Err(Reply::Offline(TOKEN_REFUSED").count();
+    assert_eq!(producers, 3, "send error, 401 and body read error are the only producers");
+    for (file, src) in [
+        ("src/client.rs", client_src.clone()),
+        ("src/hub.rs", std::fs::read_to_string(root.join("src/hub.rs")).unwrap()),
+        ("../server/src/tui/net.rs", std::fs::read_to_string(root.join("../server/src/tui/net.rs")).unwrap()),
+    ] {
+        for needle in ["connect_timeout(", "PATIENCE", "with_patience", "tokio::time::timeout"] {
+            assert!(!src.contains(needle), "{file} still has {needle}");
+        }
+    }
+    let timeouts: Vec<&str> = client_src.lines().filter(|l| l.contains(".timeout(")).collect();
+    assert!(timeouts.is_empty(), "client requests carry a timer: {timeouts:?}");
+}
+
+const IN_NETNS: &str = "AGENTBENCH_TEST_IN_NETNS";
+
+#[test]
+fn a_peer_that_vanishes_is_reported_dead_by_the_os() {
+    if std::env::var(IN_NETNS).is_err() {
+        let exe = std::env::current_exe().unwrap();
+        let ran = std::process::Command::new("unshare")
+            .args(["-rn"])
+            .arg(exe)
+            .args(["--exact", "a_peer_that_vanishes_is_reported_dead_by_the_os", "--nocapture"])
+            .env(IN_NETNS, "1")
+            .status();
+        match ran {
+            Ok(s) => assert!(s.success(), "the namespaced run failed"),
+            Err(e) => println!("unverified: no network namespace here: {e}"),
+        }
+        return;
+    }
+    let up = std::process::Command::new("ip").args(["link", "set", "lo", "up"]).status();
+    if !up.is_ok_and(|s| s.success()) {
+        println!("unverified: cannot bring lo up in the namespace");
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let (held_tx, held_rx) = channel();
+    std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        read_request(&mut s);
+        held_tx.send(()).unwrap();
+        std::thread::sleep(Duration::from_secs(3600));
+    });
+    let (mut c, woke) = client(url);
+    ask(&mut c);
+    held_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(c.poll().is_empty());
+    let started = Instant::now();
+    assert!(std::process::Command::new("ip").args(["link", "set", "lo", "down"]).status().unwrap().success());
+    let got = replies(&mut c, &woke, Duration::from_secs(300));
+    println!("the OS reported the dead peer after {:?}: {}", started.elapsed(), describe(&got));
+    assert!(got.iter().all(is_offline), "{}", describe(&got));
+}

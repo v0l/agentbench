@@ -5,7 +5,8 @@ use agentbench_core::{
 use reqwest::Method;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use web_time::Duration;
 
@@ -110,6 +111,8 @@ pub struct Client {
     rx: Receiver<Reply>,
     wake: Arc<dyn Fn() + Send + Sync>,
     watch_wait: u64,
+    waiting: Arc<Mutex<BTreeMap<u64, web_time::Instant>>>,
+    started: u64,
     pub pending: usize,
     #[cfg(not(target_arch = "wasm32"))]
     writes: tokio::sync::mpsc::UnboundedSender<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
@@ -117,6 +120,7 @@ pub struct Client {
 
 /// The long poll asks the server to hold for this long (the server's `wait` parameter). No client timer follows it: a dead peer is reported by TCP keepalive.
 const WATCH_WAIT: u64 = 20;
+const KEEPALIVE: Duration = Duration::from_secs(15);
 pub const TOKEN_REFUSED: &str = "the server refused the token";
 
 async fn describe(r: reqwest::Response) -> String {
@@ -242,7 +246,8 @@ pub(crate) fn http(pin: &str) -> reqwest::Client {
     let tls = agentbench_core::pin::client_config(Some(pin));
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
-        .tcp_keepalive(Duration::from_secs(15))
+        .tcp_keepalive(KEEPALIVE)
+        .tcp_keepalive_interval(KEEPALIVE)
         .pool_idle_timeout(Duration::from_secs(30))
         .build()
         .expect("an http client")
@@ -264,6 +269,8 @@ impl Client {
             rx,
             wake: Arc::new(wake),
             watch_wait: WATCH_WAIT,
+            waiting: Arc::default(),
+            started: 0,
             pending: 0,
             #[cfg(not(target_arch = "wasm32"))]
             writes: ordered_writes(),
@@ -273,6 +280,19 @@ impl Client {
     pub fn with_watch_wait(mut self, seconds: u64) -> Client {
         self.watch_wait = seconds;
         self
+    }
+
+    pub fn set_watch_wait(&mut self, seconds: u64) {
+        self.watch_wait = seconds;
+    }
+
+    pub fn slow_after(&self) -> Duration {
+        Duration::from_secs(self.watch_wait)
+    }
+
+    pub fn outstanding_for(&self) -> Option<Duration> {
+        let waiting = self.waiting.lock().ok()?;
+        waiting.values().map(|at| at.elapsed()).max()
     }
 
     pub fn poll(&mut self) -> Vec<Reply> {
@@ -342,6 +362,13 @@ impl Client {
         let ordered =
             method.as_ref().is_some_and(|m| matches!(*m, Method::PUT | Method::PATCH | Method::DELETE));
         let reading = method == Some(Method::GET);
+        let long_poll = what.ends_with("/api/changes");
+        self.started += 1;
+        let ticket = self.started;
+        let waiting = self.waiting.clone();
+        if !long_poll && let Ok(mut w) = waiting.lock() {
+            w.insert(ticket, web_time::Instant::now());
+        }
         self.pending += 1;
         let task = async move {
             let started = web_time::Instant::now();
@@ -366,7 +393,10 @@ impl Client {
                 },
             };
             let waited = started.elapsed();
-            if waited > slow_after && !what.ends_with("/api/changes") {
+            if let Ok(mut w) = waiting.lock() {
+                w.remove(&ticket);
+            }
+            if waited > slow_after && !long_poll {
                 log::info!("agentbench slow reply: {what} waited {}s, connection alive: {}", waited.as_secs(), res.is_ok());
             }
             let _ = tx.send(finish(res));
