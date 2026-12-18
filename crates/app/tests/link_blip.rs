@@ -153,3 +153,30 @@ fn the_latest_chip_never_covers_the_transcript() {
         assert!(chip.top() >= bottom, "{size:?}: the chip {chip:?} reaches into the transcript that ends at {bottom}");
     }
 }
+
+#[test]
+fn a_silent_server_shows_waiting_not_reconnecting_at_every_width() {
+    for size in [[390.0, 844.0], [412.0, 900.0], [1280.0, 720.0]] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for s in listener.incoming().flatten() {
+                held.push(s);
+            }
+        });
+        let mut h = harness_at(url, size);
+        h.state_mut().set_watch_wait(1);
+        let started = std::time::Instant::now();
+        while h.state().link() != agentbench::app::Link::Waiting {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "{size:?}: never waiting, {:?}", h.state().link());
+            h.run_steps(2);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        h.run_steps(4);
+        h.get_by_label_contains("waiting for the server");
+        assert!(h.state().link_needs_row() || size[0] > 600.0, "{size:?}: no row for the state");
+        assert_eq!(h.state().failure_count(), 0, "{size:?}: waiting counted as a failure");
+        shot(&mut h, &format!("link-waiting-{}", size[0] as u32));
+    }
+}

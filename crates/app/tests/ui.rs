@@ -135,7 +135,7 @@ fn the_client_reaches_the_server() {
 }
 
 #[test]
-fn a_server_that_never_answers_is_offline_not_a_hang() {
+fn a_silent_server_is_waited_for_not_called_offline() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = listener.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
@@ -150,16 +150,11 @@ fn a_server_that_never_answers_is_offline_not_a_hang() {
         move || {
             let _ = tx.send(());
         },
-    )
-    .with_patience(Duration::from_millis(500));
-    let started = Instant::now();
+    );
     c.overview();
-    rx.recv_timeout(Duration::from_secs(5)).expect("a reply, not a hang");
-    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
-    match c.poll().pop() {
-        Some(agentbench::client::Reply::Offline(_)) => {}
-        _ => panic!("expected the server to be called offline"),
-    }
+    assert!(rx.recv_timeout(Duration::from_millis(1500)).is_err(), "a silent server was answered for");
+    assert!(c.poll().is_empty(), "a silent server must keep the request outstanding");
+    assert_eq!(c.pending, 1);
 }
 
 #[test]
@@ -188,22 +183,15 @@ fn a_slow_reply_that_keeps_coming_is_not_a_disconnect() {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut c = agentbench::client::Client::new(agentbench::client::Server::new(url, TOKEN), move || {
         let _ = tx.send(());
-    })
-    .with_patience(Duration::from_millis(700));
+    });
     let started = Instant::now();
     c.overview();
     rx.recv_timeout(Duration::from_secs(10)).expect("a reply");
-    assert!(started.elapsed() > Duration::from_millis(1500), "the body took {:?}, longer than the patience", started.elapsed());
+    assert!(started.elapsed() > Duration::from_millis(1500), "the body took {:?}", started.elapsed());
     match c.poll().pop() {
         Some(agentbench::client::Reply::Overview(_)) => {}
         Some(agentbench::client::Reply::Offline(e)) => panic!("a progressing body was called offline: {e}"),
         _ => panic!("odd reply"),
-    }
-    c.overview();
-    rx.recv_timeout(Duration::from_secs(10)).expect("a reply, not a hang");
-    match c.poll().pop() {
-        Some(agentbench::client::Reply::Offline(e)) => assert!(e.contains("stalled"), "{e}"),
-        _ => panic!("a stalled body must end as offline"),
     }
 }
 
@@ -254,7 +242,7 @@ fn the_board_pages_done_issues_and_an_opened_issue_loads_its_body() {
 }
 
 #[test]
-fn a_network_switch_mid_poll_reconnects_on_a_fresh_connection() {
+fn a_network_switch_mid_poll_keeps_waiting_until_the_transport_says_dead() {
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -295,9 +283,7 @@ fn a_network_switch_mid_poll_reconnects_on_a_fresh_connection() {
         move || {
             let _ = tx.send(());
         },
-    )
-    .with_patience(Duration::from_secs(2))
-    .with_watch_wait(1);
+    );
     let mut queue = std::collections::VecDeque::new();
     let mut next = |c: &mut agentbench::client::Client| loop {
         if let Some(r) = queue.pop_front() {
@@ -312,19 +298,9 @@ fn a_network_switch_mid_poll_reconnects_on_a_fresh_connection() {
         assert!(matches!(next(&mut c), agentbench::client::Reply::Overview(_)));
     }
     generation.fetch_add(1, Ordering::SeqCst);
-    let started = Instant::now();
     c.watch(i64::MAX >> 1);
-    match next(&mut c) {
-        agentbench::client::Reply::Offline(_) => {}
-        _ => panic!("a silent long poll must end as offline"),
-    }
-    assert!(started.elapsed() < Duration::from_secs(13), "{:?}", started.elapsed());
-    c.overview();
-    match next(&mut c) {
-        agentbench::client::Reply::Overview(_) => {}
-        agentbench::client::Reply::Offline(e) => panic!("still on the dead connection: {e}"),
-        _ => panic!("odd reply"),
-    }
+    assert!(rx.recv_timeout(Duration::from_secs(3)).is_err(), "a stalled network is not a dead peer");
+    assert!(c.poll().is_empty());
 }
 
 #[test]

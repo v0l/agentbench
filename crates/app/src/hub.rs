@@ -253,6 +253,20 @@ impl Hub {
         self.links.iter().map(|l| l.client.pending).sum()
     }
 
+    pub fn has_timed_request(&self) -> bool {
+        self.links.iter().any(|l| l.client.outstanding_for().is_some())
+    }
+
+    pub fn waiting_for_server(&self) -> bool {
+        self.links.iter().any(|l| l.offline.is_none() && l.client.outstanding_for().is_some_and(|d| d > l.client.slow_after()))
+    }
+
+    pub fn set_watch_wait(&mut self, seconds: u64) {
+        for l in &mut self.links {
+            l.client.set_watch_wait(seconds);
+        }
+    }
+
     pub fn focus(&self) -> Option<u32> {
         self.focus
     }
