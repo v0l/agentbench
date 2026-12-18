@@ -382,6 +382,7 @@ CREATE INDEX IF NOT EXISTS verdicts_session_id ON verdicts(session, id);
 CREATE INDEX IF NOT EXISTS issues_state ON issues(state, project_id);
 CREATE INDEX IF NOT EXISTS worktrees_path ON worktrees(path);
 "#,
+    "ALTER TABLE autopilot_workers ADD COLUMN followups INTEGER NOT NULL DEFAULT 0;",
 ];
 
 #[cfg(test)]
@@ -702,6 +703,7 @@ pub struct Worker {
     pub state: String,
     pub nudges: u32,
     pub reworks: u32,
+    pub followups: u32,
     pub green: bool,
     pub asked_at: i64,
 }
@@ -3355,7 +3357,7 @@ impl Store {
     pub fn workers(&self) -> Result<Vec<Worker>> {
         let db = self.db();
         let mut stmt = db.prepare(
-            "SELECT session, issue, project, state, nudges, reworks, green, asked_at
+            "SELECT session, issue, project, state, nudges, reworks, green, asked_at, followups
              FROM autopilot_workers ORDER BY created_at, rowid",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -3368,6 +3370,7 @@ impl Store {
                 reworks: r.get(5)?,
                 green: r.get::<_, i64>(6)? != 0,
                 asked_at: r.get(7)?,
+                followups: r.get(8)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -3515,6 +3518,7 @@ impl Store {
         let column = match column {
             "nudges" => "nudges",
             "reworks" => "reworks",
+            "followups" => "followups",
             other => return Err(StoreError(format!("no worker counter {other}"))),
         };
         self.db().execute(
