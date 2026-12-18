@@ -659,6 +659,42 @@ fn is_human(entry: &Entry) -> bool {
     matches!(entry, Entry::User { from, .. } if from.is_empty())
 }
 
+pub fn tell_user_driven_finish(runner: &Runner, session: &Session) {
+    let store = runner.store();
+    let Some(issue_id) = session.issue_id else { return };
+    if session.status != SessionStatus::Idle {
+        return;
+    }
+    if store.workers().unwrap_or_default().iter().any(|w| w.session == session.id) {
+        return;
+    }
+    if store.project(session.project_id).is_ok_and(|p| p.supervisor) {
+        return;
+    }
+    let Ok(issue) = store.issue(issue_id) else { return };
+    if matches!(issue.state, IssueState::Done | IssueState::Backlog) {
+        return;
+    }
+    let head = head_of(store, session).unwrap_or_default();
+    let key = format!("user_driven_notice_{}", session.id);
+    if store.setting(&key).ok().flatten().as_deref() == Some(head.as_str()) {
+        return;
+    }
+    let Some(sup) = runner.supervisor_session() else { return };
+    let text = format!(
+        "Session {} (user driven) finished a turn, issue #{} is still open, say merge or leave.",
+        session.id, issue_id
+    );
+    if runner.tell(&sup, &text, Origin::new("user_driven", Some(session.id))).is_ok() {
+        let _ = store.set_setting(&key, &head);
+        let _ = store.log_autopilot(
+            Some(session.project_id),
+            Some(issue_id),
+            &format!("session {} (user driven) finished a turn on #{} at head {}; told the supervisor", session.id, issue_id, head),
+        );
+    }
+}
+
 pub fn already_judged(store: &Store, session: &Session) -> bool {
     if user_driven(store, session) {
         return true;
@@ -6918,6 +6954,82 @@ mod tests {
         r.ap.tick();
         assert_eq!(r.store.sessions().unwrap().iter().filter(|s| s.issue_id == Some(a)).map(|s| s.id).collect::<Vec<_>>(), [mine.id]);
         assert!(r.store.workers().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_user_restarted_session_finishing_a_turn_on_an_open_issue_tells_the_supervisor_once() {
+        let r = rig(r#"read p; sleep 0.3; echo '{"text":"done"}'"#);
+        let a = todo(&r, "a", 0, &[]);
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Doing), ..Default::default() }).unwrap();
+        let mine = r
+            .ap
+            .runner
+            .start_session(NewSession {
+                project_id: r.project,
+                agent: "echo".into(),
+                place: Place::New { branch: String::new() },
+                issue_id: Some(a),
+                prompt: Some("go".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(until_s(|| r.store.session(mine.id).unwrap().status == SessionStatus::Running).await);
+        assert!(r.ap.runner.interrupt_by(mine.id, crate::runner::StopBy::User));
+        idle(&r, mine.id).await;
+        r.ap.runner.send(&r.store.session(mine.id).unwrap(), "again").unwrap();
+        idle(&r, mine.id).await;
+        idle(&r, r.boss.unwrap()).await;
+        let notices = || said_to_boss(&r).into_iter().filter(|t| t.contains("user driven")).collect::<Vec<_>>();
+        assert!(until_s(|| !notices().is_empty()).await, "{:?}", said_to_boss(&r));
+        assert_eq!(notices().len(), 1);
+        assert!(notices()[0].contains(&mine.id.to_string()) && notices()[0].contains(&format!("#{a}")));
+        assert!(r.store.workers().unwrap().is_empty());
+        assert!(said_to_boss(&r).iter().all(|t| !t.contains("Judge worker")));
+        assert!(feed(&r).iter().any(|l| l.contains("user driven") && l.contains("told the supervisor")), "{:?}", feed(&r));
+        r.ap.runner.send(&r.store.session(mine.id).unwrap(), "once more").unwrap();
+        idle(&r, mine.id).await;
+        idle(&r, r.boss.unwrap()).await;
+        assert_eq!(notices().len(), 1, "same head, no second notice");
+    }
+
+    #[tokio::test]
+    async fn a_session_without_a_worker_row_that_has_no_open_issue_or_is_a_worker_tells_nobody() {
+        let r = rig(r#"read p; echo '{"text":"done"}'"#);
+        let a = todo(&r, "a", 0, &[]);
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+        let s = r
+            .ap
+            .runner
+            .start_session(NewSession {
+                project_id: r.project,
+                agent: "echo".into(),
+                place: Place::New { branch: String::new() },
+                issue_id: Some(a),
+                prompt: Some("go".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        idle(&r, s.id).await;
+        idle(&r, r.boss.unwrap()).await;
+        assert!(said_to_boss(&r).iter().all(|t| !t.contains("user driven")), "done issue");
+        let b = todo(&r, "b", 0, &[]);
+        r.store.update_issue(b, &IssuePatch { state: Some(IssueState::Doing), ..Default::default() }).unwrap();
+        let w = r
+            .ap
+            .runner
+            .start_session(NewSession {
+                project_id: r.project,
+                agent: "echo".into(),
+                place: Place::New { branch: String::new() },
+                issue_id: Some(b),
+                prompt: Some("go".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        r.store.add_worker(w.id, b, r.project).unwrap();
+        idle(&r, w.id).await;
+        idle(&r, r.boss.unwrap()).await;
+        assert!(said_to_boss(&r).iter().all(|t| !t.contains("user driven")), "a worker row is the autopilot's");
     }
 
     #[tokio::test]

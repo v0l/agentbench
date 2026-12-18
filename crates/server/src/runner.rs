@@ -2028,6 +2028,9 @@ impl Runner {
                 crate::process::from_reply(&runner.store, &done, &crate::autopilot::last_reply(&runner.store, session_id));
             }
             runner.tell_watchers(session_id);
+            if let Ok(done) = runner.store.session(session_id) {
+                crate::autopilot::tell_user_driven_finish(&runner, &done);
+            }
         }
         if !parked && runner.store.session(session_id).is_ok_and(|s| s.status == SessionStatus::Idle) {
             let _ = runner.deliver_deferred(session_id);
