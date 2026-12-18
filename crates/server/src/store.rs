@@ -1685,7 +1685,7 @@ impl Store {
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self
-            .db()
+            .read_db()
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
             .optional()?)
     }
@@ -1694,7 +1694,7 @@ impl Store {
         if keys.is_empty() {
             return Ok(HashMap::new());
         }
-        let db = self.db();
+        let db = self.read_db();
         let cached = self.cached_settings.lock().unwrap_or_else(|e| e.into_inner());
         let mut map: HashMap<String, String> =
             keys.iter().filter_map(|k| cached.get(k).map(|v| (k.clone(), v.clone()))).collect();
@@ -1749,7 +1749,7 @@ impl Store {
     }
 
     pub fn project(&self, id: Id) -> Result<Project> {
-        self.db()
+        self.read_db()
             .query_row("SELECT * FROM projects WHERE id = ?1", [id], project_row)
             .optional()?
             .ok_or_else(|| not_found("project", id))
@@ -1798,7 +1798,7 @@ impl Store {
 
     pub fn supervisor_project(&self) -> Result<Option<Project>> {
         Ok(self
-            .db()
+            .read_db()
             .query_row("SELECT * FROM projects WHERE supervisor = 1", [], project_row)
             .optional()?)
     }
@@ -2045,7 +2045,7 @@ impl Store {
     }
 
     pub fn worktree(&self, id: Id) -> Result<Worktree> {
-        self.db()
+        self.read_db()
             .query_row("SELECT w.*, n.node_id AS node, (SELECT nd.name FROM nodes nd WHERE nd.id = n.node_id) AS node_name FROM worktrees w LEFT JOIN worktree_nodes n ON n.path = w.path WHERE w.id = ?1", [id], worktree_row)
             .optional()?
             .ok_or_else(|| not_found("worktree", id))
@@ -3011,7 +3011,7 @@ impl Store {
     }
 
     pub fn session(&self, id: SessionId) -> Result<Session> {
-        self.db()
+        self.read_db()
             .query_row(&format!("{SESSION_SELECT} WHERE s.id = ?1"), [id], session_row)
             .optional()?
             .ok_or_else(|| not_found("session", id))
@@ -3248,7 +3248,7 @@ impl Store {
 
     pub fn spend(&self, now_ms: i64) -> Result<agentbench_core::Spend> {
         let today = now_ms.div_euclid(MS_PER_DAY);
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt = db.prepare(
             "SELECT project_id, COALESCE(SUM(CASE WHEN day = ?1 THEN usd ELSE 0 END), 0), SUM(usd) \
              FROM spend GROUP BY project_id ORDER BY project_id",
@@ -3355,7 +3355,7 @@ impl Store {
     }
 
     pub fn workers(&self) -> Result<Vec<Worker>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt = db.prepare(
             "SELECT session, issue, project, state, nudges, reworks, green, asked_at, followups
              FROM autopilot_workers ORDER BY created_at, rowid",
@@ -3500,7 +3500,7 @@ impl Store {
 
     pub fn latest_verdict(&self, session: SessionId) -> Result<Option<Judged>> {
         Ok(self
-            .db()
+            .read_db()
             .query_row(
                 "SELECT * FROM verdicts WHERE session = ?1 ORDER BY id DESC LIMIT 1",
                 [session],
@@ -3555,7 +3555,7 @@ impl Store {
     }
 
     pub fn autopilot_log(&self, limit: usize) -> Result<Vec<agentbench_core::Activity>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt = db.prepare(
             "SELECT id, project_id, issue_id, text, created_at FROM autopilot_log
              ORDER BY id DESC LIMIT ?1",
@@ -3620,7 +3620,7 @@ impl Store {
     }
 
     pub fn deferred_count(&self, session: SessionId) -> Result<usize> {
-        let n: i64 = self.db().query_row(
+        let n: i64 = self.read_db().query_row(
             "SELECT COUNT(*) FROM deferred WHERE session = ?1",
             [session],
             |r| r.get(0),
@@ -3655,7 +3655,7 @@ impl Store {
     }
 
     pub fn open_items(&self, session: SessionId) -> Result<Vec<OpenItem>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt = db.prepare(
             "SELECT id, kind, target, head, text, delivered_at, log_id FROM open_items
              WHERE session = ?1 ORDER BY id",
@@ -3897,7 +3897,7 @@ impl Store {
     }
 
     pub fn proposals(&self, state: agentbench_core::ProposalState) -> Result<Vec<agentbench_core::Proposal>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt = db.prepare(
             "SELECT id, body, state, created_at FROM triage_proposals WHERE state = ?1 ORDER BY id",
         )?;
@@ -3990,7 +3990,7 @@ impl Store {
     }
 
     pub fn vision_versions(&self, project_id: Id) -> Result<Vec<Vision>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt = db.prepare(
             "SELECT id, project_id, body, author, created_at FROM vision_versions
              WHERE project_id = ?1 ORDER BY id DESC",
@@ -4406,27 +4406,26 @@ impl Store {
     }
 
     pub fn messages_since_summary(&self, session_id: SessionId) -> Result<Vec<Message>> {
-        let db = self.db();
-        let rows: Vec<Message> = {
-            let mut stmt =
-                db.prepare("SELECT * FROM messages WHERE session_id = ?1 ORDER BY id")?;
-            let rows = stmt.query_map(params![session_id], message_row)?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        let kept: Vec<&Message> = rows
-            .iter()
-            .filter(|m| agentbench_core::rewound_live(m.rewound.as_deref()))
-            .collect();
-        let kept: Vec<Message> = kept.into_iter().cloned().collect();
-        let from = kept
-            .iter()
-            .rposition(|m| matches!(m.entry, Entry::Summary { .. }))
-            .unwrap_or(0);
-        Ok(kept[from..].to_vec())
+        let db = self.read_db();
+        let mut stmt = db.prepare("SELECT * FROM messages WHERE session_id = ?1 ORDER BY id DESC")?;
+        let mut newest_first: Vec<Message> = Vec::new();
+        for row in stmt.query_map(params![session_id], message_row)? {
+            let row = row?;
+            if !agentbench_core::rewound_live(row.rewound.as_deref()) {
+                continue;
+            }
+            let summary = matches!(row.entry, Entry::Summary { .. });
+            newest_first.push(row);
+            if summary {
+                break;
+            }
+        }
+        newest_first.reverse();
+        Ok(newest_first)
     }
 
     pub fn messages(&self, session_id: SessionId, after: Id) -> Result<Vec<Message>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt =
             db.prepare("SELECT * FROM messages WHERE session_id = ?1 AND id > ?2 ORDER BY id")?;
         let rows = stmt.query_map(params![session_id, after], message_row)?;

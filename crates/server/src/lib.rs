@@ -18,6 +18,7 @@ pub mod git;
 pub mod gitfs;
 pub mod fdlimit;
 pub mod heap;
+pub mod jobs;
 pub mod github;
 pub mod groom;
 pub mod guards;
@@ -149,7 +150,7 @@ fn spawn_store_upkeep(store: store::Store) {
         loop {
             let this = store.clone();
             let started = std::time::Instant::now();
-            match tokio::task::spawn_blocking(move || this.upkeep(store::CHANGES_REPLAY_WINDOW_MS)).await {
+            match tokio::task::spawn_blocking(move || jobs::timed("store upkeep", || this.upkeep(store::CHANGES_REPLAY_WINDOW_MS))).await {
                 Ok(Ok(pruned)) => {
                     tracing::info!("store upkeep pruned {pruned} change rows in {:?}", started.elapsed())
                 }

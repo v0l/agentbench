@@ -178,7 +178,7 @@ impl Store {
     }
 
     pub fn nodes(&self) -> Result<Vec<Node>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt = db.prepare(&format!("SELECT {COLUMNS} FROM nodes ORDER BY id"))?;
         let rows = stmt.query_map([], node_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
