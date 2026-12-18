@@ -3521,11 +3521,11 @@ mod tests {
         let b = boss();
         let (api, _runner) = with_runner(&b, base_model());
         let out = api
-            .call("set_model", &json!({"id": b.worker.to_string(), "model": "low"}), b.worker)
+            .call("set_model", &agent_native::native::set_model_args(b.worker, "low"), b.worker)
             .unwrap();
         assert_eq!(out["model"], "code-low");
         assert_eq!(b.s.session(b.worker).unwrap().model.as_deref(), Some("code-low"));
-        let high = api.call("set_model", &json!({"id": b.worker.to_string(), "model": "high"}), b.worker).unwrap();
+        let high = api.call("set_model", &agent_native::native::set_model_args(b.worker, "high"), b.worker).unwrap();
         assert_eq!(high["model"], "code-x-high");
         assert_eq!(b.s.session(b.worker).unwrap().model.as_deref(), Some("code-x-high"));
     }

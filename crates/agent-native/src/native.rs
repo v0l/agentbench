@@ -3165,6 +3165,10 @@ async fn user_message(text: &str, files: &[super::Attached]) -> Value {
 }
 
 /// Move the rest of this turn, and the chat after it, to another level.
+pub fn set_model_args(session: agentbench_core::SessionId, level: &str) -> Value {
+    json!({ "id": session.to_string(), "model": level })
+}
+
 async fn switch(
     base: &Model,
     model: &mut Model,
@@ -3193,7 +3197,7 @@ async fn switch(
     if next.model == model.model && next.url == model.url {
         return Ok(format!("already on {name} ({})", next.model));
     }
-    io.api().call("set_model", &json!({ "id": cx.session.to_string(), "model": name }), cx.session)?;
+    io.api().call("set_model", &set_model_args(cx.session, &name), cx.session)?;
     let reason = args.get("reason").and_then(Value::as_str).map(str::trim).unwrap_or_default();
     io.emit(Event::Notice(format!(
         "switched to {name}: {}{}{}",
@@ -7656,7 +7660,7 @@ for line in sys.stdin:
             let statement = &rest[..line_end];
             seen += 1;
             if needs_id.contains(&name) {
-                assert!(statement.contains("\"id\""), "{name} must carry id: {statement}");
+                assert!(statement.contains("set_model_args("), "{name} must carry id: {statement}");
             } else {
                 assert!(session_scoped.contains(&name) || other_session.contains(&name), "new api call {name}: classify it");
             }
