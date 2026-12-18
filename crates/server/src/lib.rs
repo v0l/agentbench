@@ -148,7 +148,7 @@ fn spawn_store_upkeep(store: store::Store) {
         loop {
             let this = store.clone();
             let started = std::time::Instant::now();
-            match tokio::task::spawn_blocking(move || this.upkeep(store::CHANGES_RETENTION_MS)).await {
+            match tokio::task::spawn_blocking(move || this.upkeep(store::CHANGES_REPLAY_WINDOW_MS)).await {
                 Ok(Ok(pruned)) => {
                     tracing::info!("store upkeep pruned {pruned} change rows in {:?}", started.elapsed())
                 }

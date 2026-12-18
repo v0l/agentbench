@@ -895,7 +895,7 @@ pub use crate::memory::hash_note;
 
 const MS_PER_DAY: i64 = 86_400_000;
 const CHANGES_PRUNE_BATCH: i64 = 20_000;
-pub const CHANGES_RETENTION_MS: i64 = 7 * MS_PER_DAY;
+pub const CHANGES_REPLAY_WINDOW_MS: i64 = 7 * MS_PER_DAY;
 pub const UPKEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
 
 pub fn now() -> i64 {
@@ -5240,6 +5240,25 @@ mod tests {
             Entry::user("later"),
             "converted once"
         );
+    }
+
+    #[test]
+    fn pruning_spans_more_rows_than_one_batch_and_keeps_the_recent_ones() {
+        let s = Store::memory().unwrap();
+        let old = (CHANGES_PRUNE_BATCH * 2 + 7) as usize;
+        let recent = 5usize;
+        for n in 0..old + recent {
+            let age = if n < old { 3 * MS_PER_DAY } else { 0 };
+            s.db()
+                .execute(
+                    "INSERT INTO changes (kind, ref_id, created_at) VALUES ('issue', ?1, ?2)",
+                    params![n.to_string(), now() - age],
+                )
+                .unwrap();
+        }
+        assert_eq!(s.prune_changes(MS_PER_DAY).unwrap(), old);
+        assert_eq!(s.changes_since(0).unwrap().len(), recent);
+        assert_eq!(s.prune_changes(MS_PER_DAY).unwrap(), 0);
     }
 
     #[test]
