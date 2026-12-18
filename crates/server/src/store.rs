@@ -894,6 +894,9 @@ impl Store {
 pub use crate::memory::hash_note;
 
 const MS_PER_DAY: i64 = 86_400_000;
+const CHANGES_PRUNE_BATCH: i64 = 20_000;
+pub const CHANGES_RETENTION_MS: i64 = 7 * MS_PER_DAY;
+pub const UPKEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
 
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -1590,6 +1593,30 @@ impl Store {
             params![kind, ref_id.to_string(), now()],
         )?;
         Ok(())
+    }
+
+    pub fn prune_changes(&self, older_than_ms: i64) -> Result<usize> {
+        let before = now() - older_than_ms;
+        let mut total = 0;
+        loop {
+            let gone = self.db().execute(
+                "DELETE FROM changes WHERE id IN (
+                     SELECT id FROM changes
+                     WHERE created_at < ?1 AND id < (SELECT MAX(id) FROM changes)
+                     ORDER BY id LIMIT ?2)",
+                params![before, CHANGES_PRUNE_BATCH],
+            )?;
+            total += gone;
+            if (gone as i64) < CHANGES_PRUNE_BATCH {
+                return Ok(total);
+            }
+        }
+    }
+
+    pub fn upkeep(&self, change_retention_ms: i64) -> Result<usize> {
+        let pruned = self.prune_changes(change_retention_ms)?;
+        self.db().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(pruned)
     }
 
     pub fn cursor(&self) -> Result<Id> {
@@ -5213,6 +5240,43 @@ mod tests {
             Entry::user("later"),
             "converted once"
         );
+    }
+
+    #[test]
+    fn old_change_rows_are_pruned_but_the_cursor_never_goes_back() {
+        let s = Store::memory().unwrap();
+        let day = MS_PER_DAY;
+        for (n, age_days) in [10, 9, 3, 0, 0].into_iter().enumerate() {
+            s.db()
+                .execute(
+                    "INSERT INTO changes (kind, ref_id, created_at) VALUES ('issue', ?1, ?2)",
+                    params![n.to_string(), now() - age_days * day],
+                )
+                .unwrap();
+        }
+        let cursor = s.cursor().unwrap();
+        assert_eq!(s.prune_changes(2 * day).unwrap(), 3);
+        assert_eq!(s.cursor().unwrap(), cursor);
+        assert_eq!(s.changes_since(0).unwrap().len(), 2);
+
+        s.db().execute("UPDATE changes SET created_at = 0", []).unwrap();
+        s.prune_changes(day).unwrap();
+        assert_eq!(s.cursor().unwrap(), cursor, "the newest row stays so the next id is never reused");
+        assert_eq!(s.changes_since(0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upkeep_truncates_the_write_ahead_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.db");
+        let s = Store::open(&path).unwrap();
+        for n in 0..2000 {
+            Store::changed(&s.db(), "issue", n).unwrap();
+        }
+        let wal = path.with_extension("db-wal");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+        s.upkeep(MS_PER_DAY).unwrap();
+        assert_eq!(std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0), 0);
     }
 
     #[test]

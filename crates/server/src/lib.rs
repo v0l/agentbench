@@ -143,6 +143,23 @@ impl Default for TlsSettings {
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7420";
 
+fn spawn_store_upkeep(store: store::Store) {
+    tokio::spawn(async move {
+        loop {
+            let this = store.clone();
+            let started = std::time::Instant::now();
+            match tokio::task::spawn_blocking(move || this.upkeep(store::CHANGES_RETENTION_MS)).await {
+                Ok(Ok(pruned)) => {
+                    tracing::info!("store upkeep pruned {pruned} change rows in {:?}", started.elapsed())
+                }
+                Ok(Err(e)) => tracing::warn!("store upkeep failed: {}", e.0),
+                Err(e) => tracing::warn!("store upkeep task failed: {e}"),
+            }
+            tokio::time::sleep(store::UPKEEP_EVERY).await;
+        }
+    });
+}
+
 pub fn local_url(listen: SocketAddr) -> String {
     match listen {
         SocketAddr::V4(a) if a.ip().is_unspecified() => format!("http://127.0.0.1:{}", a.port()),
@@ -462,6 +479,7 @@ async fn serve_inner(
             tracing::warn!("could not strip the parking labels: {}", e.0);
         }
         autopilot::spawn(api.runner.clone());
+        spawn_store_upkeep(api.runner.store().clone());
         api.runner.watch_nodes();
         if let Some(m) = api.model.clone() {
             quota::spawn_poll(api.runner.clone(), m);

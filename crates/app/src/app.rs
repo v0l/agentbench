@@ -5396,12 +5396,17 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.remove_string("egui");
         self.absorb_speech(true);
         self.store(storage);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(w) = &mut self.speech_watch {
             w.saved(&self.speech);
         }
+    }
+
+    fn persist_egui_memory(&self) -> bool {
+        false
     }
 
     fn on_exit(&mut self) {
@@ -5811,6 +5816,32 @@ mod tests {
             entry: Entry::Assistant { text: text.into() },
             created_at: 0,
         }
+    }
+
+    #[test]
+    fn saving_drops_the_egui_memory_that_grew_without_bound() {
+        use eframe::Storage;
+        #[derive(Default)]
+        struct Mem(HashMap<String, String>);
+        impl eframe::Storage for Mem {
+            fn get_string(&self, key: &str) -> Option<String> {
+                self.0.get(key).cloned()
+            }
+            fn set_string(&mut self, key: &str, value: String) {
+                self.0.insert(key.into(), value);
+            }
+            fn remove_string(&mut self, key: &str) {
+                self.0.remove(key);
+            }
+            fn flush(&mut self) {}
+        }
+        let mut app = App::new(&egui::Context::default(), None, None);
+        assert!(!eframe::App::persist_egui_memory(&app));
+        let mut storage = Mem::default();
+        storage.set_string("egui", "x".repeat(4_000_000));
+        eframe::App::save(&mut app, &mut storage);
+        assert!(storage.get_string("egui").is_none());
+        assert!(storage.get_string("grid").is_some(), "the app's own settings are still saved");
     }
 
     #[test]

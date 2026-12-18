@@ -67,7 +67,8 @@ pub fn run_native(home: Option<std::path::PathBuf>) -> eframe::Result<()> {
             eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png"))
                 .unwrap_or_default(),
         );
-    let opts = eframe::NativeOptions { viewport, ..Default::default() };
+    let mut opts = eframe::NativeOptions { viewport, ..Default::default() };
+    opts.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
     eframe::run_native(
         "agentbench",
         opts,
