@@ -16,6 +16,7 @@ pub mod devices;
 pub mod finish;
 pub mod git;
 pub mod gitfs;
+pub mod fdlimit;
 pub mod heap;
 pub mod github;
 pub mod groom;
