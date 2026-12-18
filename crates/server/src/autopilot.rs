@@ -7033,6 +7033,118 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_way_a_turn_ends_without_a_worker_row_notices_once_or_is_named_with_its_reason() {
+        enum Who {
+            Fresh,
+            StoppedThenRestarted,
+            Released,
+            Supervisor,
+        }
+        struct Case {
+            name: &'static str,
+            who: Who,
+            issue: Option<IssueState>,
+            worker_row: bool,
+            turns: usize,
+            expected: usize,
+            reason: &'static str,
+        }
+        let cases = [
+            Case { name: "stopped then restarted", who: Who::StoppedThenRestarted, issue: Some(IssueState::Doing), worker_row: false, turns: 1, expected: 1, reason: "the user's session, the supervisor must hear of it" },
+            Case { name: "released then typed into", who: Who::Released, issue: Some(IssueState::Doing), worker_row: false, turns: 1, expected: 1, reason: "released sessions have no worker row" },
+            Case { name: "user started with no autopilot", who: Who::Fresh, issue: Some(IssueState::Doing), worker_row: false, turns: 1, expected: 1, reason: "no worker row ever existed" },
+            Case { name: "worker row removed after a block", who: Who::Fresh, issue: Some(IssueState::Doing), worker_row: false, turns: 1, expected: 1, reason: "same state as no row: nobody judges it" },
+            Case { name: "issue in todo", who: Who::Fresh, issue: Some(IssueState::Todo), worker_row: false, turns: 1, expected: 1, reason: "open" },
+            Case { name: "issue in review", who: Who::Fresh, issue: Some(IssueState::Review), worker_row: false, turns: 1, expected: 1, reason: "open, unmerged work" },
+            Case { name: "issue done", who: Who::Fresh, issue: Some(IssueState::Done), worker_row: false, turns: 1, expected: 0, reason: "nothing left to merge" },
+            Case { name: "issue in backlog", who: Who::Fresh, issue: Some(IssueState::Backlog), worker_row: false, turns: 1, expected: 0, reason: "not started work" },
+            Case { name: "no issue", who: Who::Fresh, issue: None, worker_row: false, turns: 1, expected: 0, reason: "nothing to merge or leave" },
+            Case { name: "a worker row exists", who: Who::Fresh, issue: Some(IssueState::Doing), worker_row: true, turns: 1, expected: 0, reason: "the autopilot judges it with reconcile" },
+            Case { name: "supervisor own turn end", who: Who::Supervisor, issue: Some(IssueState::Doing), worker_row: false, turns: 1, expected: 0, reason: "a notice to the supervisor must not loop" },
+            Case { name: "two turn ends at one head", who: Who::Fresh, issue: Some(IssueState::Doing), worker_row: false, turns: 2, expected: 1, reason: "once per head" },
+        ];
+        for c in cases {
+            let r = rig(r#"read p; echo '{"text":"done"}'"#);
+            let issue = c.issue.map(|state| {
+                let a = todo(&r, "a", 0, &[]);
+                r.store.update_issue(a, &IssuePatch { state: Some(state), ..Default::default() }).unwrap();
+                a
+            });
+            let sid = match c.who {
+                Who::Supervisor => r.boss.unwrap(),
+                _ => {
+                    r.ap.runner
+                        .start_session(NewSession {
+                            project_id: r.project,
+                            agent: "echo".into(),
+                            place: Place::New { branch: "case".into() },
+                            issue_id: issue,
+                            ..Default::default()
+                        })
+                        .unwrap()
+                        .id
+                }
+            };
+            if let (Who::Supervisor, Some(a)) = (&c.who, issue) {
+                r.store.set_session_issue(sid, a).unwrap();
+            }
+            if c.worker_row {
+                r.store.add_worker(sid, issue.unwrap(), r.project).unwrap();
+            }
+            match c.who {
+                Who::StoppedThenRestarted => {
+                    r.store.set_stopped_by(sid, "user").unwrap();
+                    r.store.set_status(sid, SessionStatus::Stopped).unwrap();
+                }
+                Who::Released => {
+                    r.store.set_parent(sid, None).unwrap();
+                    r.store.set_released(sid, true).unwrap();
+                }
+                _ => {}
+            }
+            let notices = || said_to_boss(&r).into_iter().filter(|t| t.contains("user driven")).count();
+            for _ in 0..c.turns {
+                r.ap.runner.send(&r.store.session(sid).unwrap(), "again").unwrap();
+                idle(&r, sid).await;
+                idle(&r, r.boss.unwrap()).await;
+            }
+            if c.expected > 0 {
+                assert!(until_s(|| notices() >= c.expected).await, "{}: {}", c.name, c.reason);
+            }
+            idle(&r, r.boss.unwrap()).await;
+            assert_eq!(notices(), c.expected, "{}: {}", c.name, c.reason);
+            assert!(r.store.workers().unwrap().len() == usize::from(c.worker_row), "{}: no worker row is made", c.name);
+            assert!(said_to_boss(&r).iter().all(|t| !t.contains("Judge worker")), "{}: no judge request", c.name);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_notice_is_not_repeated_after_a_server_restart_at_the_same_head() {
+        let r = rig(r#"read p; echo '{"text":"done"}'"#);
+        let a = todo(&r, "a", 0, &[]);
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Doing), ..Default::default() }).unwrap();
+        let s = r
+            .ap
+            .runner
+            .start_session(NewSession {
+                project_id: r.project,
+                agent: "echo".into(),
+                place: Place::New { branch: String::new() },
+                issue_id: Some(a),
+                prompt: Some("go".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        idle(&r, s.id).await;
+        let notices = || said_to_boss(&r).into_iter().filter(|t| t.contains("user driven")).count();
+        assert!(until_s(|| notices() == 1).await);
+        let restarted = Runner::new(r.store.clone(), vec![script_agent("true"), named_agent("boss", r#"cat >/dev/null; echo '{"text":"noted"}'"#)]);
+        tell_user_driven_finish(&restarted, &r.store.session(s.id).unwrap());
+        idle(&r, r.boss.unwrap()).await;
+        assert_eq!(notices(), 1);
+    }
+
+    #[tokio::test]
     async fn merge_branch_marks_the_issue_done_and_closes_the_session_and_worktree() {
         let r = rig(DONE);
         let bare = bare_remote(&r);
