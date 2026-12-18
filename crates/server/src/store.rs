@@ -3506,6 +3506,14 @@ impl Store {
             .optional()?)
     }
 
+    pub fn reopen_verdict(&self, session: SessionId) -> Result<()> {
+        self.db().execute(
+            "UPDATE verdicts SET acted = 0 WHERE id = (SELECT MAX(id) FROM verdicts WHERE session = ?1)",
+            [session],
+        )?;
+        Ok(())
+    }
+
     pub fn settle_verdicts(&self, session: SessionId) -> Result<()> {
         self.db().execute("UPDATE verdicts SET acted = 1 WHERE session = ?1", [session])?;
         Ok(())

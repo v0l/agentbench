@@ -1038,11 +1038,13 @@ impl Autopilot {
         }
     }
 
-    fn log_once(&self, project: Option<Id>, issue: Option<Id>, text: &str) {
+    fn log_once(&self, project: Option<Id>, issue: Option<Id>, text: &str) -> bool {
         let key = format!("{issue:?}/{text}");
-        if self.said.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+        let fresh = self.said.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
+        if fresh {
             self.log(project, issue, text);
         }
+        fresh
     }
 
     fn warn_if_large(&self, issue: &Issue) {
@@ -2096,7 +2098,9 @@ impl Autopilot {
         let text = "Autopilot: the model provider answers again. Carry on from where you stopped.";
         match self.runner.tell(session, text, Origin::new("autopilot", Some(w.session))) {
             Ok(()) => self.log(Some(w.project), Some(w.issue), &format!("#{}: the provider answers again, resumed the session", w.issue)),
-            Err(e) => self.log_once(Some(w.project), Some(w.issue), &format!("#{}: could not resume after the outage: {}", w.issue, clip(&e.0, 160))),
+            Err(e) => {
+                self.log_once(Some(w.project), Some(w.issue), &format!("#{}: could not resume after the outage: {}", w.issue, clip(&e.0, 160)));
+            }
         }
     }
 
@@ -2242,22 +2246,28 @@ impl Autopilot {
             return;
         }
         self.set_state(w.issue, IssueState::Doing);
-        let _ = store.bump_worker(w.session, "reworks");
-        let _ = store.set_worker(w.session, "working", false);
         let text = format!(
             "Conclusion check from the supervisor: {}\n\nDo it now and finish what you can do yourself, then end with a conclusion and a final `DONE #{} tests:<pass|fail> <result>` line.",
             followup.trim(),
             w.issue
         );
         match self.runner.tell(session, &text, Origin::new("autopilot", Some(w.session))) {
-            Ok(()) => self.log(
-                Some(w.project),
-                Some(w.issue),
-                &format!("sent #{} back to finish ({} of {MAX_REWORKS}); {line}", w.issue, w.reworks + 1),
-            ),
+            Ok(()) => {
+                let _ = store.bump_worker(w.session, "reworks");
+                let _ = store.set_worker(w.session, "working", false);
+                self.log(
+                    Some(w.project),
+                    Some(w.issue),
+                    &format!("sent #{} back to finish ({} of {MAX_REWORKS}); {line}", w.issue, w.reworks + 1),
+                );
+            }
             Err(e) => {
-                self.block(w, &format!("could not send it back: {}", e.0), false);
-                self.release(w);
+                let _ = store.reopen_verdict(w.session);
+                let _ = store.set_worker(w.session, "held", false);
+                let why = format!("#{}: could not deliver the follow-up, it is kept and retried: {}", w.issue, clip(&e.0, 160));
+                if self.log_once(Some(w.project), Some(w.issue), &why) {
+                    self.notify(&why);
+                }
             }
         }
     }
@@ -5469,6 +5479,78 @@ mod tests {
         let sent = agentbench_core::shown(&r.store.messages(sid, 0).unwrap());
         assert!(sent.iter().any(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("Add X yourself"))), "{:#?}", feed(&r));
         assert!(last_reply(&r.store, sid).contains("Added X too"));
+    }
+
+    #[tokio::test]
+    async fn an_undeliverable_followup_is_logged_noticed_once_and_kept_open() {
+        let (r, a, sid) = finished_worker(LOOSE).await;
+        r.ap.tick();
+        judge(&r, sid, "needs_followup", Some("Add X yourself")).unwrap();
+        r.ap.runner.disable_agents("agents are off");
+        r.ap.tick();
+        r.ap.tick();
+        let lines = feed(&r).iter().filter(|l| l.contains("could not deliver the follow-up")).count();
+        assert_eq!(lines, 1, "{:#?}", feed(&r));
+        let notices = agentbench_core::shown(&r.store.messages(r.boss.unwrap(), 0).unwrap())
+            .into_iter()
+            .filter(|m| matches!(&m.entry, Entry::Notice { text } if text.contains("could not deliver the follow-up")))
+            .count();
+        assert_eq!(notices, 1);
+        let w = r.store.workers().unwrap().remove(0);
+        assert_eq!(w.reworks, 0);
+        assert!(!r.store.latest_verdict(sid).unwrap().unwrap().acted, "the verdict stays open for redelivery");
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing);
+    }
+
+    #[tokio::test]
+    async fn a_followup_is_delivered_whatever_state_the_issue_is_in() {
+        for state in [IssueState::Todo, IssueState::Review] {
+            let (r, a, sid) = finished_worker(LOOSE).await;
+            r.ap.tick();
+            r.ap.set_state(a, state);
+            judge(&r, sid, "needs_followup", Some("Add X yourself, it is in scope.")).unwrap();
+            r.ap.tick();
+            settle(&r).await;
+            let sent = agentbench_core::shown(&r.store.messages(sid, 0).unwrap());
+            assert!(
+                sent.iter().any(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("Add X yourself"))),
+                "{state:?}: {:#?}",
+                feed(&r)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_followup_after_a_finish_gate_send_back_is_delivered() {
+        let (r, _a, sid) = finished_worker_with(DONE, true).await;
+        r.ap.tick();
+        settle(&r).await;
+        assert!(feed(&r).iter().any(|l| l.contains("finish gate sent")), "{:#?}", feed(&r));
+        gate_run(&r, sid);
+        r.ap.tick();
+        judge(&r, sid, "needs_followup", Some("Add X yourself")).unwrap();
+        r.ap.tick();
+        settle(&r).await;
+        let sent = agentbench_core::shown(&r.store.messages(sid, 0).unwrap());
+        assert!(sent.iter().any(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("Add X yourself"))), "{:#?}", feed(&r));
+    }
+
+    #[tokio::test]
+    async fn every_way_a_worker_finishes_ends_in_a_judge_request_or_a_logged_reason() {
+        for (script, gate, restart) in [(DONE, false, false), (DONE, true, false), (DONE, false, true), (LOOSE, false, false)] {
+            let (r, _a, sid) = finished_worker_with(script, gate).await;
+            if gate {
+                gate_run(&r, sid);
+            }
+            let ap = if restart { Autopilot::new(r.ap.runner.clone()) } else { r.ap.clone() };
+            for _ in 0..3 {
+                ap.tick();
+                settle(&r).await;
+            }
+            let asked = boss_told(&r).await.len();
+            let logged = feed(&r).iter().any(|l| l.contains("finished, asked the supervisor") || l.contains("already judged") || l.contains("could not") || l.contains("no supervisor"));
+            assert!(asked > 0 || logged, "gate {gate} restart {restart}: {:#?}", feed(&r));
+        }
     }
 
     #[tokio::test]
