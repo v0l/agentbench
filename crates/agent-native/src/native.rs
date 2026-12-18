@@ -3193,7 +3193,7 @@ async fn switch(
     if next.model == model.model && next.url == model.url {
         return Ok(format!("already on {name} ({})", next.model));
     }
-    io.api().call("set_model", &json!({ "model": name }), cx.session)?;
+    io.api().call("set_model", &json!({ "id": cx.session.to_string(), "model": name }), cx.session)?;
     let reason = args.get("reason").and_then(Value::as_str).map(str::trim).unwrap_or_default();
     io.emit(Event::Notice(format!(
         "switched to {name}: {}{}{}",
@@ -7622,6 +7622,46 @@ for line in sys.stdin:
         let io = TestIo::new(Arc::new(FakeApi));
         run(&native, dir.path(), "go", &io).await.unwrap();
         assert!(asked.recv().unwrap().get("reasoning_effort").is_none());
+    }
+
+    #[tokio::test]
+    async fn switch_model_sends_set_model_with_the_calling_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, _asked) = stub(vec![
+            vec![call("c1", "switch_model", json!({"level": "high", "reason": "design"}))],
+            vec![say("ok")],
+        ]);
+        let native = Native::new(Model { url, model: "m".into(), high: Level { model: "big".into(), ..Level::default() }, ..Model::default() });
+        let keeper = Arc::new(Keeper(Default::default()));
+        let io = TestIo::new(keeper.clone());
+        run(&native, dir.path(), "x", &io).await.unwrap();
+        let calls = keeper.0.lock().unwrap();
+        let (_, args) = calls.iter().find(|(t, _)| t == "set_model").expect("set_model was not called");
+        assert_eq!(args["id"], context().session.to_string());
+        assert_eq!(args["model"], "high");
+    }
+
+    #[test]
+    fn every_api_call_names_a_known_tool_and_self_targeting_ones_carry_an_id() {
+        let needs_id = ["set_model"];
+        let session_scoped = ["ctx_store", "ctx_shown", "check_guard"];
+        let other_session = ["session_status"];
+        let source = include_str!("native.rs");
+        let production = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+        let mut seen = 0;
+        for (at, _) in production.match_indices("api().call(\"") {
+            let rest = &production[at + "api().call(\"".len()..];
+            let name = &rest[..rest.find('"').unwrap()];
+            let line_end = rest.find(";\n").unwrap_or(rest.len());
+            let statement = &rest[..line_end];
+            seen += 1;
+            if needs_id.contains(&name) {
+                assert!(statement.contains("\"id\""), "{name} must carry id: {statement}");
+            } else {
+                assert!(session_scoped.contains(&name) || other_session.contains(&name), "new api call {name}: classify it");
+            }
+        }
+        assert!(seen >= 5, "{seen}");
     }
 
     #[tokio::test]

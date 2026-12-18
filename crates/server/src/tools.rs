@@ -3517,6 +3517,20 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_switches_its_own_model_with_the_args_the_native_agent_sends() {
+        let b = boss();
+        let (api, _runner) = with_runner(&b, base_model());
+        let out = api
+            .call("set_model", &json!({"id": b.worker.to_string(), "model": "low"}), b.worker)
+            .unwrap();
+        assert_eq!(out["model"], "code-low");
+        assert_eq!(b.s.session(b.worker).unwrap().model.as_deref(), Some("code-low"));
+        let high = api.call("set_model", &json!({"id": b.worker.to_string(), "model": "high"}), b.worker).unwrap();
+        assert_eq!(high["model"], "code-x-high");
+        assert_eq!(b.s.session(b.worker).unwrap().model.as_deref(), Some("code-x-high"));
+    }
+
+    #[test]
     fn set_model_refuses_a_model_the_server_cannot_name_and_lists_its_own() {
         let b = boss();
         let (api, _runner) = with_runner(&b, base_model());
