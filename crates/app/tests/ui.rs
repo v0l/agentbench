@@ -5078,8 +5078,7 @@ fn a_saved_workspace_icon_is_stored_encoded_and_drawn_in_the_bar_at_both_sizes()
         let stored = h.state().stored_server_icon(1).unwrap();
         assert_ne!(stored, path, "the path is replaced by the image");
         assert!(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &stored).is_ok());
-        h.run_steps(3);
-        assert!(h.state().bar_icon_loaded(1), "the bar holds a texture for the icon");
+        until(&mut h, "the bar to hold a texture for the icon", |h| h.state().bar_icon_loaded(1));
         until(&mut h, "the settings closed", |h| h.state().settings_loaded().is_none());
         h.run_steps(3);
         shot(&mut h, &format!("workspace-icon-after-{tag}"));
@@ -5111,7 +5110,7 @@ fn jpeg_webp_and_ico_icons_save_and_a_changed_icon_replaces_the_texture() {
         h.run_steps(3);
         let stored = h.state().stored_server_icon(1).unwrap();
         assert_ne!(stored, path, "{name} was encoded");
-        assert!(h.state().bar_icon_loaded(1), "{name} is drawn");
+        until(&mut h, &format!("{name} to be drawn"), |h| h.state().bar_icon_loaded(1));
         assert!(!seen.contains(&stored), "{name} replaced the previous icon {:?}", seen.iter().position(|s| *s == stored));
         seen.push(stored);
     }
