@@ -606,6 +606,16 @@ pub fn head_of(store: &Store, session: &Session) -> Option<String> {
     crate::git::head(Path::new(&tree.path))
 }
 
+fn last_user_text(store: &Store, session: SessionId) -> Option<String> {
+    agentbench_core::shown(&store.messages(session, 0).unwrap_or_default())
+        .into_iter()
+        .rev()
+        .find_map(|m| match m.entry {
+            Entry::User { text, .. } => Some(text),
+            _ => None,
+        })
+}
+
 pub fn current_verdict(store: &Store, session: &Session) -> Option<Judged> {
     let v = store.latest_verdict(session.id).ok().flatten()?;
     (v.head == head_of(store, session)).then_some(v)
@@ -2251,7 +2261,13 @@ impl Autopilot {
             followup.trim(),
             w.issue
         );
-        match self.runner.tell(session, &text, Origin::new("autopilot", Some(w.session))) {
+        match self.runner.tell(session, &text, Origin::new("autopilot", Some(w.session))).and_then(|()| {
+            if self.runner.accepted(session.id) || last_user_text(store, session.id).is_some_and(|t| t.contains(followup.trim())) {
+                Ok(())
+            } else {
+                Err(crate::store::StoreError("the message was stored but no turn started".into()))
+            }
+        }) {
             Ok(()) => {
                 let _ = store.bump_worker(w.session, "reworks");
                 let _ = store.set_worker(w.session, "working", false);
@@ -5533,6 +5549,19 @@ mod tests {
         settle(&r).await;
         let sent = agentbench_core::shown(&r.store.messages(sid, 0).unwrap());
         assert!(sent.iter().any(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("Add X yourself"))), "{:#?}", feed(&r));
+    }
+
+    #[tokio::test]
+    async fn a_followup_judged_while_the_server_restarts_is_held_and_not_lost() {
+        let (r, _a, sid) = finished_worker(LOOSE).await;
+        r.ap.tick();
+        judge(&r, sid, "needs_followup", Some("Add X yourself")).unwrap();
+        r.ap.runner.drain(Duration::from_millis(50), None).await;
+        r.ap.tick();
+        let held = r.store.setting("restart_held").unwrap().unwrap_or_default();
+        assert!(held.contains("Add X yourself"), "{held} {:#?}", feed(&r));
+        assert!(!feed(&r).iter().any(|l| l.contains("could not deliver")), "{:#?}", feed(&r));
+        assert_eq!(r.store.workers().unwrap()[0].reworks, 1);
     }
 
     #[tokio::test]

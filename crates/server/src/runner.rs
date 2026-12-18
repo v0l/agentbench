@@ -915,6 +915,13 @@ impl Runner {
         self.live().contains_key(&session)
     }
 
+    pub fn accepted(&self, session: SessionId) -> bool {
+        self.is_running(session)
+            || self.draining()
+            || self.resume_pending(session)
+            || self.store.deferred_count(session).unwrap_or_default() > 0
+    }
+
     #[cfg(all(test, unix))]
     pub(crate) fn mark_live(&self, session: SessionId) {
         self.live().insert(
