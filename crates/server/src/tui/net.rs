@@ -3,7 +3,6 @@ use agentbench_core::{
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::time::Duration;
 
 pub const WATCH_WAIT: u64 = 20;
 
