@@ -35,8 +35,10 @@ pub fn raise_and_log() {
         Some(r) if r.soft_after > r.soft_before => {
             tracing::info!("open file soft limit raised from {} to {} (hard {})", r.soft_before, r.soft_after, r.hard)
         }
-        Some(r) => tracing::warn!("open file soft limit stays at {} (hard {})", r.soft_after, r.hard),
-        None => {}
+        Some(r) if r.soft_after < r.hard => {
+            tracing::warn!("open file soft limit stays at {} (hard {})", r.soft_after, r.hard)
+        }
+        _ => {}
     }
 }
 
