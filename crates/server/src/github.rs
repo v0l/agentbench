@@ -55,7 +55,7 @@ pub fn spawn(runner: crate::runner::Runner) {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let store = runner.store().clone();
             let worker = runner.clone();
-            let result = tokio::task::spawn_blocking(move || {
+            let result = tokio::task::spawn_blocking(move || crate::jobs::timed("github sync", move || {
                 let gh = gh_program();
                 let now = crate::store::now();
                 outbox::drain(&store, &gh, now);
@@ -66,7 +66,7 @@ pub fn spawn(runner: crate::runner::Runner) {
                 ci::rework(&store, &gh, &tell);
                 merge::automerge(&store, &gh);
                 synced
-            })
+            }))
             .await;
             if let Some(target) = runner.titles().and_then(|t| t.target()) {
                 flow::triage_issues(runner.store(), &target, crate::store::now()).await;

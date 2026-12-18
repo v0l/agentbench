@@ -33,7 +33,7 @@ pub fn spawn_trim() {
         loop {
             tokio::time::sleep(TRIM_EVERY).await;
             let before = resident_anon_kb();
-            let _ = tokio::task::spawn_blocking(give_back).await;
+            let _ = tokio::task::spawn_blocking(|| crate::jobs::timed("heap trim", give_back)).await;
             if let (Some(before), Some(after)) = (before, resident_anon_kb())
                 && before.saturating_sub(after) > 256 * 1024
             {

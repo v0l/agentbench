@@ -674,7 +674,7 @@ pub fn spawn(runner: crate::runner::Runner) {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(600)).await;
             let r = runner.clone();
-            let _ = tokio::task::spawn_blocking(move || send_digest(&r, now())).await;
+            let _ = tokio::task::spawn_blocking(move || crate::jobs::timed("report digest", || send_digest(&r, now()))).await;
         }
     });
 }

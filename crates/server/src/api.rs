@@ -2560,7 +2560,7 @@ pub fn watch_worktrees(api: Api, every: Duration) {
             tokio::time::sleep(every).await;
             let store = api.runner.store().clone();
             if let Ok(Ok(true)) =
-                tokio::task::spawn_blocking(move || projects::sync_all(&store)).await
+                tokio::task::spawn_blocking(move || crate::jobs::timed("worktree sync", || projects::sync_all(&store))).await
             {
                 changed(&api);
             }
@@ -2595,6 +2595,47 @@ mod tests {
         let text = body.to_string();
         assert!(!text.contains("secret-repo-name") && !text.contains('/'), "{text}");
         assert!(body["by_call"].as_array().unwrap().iter().any(|r| r["call"] == "worktree"), "{text}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_overview_answers_while_the_writer_is_busy_with_a_long_chat_job() {
+        const LIVE_SUPERVISOR_ROWS: usize = 49_314;
+        const LIVE_ROWS_AFTER_LAST_SUMMARY: usize = 2_045;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("agentbench.db")).unwrap();
+        let f = fixture_on(store.clone());
+        let (_, main) = crate::store::testing::project(&store, "/chat");
+        let chat = store.add_session(main.id, "native", "chat", None, None).unwrap();
+        let wire = serde_json::to_string(&Entry::Notice { text: "x".repeat(2000) }).unwrap();
+        let summary = serde_json::to_string(&Entry::Summary { text: "s".into() }).unwrap();
+        {
+            let db = store.db_for_test();
+            let tx = db.unchecked_transaction().unwrap();
+            for n in 0..LIVE_SUPERVISOR_ROWS {
+                let entry = if n == LIVE_SUPERVISOR_ROWS - LIVE_ROWS_AFTER_LAST_SUMMARY { &summary } else { &wire };
+                tx.execute("INSERT INTO messages (session_id, entry, created_at) VALUES (?1, ?2, 0)", rusqlite::params![chat.id, entry]).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let started = std::time::Instant::now();
+        let kept = store.messages_since_summary(chat.id).unwrap();
+        let job = started.elapsed();
+        assert_eq!(kept.len(), LIVE_ROWS_AFTER_LAST_SUMMARY);
+        let (held, release) = std::sync::mpsc::channel::<()>();
+        let writer = store.clone();
+        let holder = std::thread::spawn(move || {
+            let guard = writer.db_for_test();
+            held.send(()).unwrap();
+            std::thread::sleep(job.max(std::time::Duration::from_millis(200)) * 4);
+            drop(guard);
+        });
+        release.recv().unwrap();
+        let asked = std::time::Instant::now();
+        let (status, _) = call(&f.app, "GET", "/api/overview", None, T).await;
+        let answered = asked.elapsed();
+        holder.join().unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert!(answered < job.max(std::time::Duration::from_millis(200)) * 2, "the overview waited {answered:?} on the writer, the job costs {job:?}");
     }
 
     #[tokio::test]
@@ -2639,10 +2680,13 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
+        fixture_on(Store::memory().unwrap())
+    }
+
+    fn fixture_on(store: Store) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let repo_path = dir.path().join("demo");
         repo(&repo_path);
-        let store = Store::memory().unwrap();
         let echo = JsonCommand {
             name: "echo".into(),
             label: Some("Echo".into()),

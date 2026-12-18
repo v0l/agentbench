@@ -45,7 +45,7 @@ pub enum Taken {
 impl Store {
     fn lease_row(&self, device: &str) -> Result<Option<(SessionId, i64, String)>> {
         Ok(self
-            .db()
+            .read_db()
             .query_row("SELECT session, taken_at, reason FROM device_leases WHERE device = ?1", [device], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()?)
     }
@@ -72,7 +72,7 @@ impl Store {
 
     pub fn leases(&self) -> Result<Vec<DeviceLease>> {
         let rows: Vec<(String, SessionId, i64, String)> = {
-            let db = self.db();
+            let db = self.read_db();
             let mut stmt = db.prepare("SELECT device, session, taken_at, reason FROM device_leases ORDER BY device")?;
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?
         };

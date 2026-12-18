@@ -3223,7 +3223,7 @@ pub fn spawn(runner: Runner) {
             let woken = runner.changed.notified();
             let this = ap.clone();
             if !runner.draining() {
-                let _ = tokio::task::spawn_blocking(move || this.tick()).await;
+                let _ = tokio::task::spawn_blocking(move || crate::jobs::timed("autopilot tick", || this.tick())).await;
             }
             tokio::select! {
                 _ = woken => {}
