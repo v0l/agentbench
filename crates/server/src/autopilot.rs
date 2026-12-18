@@ -2215,7 +2215,7 @@ impl Autopilot {
             Verdict::NeedsFollowup => {
                 let followup = v.followup.clone().filter(|f| !f.trim().is_empty()).unwrap_or_else(|| v.reason.clone());
                 self.set_state(w.issue, IssueState::Doing);
-                if w.reworks >= 1 && flag(store, ESCALATE_AFTER_REWORK) && !self.is_top(session) && self.escalate_after_rework(w, session, &followup, &line) {
+                if w.followups >= 1 && flag(store, ESCALATE_AFTER_REWORK) && !self.is_top(session) && self.escalate_after_rework(w, session, &followup, &line) {
                     return;
                 }
                 self.rework(w, session, &followup, &line);
@@ -2250,17 +2250,24 @@ impl Autopilot {
 
     fn rework(&self, w: &Worker, session: &Session, followup: &str, line: &str) {
         let store = self.store();
-        if w.reworks >= MAX_REWORKS {
-            self.block(w, &format!("still not finished after {MAX_REWORKS} follow-ups; {line}"), false);
-            self.release(w);
-            return;
-        }
-        self.set_state(w.issue, IssueState::Doing);
         let text = format!(
             "Conclusion check from the supervisor: {}\n\nDo it now and finish what you can do yourself, then end with a conclusion and a final `DONE #{} tests:<pass|fail> <result>` line.",
             followup.trim(),
             w.issue
         );
+        if w.followups >= MAX_REWORKS {
+            let delivered = self.runner.tell(session, &text, Origin::new("autopilot", Some(w.session))).is_ok();
+            self.notify(&format!(
+                "#{} reached {MAX_REWORKS} supervisor follow-ups; the verdict was {} to session {}, the next step is the supervisor's",
+                w.issue,
+                if delivered { "delivered" } else { "not delivered" },
+                w.session
+            ));
+            self.block(w, &format!("still not finished after {MAX_REWORKS} follow-ups; {line}"), false);
+            self.release(w);
+            return;
+        }
+        self.set_state(w.issue, IssueState::Doing);
         match self.runner.tell(session, &text, Origin::new("autopilot", Some(w.session))).and_then(|()| {
             if self.runner.accepted(session.id) || last_user_text(store, session.id).is_some_and(|t| t.contains(followup.trim())) {
                 Ok(())
@@ -2269,12 +2276,12 @@ impl Autopilot {
             }
         }) {
             Ok(()) => {
-                let _ = store.bump_worker(w.session, "reworks");
+                let _ = store.bump_worker(w.session, "followups");
                 let _ = store.set_worker(w.session, "working", false);
                 self.log(
                     Some(w.project),
                     Some(w.issue),
-                    &format!("sent #{} back to finish ({} of {MAX_REWORKS}); {line}", w.issue, w.reworks + 1),
+                    &format!("sent #{} back to finish ({} of {MAX_REWORKS}); {line}", w.issue, w.followups + 1),
                 );
             }
             Err(e) => {
@@ -2383,7 +2390,7 @@ impl Autopilot {
             return;
         };
         self.merge_failed_at(w.session, now, true);
-        if w.reworks >= MAX_REWORKS {
+        if w.followups >= MAX_REWORKS {
             self.add_labels(w.issue, &[MERGE_BLOCKED]);
             self.comment_once(w.issue, &format!("autopilot: merge-blocked after {MAX_REWORKS} follow-ups; {line}"));
             self.notify_capped(w.project, &format!("#{} is merge-blocked: {}", w.issue, clip(&ex.detail, 160)), now);
@@ -5475,7 +5482,7 @@ mod tests {
         judge(&r, sid, "needs_followup", Some("Add X yourself, it is in scope.")).unwrap();
         r.ap.tick();
         let w = r.store.workers().unwrap().remove(0);
-        assert_eq!(w.reworks, 1);
+        assert_eq!(w.followups, 1);
         settle(&r).await;
         let sent = agentbench_core::shown(&r.store.messages(sid, 0).unwrap());
         assert!(sent.iter().any(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("Add X yourself"))));
@@ -5513,7 +5520,7 @@ mod tests {
             .count();
         assert_eq!(notices, 1);
         let w = r.store.workers().unwrap().remove(0);
-        assert_eq!(w.reworks, 0);
+        assert_eq!(w.followups, 0);
         assert!(!r.store.latest_verdict(sid).unwrap().unwrap().acted, "the verdict stays open for redelivery");
         assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing);
     }
@@ -5561,7 +5568,7 @@ mod tests {
         let held = r.store.setting("restart_held").unwrap().unwrap_or_default();
         assert!(held.contains("Add X yourself"), "{held} {:#?}", feed(&r));
         assert!(!feed(&r).iter().any(|l| l.contains("could not deliver")), "{:#?}", feed(&r));
-        assert_eq!(r.store.workers().unwrap()[0].reworks, 1);
+        assert_eq!(r.store.workers().unwrap()[0].followups, 1);
     }
 
     #[tokio::test]
@@ -5597,6 +5604,50 @@ mod tests {
         assert!(r.store.session(sid).is_ok());
         assert!(r.store.workers().unwrap().is_empty());
         assert!(r.store.comments(a).unwrap().iter().any(|c| c.body.contains("follow-ups")));
+        assert_eq!(crate::ledger::open_asks(&r.store, a).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn gate_sends_do_not_use_up_the_supervisors_followups() {
+        let (r, a, sid) = finished_worker_with(DONE, true).await;
+        for _ in 0..MAX_REWORKS {
+            settle(&r).await;
+            r.ap.tick();
+        }
+        settle(&r).await;
+        r.ap.tick();
+        assert_eq!(r.store.workers().unwrap()[0].reworks, MAX_REWORKS);
+        judge(&r, sid, "needs_followup", Some("run the suite")).unwrap();
+        r.ap.tick();
+        settle_session(&r, sid).await;
+        let w = r.store.workers().unwrap();
+        assert_eq!(w.len(), 1, "the worker is not stopped: {:?}", feed(&r));
+        assert_eq!(w[0].followups, 1);
+        let sent = agentbench_core::shown(&r.store.messages(sid, 0).unwrap());
+        assert!(sent.iter().any(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("run the suite"))), "{:?}", feed(&r));
+        assert!(crate::ledger::open_asks(&r.store, a).is_empty());
+        assert!(!feed(&r).iter().any(|l| l.contains("still not finished")), "{:?}", feed(&r));
+    }
+
+    #[tokio::test]
+    async fn the_cap_on_supervisor_followups_still_delivers_the_verdict_and_tells_the_chat() {
+        let (r, a, sid) = finished_worker(r#"read p; echo '{"text":"Next I can add Y."}'"#).await;
+        for _ in 0..=MAX_REWORKS {
+            r.ap.tick();
+            judge(&r, sid, "needs_followup", Some("do Y")).unwrap();
+            r.ap.tick();
+            settle(&r).await;
+        }
+        assert!(r.store.workers().unwrap().is_empty());
+        assert!(feed(&r).iter().any(|l| l.contains("still not finished after")), "{:?}", feed(&r));
+        let notices: Vec<String> = agentbench_core::shown(&r.store.messages(r.boss.unwrap(), 0).unwrap())
+            .into_iter()
+            .filter_map(|m| match m.entry {
+                Entry::Notice { text } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(notices.iter().any(|t| t.contains("supervisor follow-ups") && t.contains("delivered")), "{notices:?}");
         assert_eq!(crate::ledger::open_asks(&r.store, a).len(), 1);
     }
 
@@ -7476,7 +7527,7 @@ mod tests {
         r.ap.tick();
         settle(&r).await;
         assert!(r.ap.runner.is_running(sid) || r.store.sessions().unwrap().iter().all(|s| s.title != format!("takeover: {}", before.title)));
-        assert_eq!(r.store.workers().unwrap()[0].reworks, 1);
+        assert_eq!(r.store.workers().unwrap()[0].followups, 1);
         r.ap.tick();
         judge(&r, sid, "needs_followup", Some("do Y")).unwrap();
         r.ap.tick();
@@ -7511,7 +7562,7 @@ mod tests {
         r.ap.tick();
         settle(&r).await;
         assert!(r.store.sessions().unwrap().iter().all(|s| !s.title.starts_with("takeover")));
-        assert_eq!(r.store.workers().unwrap()[0].reworks, 2);
+        assert_eq!(r.store.workers().unwrap()[0].followups, 2);
     }
 
     #[tokio::test(flavor = "multi_thread")]

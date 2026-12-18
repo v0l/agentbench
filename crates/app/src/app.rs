@@ -940,6 +940,7 @@ pub struct App {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Link {
     Connected,
+    Waiting,
     Reconnecting(Duration),
     Offline(Duration),
 }
@@ -1274,12 +1275,23 @@ impl App {
         }
     }
 
+    pub fn failure_count(&self) -> u32 {
+        self.failures
+    }
+
     pub fn link_needs_row(&self) -> bool {
-        self.remote && self.link() != Link::Connected && self.failures > 1
+        self.remote && self.link() != Link::Connected && (self.failures > 1 || self.link() == Link::Waiting)
+    }
+
+    pub fn set_watch_wait(&mut self, seconds: u64) {
+        if let Some(client) = &mut self.client {
+            client.set_watch_wait(seconds);
+        }
     }
 
     pub fn link(&self) -> Link {
         match &self.offline {
+            None if self.failures == 0 && self.client.as_ref().is_some_and(|c| c.waiting_for_server()) => Link::Waiting,
             None if self.failures == 0 => Link::Connected,
             None => Link::Reconnecting(Duration::ZERO),
             Some((_, at)) => {
@@ -5325,6 +5337,9 @@ impl App {
                 retry.saturating_sub(at.elapsed()).min(Duration::from_secs(1))
                     + Duration::from_millis(50),
             );
+        }
+        if self.client.as_ref().is_some_and(|c| c.has_timed_request()) {
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
         if (self.tab == Tab::Chat || self.detail.is_some())
             && self

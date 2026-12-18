@@ -5,7 +5,8 @@ use agentbench_core::{
 use reqwest::Method;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use web_time::Duration;
 
@@ -109,18 +110,18 @@ pub struct Client {
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
     wake: Arc<dyn Fn() + Send + Sync>,
-    patience: Duration,
     watch_wait: u64,
+    waiting: Arc<Mutex<BTreeMap<u64, web_time::Instant>>>,
+    started: u64,
     pub pending: usize,
     #[cfg(not(target_arch = "wasm32"))]
     writes: tokio::sync::mpsc::UnboundedSender<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
 }
 
-/// How long a request may wait for the reply to start, or for the next bytes of it, before the
-/// window calls the server offline. A slow body that keeps arriving is not cut off.
-const PATIENCE: Duration = Duration::from_secs(20);
-/// The long poll asks the server to hold for this long, and gives up a little after.
+/// The long poll asks the server to hold for this long (the server's `wait` parameter). No client timer follows it: a dead peer is reported by TCP keepalive.
 const WATCH_WAIT: u64 = 20;
+const KEEPALIVE: Duration = Duration::from_secs(15);
+pub const TOKEN_REFUSED: &str = "the server refused the token";
 
 async fn describe(r: reqwest::Response) -> String {
     #[derive(serde::Deserialize)]
@@ -195,24 +196,13 @@ impl Changes {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-async fn within<T>(patience: Duration, work: impl std::future::Future<Output = T>) -> Option<T> {
-    tokio::time::timeout(patience, work).await.ok()
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn within<T>(_patience: Duration, work: impl std::future::Future<Output = T>) -> Option<T> {
-    Some(work.await)
-}
-
-async fn read_body(mut r: reqwest::Response, patience: Duration) -> Result<Vec<u8>, String> {
+async fn read_body(mut r: reqwest::Response) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     loop {
-        match within(patience, r.chunk()).await {
-            None => return Err(format!("the reply stalled for {}s after {} bytes", patience.as_secs(), out.len())),
-            Some(Err(e)) => return Err(reason(&e)),
-            Some(Ok(None)) => return Ok(out),
-            Some(Ok(Some(b))) => out.extend_from_slice(&b),
+        match r.chunk().await {
+            Err(e) => return Err(reason(&e)),
+            Ok(None) => return Ok(out),
+            Ok(Some(b)) => out.extend_from_slice(&b),
         }
     }
 }
@@ -256,8 +246,8 @@ pub(crate) fn http(pin: &str) -> reqwest::Client {
     let tls = agentbench_core::pin::client_config(Some(pin));
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
-        .connect_timeout(Duration::from_secs(5))
-        .tcp_keepalive(Duration::from_secs(15))
+        .tcp_keepalive(KEEPALIVE)
+        .tcp_keepalive_interval(KEEPALIVE)
         .pool_idle_timeout(Duration::from_secs(30))
         .build()
         .expect("an http client")
@@ -278,8 +268,9 @@ impl Client {
             tx,
             rx,
             wake: Arc::new(wake),
-            patience: PATIENCE,
             watch_wait: WATCH_WAIT,
+            waiting: Arc::default(),
+            started: 0,
             pending: 0,
             #[cfg(not(target_arch = "wasm32"))]
             writes: ordered_writes(),
@@ -291,17 +282,24 @@ impl Client {
         self
     }
 
-    /// How long an ordinary request may take before the server is called offline.
-    pub fn with_patience(mut self, patience: Duration) -> Client {
-        self.patience = patience;
-        self
+    pub fn set_watch_wait(&mut self, seconds: u64) {
+        self.watch_wait = seconds;
+    }
+
+    pub fn slow_after(&self) -> Duration {
+        Duration::from_secs(self.watch_wait)
+    }
+
+    pub fn outstanding_for(&self) -> Option<Duration> {
+        let waiting = self.waiting.lock().ok()?;
+        waiting.values().map(|at| at.elapsed()).max()
     }
 
     pub fn poll(&mut self) -> Vec<Reply> {
         let replies: Vec<Reply> = self.rx.try_iter().collect();
         self.pending = self.pending.saturating_sub(replies.len());
         if replies.iter().any(|r| {
-            matches!(r, Reply::Offline(_) | Reply::SendFailed(_, _, _, true) | Reply::LoadFailed(_, _, _, true))
+            matches!(r, Reply::Offline(e) | Reply::SendFailed(_, _, e, true) | Reply::LoadFailed(_, _, e, true) if e != TOKEN_REFUSED)
         }) {
             self.reset();
         }
@@ -359,33 +357,34 @@ impl Client {
         let wake = self.wake.clone();
         let built = req.try_clone().and_then(|r| r.build().ok());
         let method = built.as_ref().map(|r| r.method().clone());
-        let guarded = built.as_ref().is_none_or(|r| r.timeout().is_none());
-        let patience = self.patience;
+        let slow_after = Duration::from_secs(self.watch_wait);
         let what = built.map(|r| format!("{} {}", r.method(), r.url().path())).unwrap_or_default();
         let ordered =
             method.as_ref().is_some_and(|m| matches!(*m, Method::PUT | Method::PATCH | Method::DELETE));
         let reading = method == Some(Method::GET);
+        let long_poll = what.ends_with("/api/changes");
+        self.started += 1;
+        let ticket = self.started;
+        let waiting = self.waiting.clone();
+        if !long_poll && let Ok(mut w) = waiting.lock() {
+            w.insert(ticket, web_time::Instant::now());
+        }
         self.pending += 1;
         let task = async move {
-            let sent = if guarded { within(patience, req.send()).await } else { Some(req.send().await) };
-            let res = match sent {
-                None => {
-                    let text = format!("no reply in {}s", patience.as_secs());
-                    log::info!("{}", failure_line(&what, "timeout", &text));
-                    Err(Reply::Offline(text))
-                }
-                Some(Err(e)) => {
+            let started = web_time::Instant::now();
+            let res = match req.send().await {
+                Err(e) => {
                     let text = reason(&e);
                     log::info!("{}", failure_line(&what, error_kind(&e), &text));
                     Err(Reply::Offline(text))
                 }
-                Some(Ok(r)) if r.status() == 401 => {
-                    log::info!("{}", failure_line(&what, "status 401", "the server refused the token"));
-                    Err(Reply::Offline("the server refused the token".into()))
+                Ok(r) if r.status() == 401 => {
+                    log::info!("{}", failure_line(&what, "status 401", TOKEN_REFUSED));
+                    Err(Reply::Offline(TOKEN_REFUSED.into()))
                 }
-                Some(Ok(r)) if reading && r.status() == 404 => Err(Reply::Done(String::new())),
-                Some(Ok(r)) if !r.status().is_success() => Err(Reply::Failed(describe(r).await)),
-                Some(Ok(r)) => match read_body(r, patience).await {
+                Ok(r) if reading && r.status() == 404 => Err(Reply::Done(String::new())),
+                Ok(r) if !r.status().is_success() => Err(Reply::Failed(describe(r).await)),
+                Ok(r) => match read_body(r).await {
                     Ok(b) => Ok(b),
                     Err(text) => {
                         log::info!("{}", failure_line(&what, "body", &text));
@@ -393,6 +392,13 @@ impl Client {
                     }
                 },
             };
+            let waited = started.elapsed();
+            if let Ok(mut w) = waiting.lock() {
+                w.remove(&ticket);
+            }
+            if waited > slow_after && !long_poll {
+                log::info!("agentbench slow reply: {what} waited {}s, connection alive: {}", waited.as_secs(), res.is_ok());
+            }
             let _ = tx.send(finish(res));
             wake();
         };
@@ -442,8 +448,7 @@ impl Client {
     pub fn watch(&mut self, since: Id) {
         let wait = self.watch_wait;
         let req = self
-            .request(Method::GET, &format!("/api/changes?since={since}&wait={wait}"), None)
-            .timeout(Duration::from_secs(wait + 5));
+            .request(Method::GET, &format!("/api/changes?since={since}&wait={wait}"), None);
         self.send(req, |c: Changes| c.reply());
     }
 
@@ -610,12 +615,12 @@ impl Client {
     }
 
     pub fn github_status(&mut self, project: Id) {
-        let req = self.request(Method::GET, &format!("/api/projects/{project}/github"), None).timeout(Duration::from_secs(45));
+        let req = self.request(Method::GET, &format!("/api/projects/{project}/github"), None);
         self.send(req, move |s| Reply::GithubStatus(project, s));
     }
 
     pub fn github_sync(&mut self, project: Id) {
-        let req = self.request(Method::POST, &format!("/api/projects/{project}/github/sync"), None).timeout(Duration::from_secs(120));
+        let req = self.request(Method::POST, &format!("/api/projects/{project}/github/sync"), None);
         self.send(req, move |s| Reply::GithubStatus(project, s));
     }
 
@@ -672,8 +677,7 @@ impl Client {
 
     pub fn pull_merge(&mut self, project: Id, number: i64) {
         let req = self
-            .request(Method::POST, &format!("/api/projects/{project}/pulls/{number}/merge"), None)
-            .timeout(Duration::from_secs(120));
+            .request(Method::POST, &format!("/api/projects/{project}/pulls/{number}/merge"), None);
         self.send(req, move |_: serde_json::Value| Reply::Done(format!("merged #{number}")));
     }
 
@@ -694,8 +698,7 @@ impl Client {
 
     pub fn webhook_create(&mut self, project: Id) {
         let req = self
-            .request(Method::POST, &format!("/api/projects/{project}/github/webhook/create"), None)
-            .timeout(Duration::from_secs(60));
+            .request(Method::POST, &format!("/api/projects/{project}/github/webhook/create"), None);
         self.send(req, |_: serde_json::Value| Reply::Done("webhook set up on GitHub".into()));
     }
 
@@ -958,7 +961,7 @@ impl Client {
 
     pub fn disk_sweep(&mut self) {
         let body = agentbench_core::disk::DiskSweepRequest { dry_run: false, pressure: false };
-        let req = self.request(Method::POST, "/api/disk/sweep", Self::json(&body)).timeout(Duration::from_secs(120));
+        let req = self.request(Method::POST, "/api/disk/sweep", Self::json(&body));
         self.dispatch(req, |res| match res {
             Ok(b) => match serde_json::from_slice::<agentbench_core::disk::DiskSweep>(&b) {
                 Ok(s) => Reply::Done(format!("freed {} in {} build dirs", agentbench_core::disk::gb_text(s.freed), s.removed.len())),
@@ -979,8 +982,7 @@ impl Client {
     pub fn test_web_search(&mut self, queries: Vec<String>) {
         let body = agentbench_core::WebSearchTest { queries };
         let req = self
-            .request(Method::POST, "/api/web-search/test", Self::json(&body))
-            .timeout(Duration::from_secs(120));
+            .request(Method::POST, "/api/web-search/test", Self::json(&body));
         self.dispatch(req, |res| match res {
             Ok(b) => match serde_json::from_slice(&b) {
                 Ok(r) => Reply::WebSearchTest(Ok(r)),
@@ -994,8 +996,7 @@ impl Client {
     pub fn restart_server(&mut self, drain_secs: u64) {
         let body = agentbench_core::RestartRequest { drain_secs: Some(drain_secs), session: None };
         let req = self
-            .request(Method::POST, "/api/server/restart", Self::json(&body))
-            .timeout(Duration::from_secs(drain_secs + 60));
+            .request(Method::POST, "/api/server/restart", Self::json(&body));
         self.send(req, |r: agentbench_core::Restarted| Reply::Done(format!("restarting the server: {}", r.summary())));
     }
 
@@ -1040,8 +1041,7 @@ impl Client {
     pub fn test_provider(&mut self, p: &agentbench_core::Provider) {
         let kind = p.kind;
         let req = self
-            .request(Method::POST, "/api/onboarding/test", Self::json(p))
-            .timeout(Duration::from_secs(45));
+            .request(Method::POST, "/api/onboarding/test", Self::json(p));
         self.dispatch(req, move |res| {
             let check = match res {
                 Err(Reply::Failed(e) | Reply::Offline(e)) => {
@@ -1064,8 +1064,7 @@ impl Client {
 
     pub fn provider_health(&mut self) {
         let req = self
-            .request(Method::GET, "/api/onboarding/health", None)
-            .timeout(Duration::from_secs(45));
+            .request(Method::GET, "/api/onboarding/health", None);
         self.dispatch(req, |res| match res {
             Ok(bytes) => Reply::ProviderHealth(serde_json::from_slice(&bytes).unwrap_or_default()),
             Err(_) => Reply::ProviderHealth(Vec::new()),
@@ -1105,7 +1104,6 @@ impl Client {
         req: reqwest::RequestBuilder,
         reply: impl Fn(Result<Vec<String>, String>) -> Reply + Send + 'static,
     ) {
-        let req = req.timeout(Duration::from_secs(40));
         self.dispatch(req, move |res| {
             let list = match res {
                 Err(Reply::Failed(e) | Reply::Offline(e)) => Err(e),
@@ -1127,8 +1125,7 @@ impl Client {
     ) {
         let req = self
             .request(Method::GET, &format!("/api/sessions/{session}/attachments/{id}"), None)
-            .header("Accept", "*/*")
-            .timeout(Duration::from_secs(60));
+            .header("Accept", "*/*");
         let wake = self.wake.clone();
         crate::spawn(async move {
             let bytes = match req.send().await {
@@ -1143,8 +1140,7 @@ impl Client {
     pub fn project_icon(&self, project: Id, done: impl FnOnce(Option<Vec<u8>>) + Send + 'static) {
         let req = self
             .request(Method::GET, &format!("/api/projects/{project}/icon"), None)
-            .header("Accept", "*/*")
-            .timeout(Duration::from_secs(20));
+            .header("Accept", "*/*");
         let wake = self.wake.clone();
         crate::spawn(async move {
             let bytes = match req.send().await {
