@@ -535,15 +535,11 @@ impl Code {
             let name = e.file_name().to_string_lossy();
             let Some(dir) = e.path().parent() else { continue };
             for (i, s) in self.servers.iter().enumerate() {
-                if !s.command.trim().is_empty() && s.markers.iter().any(|m| *m == name) {
+                let marked = !s.markers.is_empty() && s.markers.iter().any(|m| *m == name);
+                let by_extension = s.markers.is_empty() && s.serves(e.path());
+                if !s.command.trim().is_empty() && (marked || by_extension) {
                     hits.push(Detected { server: i, dir: dir.to_path_buf() });
                 }
-            }
-        }
-        // a server with no markers serves every project, from the top
-        for (i, s) in self.servers.iter().enumerate() {
-            if !s.command.trim().is_empty() && s.markers.is_empty() {
-                hits.push(Detected { server: i, dir: root.to_path_buf() });
             }
         }
         // keep the outermost folder of each language
@@ -2088,6 +2084,37 @@ mod tests {
         assert_eq!(found(&Code::default(), dir.path()), [pair("go", ".")]);
         let dir = project(&["README.md"]);
         assert!(found(&Code::default(), dir.path()).is_empty());
+    }
+
+    fn bare(name: &str, ext: &str) -> ServerSpec {
+        spec(name, name, &[], &[ext], &[])
+    }
+
+    fn unmarked() -> Code {
+        let servers = vec![bare("cuda", "cu"), bare("bash", "sh"), bare("lua", "lua"), bare("java", "java"), bare("gcad", "gcad")];
+        Code { servers, ..Code::default() }
+    }
+
+    #[test]
+    fn servers_with_no_markers_do_not_run_for_a_project_without_their_files() {
+        let dir = project(&["Cargo.toml", "src/main.rs"]);
+        assert!(found(&unmarked(), dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_server_with_no_markers_runs_from_the_outermost_folder_with_its_files() {
+        let dir = project(&["Cargo.toml", "src/main.rs", "scripts/x.LUA", "scripts/deep/y.lua"]);
+        assert_eq!(found(&unmarked(), dir.path()), [pair("lua", "scripts")]);
+        let dir = project(&["a.cu", "b/run.sh"]);
+        assert_eq!(found(&unmarked(), dir.path()), [pair("bash", "b"), pair("cuda", ".")]);
+    }
+
+    #[test]
+    fn two_scans_inside_the_age_window_share_one_entry() {
+        let dir = project(&["x.lua"]);
+        let code = unmarked();
+        assert!(Arc::ptr_eq(&code.detect(dir.path()), &code.detect(dir.path())));
+        assert_eq!(lock(&code.scans).len(), 1);
     }
 
     #[test]
