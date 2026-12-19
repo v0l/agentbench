@@ -4247,6 +4247,23 @@ fn completing_the_onboarding_writes_a_working_default_and_does_not_show_again() 
 }
 
 #[test]
+fn a_stale_onboarding_reply_does_not_reopen_a_skipped_setup() {
+    let rig = onboarding_rig();
+    let mut h = harness(rig.url.clone());
+    until(&mut h, "the onboarding", |h| h.state().onboarding_open());
+    let stale = agentbench_core::Onboarding {
+        needed: true,
+        status: "new".into(),
+        ..Default::default()
+    };
+    click_settled(&mut h, "skip for now");
+    until(&mut h, "the onboarding to close", |h| !h.state().onboarding_open());
+    h.state_mut().inject_reply(agentbench::client::Reply::Onboarding(stale));
+    run_settled(&mut h, 3);
+    assert!(!h.state().onboarding_open(), "a reply sent before the skip reopened the setup");
+}
+
+#[test]
 fn running_the_setup_again_keeps_the_providers_already_set_up() {
     let up = chat_server(200, r#"{"choices":[]}"#);
     let rig = rig();

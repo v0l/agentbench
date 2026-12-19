@@ -125,6 +125,7 @@ impl App {
             c.provider_health();
         }
         self.onboard_opening = true;
+        self.onboard_dismissed = false;
     }
 
     pub(super) fn onboarding_reply(&mut self, data: Onboarding) {
@@ -134,7 +135,7 @@ impl App {
             return;
         }
         let wanted = std::mem::take(&mut self.onboard_opening);
-        if wanted || data.needed {
+        if wanted || (data.needed && !self.onboard_dismissed) {
             if let Some(c) = &mut self.client {
                 c.provider_health();
             }
@@ -355,6 +356,7 @@ impl App {
             }
             Act::Skip => {
                 self.close_login();
+                self.onboard_dismissed = true;
                 if let Some(c) = &mut self.client {
                     c.set_onboarding("skipped", Some(""));
                 }
@@ -462,6 +464,7 @@ impl App {
                 let Some(ob) = self.onboard.take() else {
                     return;
                 };
+                self.onboard_dismissed = true;
                 self.close_login();
                 if let Some(c) = &mut self.client {
                     c.put_providers(&ob.working);

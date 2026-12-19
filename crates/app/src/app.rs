@@ -853,6 +853,7 @@ pub struct App {
     terminal: Option<TerminalView>,
     onboard: Option<onboarding::Onboard>,
     onboard_opening: bool,
+    onboard_dismissed: bool,
     onboard_checked: bool,
     preferred_agent: String,
     settings: Option<Settings>,
@@ -1136,6 +1137,7 @@ impl App {
             terminal: None,
             onboard: None,
             onboard_opening: false,
+            onboard_dismissed: false,
             onboard_checked: false,
             preferred_agent: String::new(),
             settings: None,
@@ -1374,6 +1376,7 @@ impl App {
         self.watching = false;
         self.offline = None;
         self.onboard_checked = false;
+        self.onboard_dismissed = false;
         self.transcripts.clear();
         self.comments.clear();
         self.work.clear();
