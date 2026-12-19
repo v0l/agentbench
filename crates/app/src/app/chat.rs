@@ -356,8 +356,8 @@ impl App {
                     );
                     let talk = supervisor && self.talk_state().is_some();
                     let narrow = ui.ctx().content_rect().width() < 600.0;
-                    if !(narrow && talk) && (!self.narrow || chip_fits(ui, &project)) {
-                        chip(ui, &project, if supervisor { TRACE } else { READOUT }, true).on_hover_text(&about);
+                    if !(narrow && talk) {
+                        fitted_chip(ui, &project, if supervisor { TRACE } else { READOUT }, true).on_hover_text(&about);
                     }
                     if supervisor {
                         self.talk_chip(ui);

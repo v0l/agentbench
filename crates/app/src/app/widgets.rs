@@ -414,10 +414,23 @@ pub(super) fn level_picker(
     picked
 }
 
+const CHIP_PAD: f32 = 14.0;
+
 pub(super) fn chip_fits(ui: &Ui, text: &str) -> bool {
     let job = egui_bench::text::caps(text, egui_bench::theme::legend_font(10.5), egui::Color32::WHITE, 1.4);
     let width = ui.fonts_mut(|f| f.layout_job(job)).size().x;
-    width + 14.0 <= ui.available_width()
+    width + CHIP_PAD <= ui.available_width()
+}
+
+pub(super) fn fitted_chip(ui: &mut Ui, text: &str, tint: egui::Color32, lit: bool) -> egui::Response {
+    let letters: Vec<char> = text.chars().collect();
+    let mut keep = letters.len();
+    let mut shown = text.to_string();
+    while keep > 1 && !chip_fits(ui, &shown) {
+        keep -= 1;
+        shown = letters[..keep].iter().collect::<String>() + "…";
+    }
+    chip(ui, &shown, tint, lit)
 }
 
 pub(super) fn blocked_word(sessions: &[&agentbench_core::Session]) -> Option<&'static str> {
