@@ -1,5 +1,22 @@
 use std::path::{Path, PathBuf};
 
+const NOTHING_HAPPENS_OR_TIMED: &[(&str, &str, &str)] = &[
+    (
+        "questions.rs",
+        "assert!(h.state().reply_target(s.boss).is_none(), \"a short press is not a reply\");",
+        "a long press is timed by the wall clock: settling would age the short press into a long one",
+    ),
+    (
+        "nodes.rs",
+        "assert_eq!(h.state().nodes_shown(), 0);",
+        "asserts that nothing appears: the missing endpoint is polled forever so no wait can end, and a fixed look cannot hide a failure",
+    ),
+];
+
+fn allowed(file: &str, source_line: &str) -> bool {
+    NOTHING_HAPPENS_OR_TIMED.iter().any(|(f, text, _)| *f == file && source_line.trim() == *text)
+}
+
 fn fixed_wait_then_state_reads(source: &str) -> Vec<usize> {
     let lines: Vec<&str> = source.lines().collect();
     lines
@@ -44,8 +61,11 @@ fn no_test_reads_app_state_right_after_a_fixed_frame_wait() {
     for file in &files {
         let name = file.file_name().unwrap().to_string_lossy().to_string();
         let source = std::fs::read_to_string(file).unwrap();
+        let lines: Vec<&str> = source.lines().collect();
         for line in fixed_wait_then_state_reads(&source) {
-            bad.push(format!("{name}:{line}"));
+            if !allowed(&name, lines[line - 1]) {
+                bad.push(format!("{name}:{line}"));
+            }
         }
     }
     assert!(bad.is_empty(), "use run_settled, until_label or until instead of a fixed wait: {bad:?}");
