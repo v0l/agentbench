@@ -35,13 +35,14 @@ fn switching_the_chat_filter_keeps_the_reader_on_the_same_message() {
     for _ in 0..12 {
         wheel_at(&mut h, egui::pos2(760.0, 320.0), 1500.0);
     }
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     assert!(!h.state().follows(s.id), "scrolled up");
     let shown = agentbench_core::shown(&rig.store.messages(s.id, 0).unwrap());
     for filter in [ChatFilter::TextAndTools, ChatFilter::TextOnly, ChatFilter::Everything] {
         let (before, _) = h.state().transcript_top(s.id).expect("a message at the top");
         h.state_mut().set_chat_filter(s.id, filter);
         h.run_steps(40);
+        until(&mut h, "the state", |h| h.state().transcript_top(s.id).is_some());
         let (now, _) = h.state().transcript_top(s.id).unwrap();
         let want = agentbench_core::view::drawn_as(&shown, filter, &Default::default(), before);
         assert_eq!(now, want, "{filter:?} moved the reader off message {before}");
@@ -68,16 +69,16 @@ fn chat_search_steps_through_matches_and_reveals_a_hidden_one() {
     h.state_mut().open_chat_search(s.id);
     h.run_steps(4);
     h.state_mut().search_for(s.id, "turn 3");
-    h.run_steps(8);
+    run_settled(&mut h, 8);
     assert_eq!(h.state().search_state(s.id), Some((0, 2)));
     h.state_mut().step_search(s.id, true);
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     assert_eq!(h.state().search_state(s.id).unwrap().0, 1);
     h.state_mut().step_search(s.id, true);
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     assert_eq!(h.state().search_state(s.id).unwrap().0, 0, "stepping wraps");
     h.state_mut().search_for(s.id, "search_files");
-    h.run_steps(10);
+    run_settled(&mut h, 10);
     assert_eq!(h.state().search_state(s.id).unwrap().1, 6);
     assert!(
         h.query_all_by_label_contains("hide 2 tool calls").next().is_some(),
@@ -91,6 +92,7 @@ fn the_find_and_view_keys_sit_beside_the_title_at_phone_and_desktop_width() {
         let (_rig, s, mut h) = opened(size, 2);
         h.state_mut().open_chat_search(s.id);
         h.run_steps(8);
+        until(&mut h, "the node", |h| h.query_by_label_contains("chat view").is_some());
         let view = h.get_by_label_contains("chat view").rect();
         let find = h.get_by_label("search chat").rect();
         let input = h.get_by_label("chat search").rect();

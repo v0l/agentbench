@@ -270,8 +270,10 @@ fn the_outbox_shows_what_will_be_posted_and_approve_posts_the_edited_text() {
     let field = format!("text of row {}", g.comment_row);
     h.get_by_label(&field).click();
     h.run_steps(2);
+    until_label(&mut h, &field);
     h.get_by_label(&field).type_text(" Thank you.");
     h.run_steps(3);
+    until_label(&mut h, &format!("approve row {}", g.comment_row));
     h.get_by_label(&format!("approve row {}", g.comment_row)).click();
     let store = g.rig.store.clone();
     let row = g.comment_row;
@@ -363,6 +365,7 @@ fn the_project_page_holds_the_github_settings_and_sync_status() {
     until(&mut h, "the github status", |h| h.state().github_view(pid).is_some_and(|v| v.settings.is_some()));
     h.get_by_label("public address").click();
     h.run_steps(2);
+    until_label(&mut h, "public address");
     h.get_by_label("public address").type_text("https://bench.example.com");
     h.run_steps(2);
     h.key_press(egui::Key::Tab);
@@ -392,7 +395,7 @@ fn an_older_server_shows_no_outbox_or_pull_requests() {
     h.state_mut().open_project_view(pid);
     h.state_mut().show_issues();
     h.state_mut().set_github_tab(GhTab::Outbox);
-    h.run_steps(6);
+    run_settled(&mut h, 6);
     assert!(h.state().github_mode(pid));
     assert!(h.query_by_label_contains("OUTBOX").is_none() && h.query_by_label_contains("outbox").is_none());
     assert!(h.query_by_label("pull requests 0").is_none() && h.query_by_label("pull requests 1").is_none());

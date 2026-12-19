@@ -2897,6 +2897,10 @@ impl App {
         self.client.as_ref().map_or(0, |c| c.requests_outstanding())
     }
 
+    pub fn timed_request_in_flight(&self) -> bool {
+        self.client.as_ref().is_some_and(|c| c.has_timed_request())
+    }
+
     pub fn send_states(&self, session: SessionId) -> Vec<(String, String)> {
         self.outbox
             .pending(session)
