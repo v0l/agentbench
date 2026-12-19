@@ -782,6 +782,7 @@ fn the_duplex_settings_fit_at_both_sizes() {
         h.run_steps(2);
         until(&mut h, "the settings", |h| h.state().settings_loaded() == Some(true));
         h.run_steps(4);
+        until_label(&mut h, "Haru only");
         h.get_by_label("Haru only").scroll_to_me();
         h.run_steps(4);
         for label in ["Haru only", "Haru talks, the supervisor acts on what you said", "read the supervisor's replies aloud", "model speaks first", "record"] {

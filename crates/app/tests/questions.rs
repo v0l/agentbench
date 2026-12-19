@@ -100,12 +100,12 @@ fn replying_from_the_panel_quotes_the_message_and_sends_reply_to() {
     let target = s.open[0];
     until(&mut h, "the list", |h| h.state().open_message_ids().len() == 2);
     h.get_by_label(&format!("reply to open message {target}")).click();
-    h.run_steps(5);
+    run_settled(&mut h, 5);
     assert_eq!(h.state().reply_target(s.boss), Some(target));
     assert!(h.query_by_label_contains("replying to is the app build number 0").is_some());
     shot(&mut h, "reply-chip-1280");
     h.get_by_label("cancel reply").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.state().reply_target(s.boss).is_none());
     assert!(h.query_by_label_contains("replying to").is_none());
     h.get_by_label(&format!("reply to open message {target}")).click();
@@ -145,7 +145,7 @@ fn a_reply_shows_as_a_quote_that_jumps_and_the_original_shows_its_status() {
         h.state_mut().seek_message_for_test(s.boss, s.reply);
         h.run_steps(10);
     }
-    h.run_steps(10);
+    run_settled(&mut h, 10);
     assert_eq!(h.state().replies_seen(s.boss), vec![(s.reply, s.answered)]);
     shot(&mut h, "reply-quote-1280");
     until(&mut h, "the quote", |h| h.query_by_label_contains("jump to quoted message").is_some());
@@ -164,11 +164,12 @@ fn a_long_press_on_a_message_under_touch_starts_a_reply() {
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.boss) > 30);
     h.state_mut().seek_message_for_test(s.boss, s.open[0]);
     h.run_steps(10);
+    until(&mut h, "the node", |h| h.query_by_label_contains("is the app build number 0").is_some());
     let at = h.get_by_label_contains("is the app build number 0").rect().center();
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase: egui::TouchPhase::Start, pos: at, force: None });
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.state().reply_target(s.boss).is_none(), "a short press is not a reply");
     for _ in 0..40 {
         h.step();
@@ -176,7 +177,7 @@ fn a_long_press_on_a_message_under_touch_starts_a_reply() {
     }
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
     h.event(egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase: egui::TouchPhase::End, pos: at, force: None });
-    h.run_steps(5);
+    run_settled(&mut h, 5);
     assert_eq!(h.state().reply_target(s.boss), Some(s.open[0]));
     shot(&mut h, "long-press-reply-390");
 }
@@ -192,7 +193,7 @@ fn the_open_list_is_a_sheet_on_a_phone_and_nothing_scrolls_sideways() {
         assert!(bad.is_empty(), "open list at {size:?}: {bad:?}");
         let id = s.open[0];
         h.get_by_label(&format!("reply to open message {id}")).click();
-        h.run_steps(5);
+        run_settled(&mut h, 5);
         assert_eq!(h.state().reply_target(s.boss), Some(id));
         assert!(h.query_by_label_contains("replying to").is_some());
         shot(&mut h, &format!("reply-chip-{}", size[0] as u32));

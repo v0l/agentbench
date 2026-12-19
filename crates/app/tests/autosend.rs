@@ -125,7 +125,7 @@ fn a_take_sent_unedited_is_tagged_and_a_retyped_draft_is_not() {
         h.run_steps(2);
     }
     h.event(egui::Event::Text("typed instead".into()));
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert_eq!(h.state().draft_of(sid), "typed instead");
     h.key_press(egui::Key::Enter);
     until(&mut h, "the typed message", |h| sent(h, sid, "typed instead") >= 1);
@@ -150,7 +150,7 @@ fn the_sending_countdown_and_the_closing_chip_never_show_together() {
     h.get_by_label_contains("Sending in");
     let ctx = h.ctx.clone();
     let _ = h.state_mut().voice_test_take(&[], &ctx);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(!h.state().voice_test_countdown());
     assert!(h.query_by_label_contains("Sending in").is_none());
 }

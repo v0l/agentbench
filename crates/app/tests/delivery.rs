@@ -211,7 +211,7 @@ fn the_chat_keeps_its_rows_and_says_reconnecting_when_the_load_fails() {
     rig.store.add_message(session.id, &agentbench_core::Entry::user("while offline")).unwrap();
     h.state_mut().refresh_chat_for_test(session.id);
     wait(&mut h, "a load error", |h| h.state().load_state(session.id).0.is_some());
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().transcript_len(session.id), before, "the rows stay, no empty screen");
     shot(&mut h, "reconnecting-390");
 

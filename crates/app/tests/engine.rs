@@ -425,7 +425,7 @@ fn a_set_server_address_launches_nothing() {
     h.state_mut().voice_test_speech().duplex_url = "http://127.0.0.1:9/v1".into();
     h.state_mut().open_supervisor();
     until(&mut h, "the microphone to open", |h| h.state().hands_free_on());
-    h.run_steps(20);
+    run_settled(&mut h, 20);
     assert_eq!(h.state().voice_test_duplex_url().as_deref(), Some("http://127.0.0.1:9/v1"));
     assert_eq!(h.state().voice_test_engine().starts, 0);
     assert!(!kit.seen.exists());
@@ -636,6 +636,7 @@ fn the_local_voice_settings_fit_at_both_sizes() {
         h.run_steps(2);
         until(&mut h, "the settings", |h| h.state().settings_loaded() == Some(true));
         h.run_steps(4);
+        until_label(&mut h, "Haru only");
         h.get_by_label("Haru only").scroll_to_me();
         h.run_steps(4);
         let shown = texts(&h);

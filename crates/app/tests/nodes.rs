@@ -182,12 +182,14 @@ fn rows_carry_a_node_badge_and_a_lost_node_shows_node_lost() {
     let mut h = open([1280.0, 800.0], &f);
     h.state_mut().set_tab_chat();
     h.run_steps(4);
+    until(&mut h, "the node", |h| h.query_by_label_contains("chat Fix the login loop, on build-1").is_some());
     h.get_by_label_contains("chat Fix the login loop, on build-1");
     h.get_by_label_contains("chat Draft the release notes, on laptop, node lost");
     assert!(h.query_by_label_contains("chat Write a README, on").is_none());
     let sid: agentbench_core::SessionId = serde_json::from_value(serde_json::json!("11111111-1111-4111-8111-111111111111")).unwrap();
     h.state_mut().open_session(sid, 1);
     h.run_steps(5);
+    until(&mut h, "the node", |h| h.query_by_label_contains("worktree on node laptop node lost").is_some());
     h.get_by_label_contains("worktree on node laptop node lost");
 }
 
@@ -221,6 +223,7 @@ fn each_node_shows_running_over_cap_and_the_last_placed_marker_at_both_widths() 
         h.state_mut().open_nodes();
         until(&mut h, "the nodes", |h| h.state().nodes_shown() == 4);
         h.run_steps(3);
+        until_label(&mut h, "build-1 workers 1 of 4");
         h.get_by_label("build-1 workers 1 of 4");
         h.get_by_label("gpu-box workers 2 of 3");
         h.get_by_label("build-1 placed last placed");
@@ -241,6 +244,7 @@ fn each_node_lists_its_caps_and_what_it_was_found_to_lack_at_both_widths() {
         h.state_mut().open_nodes();
         until(&mut h, "the nodes", |h| h.state().nodes_shown() == 4);
         h.run_steps(3);
+        until(&mut h, "the node", |h| h.query_by_label_contains("build-1 about").is_some());
         h.get_by_label_contains("build-1 about");
         h.get_by_label_contains("caps fonts, ram_gb:64");
         h.get_by_label_contains("gpu-box about");
@@ -313,6 +317,7 @@ fn forget_and_its_confirmation_work_on_cards_that_carry_caps_and_caps_missing() 
         h.state_mut().open_nodes();
         until(&mut h, "the nodes", |h| h.state().nodes_shown() == 4);
         h.run_steps(3);
+        until(&mut h, "the node", |h| h.query_by_label_contains("old-mac about").is_some());
         h.get_by_label_contains("old-mac about");
         assert_eq!(h.query_all_by_label_contains("lacks android").count(), 2);
         h.get_by_label("forget old-mac");
@@ -354,7 +359,7 @@ fn a_missing_nodes_endpoint_is_not_an_error() {
     let mut h = harness(f.addr.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_nodes();
-    h.run_steps(6);
+    run_settled(&mut h, 6);
     assert_eq!(h.state().nodes_shown(), 0);
     assert!(h.query_by_label_contains("unexpected reply").is_none());
 }

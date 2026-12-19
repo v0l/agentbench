@@ -8,13 +8,13 @@ fn frame_stats_are_off_by_default_and_draw_a_line_when_turned_on() {
     let rig = rig();
     let mut h = harness_at(rig.url.clone(), [390.0, 844.0]);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(!h.state().frame_stats());
     assert!(h.query_by_label_contains("fps").is_none());
     assert!(h.query_by_label("measuring frames").is_none());
 
     h.state_mut().set_frame_stats(true);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.state().frame_stats());
     assert!(
         h.query_by_label_contains("measuring frames").is_some()
@@ -35,5 +35,6 @@ fn the_frame_stats_switch_is_in_settings() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_settings_page("general");
     h.run_steps(3);
+    until_label(&mut h, "show frame stats");
     h.get_by_label("show frame stats");
 }

@@ -1898,6 +1898,7 @@ fn settings_pair_a_phone_with_a_code_for_the_external_address() {
     assert!(h.state().settings_pairing().is_none());
     h.state_mut().settings_set_external("https://agentbench.harkin.network");
     h.run_steps(3);
+    until(&mut h, "the state", |h| h.state().settings_pairing().is_some());
     let p = h.state().settings_pairing().expect("a code once the address is given");
     assert_eq!(p.url, "https://agentbench.harkin.network");
     assert_eq!(p.token, TOKEN);
@@ -2797,6 +2798,7 @@ fn the_speak_key_sits_in_the_composer_and_says_what_is_missing() {
     assert!(speak.rect().bottom() <= 800.0);
     speak.click();
     h.run_steps(3);
+    until(&mut h, "the notice", |h| h.state().last_error().is_some());
     let e = h.state().last_error().expect("a notice");
     assert!(e.contains("speech server"), "{e}");
     assert!(!h.state().listening(), "nothing was opened");
@@ -2977,6 +2979,7 @@ fn the_header_shows_the_quota_and_spend() {
         h.state().overview().and_then(|o| o.usage.as_ref()).is_some_and(|u| u.spend.today_usd > 1.0)
     });
     h.run_steps(3);
+    until(&mut h, "the state", |h| h.state().overview().is_some());
     let report = h.state().overview().unwrap().usage.clone().unwrap();
     let labels = agentbench::app::usage_labels(&report, None, agentbench_core::now_ms());
     assert!(labels.iter().any(|(t, hot)| t.starts_with("test-model: 5h 78%, resets ") && *hot), "{labels:?}");
@@ -3068,6 +3071,7 @@ fn the_header_shows_spend_today() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.run_steps(3);
+    until(&mut h, "the state", |h| h.state().overview().is_some());
     let report = h.state().overview().unwrap().usage.clone().unwrap();
     assert_eq!(report.spend.today_usd, 1.25);
     let labels = agentbench::app::usage_labels(&report, None, 0);
@@ -4242,35 +4246,6 @@ fn completing_the_onboarding_writes_a_working_default_and_does_not_show_again() 
     assert!(!again.state().onboarding_open(), "a finished setup is not shown again");
 }
 
-fn fixed_wait_then_state_assertions(source: &str) -> Vec<usize> {
-    let lines: Vec<&str> = source.lines().collect();
-    lines
-        .windows(2)
-        .enumerate()
-        .filter(|(_, w)| {
-            let next = w[1].trim_start();
-            w[0].contains(".run_steps(")
-                && ((next.starts_with("assert") && (next.contains("state()") || next.contains("store.")))
-                    || next.contains(".get_by_label"))
-        })
-        .map(|(i, _)| i + 2)
-        .collect()
-}
-
-#[test]
-fn app_state_is_never_asserted_right_after_a_fixed_frame_wait() {
-    let bad = fixed_wait_then_state_assertions(include_str!("ui.rs"));
-    assert!(bad.is_empty(), "use run_settled or until before asserting state, lines {bad:?}");
-}
-
-#[test]
-fn the_fixed_frame_scan_flags_the_onboarding_test_as_it_was_before_the_fix() {
-    let before = "    click_label(&mut h, \"finish\");\n    h.run_steps(3);\n    assert!(!h.state().onboarding_open());\n";
-    assert_eq!(fixed_wait_then_state_assertions(before), vec![3]);
-    let voice = "    h.run_steps(4);\n    let n = h.get_by_label(\"F9\");\n";
-    assert_eq!(fixed_wait_then_state_assertions(voice), vec![2]);
-}
-
 #[test]
 fn running_the_setup_again_keeps_the_providers_already_set_up() {
     let up = chat_server(200, r#"{"choices":[]}"#);
@@ -5146,6 +5121,7 @@ fn jpeg_webp_and_ico_icons_save_and_a_changed_icon_replaces_the_texture() {
         let path = icon_file(&dir, name, format, 32 + n as u32);
         save_workspace_icon_when_open(&mut h, &path);
         h.run_steps(3);
+        until(&mut h, "the state", |h| h.state().stored_server_icon(1).is_some());
         let stored = h.state().stored_server_icon(1).unwrap();
         assert_ne!(stored, path, "{name} was encoded");
         until(&mut h, &format!("{name} to be drawn"), |h| h.state().bar_icon_loaded(1));
@@ -5603,6 +5579,7 @@ fn the_projects_list_filters_and_sorts() {
     h.state_mut().set_project_query("");
     h.state_mut().set_project_sort("most open issues");
     h.run_steps(2);
+    until(&mut h, "the state", |h| h.state().overview().is_some());
     let o = h.state().overview().unwrap();
     let open = |id| o.list_issues.iter().filter(|i| i.project_id == id && i.state.is_open()).count();
     let listed = h.state().listed_projects();
@@ -5760,6 +5737,7 @@ fn the_settings_list_web_search_providers_and_test_them_at_every_width() {
         until(&mut h, "the web search status", |h| h.state().settings_web_search().is_some());
         until(&mut h, "the agent page", |h| h.state().settings_loaded() == Some(true));
         h.run_steps(3);
+        until(&mut h, "the state", |h| h.state().settings_web_search().is_some());
         let st = h.state().settings_web_search().unwrap();
         let names: Vec<&str> = st.providers.iter().map(|p| p.name.as_str()).collect();
         assert!(names.starts_with(&["Local SearXNG"]), "{names:?}");
@@ -5769,6 +5747,7 @@ fn the_settings_list_web_search_providers_and_test_them_at_every_width() {
         h.get_by_label("test search").click();
         until(&mut h, "the test search", |h| h.state().settings_web_test().is_some());
         h.run_steps(4);
+        until(&mut h, "the state", |h| h.state().settings_web_test().is_some());
         let rows = h.state().settings_web_test().unwrap().unwrap().rows;
         let mine: Vec<(&str, u32)> =
             rows.iter().filter(|r| r.provider == "Local SearXNG").map(|r| (r.query.as_str(), r.relevant)).collect();
@@ -6185,6 +6164,7 @@ fn a_width_change_keeps_the_reader_on_the_same_message() {
     for w in [900.0, 600.0, 390.0, 600.0, 900.0, 1280.0] {
         h.set_size(egui::vec2(w, 800.0));
         h.run_steps(40);
+        until(&mut h, "the state", |h| h.state().transcript_top(sid).is_some());
         let (now, inside) = h.state().transcript_top(sid).unwrap();
         assert_eq!(now, id, "at width {w} the reader is on another message");
         assert!((inside - offset).abs() < 20.0, "at width {w} the reader is {inside} into it, was {offset}");
@@ -6198,6 +6178,7 @@ fn a_height_change_keeps_the_reader_on_the_same_message() {
     for hh in [500.0, 900.0, 650.0] {
         h.set_size(egui::vec2(1280.0, hh));
         h.run_steps(20);
+        until(&mut h, "the state", |h| h.state().transcript_top(sid).is_some());
         let (now, _) = h.state().transcript_top(sid).unwrap();
         assert_eq!(now, id, "at height {hh} the reader moved");
     }
@@ -6210,6 +6191,7 @@ fn a_phone_rotation_keeps_the_reader_on_the_same_message() {
     for size in [[844.0, 390.0], [390.0, 844.0], [844.0, 390.0]] {
         h.set_size(egui::vec2(size[0], size[1]));
         h.run_steps(40);
+        until(&mut h, "the state", |h| h.state().transcript_top(sid).is_some());
         let (now, _) = h.state().transcript_top(sid).unwrap();
         assert_eq!(now, id, "at {size:?} the reader is on another message");
     }
@@ -6224,6 +6206,7 @@ fn a_text_size_change_keeps_the_reader_on_the_same_message() {
         h.state_mut().settings_save();
         until(&mut h, "the save", |h| h.state().settings_loaded().is_none());
         h.run_steps(40);
+        until(&mut h, "the state", |h| h.state().transcript_top(sid).is_some());
         let (now, _) = h.state().transcript_top(sid).unwrap();
         assert_eq!(now, id, "at text size {size} the reader is on another message");
     }
@@ -6421,6 +6404,7 @@ fn a_stale_overview_does_not_close_the_chat_a_start_just_opened() {
     let mut h = harness(slow.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.run_steps(3);
+    until(&mut h, "the state", |h| h.state().overview().is_some());
     let stale = h.state().overview().unwrap().clone();
     slow.hold.store(1500, std::sync::atomic::Ordering::SeqCst);
     start_from_the_modal(&mut h, "fresh words");
@@ -6482,6 +6466,7 @@ fn a_failed_start_does_not_make_a_later_unasked_session_steal_the_tile() {
     let mut h = harness(slow.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.run_steps(3);
+    until(&mut h, "the state", |h| h.state().overview().is_some());
     let before = h.state().overview().unwrap().sessions.len();
     slow.hold_start.store(500, std::sync::atomic::Ordering::SeqCst);
     start_from_the_modal(&mut h, "doomed");

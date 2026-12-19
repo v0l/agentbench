@@ -23,13 +23,13 @@ fn the_autoscroll_paused_chip_follows_the_view_at_phone_and_desktop_width() {
             modifiers: egui::Modifiers::NONE,
             phase: egui::TouchPhase::Move,
         });
-        h.run_steps(6);
+        run_settled(&mut h, 6);
         assert!(!h.state().follows(s.id), "{size:?}: scrolled up");
         h.get_by_label("Autoscroll paused");
         h.get_by_label("latest");
         shot(&mut h, &format!("autoscroll-paused-{}", size[0] as u32));
         h.get_by_label("latest").click();
-        h.run_steps(30);
+        run_settled(&mut h, 30);
         assert!(h.state().follows(s.id), "{size:?}: the tap brings the chat back");
         assert!(h.query_by_label("Autoscroll paused").is_none(), "{size:?}: gone after the tap");
     }

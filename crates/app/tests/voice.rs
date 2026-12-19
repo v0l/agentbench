@@ -220,7 +220,7 @@ fn hands_free_starts_a_take_when_you_speak_and_the_words_reach_the_supervisor() 
         until_label(&mut h, "hands free listening");
         shot(&mut h, &format!("hands-free-listening-{tag}"));
         h.state_mut().voice_test_hear(&room(2.0));
-        h.run_steps(3);
+        run_settled(&mut h, 3);
         assert!(!h.state().voice_test_in_speech(), "{tag}: room is not speech");
         if tag == "390" {
             continue;
@@ -263,7 +263,7 @@ fn hands_free_ignores_noise_and_still_sends_a_short_word() {
             let seen = h.state().voice_test_ignored_count();
             h.state_mut().voice_test_hear(&clip(wav));
             if name == "silence" {
-                h.run_steps(20);
+                run_settled(&mut h, 20);
                 assert!(!h.state().voice_test_in_speech(), "{model}: silence is not speech");
             } else {
                 until(&mut h, "the take to be ignored", |h| {
@@ -344,7 +344,7 @@ fn the_phone_shows_talk_only_with_voice_mode_on() {
         assert!(h2.query_by_label("speak").is_none());
         let ctx = h2.ctx.clone();
         h2.state_mut().voice_test_talk_button(ASK, &ctx);
-        h2.run_steps(4);
+        run_settled(&mut h2, 4);
         assert!(h2.state().voice_test_listening(), "tapping talk opens the take");
         let stop = h2.get_by_label("stop");
         assert!(stop.rect().right() <= size[0], "the stop key runs off the screen");
@@ -408,7 +408,7 @@ fn the_ignored_noise_chip_fits_a_phone() {
     let (mut h, _) = hands_free_chat(&rig, agentbench::voice::Sink::Headphones, [390.0, 844.0]);
     until(&mut h, "the microphone to open", |h| h.state().hands_free_on());
     h.state_mut().voice_test_ignored();
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     assert_eq!(h.state().talk_state(), Some(agentbench::voice::IGNORED));
     let chip = h.get_by_label("hands free listening");
     assert!(chip.rect().right() <= 390.0, "the chip runs off a phone");
@@ -452,14 +452,14 @@ fn hands_free_closes_the_microphone_when_you_leave_the_chat_or_press_the_key() {
     let ctx = h.ctx.clone();
     let key = h.state_mut().voice_test_talk_key(ASK, &ctx, true);
     assert_eq!(key, Some(agentbench::voice::Talk::Finish));
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     assert!(!h.state().hands_free_on(), "the talk key pauses it");
     let key = h.state_mut().voice_test_talk_key(ASK, &ctx, true);
     assert_eq!(key, Some(agentbench::voice::Talk::Start));
     until(&mut h, "the microphone to open again", |h| h.state().hands_free_on());
 
     h.state_mut().blank_chat_in_home();
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     assert!(!h.state().hands_free_on(), "leaving the chat closes the microphone");
     h.state_mut().open_supervisor();
     until(&mut h, "the microphone to open on return", |h| h.state().hands_free_on());
@@ -474,7 +474,7 @@ fn hands_free_refuses_speakers_and_asks_once_when_the_output_is_unknown() {
     until(&mut h, "the refusal", |h| h.state().voice_test_notice().is_some());
     let why = h.state().voice_test_notice().unwrap();
     assert!(why.contains("Built-in Audio") && why.contains("headphones"), "{why}");
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     assert!(!h.state().hands_free_on());
     shot(&mut h, "hands-free-refused-1280");
 

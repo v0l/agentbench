@@ -88,10 +88,12 @@ fn add_over_tls(size: [f32; 2], name: &str) {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_add_workspace_form();
     h.run_steps(3);
+    until_label(&mut h, "workstation");
     h.get_by_label("workstation").click();
     h.run_steps(2);
     h.event(egui::Event::Paste("tls box".into()));
     h.run_steps(2);
+    until_label(&mut h, "https://agentbench.example.com");
     h.get_by_label("https://agentbench.example.com").click();
     h.run_steps(2);
     h.event(egui::Event::Paste(s.url.clone()));
@@ -102,6 +104,7 @@ fn add_over_tls(size: [f32; 2], name: &str) {
     h.run_steps(2);
     h.event(egui::Event::Paste(TOKEN.into()));
     h.run_steps(3);
+    until_label(&mut h, "add");
     h.get_by_label("add").click();
     until_label(&mut h, "trust certificate");
     h.get_by_label_contains(&s.fp);
@@ -136,6 +139,7 @@ fn a_pairing_link_with_a_fingerprint_connects_without_asking() {
     h.run_steps(2);
     h.event(egui::Event::Paste(link));
     h.run_steps(3);
+    until_label(&mut h, "add");
     h.get_by_label("add").click();
     h.run_steps(3);
     let names = h.state().server_names();
@@ -187,10 +191,11 @@ fn a_changed_certificate_is_refused_and_trusting_the_new_one_needs_the_token_aga
     });
     h.get_by_label("settings").click();
     h.run_steps(3);
+    until(&mut h, "the node", |h| h.query_by_label_contains("the certificate changed").is_some());
     h.get_by_label_contains("the certificate changed");
     scroll_dialog(&mut h);
     h.get_by_label("trust new certificate").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().settings_server_pin(1).as_deref(), Some("AA:BB:CC"), "an empty token does not trust");
     h.get_by_label("token again").click();
     h.run_steps(2);
@@ -198,7 +203,7 @@ fn a_changed_certificate_is_refused_and_trusting_the_new_one_needs_the_token_aga
     h.run_steps(3);
     shot(&mut h, "retrust-clicked");
     h.get_by_label("trust new certificate").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().settings_server_pin(1).as_deref(), Some("AA:BB:CC"), "a wrong token does not trust");
     let retype = h.get_by_label("token again");
     retype.click();
@@ -206,8 +211,9 @@ fn a_changed_certificate_is_refused_and_trusting_the_new_one_needs_the_token_aga
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Paste(TOKEN.into()));
     h.run_steps(3);
+    until_label(&mut h, "trust new certificate");
     h.get_by_label("trust new certificate").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().settings_server_pin(1).as_deref(), Some(s.fp.as_str()));
     h.get_by_label("save").click();
     until(&mut h, "the workspace is up with the new pin", |h| h.state().server_statuses().iter().any(|(slot, up, _)| *slot == 1 && *up));
@@ -220,10 +226,12 @@ fn a_plain_http_workspace_on_another_machine_shows_the_warning() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_add_workspace_form();
     h.run_steps(3);
+    until_label(&mut h, "https://agentbench.example.com");
     h.get_by_label("https://agentbench.example.com").click();
     h.run_steps(2);
     h.event(egui::Event::Paste("http://10.9.9.9:7420".into()));
     h.run_steps(3);
+    until(&mut h, "the node", |h| h.query_by_label_contains("the token travels in clear").is_some());
     h.get_by_label_contains("the token travels in clear");
     assert_eq!(
         agentbench_core::pin::trust_of("http://10.9.9.9:7420", ""),

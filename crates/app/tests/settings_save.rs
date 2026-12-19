@@ -56,6 +56,7 @@ fn the_add_workspace_key_says_why_it_is_off_at_every_width() {
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_add_workspace_form();
         h.run_steps(3);
+        until_label(&mut h, "add");
         assert!(h.get_by_label("add").accesskit_node().is_disabled());
         h.get_by_label_contains("a server address and token needed");
     }
@@ -69,6 +70,7 @@ fn this_machine_saves_with_an_empty_agent_model_and_the_agent_page_says_what_it_
     assert!(save_is_enabled(&h));
     h.state_mut().settings_page("agent");
     h.run_steps(3);
+    until(&mut h, "the node", |h| h.query_by_label_contains("model address and name needed to save the agent").is_some());
     h.get_by_label_contains("model address and name needed to save the agent");
     shot(&mut h, "settings-agent-incomplete");
 }

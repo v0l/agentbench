@@ -171,6 +171,7 @@ fn clicking_a_bar_lists_the_top_contributors_and_opens_the_session() {
     assert!(h.query_by_label_contains("glm-server").is_none(), "a second click closes the list");
     h.get_by_label_contains("memory pressure").click();
     h.run_steps(4);
+    until(&mut h, "the node", |h| h.query_by_label_contains("open session").is_some());
     let open_key = h.get_by_label_contains("open session");
     open_key.click();
     h.run_steps(4);

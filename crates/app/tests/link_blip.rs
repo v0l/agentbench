@@ -20,7 +20,7 @@ fn one_failed_request_does_not_move_the_chat_at_any_width() {
         let before = chat_top(&h, s.id);
         shot(&mut h, &format!("link-normal-{}", size[0] as u32));
         h.state_mut().inject_reply(agentbench::client::Reply::Offline("timed out".into()));
-        h.run_steps(4);
+        run_settled(&mut h, 4);
         assert_ne!(h.state().link(), agentbench::app::Link::Connected);
         assert!(!h.state().link_needs_row(), "{size:?}: one failure took a row");
         assert_eq!(chat_top(&h, s.id), before, "{size:?}: one failure moved the chat");
@@ -88,6 +88,7 @@ fn the_content_stays_put_when_the_chip_row_opens() {
         h.state_mut().open_session(s.id, s.project_id);
         until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 60);
         h.run_steps(8);
+        until_label(&mut h, "Turn 11");
         let before = h.get_by_label("Turn 11").rect().top();
         h.event(egui::Event::PointerMoved(egui::pos2(size[0] * 0.5, size[1] * 0.4)));
         h.event(egui::Event::MouseWheel {
@@ -98,6 +99,7 @@ fn the_content_stays_put_when_the_chip_row_opens() {
             phase: egui::TouchPhase::Move,
         });
         h.run_steps(8);
+        until_label(&mut h, "Turn 11");
         let after = h.get_by_label("Turn 11").rect().top();
         println!("{size:?} Turn 11 top {before} -> {after}");
         assert_eq!(after - before, 40.0, "{size:?}: the row jumped, not just scrolled");
@@ -115,14 +117,14 @@ fn a_run_of_failures_shows_the_banner_row() {
     for _ in 0..2 {
         h.state_mut().inject_reply(agentbench::client::Reply::Offline("down".into()));
     }
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     assert!(h.state().link_needs_row());
     h.get_by_label_contains("reconnecting");
     shot(&mut h, "link-reconnecting-390");
     for _ in 0..4 {
         h.state_mut().inject_reply(agentbench::client::Reply::Offline("down".into()));
     }
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     assert!(h.state().link_needs_row());
     h.get_by_label_contains("offline");
     shot(&mut h, "link-offline-390");
@@ -147,6 +149,7 @@ fn the_latest_chip_never_covers_the_transcript() {
             phase: egui::TouchPhase::Move,
         });
         h.run_steps(8);
+        until_label(&mut h, "Autoscroll paused");
         let chip = h.get_by_label("Autoscroll paused").rect().union(h.get_by_label("latest").rect()).expand2(egui::vec2(8.0, 6.0));
         shot(&mut h, &format!("autoscroll-chip-{}", size[0] as u32));
         let bottom = h.state().transcript_view_bottom(s.id);
@@ -174,6 +177,7 @@ fn a_silent_server_shows_waiting_not_reconnecting_at_every_width() {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         h.run_steps(4);
+        until(&mut h, "the node", |h| h.query_by_label_contains("waiting for the server").is_some());
         h.get_by_label_contains("waiting for the server");
         assert!(h.state().link_needs_row() || size[0] > 600.0, "{size:?}: no row for the state");
         assert_eq!(h.state().failure_count(), 0, "{size:?}: waiting counted as a failure");
