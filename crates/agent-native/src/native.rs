@@ -5182,7 +5182,7 @@ mod tests {
             .collect()
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn bash_result_ends_with_the_cargo_lock_holder_while_it_waits() {
         use crate::lock_wait::tests::{flock_missing, hold, held};

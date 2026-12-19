@@ -148,6 +148,7 @@ pub(crate) mod tests {
         assert_eq!(contended(&entries, &HashSet::from([1])), None);
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) async fn until(mut ok: impl FnMut() -> bool) -> bool {
         for _ in 0..400 {
             if ok() {
@@ -158,6 +159,7 @@ pub(crate) mod tests {
         false
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn flock_missing() -> bool {
         let missing = std::process::Command::new("flock").arg("--version").output().is_err();
         if missing {
@@ -166,12 +168,14 @@ pub(crate) mod tests {
         missing
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn hold(lock: &std::path::Path) -> std::process::Child {
         use std::process::{Command, Stdio};
         std::fs::write(lock, "").unwrap();
         Command::new("flock").arg(lock).args(["sleep", "30"]).stdout(Stdio::null()).spawn().unwrap()
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) async fn held(lock: &std::path::Path) -> bool {
         until(|| {
             !std::process::Command::new("flock")
