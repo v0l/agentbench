@@ -184,6 +184,18 @@ mod tests {
     }
 
     #[test]
+    fn kills_are_counted_from_memory_events_because_the_local_file_stays_zero() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("memory.current"), "100").unwrap();
+        std::fs::write(d.path().join("memory.max"), "120").unwrap();
+        std::fs::write(d.path().join("memory.events"), "oom 6\noom_kill 5\n").unwrap();
+        std::fs::write(d.path().join("memory.events.local"), "oom 0\noom_kill 0\n").unwrap();
+        let m = read_dir(d.path()).unwrap();
+        assert_eq!(m.oom_kill, 5);
+        assert!(slice_was_the_limit(&m, 4, 50));
+    }
+
+    #[test]
     fn scopes_are_found_two_levels_down() {
         let d = tempfile::tempdir().unwrap();
         for (slice, scope, cur) in [("a.slice", "run-1.scope", "300"), ("b.slice", "run-2.scope", "900"), ("b.slice", "other.service", "5")] {
