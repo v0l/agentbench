@@ -16,7 +16,6 @@ All notable changes to Agentbench are listed here. The format follows
 - When a session you drive yourself ends a turn, the supervisor is told.
 - `switch_model` works for native agents.
 - Language servers without marker files are matched by file extension, and the disk sweep only removes worktrees agentbench created.
-- Several flaky tests were made steady, and the macOS and Windows builds of the server and app pass.
 
 ### Added
 - Linux archives include the desktop file and icon, and releases are published to the AUR.
