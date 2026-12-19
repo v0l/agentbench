@@ -2748,7 +2748,7 @@ fn the_recording_key_shows_time_meter_and_cancel_at_both_sizes() {
         open_home_row(&mut h);
         h.run_steps(3);
         h.state_mut().recording_held(7.0, 0.3, false);
-        h.run_steps(3);
+        until(&mut h, "the recording key", |h| h.query_by_label("speak").is_some());
         let key = h.get_by_label("speak");
         assert!(key.rect().right() <= size[0] && key.rect().bottom() <= size[1]);
         shot(&mut h, &format!("hold-recording-{tag}"));
@@ -4158,8 +4158,8 @@ fn skipping_the_onboarding_closes_it_and_it_stays_closed() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the onboarding", |h| h.state().onboarding_open());
     h.run_steps(30);
-    click_label(&mut h, "skip for now");
-    assert!(!h.state().onboarding_open());
+    click_settled(&mut h, "skip for now");
+    until(&mut h, "the onboarding to close", |h| !h.state().onboarding_open());
     until(&mut h, "it is saved", |_| rig.store.setting("onboarding").unwrap().as_deref() == Some("skipped"));
     let mut again = harness(rig.url.clone());
     until(&mut again, "the overview", |h| h.state().overview().is_some());
@@ -4196,8 +4196,8 @@ fn completing_the_onboarding_writes_a_working_default_and_does_not_show_again() 
     click_label(&mut h, "next");
     until(&mut h, "the last page", |h| h.state().onboarding_step() == "finish");
     shot(&mut h, "onboarding-finish");
-    click_label(&mut h, "finish");
-    assert!(!h.state().onboarding_open());
+    click_settled(&mut h, "finish");
+    until(&mut h, "the onboarding to close", |h| !h.state().onboarding_open());
 
     until(&mut h, "the setup to be marked done", |_| {
         rig.store.setting("onboarding").unwrap().as_deref() == Some("done")
@@ -4217,6 +4217,22 @@ fn completing_the_onboarding_writes_a_working_default_and_does_not_show_again() 
     std::thread::sleep(Duration::from_millis(300));
     again.run_steps(10);
     assert!(!again.state().onboarding_open(), "a finished setup is not shown again");
+}
+
+#[test]
+fn the_onboarding_state_is_never_asserted_right_after_a_fixed_frame_wait() {
+    let lines: Vec<&str> = include_str!("ui.rs").lines().collect();
+    let bad: Vec<usize> = lines
+        .windows(2)
+        .enumerate()
+        .filter(|(_, w)| {
+            w[0].contains("click_label(")
+                && w[1].trim_start().starts_with("assert")
+                && w[1].contains("onboarding_open()")
+        })
+        .map(|(i, _)| i + 2)
+        .collect();
+    assert!(bad.is_empty(), "wait with until before asserting the onboarding, lines {bad:?}");
 }
 
 #[test]
