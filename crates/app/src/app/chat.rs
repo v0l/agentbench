@@ -356,14 +356,16 @@ impl App {
                     );
                     let talk = supervisor && self.talk_state().is_some();
                     let narrow = ui.ctx().content_rect().width() < 600.0;
-                    if !(narrow && talk) {
+                    if !(narrow && talk) && (!self.narrow || chip_fits(ui, &project)) {
                         chip(ui, &project, if supervisor { TRACE } else { READOUT }, true).on_hover_text(&about);
                     }
                     if supervisor {
                         self.talk_chip(ui);
                     }
                     let model = s.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| s.agent.clone());
-                    chip(ui, &model, TRACE, false).on_hover_text("the model this chat runs on");
+                    if !self.narrow || chip_fits(ui, &model) {
+                        chip(ui, &model, TRACE, false).on_hover_text("the model this chat runs on");
+                    }
                     if let Some(left) = self.voice.closing_in(&self.speech_now()) {
                         chip(ui, &format!("closing in {:.0}...", left.ceil()), FAULT, true)
                             .on_hover_text("quiet for a while: keep talking to keep the take open");
