@@ -298,6 +298,7 @@ fn a_network_switch_mid_poll_keeps_waiting_until_the_transport_says_dead() {
         assert!(matches!(next(&mut c), agentbench::client::Reply::Overview(_)));
     }
     generation.fetch_add(1, Ordering::SeqCst);
+    while rx.try_recv().is_ok() {}
     c.watch(i64::MAX >> 1);
     assert!(rx.recv_timeout(Duration::from_secs(3)).is_err(), "a stalled network is not a dead peer");
     assert!(c.poll().is_empty());
@@ -2936,8 +2937,10 @@ fn take_control_releases_a_child_and_hand_back_adopts_it() {
     h.get_by_label_contains("Fix the login loop").click_secondary();
     h.run_steps(2);
     h.get_by_label("hand back to supervisor").click();
-    until(&mut h, "the adoption", |_| rig.store.session(fix.id).unwrap().parent == Some(boss.id));
-    assert!(!rig.store.session(fix.id).unwrap().released);
+    until(&mut h, "the adoption", |_| {
+        let s = rig.store.session(fix.id).unwrap();
+        s.parent == Some(boss.id) && !s.released
+    });
 }
 
 #[test]
