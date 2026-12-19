@@ -1523,6 +1523,9 @@ pub fn autopilot_text(a: &agentbench_core::AutopilotState) -> String {
     if let Some(s) = a.slots_line() {
         out.push_str(&format!("\n{s}"));
     }
+    if !a.workers_slice.is_empty() {
+        out.push_str(&format!("\n{}", a.workers_slice));
+    }
     if !a.pressure_intentional.is_empty() {
         out.push_str(&format!("\nintentional load: {}", a.pressure_intentional.join(", ")));
     }

@@ -263,6 +263,7 @@ impl Jobs {
             Some(mb) if scoped => scope::wrap_in(cmd, mb, crate::cap::slice_for(session).as_deref()),
             _ => cmd,
         };
+        let oom_before = if scoped { crate::slicemem::oom_kills_now() } else { None };
         let mut child = cmd.spawn().map_err(|e| format!("bash: {e}"))?;
         spawn::track(&child, if cfg!(windows) { limits.memory_mb } else { None });
         spawn::feed(&mut child, input);
@@ -325,7 +326,12 @@ impl Jobs {
             for r in readers {
                 let _ = tokio::time::timeout(Duration::from_secs(2), r).await;
             }
-            if let Some(used) = by_cap.filter(|_| !lock(&watch_out).stopped) {
+            let slice_oom = by_cap
+                .filter(|_| over.is_none() && !lock(&watch_out).stopped)
+                .and_then(|_| crate::slicemem::killed_note_since(oom_before));
+            if let Some(note) = slice_oom {
+                lock(&watch_out).killed = Some(note);
+            } else if let Some(used) = by_cap.filter(|_| !lock(&watch_out).stopped) {
                 lock(&watch_out).killed =
                     Some(format!("killed: used {} MB, over memory_mb {cap}", used.max(cap)));
             }
