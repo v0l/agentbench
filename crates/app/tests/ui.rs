@@ -353,10 +353,10 @@ fn without_a_local_server_the_window_asks_where_to_connect() {
         .build_eframe(|cc| App::new(&cc.egui_ctx, None, None));
     drop(build);
     assert!(!h.state().is_local());
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert_eq!(h.state().settings_loaded(), Some(false), "the settings open by themselves");
     h.key_press(egui::Key::Escape);
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert!(h.state().settings_loaded().is_some(), "and cannot be closed with nowhere to go");
     h.state_mut().settings_set_server(&rig.url, TOKEN);
     h.state_mut().settings_save();
@@ -437,8 +437,10 @@ fn a_new_chat_offers_a_dropdown_for_any_agent_that_lists_models() {
     h.state_mut().pick_fresh_agent("lister");
     until(&mut h, "its models", |h| h.state().models_for("lister") == Some(2));
     h.run_steps(3);
+    until_label(&mut h, "choose model");
     h.get_by_label("choose model").click();
     h.run_steps(4);
+    until_label(&mut h, "SELECT MODEL");
     h.get_by_label("SELECT MODEL");
     h.get_by_label("2 MODELS");
     shot(&mut h, "agent-model-picker");
@@ -760,7 +762,7 @@ fn a_stop_whose_notice_row_arrives_before_the_reply_leaves_no_delivered_copy_in_
             vec![text.to_string()],
             vec![id],
         ));
-        a.run_steps(3);
+        run_settled(&mut a, 3);
         assert_eq!(a.state().pending_sends(s.id), 0, "{tag}");
         assert_eq!(
             a.state().delivered_count(s.id),
@@ -1062,6 +1064,7 @@ fn several_questions_are_answered_together_with_multiple_choice() {
     h.run_steps(2);
     h.event(egui::Event::Text("no".into()));
     h.run_steps(2);
+    until_label(&mut h, "send answers");
     h.get_by_label("send answers").click();
     h.run_steps(5);
     until_quiet(&mut h, "the reply", |h| h.state().transcript_len(s.id) >= 3);
@@ -1207,6 +1210,7 @@ fn clicking_a_session_in_the_tree_opens_it() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.run_steps(3);
+    until_label(&mut h, "chat say hello");
     h.get_by_label("chat say hello").click();
     h.run_steps(3);
     let hello = rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
@@ -1518,6 +1522,7 @@ fn a_model_refusal_shows_in_the_chat() {
     h.state_mut().open_session(s.id, s.project_id);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 2);
     h.run_steps(3);
+    until(&mut h, "the reply", |h| h.query_by_label_contains("I can't help with that.").is_some());
     h.get_by_label_contains("I can't help with that.");
 }
 
@@ -1603,7 +1608,7 @@ fn scrolled_to_the_top(
         modifiers: egui::Modifiers::NONE,
         phase: egui::TouchPhase::Move,
     });
-    h.run_steps(6);
+    run_settled(h, 6);
     assert!(!h.state().follows(session), "the chat is scrolled up");
 }
 
@@ -1618,7 +1623,7 @@ fn end_scrolls_the_chat_to_the_latest_message() {
     h.run_steps(3);
     scrolled_to_the_top(&mut h, egui::pos2(800.0, 300.0), s.id);
     arrow(&mut h, egui::Key::End);
-    h.run_steps(30);
+    run_settled(&mut h, 30);
     assert!(h.state().follows(s.id), "end brings the chat back to the bottom");
 }
 
@@ -1635,7 +1640,7 @@ fn on_a_phone_the_latest_key_scrolls_a_chat_to_the_bottom() {
     scrolled_to_the_top(&mut h, egui::pos2(225.0, 400.0), s.id);
     shot(&mut h, "phone-latest");
     h.get_by_label("latest").click();
-    h.run_steps(30);
+    run_settled(&mut h, 30);
     assert!(h.state().follows(s.id), "the key brings the chat back to the bottom");
     assert!(h.query_by_label("latest").is_none(), "the key goes once at the bottom");
 }
@@ -1650,19 +1655,21 @@ fn on_a_phone_the_project_list_is_a_drawer_behind_a_hamburger() {
     shot(&mut h, "phone");
     h.get_by_label("projects").click();
     h.run_steps(3);
+    until_label(&mut h, "add project");
     h.get_by_label("add project");
     shot(&mut h, "phone-drawer");
     assert!(h.state().drawer_open());
     // A tap on the backdrop, right of the drawer, puts it away.
     click(&mut h, 440.0, 600.0);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(!h.state().drawer_open(), "tapping outside closes it");
     assert!(h.query_by_label("add project").is_none());
     // Picking a chat closes it too, and opens the chat.
     h.get_by_label("projects").click();
     h.run_steps(3);
+    until_label(&mut h, "chat say hello");
     h.get_by_label("chat say hello").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(!h.state().drawer_open(), "picking a chat closes the drawer");
     assert!(h.state().open().is_some(), "and opens it");
 }
@@ -1736,8 +1743,9 @@ fn on_a_phone_the_drawer_holds_real_long_chips_and_titles() {
             h.state().overview().and_then(|o| o.usage.as_ref()).is_some_and(|u| u.quotas.len() >= 2)
         });
         h.run_steps(3);
+        until_label(&mut h, "projects");
         h.get_by_label("projects").click();
-        h.run_steps(5);
+        run_settled(&mut h, 5);
         assert!(h.state().drawer_open());
         shot(&mut h, &format!("phone-drawer-real-{}x{}-{scale}-{ppp}", size[0], size[1]));
         let drawer_w = (size[0] - 48.0).min(360.0);
@@ -1865,7 +1873,7 @@ fn a_pairing_survives_a_process_killed_without_saving() {
         h
     };
     let mut first = pairing_app(file.clone());
-    first.run_steps(2);
+    run_settled(&mut first, 2);
     assert_eq!(first.state().settings_loaded(), Some(false), "nothing paired yet");
     let link = agentbench_core::pairing::Pairing { url: rig.url.clone(), token: TOKEN.into(), ..Default::default() };
     let ctx = first.ctx.clone();
@@ -1874,7 +1882,7 @@ fn a_pairing_survives_a_process_killed_without_saving() {
     std::mem::forget(first);
 
     let mut second = pairing_app(file);
-    second.run_steps(2);
+    run_settled(&mut second, 2);
     assert_eq!(second.state().settings_loaded(), None, "the connect screen came back");
     until(&mut second, "the overview", |h| h.state().overview().is_some());
 }
@@ -2068,6 +2076,7 @@ fn a_long_model_list_is_a_filterable_dropdown() {
     h.run_steps(3);
     h.event(egui::Event::Text("model-04321".into()));
     h.run_steps(3);
+    until_label(&mut h, "1 OF 5000 MODELS");
     h.get_by_label("1 OF 5000 MODELS");
     shot(&mut h, "model-filtered");
     h.key_press(egui::Key::Enter);
@@ -2146,7 +2155,7 @@ fn slash_shows_the_commands_and_new_opens_a_fresh_chat() {
     h.event(egui::Event::Text("new".into()));
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().open(), None, "/new leaves the chat for a fresh one");
     assert!(rig.store.session(session.id).is_ok(), "the old chat is kept");
 }
@@ -2219,7 +2228,7 @@ fn new_chat_stays_blank_while_other_agents_work() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().blank_chat_here();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().open(), None, "new chat starts blank");
     let mut other = agentbench::client::Client::new(
         agentbench::client::Server::new(rig.url.clone(), TOKEN),
@@ -2259,7 +2268,7 @@ fn each_new_chat_from_the_tree_is_a_new_session() {
         });
         h.run_steps(3);
         open_home_row(&mut h);
-        h.run_steps(3);
+        run_settled(&mut h, 3);
         assert_eq!(h.state().open(), None, "{word}: the row opens a blank chat");
         // Let the overview refresh; a blank chat must not attach itself to an old session.
         let start = Instant::now();
@@ -2311,7 +2320,7 @@ fn a_new_chat_after_a_deleted_one_shows_none_of_its_messages() {
     let id = h.state().open().unwrap();
     assert_ne!(id, old.id, "a new chat never takes a deleted chat's id");
     until(&mut h, "its reply", |h| h.state().transcript_len(id) >= 2);
-    h.run_steps(5);
+    run_settled(&mut h, 5);
     assert_eq!(h.state().transcript_len(id), 2, "only this chat's own messages");
 }
 
@@ -2326,7 +2335,7 @@ fn a_dropped_picture_is_sent_with_the_message_and_shown_in_the_chat() {
     drop_file(&mut h, "notes.bin", vec![1, 2, 3]);
     until(&mut h, "both files in the composer", |h| h.state().pending_files() == 2);
     h.get_by_label("remove notes.bin").click();
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert_eq!(h.state().pending_files(), 1);
     shot(&mut h, "composer-attachment");
     type_in_composer(&mut h, 800.0, 330.0, "what is this");
@@ -2368,7 +2377,7 @@ fn the_composer_keeps_focus_when_a_file_is_attached() {
     drop_file(&mut h, "pasted.png", png(64, 40));
     until(&mut h, "the picture in the composer", |h| h.state().pending_files() == 1);
     h.event(egui::Event::Text(" two".into()));
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert_eq!(h.state().draft_of(session.id), "one two", "typing carries on after the paste");
 }
 
@@ -2448,13 +2457,13 @@ fn keyboard_edits_compose_shrink_commit_and_delete_in_the_composer() {
         ("0 0\nsay hel", "say hel"),
     ] {
         agentbench::system::ime_from_keyboard(&ctx, line);
-        h.run_steps(2);
+        run_settled(&mut h, 2);
         assert_eq!(h.state().draft_of(session.id), want, "after the keyboard sent {line:?}");
     }
     agentbench::system::ime_from_keyboard(&ctx, "7 7\nsay hel");
     h.run_steps(2);
     h.event(egui::Event::Text("p".into()));
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert_eq!(h.state().draft_of(session.id), "say help", "typing lands where the keyboard put the cursor");
     assert_eq!(
         agentbench::system::ime_keyboard(&ctx),
@@ -2673,6 +2682,7 @@ fn the_voice_conversation_row_fits_at_both_sizes() {
         h.run_steps(4);
         shot(&mut h, &format!("converse-settings-{tag}"));
         for label in ["voice mode", "F9"] {
+            until_label(&mut h, label);
             let n = h.get_by_label(label);
             assert!(n.rect().right() <= size[0], "{label} runs off a {tag} screen");
         }
@@ -2718,6 +2728,7 @@ fn hold_to_talk_is_a_speech_setting_at_both_sizes() {
         until(&mut h, "the settings", |h| h.state().settings_loaded() == Some(true));
         h.run_steps(4);
         shot(&mut h, &format!("hold-settings-{tag}"));
+        until_label(&mut h, "hold to talk");
         h.get_by_label("hold to talk");
     }
 }
@@ -2755,6 +2766,7 @@ fn the_recording_key_shows_time_meter_and_cancel_at_both_sizes() {
         shot(&mut h, &format!("hold-recording-{tag}"));
         h.state_mut().recording_held(7.0, 0.3, true);
         h.run_steps(3);
+        until_label(&mut h, "speak");
         let key = h.get_by_label("speak");
         assert!(key.rect().right() <= size[0] && key.rect().bottom() <= size[1]);
         shot(&mut h, &format!("hold-cancel-{tag}"));
@@ -2814,21 +2826,21 @@ fn opening_a_chat_replaces_the_focused_tile() {
         h.state_mut().focus_tile(at);
         h.state_mut().open_session(*sid, project);
     }
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().shown(), id[..4].to_vec(), "one chat per tile");
     shot(&mut h, "grid");
 
     // A click on another chat replaces the chat in the focused tile and leaves the rest.
     h.state_mut().focus_tile(1);
     h.state_mut().open_session(id[4], project);
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert_eq!(h.state().shown(), vec![id[0], id[4], id[2], id[3]]);
     assert_eq!(h.state().open(), Some(id[4]));
     assert_eq!(h.state().focused_tile(), 1);
 
     // A chat already on screen is only focused; nothing is replaced.
     h.state_mut().open_session(id[3], project);
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert_eq!(h.state().shown(), vec![id[0], id[4], id[2], id[3]]);
     assert_eq!(h.state().open(), Some(id[3]));
     assert_eq!(h.state().focused_tile(), 3);
@@ -2870,19 +2882,20 @@ fn clicking_a_chat_in_the_list_replaces_the_focused_tile() {
     let hello = all.iter().find(|s| s.title == "say hello").unwrap().id;
     let fix = all.iter().find(|s| s.title == "#3 Fix the login loop").unwrap().id;
     h.get_by_label("chat say hello").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().tile_chat(0), Some(hello));
     // Focus the empty second tile, then click another chat: it fills that tile.
     h.state_mut().focus_tile(1);
     h.run_steps(2);
+    until_label(&mut h, "chat #3 Fix the login loop");
     h.get_by_label("chat #3 Fix the login loop").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().tile_chat(0), Some(hello));
     assert_eq!(h.state().tile_chat(1), Some(fix));
     // With the first tile focused, the same click replaces it.
     h.state_mut().focus_tile(0);
     h.get_by_label("chat #3 Fix the login loop").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().focused_tile(), 1, "it was already on screen, so it only took focus");
     shot(&mut h, "columns");
 }
@@ -2897,12 +2910,13 @@ fn a_child_session_shows_a_parent_chip_that_opens_the_parent() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.run_steps(3);
+    until_label(&mut h, "chat #3 Fix the login loop");
     h.get_by_label("chat #3 Fix the login loop").click();
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     assert_eq!(h.state().tile_chat(h.state().focused_tile()), Some(fix.id));
     assert!(h.query_by_label_contains("1 children").is_none(), "the child has none");
     click_label(&mut h, "parent say hello");
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     assert_eq!(h.state().tile_chat(h.state().focused_tile()), Some(parent.id));
     assert!(h.query_by_label_contains("1 children").is_some(), "the parent counts its child");
 }
@@ -2929,6 +2943,7 @@ fn take_control_releases_a_child_and_hand_back_adopts_it() {
 
     h.get_by_label("chat #3 Fix the login loop").click_secondary();
     h.run_steps(8);
+    until_label(&mut h, "take control");
     h.get_by_label("take control").click();
     until(&mut h, "the release", |_| rig.store.session(fix.id).unwrap().released);
     assert_eq!(rig.store.session(fix.id).unwrap().parent, None);
@@ -2936,6 +2951,7 @@ fn take_control_releases_a_child_and_hand_back_adopts_it() {
 
     h.get_by_label_contains("Fix the login loop").click_secondary();
     h.run_steps(2);
+    until_label(&mut h, "hand back to supervisor");
     h.get_by_label("hand back to supervisor").click();
     until(&mut h, "the adoption", |_| {
         let s = rig.store.session(fix.id).unwrap();
@@ -3022,7 +3038,7 @@ fn the_quota_countdown_is_visible_without_hover_on_phones() {
         shot(&mut h, &format!("quota-chips-{width}"));
         h.get_by_label_contains("36% resets 4h12m").click();
         h.run_steps(3);
-        h.get_by_label_contains("updated 10 min ago");
+        until(&mut h, "the node", |h| h.query_by_label_contains("updated 10 min ago").is_some());
         shot(&mut h, &format!("quota-sheet-{width}"));
         assert!(h.get_all_by_label_contains("UTC").count() >= 2);
         h.get_by_label("close").click();
@@ -3069,10 +3085,10 @@ fn closing_a_tiled_chat_leaves_its_tile_empty() {
     h.state_mut().open_session(all[0].id, all[0].project_id);
     h.state_mut().focus_tile(1);
     h.state_mut().open_session(all[1].id, all[1].project_id);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().shown(), vec![all[0].id, all[1].id]);
     h.state_mut().forget_chat(all[1].id);
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert_eq!(h.state().shown(), vec![all[0].id]);
     assert_eq!(h.state().tile_chat(1), None);
     assert_eq!(h.state().open(), None, "the focused tile is now the empty one");
@@ -3387,11 +3403,11 @@ fn a_grid_of_any_columns_by_rows_holds_that_many_chats() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().set_grid(Grid::new(4, 3));
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().grid().dims(), (4, 3));
     assert_eq!(h.state().grid().slots(), 12);
     h.state_mut().focus_tile(11);
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert_eq!(h.state().focused_tile(), 11);
 }
 
@@ -3401,11 +3417,13 @@ fn the_layout_key_opens_a_board_that_sets_columns_and_rows() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.run_steps(3);
+    until_label(&mut h, "layout");
     h.get_by_label("layout").click();
     h.run_steps(12);
+    until_label(&mut h, "layout");
     let key = h.get_by_label("layout").rect();
     click(&mut h, key.left() + 2.0 * 23.0 - 10.0 + 8.0, key.bottom() + 8.0 + 2.0 * 23.0 - 10.0 + 4.0);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().grid().dims(), (2, 2));
 }
 
@@ -3416,7 +3434,7 @@ fn new_chat_opens_a_modal_that_picks_the_project() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.run_steps(3);
     click(&mut h, 1220.0, 23.0);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.state().starting(), "the start modal is open");
     assert!(h.query_all_by_label_contains("project").count() >= 1, "the modal asks for a project");
     assert!(h.query_all_by_label_contains("START").count() >= 1, "and has a start key");
@@ -3446,10 +3464,10 @@ fn ctrl_n_opens_the_new_chat_modal() {
     let rig = rig();
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(!h.state().starting());
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.state().starting());
 }
 
@@ -3460,11 +3478,11 @@ fn f1_opens_and_closes_the_help() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.run_steps(3);
     h.key_press(egui::Key::F1);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.state().helping());
     shot(&mut h, "help");
     h.key_press(egui::Key::F1);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(!h.state().helping());
 }
 
@@ -3499,7 +3517,7 @@ fn the_supervisor_chat_shows_the_autopilot_and_pauses_it_with_one_click() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.get_by_label("supervisor").click();
     until(&mut h, "the supervisor chat", |h| h.state().supervisor_chat().is_some());
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().autopilot().map(|a| a.enabled), Some(false));
     assert!(h.query_by_label_contains("autopilot").is_some(), "the loop state shows");
     h.get_by_label("autopilot toggle").click();
@@ -3700,7 +3718,7 @@ fn a_project_is_renamed_from_the_chat_menu_modal() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().rename_project_from_chat(sid);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.state().rename_project_open());
     shot(&mut h, "projects-rename");
     h.event(egui::Event::Key {
@@ -3712,6 +3730,7 @@ fn a_project_is_renamed_from_the_chat_menu_modal() {
     });
     h.event(egui::Event::Text("Billing".into()));
     h.run_steps(2);
+    until_label(&mut h, "save name");
     h.get_by_label("save name").click();
     until(&mut h, "the new name", |_| rig.store.project(project.id).unwrap().name == "Billing");
     until(&mut h, "the modal closes", |h| !h.state().rename_project_open());
@@ -3816,7 +3835,7 @@ fn a_chat_is_renamed_from_its_menu_modal() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.run_steps(3);
     h.state_mut().start_rename_chat(sid);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.state().rename_chat_open());
     shot(&mut h, "rename-chat");
     h.event(egui::Event::Key {
@@ -3827,7 +3846,7 @@ fn a_chat_is_renamed_from_its_menu_modal() {
         modifiers: egui::Modifiers::COMMAND,
     });
     h.event(egui::Event::Text("Greetings".into()));
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert!(h.state().rename_chat_open());
     h.run_steps(3);
     h.key_press(egui::Key::Enter);
@@ -3849,11 +3868,11 @@ fn a_chat_can_be_opened_in_a_chosen_tile() {
     h.state_mut().set_grid(Grid::Six);
     h.run_steps(3);
     h.state_mut().open_in_tile(sid, 4);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().tile_chat(4), Some(sid));
     assert_eq!(h.state().focused_tile(), 4);
     h.state_mut().open_in_tile(sid, 1);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().tile_chat(1), Some(sid));
     assert_eq!(h.state().tile_chat(4), None, "a chat lives in one tile only");
 }
@@ -3866,6 +3885,7 @@ fn the_chat_menu_shows_a_board_of_tiles() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().set_grid(Grid::new(3, 2));
     h.run_steps(3);
+    until_label(&mut h, "chat say hello");
     let pos = h.get_by_label("chat say hello").rect().center();
     h.event(egui::Event::PointerMoved(pos));
     h.step();
@@ -4151,7 +4171,7 @@ fn a_server_with_a_model_already_set_does_not_show_the_onboarding() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.run_steps(20);
     std::thread::sleep(Duration::from_millis(300));
-    h.run_steps(10);
+    run_settled(&mut h, 10);
     assert!(!h.state().onboarding_open());
 }
 
@@ -4168,7 +4188,7 @@ fn skipping_the_onboarding_closes_it_and_it_stays_closed() {
     until(&mut again, "the overview", |h| h.state().overview().is_some());
     again.run_steps(20);
     std::thread::sleep(Duration::from_millis(300));
-    again.run_steps(10);
+    run_settled(&mut again, 10);
     assert!(!again.state().onboarding_open(), "a skipped setup is not shown again");
 }
 
@@ -4218,24 +4238,37 @@ fn completing_the_onboarding_writes_a_working_default_and_does_not_show_again() 
     until(&mut again, "the overview", |h| h.state().overview().is_some());
     again.run_steps(20);
     std::thread::sleep(Duration::from_millis(300));
-    again.run_steps(10);
+    run_settled(&mut again, 10);
     assert!(!again.state().onboarding_open(), "a finished setup is not shown again");
 }
 
-#[test]
-fn the_onboarding_state_is_never_asserted_right_after_a_fixed_frame_wait() {
-    let lines: Vec<&str> = include_str!("ui.rs").lines().collect();
-    let bad: Vec<usize> = lines
+fn fixed_wait_then_state_assertions(source: &str) -> Vec<usize> {
+    let lines: Vec<&str> = source.lines().collect();
+    lines
         .windows(2)
         .enumerate()
         .filter(|(_, w)| {
-            w[0].contains("click_label(")
-                && w[1].trim_start().starts_with("assert")
-                && w[1].contains("onboarding_open()")
+            let next = w[1].trim_start();
+            w[0].contains(".run_steps(")
+                && ((next.starts_with("assert") && (next.contains("state()") || next.contains("store.")))
+                    || next.contains(".get_by_label"))
         })
         .map(|(i, _)| i + 2)
-        .collect();
-    assert!(bad.is_empty(), "wait with until before asserting the onboarding, lines {bad:?}");
+        .collect()
+}
+
+#[test]
+fn app_state_is_never_asserted_right_after_a_fixed_frame_wait() {
+    let bad = fixed_wait_then_state_assertions(include_str!("ui.rs"));
+    assert!(bad.is_empty(), "use run_settled or until before asserting state, lines {bad:?}");
+}
+
+#[test]
+fn the_fixed_frame_scan_flags_the_onboarding_test_as_it_was_before_the_fix() {
+    let before = "    click_label(&mut h, \"finish\");\n    h.run_steps(3);\n    assert!(!h.state().onboarding_open());\n";
+    assert_eq!(fixed_wait_then_state_assertions(before), vec![3]);
+    let voice = "    h.run_steps(4);\n    let n = h.get_by_label(\"F9\");\n";
+    assert_eq!(fixed_wait_then_state_assertions(voice), vec![2]);
 }
 
 #[test]
@@ -4320,6 +4353,7 @@ fn a_session_with_no_plan_says_so_in_its_details() {
     h.state_mut().open_session(linked.id, linked.project_id);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(linked.id) == 1);
     h.run_steps(3);
+    until(&mut h, "the node", |h| h.query_by_label_contains("no plan after 15").is_some());
     h.get_by_label_contains("no plan after 15");
 }
 
@@ -4355,6 +4389,7 @@ fn the_paste_menu_puts_the_system_clipboard_into_the_composer() {
     h.run_steps(2);
     right_click(&mut h, at.x, at.y);
     h.run_steps(2);
+    until_label(&mut h, "PASTE");
     h.get_by_label("PASTE").click();
     h.run_steps(4);
     agentbench::system::stand_in_clipboard(None);
@@ -4377,7 +4412,7 @@ fn text_from_the_keyboard_and_a_paste_event_both_land_in_the_composer() {
     h.event(egui::Event::Text("typed ".into()));
     h.run_steps(2);
     h.event(egui::Event::Paste("pasted".into()));
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert_eq!(h.state().draft_of(session.id), "committed typed pasted");
 }
 
@@ -4447,6 +4482,7 @@ fn the_paste_menu_fills_a_question_answer_field() {
     agentbench::system::stand_in_clipboard(Some("pasted answer"));
     h.query_all_by_role(egui::accesskit::Role::TextInput).last().unwrap().click_secondary();
     h.run_steps(2);
+    until_label(&mut h, "PASTE");
     h.get_by_label("PASTE").click();
     h.run_steps(4);
     agentbench::system::stand_in_clipboard(None);
@@ -4502,14 +4538,14 @@ fn the_open_key_shows_an_image_large_and_zooms_it() {
     let fit = h.state().viewer_scale();
     assert!(fit > 0.0);
     h.get_by_label("zoom in").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.state().viewer_scale() > fit, "{} vs {fit}", h.state().viewer_scale());
     h.get_by_label("100%").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!((h.state().viewer_scale() - 1.0).abs() < 1e-3);
     shot(&mut h, "viewer-image");
     h.key_press(egui::Key::Escape);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(!h.state().viewer_open());
 }
 
@@ -4526,7 +4562,7 @@ fn the_open_key_shows_a_text_file_and_marks_a_big_one_truncated() {
     assert!(h.get_all_by_label("copy").count() >= 1);
     shot(&mut h, "viewer-code");
     h.key_press(egui::Key::Escape);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(!h.state().viewer_open());
 
     let big = "x".repeat((1 << 20) + 100);
@@ -4555,7 +4591,7 @@ fn copy_on_a_sent_text_file_puts_its_text_on_the_clipboard() {
         h.step();
         std::thread::sleep(Duration::from_millis(30));
     }
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.state().notice().is_some_and(|(_, n)| n.contains("Copied notes.txt")), "{:?}", h.state().notice());
     shot(&mut h, "copied-phone");
     agentbench::system::stand_in_clipboard(None);
@@ -4597,10 +4633,12 @@ fn the_vision_panel_draws_saves_and_restores() {
     until(&mut h, "the panel", |h| h.state().vision_open() == Some(project.id));
     h.get_by_label("add goal").click();
     h.run_steps(3);
+    until_label(&mut h, "vision summary");
     h.get_by_label("vision summary").click();
     h.run_steps(2);
     h.event(egui::Event::Text("A fast tracker".into()));
     h.run_steps(3);
+    until_label(&mut h, "goal text");
     h.get_by_label("goal text").click();
     h.run_steps(2);
     h.event(egui::Event::Text("fast boards".into()));
@@ -4642,11 +4680,13 @@ fn an_issue_card_shows_its_goal_and_the_board_groups_by_goal() {
     until(&mut h, "the overview", |h| h.state().overview().is_some_and(|o| o.list_issues.len() == 3));
     click(&mut h, 283.0, 20.0);
     h.run_steps(3);
+    until_label(&mut h, "goal speed");
     h.get_by_label("goal speed");
     h.get_by_label("off vision");
     shot(&mut h, "goal-chips");
     h.state_mut().group_by_goal();
     h.run_steps(3);
+    until(&mut h, "the node", |h| h.query_by_label_contains("speed 1").is_some());
     h.get_by_label_contains("speed 1");
     h.get_by_label_contains("no goal 1");
     h.get_by_label_contains("off vision 1");
@@ -4668,6 +4708,7 @@ fn an_issue_card_says_what_it_is_waiting_on() {
     until(&mut h, "the overview", |h| h.state().issues_tagged().iter().any(|i| !i.waiting_on.is_empty()));
     click(&mut h, 283.0, 20.0);
     h.run_steps(3);
+    until(&mut h, "the node", |h| h.query_by_label_contains(&format!("waiting on #{}", first.id)).is_some());
     h.get_by_label(&format!("waiting on #{}", first.id));
 }
 
@@ -4706,6 +4747,7 @@ fn the_issue_detail_lists_dependencies_and_edits_them() {
     click_label(&mut h, &format!("#{spare} Zeta spare"));
     until(&mut h, "the dependency to be added", |h| h.state().issues_tagged().iter().any(|i| i.id == mid && i.depends_on.contains(&spare)));
     h.run_steps(3);
+    until(&mut h, "the dependency row", |h| h.query_by_label_contains(&format!("#{spare} (backlog)")).is_some());
     h.get_by_label_contains(&format!("#{spare} (backlog)"));
     click_label(&mut h, &format!("x #{base}"));
     until(&mut h, "the dependency to be removed", |h| h.state().issues_tagged().iter().any(|i| i.id == mid && i.depends_on == [spare]));
@@ -4968,6 +5010,7 @@ fn pasting_a_connect_link_into_add_workspace_fills_the_form_in_one_go() {
     h.run_steps(2);
     h.event(egui::Event::Paste(link));
     h.run_steps(3);
+    until_label(&mut h, "add");
     h.get_by_label("add").click();
     h.run_steps(3);
     let names = h.state().server_names();
@@ -5244,6 +5287,7 @@ fn each_workspaces_supervisor_is_reached_from_its_own_view() {
     }
     h.get_by_label("workspace desktop").click();
     h.run_steps(3);
+    until_label(&mut h, "workspace desktop");
     h.get_by_label("workspace desktop");
     until(&mut h, "the first view", |h| h.state().view() == Some(0));
     h.get_by_label("supervisor").click();
@@ -5260,6 +5304,7 @@ fn the_home_view_has_a_supervisor_switcher_that_defaults_to_the_first_workspace(
     assert_eq!(h.state().home_supervisor(), 0);
     h.state_mut().pick_supervisor(1);
     h.run_steps(3);
+    until_label(&mut h, "supervisor");
     h.get_by_label("supervisor").click();
     until(&mut h, "the second supervisor", |h| {
         h.state().supervisor_chat().is_some_and(|s| second.store.session(s).is_ok())
@@ -5277,6 +5322,7 @@ fn a_proposal_card_from_the_second_workspace_is_answered_there() {
     let (before_first, before_second) = (first.store.projects().unwrap().len(), second.store.projects().unwrap().len());
     let mut h = two_servers(&first, &second);
     until(&mut h, "both overviews", both_loaded);
+    until(&mut h, "the proposal card", |h| h.query_by_label_contains("needs you [workstation] proposal").is_some());
     h.get_by_label_contains("needs you [workstation] proposal");
     h.state_mut().open_proposals_of(1);
     let id = agentbench::hub::tag(1, raw);
@@ -5548,11 +5594,11 @@ fn the_projects_list_filters_and_sorts() {
     let mut h = harness(rig.url.clone());
     open_projects(&mut h);
     h.state_mut().set_project_query("zzz-nothing");
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert!(h.state().listed_projects().is_empty());
     assert!(h.query_by_label("open project demo").is_none());
     h.state_mut().set_project_query("dem");
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert_eq!(h.state().listed_projects().len(), 1);
     h.state_mut().set_project_query("");
     h.state_mut().set_project_sort("most open issues");
@@ -5570,7 +5616,7 @@ fn clicking_a_project_opens_its_view_with_goals_agents_and_notes() {
     let mut h = harness_at(rig.url.clone(), [1280.0, 1400.0]);
     open_projects(&mut h);
     h.get_by_label("open project demo").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().project_view(), Some(id));
     until(&mut h, "the notes", |h| h.state().project_notes_len(id) == 1);
     shot(&mut h, "project-view");
@@ -5581,9 +5627,10 @@ fn clicking_a_project_opens_its_view_with_goals_agents_and_notes() {
     h.get_by_label("A hosted service");
     h.get_by_label("TESTS").click();
     h.run_steps(2);
+    until_label(&mut h, "run cargo test");
     h.get_by_label("run cargo test");
     h.get_by_label("all projects").click();
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert_eq!(h.state().project_view(), None);
 }
 
@@ -5659,11 +5706,12 @@ fn the_settings_restart_the_server_after_asking_and_fit_a_phone() {
         h.state_mut().open_settings_page("general");
         h.run_steps(2);
         until(&mut h, "the restart settings", |h| h.state().settings_restart().is_some());
-        h.run_steps(3);
+        run_settled(&mut h, 3);
         assert_eq!(h.state().settings_restart().unwrap().drain_secs, 600);
         let tag = size[0] as u32;
         h.get_by_label("restart server").scroll_to_me();
         h.run_steps(3);
+        until_label(&mut h, "restart server");
         h.get_by_label("restart server").click();
         h.run_steps(3);
         shot(&mut h, &format!("settings-restart-{tag}"));
@@ -5717,6 +5765,7 @@ fn the_settings_list_web_search_providers_and_test_them_at_every_width() {
         assert!(names.starts_with(&["Local SearXNG"]), "{names:?}");
         h.get_by_label("test search").scroll_to_me();
         h.run_steps(3);
+        until_label(&mut h, "test search");
         h.get_by_label("test search").click();
         until(&mut h, "the test search", |h| h.state().settings_web_test().is_some());
         h.run_steps(4);
@@ -5943,6 +5992,7 @@ fn the_whole_project_view_renders_tall() {
         shot(&mut h, &format!("project-tall-{}", size[0] as u32));
         h.get_by_label("TESTS").click();
         h.run_steps(2);
+        until_label(&mut h, "run cargo test");
         h.get_by_label("run cargo test");
         shot(&mut h, &format!("project-tall-open-{}", size[0] as u32));
         if size[0] < 700.0 {
@@ -5998,6 +6048,7 @@ fn the_rewind_icons_show_on_the_last_user_message_only_under_touch() {
         h.state_mut().open_session(session.id, session.project_id);
         until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
         h.run_steps(4);
+        until(&mut h, "the node", |h| h.query_by_label_contains("say hello").is_some());
         let first_row = h.get_by_label_contains("say hello").rect().center();
         h.event(egui::Event::Touch {
             device_id: egui::TouchDeviceId(0),
@@ -6122,7 +6173,7 @@ fn reading_in_the_middle(size: [f32; 2]) -> (Rig, agentbench_core::SessionId, Ha
     for _ in 0..12 {
         wheel_at(&mut h, egui::pos2(size[0] * 0.6, size[1] * 0.4), 1500.0);
     }
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     assert!(!h.state().follows(s.id), "scrolled up");
     (rig, s.id, h)
 }
@@ -6187,15 +6238,15 @@ fn a_sent_message_keeps_the_chat_following_while_its_marks_arrive() {
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_session(s.id, s.project_id);
         until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 150);
-        h.run_steps(6);
+        run_settled(&mut h, 6);
         assert!(h.state().follows(s.id));
         h.state_mut().send_from_composer(s.id, "that pve node is thermal throttling", Vec::new(), false, None);
         for _ in 0..60 {
-            h.run_steps(1);
+            run_settled(&mut h, 1);
             assert!(h.state().follows(s.id), "at {size:?} the chat stopped following while the message settled");
         }
         until_quiet(&mut h, "the reply", |h| h.state().transcript_len(s.id) >= 152);
-        h.run_steps(20);
+        run_settled(&mut h, 20);
         assert!(h.state().follows(s.id), "at {size:?} the chat left the bottom after delivery");
     }
 }
@@ -6218,7 +6269,7 @@ fn each_send_state_is_drawn_once_at_the_bottom_of_a_following_chat() {
         ob.accepted(&ids[1]);
         ob.failed(&ids[2], "offline", true, i64::MAX / 2);
         ob.failed(&ids[3], "the server said no", false, 1);
-        h.run_steps(8);
+        run_settled(&mut h, 8);
         assert!(h.state().follows(s.id), "{name}: not following with five pending states");
         for t in ["one sending", "two sent", "three waiting", "four failed"] {
             assert_eq!(h.query_all_by_label_contains(t).count(), 1, "{name}: {t} drawn once");
@@ -6238,7 +6289,7 @@ fn a_resize_keeps_following_the_bottom() {
     h.run_steps(4);
     for w in [900.0, 600.0, 390.0, 1280.0] {
         h.set_size(egui::vec2(w, 800.0));
-        h.run_steps(40);
+        run_settled(&mut h, 40);
         assert!(h.state().follows(s.id), "at width {w} the chat left the bottom");
     }
 }
@@ -6285,7 +6336,7 @@ fn started_rig() -> (Rig, SlowOverview) {
 }
 
 fn assert_shows_session(h: &mut Harness<'_, App>, id: agentbench_core::SessionId, word: &str, what: &str) {
-    h.run_steps(2);
+    run_settled(h, 2);
     assert_eq!(h.state().open(), Some(id), "{what}");
     assert!(h.query_by_label_contains("Ask anything").is_none(), "{what}: the blank new chat form is drawn");
     until(h, "its transcript", |h| h.state().transcript_len(id) >= 1);
@@ -6309,7 +6360,7 @@ fn start_from_the_modal_with_slow_overview(size: [f32; 2]) {
     h.run_steps(3);
     slow.hold.store(2000, std::sync::atomic::Ordering::SeqCst);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.state().starting());
     h.state_mut().type_start_prompt("delayed hello");
     h.run_steps(2);
@@ -6376,7 +6427,7 @@ fn a_stale_overview_does_not_close_the_chat_a_start_just_opened() {
     until(&mut h, "a chat", |h| h.state().open().is_some());
     let id = h.state().open().unwrap();
     h.state_mut().inject_reply(agentbench::client::Reply::Overview(stale));
-    h.run_steps(2);
+    run_settled(&mut h, 2);
     assert_eq!(h.state().open(), Some(id), "an overview fetched before the start must not close its chat");
 }
 
