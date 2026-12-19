@@ -9,6 +9,43 @@ pub const TODO_CONTINUE: &str = "Your todo list still has items that are not don
 pub const DIGEST_COUNT_MARK: &str = "messages for you, sent while you were busy";
 pub const DIGEST_OLDER_MARK: &str = "older ones are folded in and not repeated here";
 pub const USER_SOURCE: &str = "user";
+pub const SOURCE_KEY: &str = "agentbench_from";
+
+pub fn source_of(message: &serde_json::Value) -> Vec<String> {
+    message[SOURCE_KEY]
+        .as_array()
+        .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+pub fn with_source(mut message: serde_json::Value, from: &[String]) -> serde_json::Value {
+    if !from.is_empty() && message.is_object() {
+        message[SOURCE_KEY] = serde_json::json!(from);
+    }
+    message
+}
+
+pub fn for_provider(messages: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    messages
+        .iter()
+        .map(|m| {
+            let mut m = m.clone();
+            if let Some(o) = m.as_object_mut() {
+                o.remove(SOURCE_KEY);
+            }
+            m
+        })
+        .collect()
+}
+
+pub fn classify_message(message: &serde_json::Value, text: &str) -> Vec<Item> {
+    let from = source_of(message);
+    let from_harness = !from.is_empty() && from.iter().all(|f| f.split_whitespace().next() != Some(USER_SOURCE));
+    if from_harness {
+        return from.iter().map(|f| Item::Notice(f.split_whitespace().next().unwrap_or_default().to_string())).collect();
+    }
+    classify(text)
+}
 
 pub const SOURCES: &[&str] = &[
     "user",
@@ -132,6 +169,23 @@ mod tests {
             classify(&text),
             vec![Item::Ask("fix it".into()), Item::Notice("judge".into()), Item::Notice("check_in".into())]
         );
+    }
+
+    #[test]
+    fn a_stored_source_decides_before_the_text_does() {
+        let reworded = with_source(serde_json::json!({"role": "user", "content": "please look at this"}), &["judge ab12".to_string()]);
+        assert_eq!(classify_message(&reworded, "please look at this"), vec![Item::Notice("judge".into())]);
+        let mixed = with_source(serde_json::json!({"role": "user"}), &["user".to_string(), "idle".to_string()]);
+        let text = format!("1. {}", digest_entry("12:30:05", "user", "fix it"));
+        assert_eq!(classify_message(&mixed, &text), vec![Item::Ask("fix it".into())]);
+        let bare = serde_json::json!({"role": "user", "content": "x"});
+        assert_eq!(classify_message(&bare, "i want this"), vec![Item::Ask("i want this".into())]);
+    }
+
+    #[test]
+    fn the_provider_copy_has_no_source_key() {
+        let m = with_source(serde_json::json!({"role": "user", "content": "x"}), &["idle".to_string()]);
+        assert_eq!(for_provider(&[m]), vec![serde_json::json!({"role": "user", "content": "x"})]);
     }
 
     #[test]

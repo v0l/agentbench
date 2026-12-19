@@ -326,13 +326,13 @@ const DECISION_WORDS: [&str; 7] = ["decided", "decision", "root cause", "going w
 pub fn snapshot(messages: &[Value], budget: usize) -> String {
     let mut asks: Vec<String> = Vec::new();
     let mut notices: std::collections::BTreeMap<String, usize> = Default::default();
-    for t in messages
+    for (m, t) in messages
         .iter()
         .filter(|m| m["role"] == "user")
-        .map(message_text)
-        .filter(|t| !t.is_empty() && !carried(t) && !t.starts_with(crate::native::ROLLING_CARRY_ON))
+        .map(|m| (m, message_text(m)))
+        .filter(|(_, t)| !t.is_empty() && !carried(t) && !t.starts_with(crate::native::ROLLING_CARRY_ON))
     {
-        for item in agentbench_core::notice::classify(&t) {
+        for item in agentbench_core::notice::classify_message(m, &t) {
             match item {
                 agentbench_core::notice::Item::Ask(a) if !a.is_empty() => asks.push(a),
                 agentbench_core::notice::Item::Ask(_) => {}
@@ -615,6 +615,21 @@ mod tests {
         assert!(!block.iter().any(|l| l.contains("judge") || l.contains("pending") || l.contains("context at")));
         let counts = out.lines().find(|l| l.starts_with("Notices folded: ")).expect(&out);
         assert!(counts.starts_with("Notices folded: 389 (") && counts.contains("judge 78") && counts.contains("idle 78"), "{counts}");
+    }
+
+    #[test]
+    fn a_notice_with_reworded_text_but_a_stored_source_is_still_a_notice() {
+        use agentbench_core::notice::with_source;
+        let (mut messages, asks) = transcript_of_415();
+        messages.push(with_source(
+            json!({"role": "user", "content": "Heads up, somebody changed this wording entirely"}),
+            &["judge ab12cd34".to_string()],
+        ));
+        let out = snapshot(&messages, 40_000);
+        assert!(!out.contains("Heads up, somebody"), "{out}");
+        let counts = out.lines().find(|l| l.starts_with("Notices folded: ")).expect(&out);
+        assert!(counts.starts_with("Notices folded: 390 (") && counts.contains("judge 79"), "{counts}");
+        assert_eq!(asks.len(), 26);
     }
 
     #[test]

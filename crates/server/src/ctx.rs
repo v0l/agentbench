@@ -232,7 +232,10 @@ fn wire_messages(store: &Store, session: SessionId) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     for row in store.messages(session, 0)? {
         match row.entry {
-            agentbench_core::Entry::Wire { messages } => out.extend(messages.into_iter().map(|s| s.message)),
+            agentbench_core::Entry::Wire { messages } => out.extend(messages.into_iter().map(|s| match &s.said {
+                agentbench_core::Said::Typed { from, .. } => agentbench_core::notice::with_source(s.message.clone(), from),
+                _ => s.message,
+            })),
             agentbench_core::Entry::Summary { .. } => out.clear(),
             _ => {}
         }

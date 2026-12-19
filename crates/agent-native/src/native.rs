@@ -1853,7 +1853,10 @@ fn replay(entries: &[Entry]) -> Vec<Value> {
         .collect();
     rows.sort_by_key(|row| row.first().is_none_or(|s| s.message["role"] != "system"));
     let mut out: Vec<Value> = Vec::new();
-    for message in rows.into_iter().flatten().map(|s| s.message.clone()) {
+    for message in rows.into_iter().flatten().map(|s| match &s.said {
+        Said::Typed { from, .. } => agentbench_core::notice::with_source(s.message.clone(), from),
+        _ => s.message.clone(),
+    }) {
         let late = message["role"] == "tool"
             && out.last().is_some_and(|m| m["role"] != "tool" && m["role"] != "assistant");
         let call = out.iter().rposition(|m| {
@@ -3254,7 +3257,7 @@ async fn complete(
 ) -> Result<Reply, String> {
     let mut body = json!({
         "model": model.model.trim(),
-        "messages": messages,
+        "messages": agentbench_core::notice::for_provider(messages),
         "stream": true,
         "stream_options": { "include_usage": true },
     });
@@ -6315,6 +6318,31 @@ for line in sys.stdin:
         run(&native, dir.path(), "read a.txt", &io).await.unwrap();
         assert_eq!(asked.try_iter().count(), 3);
         assert!(!io.events().iter().any(|e| matches!(e, Event::Summary(_))));
+    }
+
+    #[tokio::test]
+    async fn the_request_body_carries_role_and_content_without_the_stored_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, asked) = stub(vec![vec![say("ok")]]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let c = context();
+        let history = vec![Entry::Wire {
+            messages: vec![Sent {
+                message: json!({"role": "user", "content": "judge it"}),
+                said: Said::Typed { attachments: Vec::new(), from: vec!["judge ab12".into()] },
+            }],
+        }];
+        assert_eq!(
+            super::history(&history)[0][agentbench_core::notice::SOURCE_KEY],
+            json!(["judge ab12"])
+        );
+        let io = TestIo::new(Arc::new(FakeApi));
+        native.run(&history_turn(dir.path(), &c, "go", &history), &io).await.unwrap();
+        let body = asked.recv().unwrap();
+        for m in body["messages"].as_array().unwrap() {
+            assert!(m.get(agentbench_core::notice::SOURCE_KEY).is_none(), "{m}");
+        }
+        assert!(body.to_string().contains("judge it"));
     }
 
     #[test]
