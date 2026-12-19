@@ -308,34 +308,64 @@ impl App {
         let project =
             if supervisor { "supervisor".to_string() } else { self.project_name(s.project_id) };
         let home = supervisor || self.is_home(s.project_id);
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !self.narrow {
-                    if ui
-                        .add(Key::new("close").outline(FAULT))
-                        .on_hover_text("stop it and delete this chat")
-                        .clicked()
-                    {
-                        self.confirm = Some(Confirm::Session(s.id, s.title.clone()));
-                    }
-                    if ui
-                        .add(Key::new("terminal").outline(VALUE))
-                        .on_hover_text(
-                            "a shell the agent cannot see, and the output of commands it left running",
-                        )
-                        .clicked()
-                    {
-                        self.terminal = Some(TerminalView::new(s.id));
-                    }
-                }
-                if s.status.busy()
-                    && ui.add(Key::new("stop").outline(FAULT)).clicked()
-                    && let Some(c) = &mut self.client
+        if self.narrow {
+            ui.horizontal_wrapped(|ui| {
+                self.header_chips(ui, s, tree, supervisor, home, &project);
+                self.header_keys(ui, s);
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.header_keys(ui, s);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        self.header_chips(ui, s, tree, supervisor, home, &project);
+                    });
+                });
+            });
+        }
+        self.header_tail(ui, s, tree, home);
+    }
+
+    fn header_keys(&mut self, ui: &mut Ui, s: &Session) {
+        if !self.narrow {
+            if ui
+                .add(Key::new("close").outline(FAULT))
+                .on_hover_text("stop it and delete this chat")
+                .clicked()
+            {
+                self.confirm = Some(Confirm::Session(s.id, s.title.clone()));
+            }
+            if ui
+                .add(Key::new("terminal").outline(VALUE))
+                .on_hover_text(
+                    "a shell the agent cannot see, and the output of commands it left running",
+                )
+                .clicked()
+            {
+                self.terminal = Some(TerminalView::new(s.id));
+            }
+        }
+        if s.status.busy()
+            && ui.add(Key::new("stop").outline(FAULT)).clicked()
+            && let Some(c) = &mut self.client
+        {
+            c.interrupt(s.id);
+        }
+        self.find_keys(ui, s.id);
+    }
+
+    fn header_chips(
+        &mut self,
+        ui: &mut Ui,
+        s: &Session,
+        tree: Option<&Worktree>,
+        supervisor: bool,
+        home: bool,
+        project: &str,
+    ) {
+        {
+            {
                 {
-                    c.interrupt(s.id);
-                }
-                self.find_keys(ui, s.id);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let (_, word) = status_look(s.status);
                     lamp(
@@ -357,15 +387,13 @@ impl App {
                     let talk = supervisor && self.talk_state().is_some();
                     let narrow = ui.ctx().content_rect().width() < 600.0;
                     if !(narrow && talk) {
-                        fitted_chip(ui, &project, if supervisor { TRACE } else { READOUT }, true).on_hover_text(&about);
+                        chip(ui, &project, if supervisor { TRACE } else { READOUT }, true).on_hover_text(&about);
                     }
                     if supervisor {
                         self.talk_chip(ui);
                     }
                     let model = s.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| s.agent.clone());
-                    if !self.narrow || chip_fits(ui, &model) {
-                        chip(ui, &model, TRACE, false).on_hover_text("the model this chat runs on");
-                    }
+                    chip(ui, &model, TRACE, false).on_hover_text("the model this chat runs on");
                     if let Some(left) = self.voice.closing_in(&self.speech_now()) {
                         chip(ui, &format!("closing in {:.0}...", left.ceil()), FAULT, true)
                             .on_hover_text("quiet for a while: keep talking to keep the take open");
@@ -412,9 +440,12 @@ impl App {
                             )
                         });
                     }
-                });
-            });
-        });
+                }
+            }
+        }
+    }
+
+    fn header_tail(&self, ui: &mut Ui, s: &Session, tree: Option<&Worktree>, home: bool) {
         if self.narrow
             && !home
             && let Some(base) = tree.and_then(|w| w.base.as_deref()).filter(|b| !b.is_empty())
