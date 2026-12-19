@@ -18,6 +18,7 @@ pub mod pool;
 pub mod sandbox;
 pub mod shell;
 pub mod skills;
+pub mod slicemem;
 pub mod skillset;
 pub mod spawn;
 pub mod todo;

@@ -4419,6 +4419,7 @@ async fn bash_stream_slow(
         cmd = agent_core::jobs::scope::wrap_in(cmd, mb, slice.as_deref());
     }
     let started = Instant::now();
+    let oom_before = capped.and_then(|_| agent_core::slicemem::oom_kills_now());
     let mut child = cmd.spawn().map_err(|e| format!("bash: {e}"))?;
     agent_core::spawn::track(&child, if cfg!(windows) { limits.memory_mb } else { None });
     agent_core::spawn::feed(&mut child, input);
@@ -4499,10 +4500,15 @@ async fn bash_stream_slow(
     let took = started.elapsed().as_secs_f32();
     match status {
         Some(s) if s.success() => Ok(format!("{text}\n[exit 0 in {took:.1}s]")),
-        Some(s) if capped.is_some() && agent_core::jobs::scope::killed_by_signal(&Some(s)).is_some() => Err(format!(
-            "{text}\n[killed: over the worker memory cap of {} MB]",
-            capped.unwrap_or_default()
-        )),
+        Some(s) if capped.is_some() && agent_core::jobs::scope::killed_by_signal(&Some(s)).is_some() => {
+            match agent_core::slicemem::killed_note_since(oom_before, capped.unwrap_or_default()) {
+                Some(note) => Err(format!("{text}\n[{note}]")),
+                None => Err(format!(
+                    "{text}\n[killed: over the worker memory cap of {} MB]",
+                    capped.unwrap_or_default()
+                )),
+            }
+        }
         Some(s) => Err(format!("{text}\n[exit {} in {took:.1}s]", exit_code(&s))),
         None if stop.is_cancelled() => Err("stopped".into()),
         None if over_memory.is_some() => Err(format!(

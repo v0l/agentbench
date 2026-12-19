@@ -3141,6 +3141,8 @@ pub struct AutopilotState {
     pub host_caps: Vec<slots::HostCap>,
     #[serde(default)]
     pub combined_cap: u32,
+    #[serde(default)]
+    pub workers_slice: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

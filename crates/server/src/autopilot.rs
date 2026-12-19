@@ -223,6 +223,7 @@ pub fn state(store: &Store) -> AutopilotState {
         nodes: Vec::new(),
         host_caps: Vec::new(),
         combined_cap: 0,
+        workers_slice: String::new(),
         waiting_for_host: Vec::new(),
         disk_low_free: 0,
         pressure_disk_pct: lines.disk_pct,
@@ -255,6 +256,9 @@ pub fn state_for(runner: &Runner) -> AutopilotState {
         pressure.effective_cap = crate::placing::combined_cap(runner, st.cap, pressure.effective_cap);
     }
     st.combined_cap = pressure.effective_cap;
+    st.workers_slice = agent_core::slicemem::read_root()
+        .map(|m| agent_core::slicemem::status_line(&m, agent_core::slicemem::largest_job_peak_bytes()))
+        .unwrap_or_default();
     st.host_caps = {
         let mut primary = {
             let monitor = runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
@@ -2467,6 +2471,30 @@ impl Autopilot {
         }
     }
 
+    fn workers_slice_holds(&self) -> bool {
+        let mem = agent_core::slicemem::read_root();
+        self.slice_hold(mem, agent_core::slicemem::largest_job_peak_bytes())
+    }
+
+    fn slice_hold(&self, mem: Option<agent_core::slicemem::SliceMemory>, job_peak: u64) -> bool {
+        const KEY: &str = "workers-slice-held";
+        let note = mem.and_then(|m| agent_core::slicemem::holds_start(&m, job_peak));
+        let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        match note {
+            Some(text) => {
+                if said.insert(KEY.to_string()) {
+                    drop(said);
+                    self.log(None, None, &text);
+                }
+                true
+            }
+            None => {
+                said.remove(KEY);
+                false
+            }
+        }
+    }
+
     fn start_more(&self) {
         let store = self.store();
         let now = crate::quota::now();
@@ -2495,6 +2523,9 @@ impl Autopilot {
             for i in store.issues().unwrap_or_default().iter().filter(|i| i.state == IssueState::Todo && i.goal.is_some()) {
                 self.log_once(Some(i.project_id), Some(i.id), &format!("queued #{}: every host holds the worker cap at 0: {why}", i.id));
             }
+            return;
+        }
+        if self.workers_slice_holds() {
             return;
         }
         let workers = store.workers().unwrap_or_default();
@@ -4589,6 +4620,21 @@ mod tests {
         let changes: Vec<String> = feed(&r).into_iter().filter(|l| l.contains("host pressure ok to pressure on the primary")).collect();
         assert_eq!(changes.len(), 1, "{changes:?}");
         assert!(changes[0].contains("disk nvme1n1") && changes[0].contains("scaled to 3 of 4"), "{}", changes[0]);
+    }
+
+    #[tokio::test]
+    async fn a_full_workers_slice_holds_new_starts_and_logs_the_numbers_once() {
+        use agent_core::slicemem::SliceMemory;
+        const GB: u64 = 1 << 30;
+        let r = pressure_rig(4, 6);
+        let full = Some(SliceMemory { current: 20 * GB, max: Some(25 * GB), oom_kill: 2 });
+        let roomy = Some(SliceMemory { current: 5 * GB, max: Some(25 * GB), oom_kill: 2 });
+        assert!(r.ap.slice_hold(full, 8 * GB));
+        assert!(r.ap.slice_hold(full, 8 * GB));
+        let held: Vec<String> = feed(&r).into_iter().filter(|l| l.starts_with("held: workers slice at")).collect();
+        assert_eq!(held, vec![format!("held: workers slice at {} of {} bytes, one job needs {} bytes", 20 * GB, 25 * GB, 8 * GB)]);
+        assert!(!r.ap.slice_hold(roomy, 8 * GB));
+        assert!(!r.ap.slice_hold(None, 8 * GB));
     }
 
     #[tokio::test]
