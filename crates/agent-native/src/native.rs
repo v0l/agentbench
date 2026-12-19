@@ -4501,7 +4501,7 @@ async fn bash_stream_slow(
     match status {
         Some(s) if s.success() => Ok(format!("{text}\n[exit 0 in {took:.1}s]")),
         Some(s) if capped.is_some() && agent_core::jobs::scope::killed_by_signal(&Some(s)).is_some() => {
-            match agent_core::slicemem::killed_note_since(oom_before) {
+            match agent_core::slicemem::killed_note_since(oom_before, capped.unwrap_or_default()) {
                 Some(note) => Err(format!("{text}\n[{note}]")),
                 None => Err(format!(
                     "{text}\n[killed: over the worker memory cap of {} MB]",

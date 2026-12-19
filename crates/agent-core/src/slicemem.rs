@@ -5,7 +5,6 @@ pub struct SliceMemory {
     pub current: u64,
     pub max: Option<u64>,
     pub oom_kill: u64,
-    pub own_oom: u64,
 }
 
 pub fn parse_limit(text: &str) -> Option<u64> {
@@ -22,22 +21,12 @@ pub fn parse_oom_kill(events: &str) -> u64 {
         .unwrap_or(0)
 }
 
-pub fn parse_event(events: &str, key: &str) -> u64 {
-    events
-        .lines()
-        .find_map(|l| l.strip_prefix(key)?.strip_prefix(' ')?.trim().parse().ok())
-        .unwrap_or(0)
-}
-
 pub fn read_dir(dir: &Path) -> Option<SliceMemory> {
     let current = std::fs::read_to_string(dir.join("memory.current")).ok()?.trim().parse().ok()?;
     let max = std::fs::read_to_string(dir.join("memory.max")).ok().and_then(|t| parse_limit(&t));
     let oom_kill =
         std::fs::read_to_string(dir.join("memory.events")).map(|t| parse_oom_kill(&t)).unwrap_or(0);
-    let own_oom = std::fs::read_to_string(dir.join("memory.events.local"))
-        .map(|t| parse_event(&t, "oom"))
-        .unwrap_or(0);
-    Some(SliceMemory { current, max, oom_kill, own_oom })
+    Some(SliceMemory { current, max, oom_kill })
 }
 
 pub fn free(mem: &SliceMemory) -> Option<u64> {
@@ -109,6 +98,11 @@ pub fn read_root() -> Option<SliceMemory> {
     read_dir(&root_dir()?)
 }
 
+pub fn slice_was_the_limit(mem: &SliceMemory, kills_before: u64, job_cap_bytes: u64) -> bool {
+    let Some(max) = mem.max else { return false };
+    mem.oom_kill > kills_before && max.saturating_sub(mem.current) < job_cap_bytes
+}
+
 pub fn scopes_under(root: &Path) -> Vec<(String, u64)> {
     let mut out = Vec::new();
     let Ok(sessions) = std::fs::read_dir(root) else { return out };
@@ -127,18 +121,30 @@ pub fn scopes_under(root: &Path) -> Vec<(String, u64)> {
     out
 }
 
-pub fn killed_note_since(oom_before: Option<u64>) -> Option<String> {
+pub fn killed_note_since(oom_before: Option<u64>, job_cap_mb: u64) -> Option<String> {
     let before = oom_before?;
     let root = root_dir()?;
     let mem = read_dir(&root)?;
-    if mem.own_oom <= before {
+    if !slice_was_the_limit(&mem, before, job_cap_mb << 20) {
         return None;
     }
     Some(killed_text(&mem, &scopes_under(&root)))
 }
 
 pub fn oom_kills_now() -> Option<u64> {
-    read_root().map(|m| m.own_oom)
+    read_root().map(|m| m.oom_kill)
+}
+
+pub fn report() -> String {
+    let Some(root) = root_dir() else { return "workers slice: not found".into() };
+    let Some(mem) = read_dir(&root) else { return format!("workers slice: {} unreadable", root.display()) };
+    let mut scopes = scopes_under(&root);
+    scopes.sort_by_key(|s| std::cmp::Reverse(s.1));
+    let mut out = format!("{}\ncgroup {}\n{} scopes", status_line(&mem, largest_job_peak_bytes()), root.display(), scopes.len());
+    for (n, b) in scopes.iter().take(5) {
+        out.push_str(&format!("\n  {n} {b} bytes"));
+    }
+    out
 }
 
 pub fn largest_job_peak_bytes() -> u64 {
@@ -156,10 +162,25 @@ mod tests {
         std::fs::write(d.path().join("memory.max"), "32957792256\n").unwrap();
         std::fs::write(d.path().join("memory.events"), "low 0\nhigh 0\nmax 1651\noom 42\noom_kill 42\noom_group_kill 0\n").unwrap();
         let m = read_dir(d.path()).unwrap();
-        assert_eq!(m, SliceMemory { current: 4179382272, max: Some(32957792256), oom_kill: 42, own_oom: 0 });
+        assert_eq!(m, SliceMemory { current: 4179382272, max: Some(32957792256), oom_kill: 42 });
         std::fs::write(d.path().join("memory.max"), "max\n").unwrap();
         assert_eq!(read_dir(d.path()).unwrap().max, None);
         assert_eq!(read_dir(&d.path().join("none")), None);
+    }
+
+    #[test]
+    fn a_kill_is_the_slices_when_a_counter_rose_and_the_slice_had_no_room_for_the_jobs_cap() {
+        const GB: u64 = 1 << 30;
+        let mem = |current, max, kills| SliceMemory { current, max, oom_kill: kills };
+        let cases = [
+            (mem(20 * GB, Some(25 * GB), 5), 4, 12 * GB, true),
+            (mem(20 * GB, Some(25 * GB), 4), 4, 12 * GB, false),
+            (mem(5 * GB, Some(25 * GB), 5), 4, 12 * GB, false),
+            (mem(20 * GB, None, 5), 4, 12 * GB, false),
+        ];
+        for (m, before, cap, want) in cases {
+            assert_eq!(slice_was_the_limit(&m, before, cap), want, "{m:?}");
+        }
     }
 
     #[test]
@@ -178,7 +199,7 @@ mod tests {
     #[test]
     fn the_start_hold_is_decided_over_current_max_and_job_peak() {
         const GB: u64 = 1 << 30;
-        let mem = |current, max| SliceMemory { current, max, oom_kill: 0, own_oom: 0 };
+        let mem = |current, max| SliceMemory { current, max, oom_kill: 0 };
         let cases: [(SliceMemory, u64, bool); 7] = [
             (mem(11 * GB, Some(25 * GB)), 8 * GB, false),
             (mem(17 * GB, Some(25 * GB)), 8 * GB, false),
@@ -197,7 +218,7 @@ mod tests {
 
     #[test]
     fn a_killed_scope_reads_as_a_capacity_problem_naming_the_biggest_scopes() {
-        let mem = SliceMemory { current: 100, max: Some(120), oom_kill: 3, own_oom: 1 };
+        let mem = SliceMemory { current: 100, max: Some(120), oom_kill: 3 };
         let others = vec![("run-a.scope".to_string(), 10), ("run-b.scope".to_string(), 50), ("run-c.scope".to_string(), 30), ("run-d.scope".to_string(), 5)];
         let text = killed_text(&mem, &others);
         assert!(text.starts_with("killed by the kernel: the workers slice is out of memory (100 of 120 bytes, 4 other scopes: the biggest are run-b.scope 50 bytes, run-c.scope 30 bytes, run-a.scope 10 bytes)"), "{text}");

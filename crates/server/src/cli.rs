@@ -855,6 +855,8 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<AutopilotAction>,
     },
+    #[command(about = "Print the workers slice memory read straight from the cgroup files: in use, limit, oom kills, biggest scopes.")]
+    WorkersSlice,
     #[command(about = "Show the build directory inventory and what the policy will do.")]
     Disk {
         #[command(subcommand)]
@@ -1738,6 +1740,10 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{}", ctx_command(&home, action)?);
         return Ok(());
     }
+    if let Some(Command::WorkersSlice) = &cli.command {
+        println!("{}", agent_core::slicemem::report());
+        return Ok(());
+    }
     if let Some(Command::Disk { .. }) = &cli.command {
         let Some(Command::Disk { action }) = cli.command else { unreachable!() };
         let out = disk_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), action).await?;
@@ -1937,6 +1943,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Session { .. } => unreachable!("handled before the store opens"),
         Command::Nodes { .. } => unreachable!("handled before the store opens"),
         Command::Work { .. } => unreachable!("handled before the store opens"),
+        Command::WorkersSlice => unreachable!("handled before the store opens"),
         Command::Disk { .. } => unreachable!("handled before the store opens"),
         Command::Ctx { .. } => unreachable!("handled before the store opens"),
         Command::Config { action } => {

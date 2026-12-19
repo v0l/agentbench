@@ -4627,8 +4627,8 @@ mod tests {
         use agent_core::slicemem::SliceMemory;
         const GB: u64 = 1 << 30;
         let r = pressure_rig(4, 6);
-        let full = Some(SliceMemory { current: 20 * GB, max: Some(25 * GB), oom_kill: 2, own_oom: 0 });
-        let roomy = Some(SliceMemory { current: 5 * GB, max: Some(25 * GB), oom_kill: 2, own_oom: 0 });
+        let full = Some(SliceMemory { current: 20 * GB, max: Some(25 * GB), oom_kill: 2 });
+        let roomy = Some(SliceMemory { current: 5 * GB, max: Some(25 * GB), oom_kill: 2 });
         assert!(r.ap.slice_hold(full, 8 * GB));
         assert!(r.ap.slice_hold(full, 8 * GB));
         let held: Vec<String> = feed(&r).into_iter().filter(|l| l.starts_with("held: workers slice at")).collect();
