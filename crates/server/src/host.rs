@@ -14,11 +14,15 @@ pub fn mem_available() -> Option<u64> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let mut sys = System::new();
-        sys.refresh_memory();
-        let available = sys.available_memory();
+        let available = memory_system()?.available_memory();
         (available > 0).then_some(available)
     }
+}
+
+fn memory_system() -> Option<System> {
+    let mut sys = System::new().ok()?;
+    sys.refresh_memory();
+    Some(sys)
 }
 
 pub fn sample() -> Host {
@@ -27,8 +31,7 @@ pub fn sample() -> Host {
         cores: std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1),
         ..Host::default()
     };
-    if let Ok(mut sys) = System::new() {
-        sys.refresh_memory();
+    if let Some(sys) = memory_system() {
         host.mem_total = sys.total_memory();
         host.mem_used = sys.total_memory().saturating_sub(sys.available_memory());
     }
@@ -375,10 +378,9 @@ fn memory_status() -> Option<MemoryStatus> {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) fn sysinfo_readings() -> PressureReadings {
-    let Ok(mut system) = sysinfo::System::new() else {
+    let Some(system) = memory_system() else {
         return PressureReadings::default();
     };
-    system.refresh_memory();
     let cores = std::thread::available_parallelism().map(|n| n.get() as f64).unwrap_or(1.0);
     let load = sysinfo::System::load_average().map(|l| l.one).ok();
     PressureReadings {

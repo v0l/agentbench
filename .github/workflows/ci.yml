@@ -111,6 +111,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Check the server and agent crates
+        run: cargo check --locked -p agentbench-server -p agent-core -p agent-native --all-targets
       - name: Admission table and platform readers
         run: cargo test --locked -p agentbench-server --test admission_table --test platform_readers -- --nocapture
 
