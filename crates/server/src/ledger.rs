@@ -627,7 +627,8 @@ pub fn pending_block(store: &Store, supervisor: SessionId, now: i64) -> String {
     }
     let lines: Vec<String> = old.iter().enumerate().map(|(n, i)| line(n + 1, i, now)).collect();
     format!(
-        "<pending>\nThese items reached you earlier and are still open, oldest first. Close each with its action before you end the turn.\n{}\n</pending>",
+        "{}\nThese items reached you earlier and are still open, oldest first. Close each with its action before you end the turn.\n{}\n</pending>",
+        agentbench_core::notice::PENDING_OPEN,
         lines.join("\n")
     )
 }
@@ -644,7 +645,7 @@ fn holds(kind: &str) -> bool {
     matches!(kind, "judge" | "check_in" | "main_dirty" | "question" | "user")
 }
 
-pub const TODO_CONTINUE: &str = "Your todo list still has items that are not done. Do not stop with items you can do yourself: do them now, then run the tests once and end with a conclusion. If an item cannot be done by you, say why in the list and end the turn.";
+pub const TODO_CONTINUE: &str = agentbench_core::notice::TODO_CONTINUE;
 
 fn todo_key(session: SessionId) -> String {
     format!("todo_nudged_{session}")
@@ -702,7 +703,8 @@ pub fn at_turn_end(store: &Store, supervisor: SessionId, now: i64) -> Hold {
     }
     let _ = store.set_setting(&key, &(sent + 1).to_string());
     Hold::Nudge(format!(
-        "You still have {} open items:\n{}\nClose each one by calling one of: judge_session, check_in, answer_session, escalate_question, file_issue or start_session (each closes the oldest user ask), or by replying. A comment on an issue (comment_on_issue) or update_issue does not close an ask. Or write what blocks it into a tracker issue, then end the turn.",
+        "{}{} open items:\n{}\nClose each one by calling one of: judge_session, check_in, answer_session, escalate_question, file_issue or start_session (each closes the oldest user ask), or by replying. A comment on an issue (comment_on_issue) or update_issue does not close an ask. Or write what blocks it into a tracker issue, then end the turn.",
+        agentbench_core::notice::STILL_OPEN,
         open.len(),
         lines.join("\n")
     ))

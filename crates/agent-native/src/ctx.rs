@@ -5,14 +5,16 @@ pub const STORED_MARK: &str = "[result stored as ";
 pub fn context_notice(percent: u64) -> String {
     let pct = percent.min(100);
     format!(
-        "context at {pct} percent of the model window: commit now, write a handover note (what is done, the exact next step, the commands) to the issue as a comment, then continue with short output only (head -30 on every command, no whole file reads)"
+        "{}{pct} percent of the model window: commit now, write a handover note (what is done, the exact next step, the commands) to the issue as a comment, then continue with short output only (head -30 on every command, no whole file reads)",
+        agentbench_core::notice::CONTEXT_AT
     )
 }
 
 pub fn context_stop_notice(percent: u64) -> String {
     let pct = percent.min(100);
     format!(
-        "context at {pct} percent of the model window: this turn is ending so a fresh session can continue from a handover. Write your final report now, starting with the handover note: what is done, the exact next step, the commands."
+        "{at}{pct} percent of the model window: this turn is ending so a fresh session can continue from a handover. Write your final report now, starting with the handover note: what is done, the exact next step, the commands.",
+        at = agentbench_core::notice::CONTEXT_AT
     )
 }
 
@@ -317,21 +319,43 @@ fn clip_line(text: &str, max: usize) -> String {
 }
 
 const ASK_CHARS: usize = agentbench_core::ROW_TEXT_CHARS;
+const DROPPED_NOTE_BYTES: usize = 40;
 
 const DECISION_WORDS: [&str; 7] = ["decided", "decision", "root cause", "going with", "will use", "chose", "the plan"];
 
 pub fn snapshot(messages: &[Value], budget: usize) -> String {
-    let asks: Vec<String> = messages
+    let mut asks: Vec<String> = Vec::new();
+    let mut notices: std::collections::BTreeMap<String, usize> = Default::default();
+    for t in messages
         .iter()
         .filter(|m| m["role"] == "user")
         .map(message_text)
         .filter(|t| !t.is_empty() && !carried(t) && !t.starts_with(crate::native::ROLLING_CARRY_ON))
-        .collect();
-    let per = (budget / 4 / asks.len().max(1)).clamp(1, ASK_CHARS);
-    let mut ask_lines: Vec<String> = asks.iter().map(|t| format!("- {}", clip_line(t, per))).collect();
-    while ask_lines.join("\n").len() > budget / 4 && ask_lines.len() > 1 {
-        ask_lines.remove(1);
+    {
+        for item in agentbench_core::notice::classify(&t) {
+            match item {
+                agentbench_core::notice::Item::Ask(a) if !a.is_empty() => asks.push(a),
+                agentbench_core::notice::Item::Ask(_) => {}
+                agentbench_core::notice::Item::Notice(source) => *notices.entry(source).or_default() += 1,
+            }
+        }
     }
+    let share = budget / 4;
+    let mut ask_lines: Vec<String> = asks.iter().map(|t| format!("- {}", clip_line(t, ASK_CHARS))).collect();
+    let mut dropped = 0;
+    while ask_lines.join("\n").len() + DROPPED_NOTE_BYTES > share && ask_lines.len() > 2 {
+        ask_lines.remove(1);
+        dropped += 1;
+    }
+    if dropped > 0 {
+        ask_lines.insert(1, format!("({dropped} earlier asks not shown)"));
+    }
+    let notice_line = (!notices.is_empty()).then(|| {
+        let mut counted: Vec<(&String, &usize)> = notices.iter().collect();
+        counted.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        let parts: Vec<String> = counted.iter().map(|(k, n)| format!("{k} {n}")).collect();
+        format!("Notices folded: {} ({})", notices.values().sum::<usize>(), parts.join(", "))
+    });
 
     let open: Vec<String> = messages
         .iter()
@@ -404,10 +428,14 @@ pub fn snapshot(messages: &[Value], budget: usize) -> String {
             out.push('\n');
         }
     };
-    put("What the user asked:", &ask_lines, budget / 4);
+    put("What the user asked:", &ask_lines, share);
     put("Open items:", &open, budget / 8);
     put("Decisions so far:", &decisions.iter().rev().take(20).rev().cloned().collect::<Vec<_>>(), budget / 4);
     put("Stored results still readable with result_search and result_get:", &handles, budget / 4);
+    if let Some(line) = notice_line {
+        out.push_str(&line);
+        out.push('\n');
+    }
     if let Some(last) = last {
         out.push_str(&format!("Last said: {last}\n"));
     }
@@ -542,5 +570,74 @@ mod tests {
         assert!(out.contains("r42: bash"));
         assert!(out.contains("I decided to keep the retry loop."));
         assert!(out.len() <= 4000);
+    }
+
+    fn transcript_of_415() -> (Vec<Value>, Vec<String>) {
+        use agentbench_core::notice::digest_entry;
+        let mut messages = vec![json!({"role": "system", "content": "s"})];
+        let mut asks = Vec::new();
+        for i in 0..415usize {
+            let text = if i % 16 == 3 {
+                let a = format!("ask number {i}: please look at the deploy of the snort web and tell me what is left to do");
+                asks.push(a.clone());
+                a
+            } else {
+                let clock = format!("13:{:02}:{:02}", i % 60, i % 50);
+                match i % 5 {
+                    0 => digest_entry(&clock, "judge ab12cd34", "judge the worker that finished the sweep"),
+                    1 => digest_entry(&clock, "check_in ab12cd34", "the worker has run for 20 minutes"),
+                    2 => digest_entry(&clock, "idle", "9 projects are idle"),
+                    3 => format!("<pending>\nThese items reached you earlier and are still open {i}\n</pending>"),
+                    _ => agentbench_core::notice::CONTEXT_AT.to_string() + "70 percent of the model window: commit now",
+                }
+            };
+            messages.push(json!({"role": "user", "content": text}));
+            messages.push(json!({"role": "assistant", "content": "ok"}));
+        }
+        (messages, asks)
+    }
+
+    #[test]
+    fn notices_do_not_crowd_the_users_words_out_of_the_snapshot() {
+        let (messages, asks) = transcript_of_415();
+        assert_eq!(asks.len(), 26);
+        let out = snapshot(&messages, 40_000);
+        let block: Vec<&str> = out
+            .lines()
+            .skip_while(|l| *l != "What the user asked:")
+            .skip(1)
+            .take_while(|l| l.starts_with("- ") || l.starts_with('('))
+            .collect();
+        assert_eq!(block.len(), asks.len(), "{out}");
+        for (line, ask) in block.iter().zip(&asks) {
+            assert!(line.len() >= 40 && line.contains(&ask[..40]), "{line}");
+        }
+        assert!(!block.iter().any(|l| l.contains("judge") || l.contains("pending") || l.contains("context at")));
+        let counts = out.lines().find(|l| l.starts_with("Notices folded: ")).expect(&out);
+        assert!(counts.starts_with("Notices folded: 389 (") && counts.contains("judge 78") && counts.contains("idle 78"), "{counts}");
+    }
+
+    #[test]
+    fn a_small_budget_drops_the_oldest_asks_and_says_how_many() {
+        let (messages, asks) = transcript_of_415();
+        let out = snapshot(&messages, 4_000);
+        let block: Vec<&str> = out
+            .lines()
+            .skip_while(|l| *l != "What the user asked:")
+            .skip(1)
+            .take_while(|l| l.starts_with("- ") || l.starts_with('('))
+            .collect();
+        assert!(block[0].contains(&asks[0][..40]), "{block:?}");
+        assert!(block[1].ends_with("earlier asks not shown)"), "{block:?}");
+        assert!(block.last().unwrap().contains(&asks[asks.len() - 1][..40]));
+        assert!(block.iter().skip(2).all(|l| l.len() >= 40), "{block:?}");
+    }
+
+    #[test]
+    fn a_transcript_of_only_the_users_words_lists_them_all() {
+        let messages: Vec<Value> = (0..5).map(|i| json!({"role": "user", "content": format!("question {i} about login")})).collect();
+        let out = snapshot(&messages, 4000);
+        assert!(out.starts_with("What the user asked:\n- question 0 about login\n- question 1"), "{out}");
+        assert!(!out.contains("Notices folded"));
     }
 }

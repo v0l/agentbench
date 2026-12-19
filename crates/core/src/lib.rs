@@ -4,6 +4,7 @@ pub mod areas;
 pub mod delivery;
 pub mod disk;
 pub mod nodes;
+pub mod notice;
 pub mod pairing;
 pub mod pin;
 pub mod slots;

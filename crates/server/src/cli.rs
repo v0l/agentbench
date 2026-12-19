@@ -168,6 +168,14 @@ pub enum CtxAction {
         #[arg(long, default_value_t = 40, help = "Skip sessions with fewer live messages than this.")]
         min_messages: usize,
     },
+    #[command(about = "The snapshot compaction would carry for a session: what the user asked, notices folded, open items.")]
+    Snapshot {
+        session: String,
+        #[arg(long, help = "Context window in tokens; default the one the session reported.")]
+        window: Option<u64>,
+        #[arg(long, help = "Compaction line in percent; default the setting.")]
+        compact_at: Option<u64>,
+    },
     #[command(about = "Replay a recorded session through the limit: context and bytes read before and after, and whether search still finds what was stored.")]
     Replay {
         session: String,
@@ -305,6 +313,13 @@ pub fn ctx_command(home: &std::path::Path, action: CtxAction) -> Result<String, 
         CtxAction::Measure { min_messages } => {
             let m = crate::ctx::measure(&store, min_messages).map_err(|e| e.0)?;
             Ok(crate::ctx::measure_text(&m))
+        }
+        CtxAction::Snapshot { session, window, compact_at } => {
+            let id = session_of(&session)?;
+            let u = store.session(id).map_err(|e| e.0)?.usage;
+            let window = window.or(Some(u.window).filter(|w| *w > 0)).ok_or("the session has no recorded window; pass --window")?;
+            let at = compact_at.unwrap_or(agentbench_core::DEFAULT_COMPACT_AT);
+            crate::ctx::snapshot_text(&store, id, window, at).map_err(|e| e.0)
         }
         CtxAction::Replay { session, probes, window, compact_at } => {
             let id = session_of(&session)?;
