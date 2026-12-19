@@ -112,7 +112,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Check the server and agent crates
-        run: cargo check --locked -p agentbench-server -p agent-core -p agent-native --all-targets
+        run: cargo check --locked -p agentbench-server -p agent-core -p agent-native -p agent-ui -p agent-voice --all-targets
+      - name: Check the app crate
+        run: cargo check --locked -p agentbench --all-targets
       - name: Admission table and platform readers
         run: cargo test --locked -p agentbench-server --test admission_table --test platform_readers -- --nocapture
 
