@@ -49,6 +49,19 @@ fn parse_size(spec: &str) -> Size {
 
 type Text = (egui::Rect, egui::Rect, String, usize);
 
+fn rows_of(shape: &egui::epaint::Shape, clip: egui::Rect, out: &mut Vec<(egui::Rect, egui::Rect, String)>) {
+    match shape {
+        egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| rows_of(s, clip, out)),
+        egui::epaint::Shape::Text(t) => {
+            for row in &t.galley.rows {
+                let text: String = row.glyphs.iter().map(|g| g.chr).collect();
+                out.push((row.rect_without_leading_space().translate(t.pos.to_vec2()), clip, text));
+            }
+        }
+        _ => {}
+    }
+}
+
 fn texts(shape: &egui::epaint::Shape, clip: egui::Rect, out: &mut Vec<Text>) {
     match shape {
         egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| texts(s, clip, out)),
@@ -78,6 +91,24 @@ fn problems(h: &Harness<'static, App>, s: Size) -> Vec<(&'static str, String)> {
         }
         if *rows > 1 && text.chars().count() <= 24 && !text.contains('\n') && !text.contains(' ') {
             out.push(("key-wrap", format!("{text:?} in {rows} rows at {rect:?}")));
+        }
+        if text.ends_with('…') && !text.chars().any(char::is_lowercase) {
+            out.push(("chip-elided", format!("{text:?} at {rect:?}")));
+        }
+    }
+    let mut rows = Vec::new();
+    for c in &h.output().shapes {
+        rows_of(&c.shape, c.clip_rect, &mut rows);
+    }
+    for (i, (a, ca, ta)) in rows.iter().enumerate() {
+        for (b, cb, tb) in &rows[i + 1..] {
+            if ca != cb {
+                continue;
+            }
+            let x = a.intersect(*b).intersect(*ca);
+            if x.width() > 2.0 && x.height() > 2.0 {
+                out.push(("text-overlap", format!("{ta:?} {a:?} and {tb:?} {b:?}")));
+            }
         }
     }
     let live: Vec<egui::Rect> = h

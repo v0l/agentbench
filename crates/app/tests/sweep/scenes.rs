@@ -325,8 +325,20 @@ fn chat_of(r: &Rich, cfg: Cfg, id: SessionId, rows: usize) -> Harness<'static, A
 }
 
 fn supervisor(r: &Rich, cfg: Cfg) -> Harness<'static, App> {
+    supervisor_as(r, cfg, SessionStatus::Idle)
+}
+
+fn supervisor_as(r: &Rich, cfg: Cfg, status: SessionStatus) -> Harness<'static, App> {
+    r.rig.store.set_status(r.supervisor, status).unwrap();
     let mut h = open_rich(r, cfg);
     until(&mut h, "the supervisor", |h| h.state().supervisor_chat().is_some());
+    if status == SessionStatus::Running {
+        until(&mut h, "the busy supervisor", |h| {
+            h.state().overview().is_some_and(|o| {
+                o.sessions.iter().any(|s| s.id == r.supervisor && s.status == SessionStatus::Running)
+            })
+        });
+    }
     let sid = h.state().supervisor_chat().unwrap();
     assert_eq!(sid, r.supervisor);
     h.state_mut().open_supervisor_chat(sid);
@@ -550,6 +562,17 @@ fn s_supervisor_expanded(r: &Rich, cfg: Cfg) -> Built {
     built(h)
 }
 
+fn s_supervisor_working(r: &Rich, cfg: Cfg) -> Built {
+    let mut h = supervisor_as(r, cfg, SessionStatus::Running);
+    if h.query_by_label("expand supervisor panels").is_none() {
+        h.get_by_label("status").click();
+        h.run_steps(5);
+    }
+    h.get_by_label("expand supervisor panels").click();
+    h.run_steps(5);
+    built(h)
+}
+
 fn s_supervisor_cards(r: &Rich, cfg: Cfg) -> Built {
     let mut h = supervisor(r, cfg);
     until(&mut h, "the card", |h| {
@@ -661,6 +684,7 @@ pub const SCENES: &[Scene] = &[
     Scene { id: 27, name: "rename-chat", build: s_rename },
     Scene { id: 28, name: "supervisor-autopilot", build: s_supervisor },
     Scene { id: 30, name: "supervisor-expanded", build: s_supervisor_expanded },
+    Scene { id: 39, name: "supervisor-working", build: s_supervisor_working },
     Scene { id: 31, name: "supervisor-cards", build: s_supervisor_cards },
     Scene { id: 32, name: "workspaces-needs-you", build: s_workspaces },
     Scene { id: 33, name: "workspaces-drawer", build: s_workspace_drawer },
