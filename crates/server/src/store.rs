@@ -2092,7 +2092,7 @@ impl Store {
                     tree.branch,
                     tree.head,
                     tree.main,
-                    created == Some(tree.path.as_str()),
+                    created.is_some_and(|c| crate::git::same_dir(Path::new(c), Path::new(&tree.path))),
                     t
                 ],
             )?;
@@ -4820,6 +4820,21 @@ mod tests {
         project(&s, "/r");
         assert!(s.add_project("again", "/r", None, None).is_err());
         assert!(s.project_by_path("/r").unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_made_under_another_form_of_its_path_is_still_owned() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("r-a");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let s = Store::memory().unwrap();
+        let (p, _) = project(&s, "/r");
+        let seen = vec![tree("/r", "main", true), tree(real.to_str().unwrap(), "a", false)];
+        s.sync_worktrees(p.id, &seen, link.to_str()).unwrap();
+        assert!(s.worktrees(Some(p.id)).unwrap()[1].owned);
     }
 
     #[test]
