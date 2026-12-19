@@ -119,7 +119,7 @@ fn seen(trees: &[git::Tree], main: &Path) -> Vec<SeenTree> {
             path: t.path.to_string_lossy().into_owned(),
             branch: t.branch.clone(),
             head: t.head.clone(),
-            main: t.path == main,
+            main: git::same_dir(&t.path, main),
         })
         .collect()
 }

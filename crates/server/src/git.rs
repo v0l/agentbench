@@ -296,7 +296,7 @@ pub fn add_worktree_on(main: &Path, branch: &str, configured: Option<&str>, base
     Ok(path)
 }
 
-fn same_dir(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     a == b
         || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
@@ -1205,7 +1205,7 @@ mod tests {
         testing::repo(&main);
         let path = add_worktree(&main, "issue-7-the-idle-check", None).unwrap();
         let seen = worktrees(&main).unwrap();
-        let mine = seen.iter().find(|t| t.path == path).expect("the new worktree is listed");
+        let mine = seen.iter().find(|t| same_dir(&t.path, &path)).expect("the new worktree is listed");
         assert_eq!(mine.branch.as_deref(), Some("issue-7-the-idle-check"), "{seen:?}");
     }
 
