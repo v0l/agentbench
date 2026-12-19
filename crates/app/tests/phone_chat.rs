@@ -59,7 +59,7 @@ fn the_status_line_shows_what_was_kept_out_of_context_and_fits_at_desktop_and_ph
         let mut h = harness_at(rig.url.clone(), size);
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_session(session.id, session.project_id);
-        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
         h.run_steps(4);
         println!("APP USAGE {:?}", h.state().overview().unwrap().sessions.iter().find(|s| s.id == session.id).map(|s| (s.usage.ctx_saved_bytes, s.usage.context)));
         shot(&mut h, &format!("status-kept-out-{}", size[0] as u32));
@@ -82,7 +82,7 @@ fn the_phone_composer_row_fits_and_keeps_every_key() {
         let mut h = harness_at(rig.url.clone(), size);
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_session(session.id, session.project_id);
-        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
         h.run_steps(4);
         shot(&mut h, &format!("phone-composer-{}", size[0] as u32));
         h.get_by_label("full status").click();

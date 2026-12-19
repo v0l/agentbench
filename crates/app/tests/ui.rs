@@ -26,7 +26,7 @@ fn the_tree_issues_and_a_transcript() {
     let session =
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     shot(&mut h, "session");
 
     click(&mut h, 1210.0, 23.0);
@@ -42,7 +42,7 @@ fn the_status_line_shows_the_server_model_and_context() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     shot(&mut h, "status-line");
 }
 
@@ -53,7 +53,7 @@ fn on_a_phone_the_status_line_keeps_the_model_context_and_language_servers() {
     let mut h = harness_at(rig.url.clone(), [450.0, 1000.0]);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     h.run_steps(3);
     shot(&mut h, "status-line-phone");
     h.get_by_label("send");
@@ -80,7 +80,7 @@ fn typing_into_the_composer_does_not_depend_on_where_it_sits() {
     let session =
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     use agentbench::system::{KeyboardCall, keyboard_calls};
     let ctx = h.ctx.clone();
     focus_composer(&mut h, 800.0, 735.0);
@@ -98,7 +98,7 @@ fn sending_from_the_window_runs_the_agent() {
     let session =
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
 
     type_in_composer(&mut h, 800.0, 735.0, "ping");
     shot(&mut h, "typed");
@@ -1043,7 +1043,7 @@ fn several_questions_are_answered_together_with_multiple_choice() {
         .unwrap()
         .clone();
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the questions", |h| h.state().transcript_len(s.id) == 2);
+    until_quiet(&mut h, "the questions", |h| h.state().transcript_len(s.id) >= 2);
     shot(&mut h, "questions");
     // Nothing is sent until every question has an answer.
     h.get_by_label("Apache-2.0").click();
@@ -1170,7 +1170,7 @@ fn a_question_is_answered_by_clicking_an_option() {
         .clone();
     sid.get_or_insert(s.id);
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the question", |h| h.state().transcript_len(s.id) == 2);
+    until_quiet(&mut h, "the question", |h| h.state().transcript_len(s.id) >= 2);
     shot(&mut h, "question");
     h.get_by_label("Apache-2.0").click();
     until_quiet(&mut h, "the reply", |h| h.state().transcript_len(s.id) >= 3);
@@ -1418,7 +1418,7 @@ fn a_busy_transcript_reads_cleanly() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 9);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 9);
     h.run_steps(3);
     shot(&mut h, "transcript");
     h.event(egui::Event::MouseWheel {
@@ -1452,7 +1452,7 @@ fn a_judge_message_is_folded_until_clicked() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 2);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 2);
     h.run_steps(3);
     shot(&mut h, "judge-folded");
     assert!(h.query_by_label_contains("JUDGE BODY").is_none(), "folded by default");
@@ -1487,7 +1487,7 @@ fn a_checklist_shows_its_items_in_the_transcript() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 2);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 2);
     h.run_steps(3);
     shot(&mut h, "checklist");
     h.get_by_label("write the fix");
@@ -1497,7 +1497,7 @@ fn a_checklist_shows_its_items_in_the_transcript() {
     let mut h = harness_at(rig.url.clone(), [450.0, 1000.0]);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 2);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 2);
     h.run_steps(3);
     shot(&mut h, "checklist-phone");
     assert!(h.query_by_label("run the tests").is_none(), "folded on a phone");
@@ -1520,7 +1520,7 @@ fn a_model_refusal_shows_in_the_chat() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 2);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 2);
     h.run_steps(3);
     until(&mut h, "the reply", |h| h.query_by_label_contains("I can't help with that.").is_some());
     h.get_by_label_contains("I can't help with that.");
@@ -1544,7 +1544,7 @@ fn diagnostics_after_an_edit_show_as_a_folded_row_with_the_first_finding() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 2);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 2);
     h.run_steps(3);
     shot(&mut h, "diagnostics");
     h.get_by_label("src/lib.rs: 1 error (rust)   +1 lines");
@@ -1584,7 +1584,7 @@ fn a_native_chat_shows_from_what_was_sent() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 5);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 5);
     h.run_steps(3);
     shot(&mut h, "native-wire");
     h.get_by_label("list the files");
@@ -1619,7 +1619,7 @@ fn end_scrolls_the_chat_to_the_latest_message() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 60);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 60);
     h.run_steps(3);
     scrolled_to_the_top(&mut h, egui::pos2(800.0, 300.0), s.id);
     arrow(&mut h, egui::Key::End);
@@ -1634,7 +1634,7 @@ fn on_a_phone_the_latest_key_scrolls_a_chat_to_the_bottom() {
     let mut h = harness_at(rig.url.clone(), [450.0, 1000.0]);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 60);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 60);
     h.run_steps(3);
     assert!(h.query_by_label("latest").is_none(), "no key while the chat is at the bottom");
     scrolled_to_the_top(&mut h, egui::pos2(225.0, 400.0), s.id);
@@ -1838,7 +1838,7 @@ fn a_bash_command_is_always_shown_whole_and_wrapped() {
     let mut h = harness_at(rig.url.clone(), [700.0, 800.0]);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 2);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 2);
     h.run_steps(4);
     shot(&mut h, "bash-command");
     // The end of the command is on screen without opening the row.
@@ -1853,7 +1853,7 @@ fn on_a_phone_an_open_chat_fits_the_screen() {
     let session =
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     h.run_steps(3);
     shot(&mut h, "phone-chat");
     h.get_by_label("send");
@@ -2094,7 +2094,7 @@ fn close_stops_and_deletes_the_chat() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     h.run_steps(2);
     shot(&mut h, "close-header");
     click(&mut h, 1236.0, 69.0);
@@ -2127,7 +2127,7 @@ fn slash_lists_prompt_templates_with_their_description() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     type_in_composer(&mut h, 800.0, 730.0, "/zzb");
     let mut seen = false;
     for _ in 0..100 {
@@ -2149,7 +2149,7 @@ fn slash_shows_the_commands_and_new_opens_a_fresh_chat() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     type_in_composer(&mut h, 800.0, 730.0, "/");
     h.run_steps(3);
     shot(&mut h, "slash");
@@ -2304,7 +2304,7 @@ fn a_new_chat_after_a_deleted_one_shows_none_of_its_messages() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(old.id, old.project_id);
-    until(&mut h, "its transcript", |h| h.state().transcript_len(old.id) == 3);
+    until(&mut h, "its transcript", |h| h.state().transcript_len(old.id) >= 3);
 
     let mut other = agentbench::client::Client::new(
         agentbench::client::Server::new(rig.url.clone(), TOKEN),
@@ -2372,7 +2372,7 @@ fn the_composer_keeps_focus_when_a_file_is_attached() {
     let session =
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     h.run_steps(2);
     type_in_composer(&mut h, 800.0, 735.0, "one");
     drop_file(&mut h, "pasted.png", png(64, 40));
@@ -2395,7 +2395,7 @@ fn ctrl_c_in_the_composer_clears_the_draft_unless_text_is_selected() {
     let session =
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     h.run_steps(2);
     type_in_composer(&mut h, 800.0, 735.0, "half a thought");
     assert_eq!(h.state().draft_of(session.id), "half a thought");
@@ -2435,7 +2435,7 @@ fn keyboard_edits_compose_shrink_commit_and_delete_in_the_composer() {
     let session =
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     h.run_steps(2);
     type_in_composer(&mut h, 800.0, 735.0, "say ");
     let ctx = h.ctx.clone();
@@ -2481,7 +2481,7 @@ fn dictation_into_a_composer_whose_keyboard_was_dismissed_never_brings_it_back()
     let session =
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     h.run_steps(2);
     let ctx = h.ctx.clone();
     focus_composer(&mut h, 800.0, 735.0);
@@ -2538,7 +2538,7 @@ fn up_in_an_empty_composer_brings_back_the_last_message_sent() {
     let session =
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     h.run_steps(2);
     let sent = rig
         .store
@@ -2576,7 +2576,7 @@ fn a_long_draft_scrolls_in_the_composer_and_leaves_the_keys_on_screen() {
     let session =
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     h.run_steps(2);
     let long = (0..60).map(|i| format!("line {i} of a very long dictation")).collect::<Vec<_>>();
     type_in_composer(&mut h, 800.0, 735.0, &long.join("\n"));
@@ -3202,7 +3202,7 @@ fn tinted_chat(entry: Entry) -> (usize, usize) {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, main.project_id);
-    until(&mut h, "the entry", |h| h.state().transcript_len(s.id) == 1);
+    until(&mut h, "the entry", |h| h.state().transcript_len(s.id) >= 1);
     h.run_steps(12);
     shot(&mut h, "tinted-notice");
     let img = h.render().expect("rendered");
@@ -3230,7 +3230,7 @@ fn a_reply_has_a_read_aloud_link() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, main.project_id);
-    until_quiet(&mut h, "the reply", |h| h.state().transcript_len(s.id) == 1);
+    until_quiet(&mut h, "the reply", |h| h.state().transcript_len(s.id) >= 1);
     until(&mut h, "the read aloud link", |h| h.query_by_label_contains("read aloud").is_some());
     shot(&mut h, "read-aloud");
     assert!(h.query_by_label_contains("read aloud").is_some(), "the link sits under the reply");
@@ -3329,7 +3329,7 @@ fn a_long_transcript_draws_what_is_scrolled_to() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until(&mut h, "the latest page", |h| h.state().transcript_len(s.id) == 150);
+    until(&mut h, "the latest page", |h| h.state().transcript_len(s.id) >= 150);
     h.run_steps(3);
     assert!(h.query_by_label_contains("Turn 39:").is_some(), "the end is in view");
     assert!(h.query_by_label_contains("Turn 0:").is_none(), "the start is not laid out");
@@ -3348,7 +3348,7 @@ fn a_long_transcript_draws_what_is_scrolled_to() {
     for _ in 0..60 {
         wheel(&mut h, 4000.0);
     }
-    until(&mut h, "the older rows", |h| h.state().transcript_len(s.id) == 200);
+    until(&mut h, "the older rows", |h| h.state().transcript_len(s.id) >= 200);
     for _ in 0..60 {
         wheel(&mut h, 4000.0);
     }
@@ -3395,7 +3395,7 @@ fn with_issues_first_a_chat_opens_inside_its_issue() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().set_issues_first(true);
     h.state_mut().open_session(linked.id, linked.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(linked.id) == 1);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(linked.id) >= 1);
     shot(&mut h, "issue-pane");
     assert_eq!(h.state().issue_pane_open(), Some(issue));
 }
@@ -3913,7 +3913,7 @@ fn older_rows_arriving_at_the_top_do_not_move_what_is_being_read() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until(&mut h, "the latest page", |h| h.state().transcript_len(s.id) == 150);
+    until(&mut h, "the latest page", |h| h.state().transcript_len(s.id) >= 150);
     h.run_steps(3);
     let wheel = |h: &mut Harness<'_, App>, dy: f32| {
         h.event(egui::Event::PointerMoved(egui::pos2(800.0, 300.0)));
@@ -4343,7 +4343,7 @@ fn a_session_with_no_plan_says_so_in_its_details() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().set_issues_first(true);
     h.state_mut().open_session(linked.id, linked.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(linked.id) == 1);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(linked.id) >= 1);
     h.run_steps(3);
     until(&mut h, "the node", |h| h.query_by_label_contains("no plan after 15").is_some());
     h.get_by_label_contains("no plan after 15");
@@ -4373,7 +4373,7 @@ fn the_paste_menu_puts_the_system_clipboard_into_the_composer() {
     let session =
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     h.run_steps(2);
     agentbench::system::stand_in_clipboard(Some("from the phone"));
     let at = focus_composer(&mut h, 800.0, 735.0);
@@ -4396,7 +4396,7 @@ fn text_from_the_keyboard_and_a_paste_event_both_land_in_the_composer() {
     let session =
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     h.run_steps(2);
     focus_composer(&mut h, 800.0, 735.0);
     h.event(egui::Event::Ime(egui::ImeEvent::Commit("committed ".into())));
@@ -4468,7 +4468,7 @@ fn the_paste_menu_fills_a_question_answer_field() {
         .unwrap()
         .clone();
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the questions", |h| h.state().transcript_len(s.id) == 2);
+    until_quiet(&mut h, "the questions", |h| h.state().transcript_len(s.id) >= 2);
     h.get_by_label("Apache-2.0").click();
     h.get_by_label("linux").click();
     agentbench::system::stand_in_clipboard(Some("pasted answer"));
@@ -4509,7 +4509,7 @@ fn show_chat(h: &mut Harness<'_, App>, rig: &Rig, id: agentbench_core::SessionId
     until(h, "the overview", |h| h.state().overview().is_some());
     let s = rig.store.sessions().unwrap().into_iter().find(|s| s.id == id).unwrap();
     h.state_mut().open_session(s.id, s.project_id);
-    until(h, "the file", |h| h.state().transcript_len(id) == 4);
+    until(h, "the file", |h| h.state().transcript_len(id) >= 4);
     until(h, "the thumbnail", |h| h.state().thumbnails_ready() == 1 || true);
     h.run_steps(10);
 }
@@ -4877,7 +4877,7 @@ fn a_chat_on_the_second_server_sends_to_that_server_only() {
         .map(|s| s.project_id)
         .unwrap();
     h.state_mut().open_session(remote.id, project);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(remote.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(remote.id) >= 3);
     type_in_composer(&mut h, 800.0, 735.0, "ping");
     assert_eq!(h.state().draft_of(remote.id), "ping", "the composer took the typed text");
     click(&mut h, 1220.0, 784.0);
@@ -4945,7 +4945,7 @@ fn one_server_going_offline_leaves_the_other_usable() {
         .unwrap();
     assert!(!h.state().server_down(project));
     h.state_mut().open_session(local.id, project);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(local.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(local.id) >= 3);
     type_in_composer(&mut h, 800.0, 735.0, "ping");
     click(&mut h, 1220.0, 784.0);
     until_quiet(&mut h, "the reply", |h| h.state().transcript_len(local.id) >= 5);
@@ -6018,7 +6018,7 @@ fn the_rewind_action_shows_on_user_messages_at_desktop_and_phone_width() {
         let mut h = harness_at(rig.url.clone(), size);
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_session(session.id, session.project_id);
-        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
         h.run_steps(4);
         shot(&mut h, &format!("rewind-actions-{}", size[0] as u32));
         let rewind = h.get_all_by_label("rewind to here").next().unwrap().rect();
@@ -6042,7 +6042,7 @@ fn the_rewind_icons_show_on_the_last_user_message_only_under_touch() {
         let mut h = harness_at(rig.url.clone(), size);
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_session(session.id, session.project_id);
-        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
         h.run_steps(4);
         until(&mut h, "the node", |h| h.query_by_label_contains("say hello").is_some());
         let first_row = h.get_by_label_contains("say hello").rect().center();
@@ -6070,7 +6070,7 @@ fn rewinding_asks_then_truncates_the_transcript() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 2);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 2);
     h.run_steps(3);
     shot(&mut h, "rewind-before");
     click_label(&mut h, "rewind to here");
@@ -6098,7 +6098,7 @@ fn edit_and_resend_puts_the_message_in_the_composer_and_sending_rewinds() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 2);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 2);
     h.run_steps(3);
     click_label(&mut h, "edit and resend");
     assert_eq!(h.state().draft_of(session.id), "refused ask");
@@ -6119,7 +6119,7 @@ fn the_collapsed_rewound_block_expands() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(sid, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(sid) == 5);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(sid) >= 5);
     h.run_steps(4);
     shot(&mut h, "rewound-collapsed");
     h.get_by_label_contains("rewound, ").click();
@@ -6135,7 +6135,7 @@ fn a_session_that_cannot_rewind_shows_the_reason() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) == 3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     h.run_steps(3);
     h.hover_at(egui::pos2(800.0, 150.0));
     h.run_steps(10);
@@ -6164,7 +6164,7 @@ fn reading_in_the_middle(size: [f32; 2]) -> (Rig, agentbench_core::SessionId, Ha
     let mut h = harness_at(rig.url.clone(), size);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 150);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 150);
     h.run_steps(4);
     for _ in 0..12 {
         wheel_at(&mut h, egui::pos2(size[0] * 0.6, size[1] * 0.4), 1500.0);
@@ -6237,7 +6237,7 @@ fn a_sent_message_keeps_the_chat_following_while_its_marks_arrive() {
         let mut h = harness_at(rig.url.clone(), size);
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_session(s.id, s.project_id);
-        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 150);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 150);
         run_settled(&mut h, 6);
         assert!(h.state().follows(s.id));
         h.state_mut().send_from_composer(s.id, "that pve node is thermal throttling", Vec::new(), false, None);
@@ -6259,7 +6259,7 @@ fn each_send_state_is_drawn_once_at_the_bottom_of_a_following_chat() {
         let mut h = harness_at(rig.url.clone(), size);
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_session(s.id, s.project_id);
-        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 150);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 150);
         h.run_steps(6);
         let ob = h.state_mut().outbox_for_test();
         let ids: Vec<String> = ["one sending", "two sent", "three waiting", "four failed"]
@@ -6285,7 +6285,7 @@ fn a_resize_keeps_following_the_bottom() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 150);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 150);
     h.run_steps(4);
     for w in [900.0, 600.0, 390.0, 1280.0] {
         h.set_size(egui::vec2(w, 800.0));

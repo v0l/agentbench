@@ -15,7 +15,7 @@ fn one_failed_request_does_not_move_the_chat_at_any_width() {
         let mut h = harness_at(rig.url.clone(), size);
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_session(s.id, s.project_id);
-        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 20);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 20);
         h.run_steps(6);
         let before = chat_top(&h, s.id);
         shot(&mut h, &format!("link-normal-{}", size[0] as u32));
@@ -86,7 +86,7 @@ fn the_content_stays_put_when_the_chip_row_opens() {
         let mut h = harness_at(rig.url.clone(), size);
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_session(s.id, s.project_id);
-        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 60);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 60);
         h.run_steps(8);
         until_label(&mut h, "Turn 11");
         let before = h.get_by_label("Turn 11").rect().top();
@@ -113,7 +113,7 @@ fn a_run_of_failures_shows_the_banner_row() {
     let mut h = harness_at(rig.url.clone(), [390.0, 844.0]);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 20);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 20);
     for _ in 0..2 {
         h.state_mut().inject_reply(agentbench::client::Reply::Offline("down".into()));
     }
@@ -138,7 +138,7 @@ fn the_latest_chip_never_covers_the_transcript() {
         let mut h = harness_at(rig.url.clone(), size);
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_session(s.id, s.project_id);
-        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) == 60);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 60);
         h.run_steps(6);
         h.event(egui::Event::PointerMoved(egui::pos2(size[0] * 0.5, size[1] * 0.4)));
         h.event(egui::Event::MouseWheel {

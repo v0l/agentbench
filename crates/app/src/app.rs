@@ -2900,6 +2900,33 @@ impl App {
         self.client.as_ref().map_or(0, |c| c.requests_outstanding())
     }
 
+    pub fn wait_state(&self) -> String {
+        let transcripts: Vec<String> = self
+            .transcripts
+            .iter()
+            .map(|(sid, t)| {
+                format!(
+                    "{sid}: rows {} shown {} loading {} failures {} error {:?} retry_in_ms {:?} loaded_at {}",
+                    t.rows.len(),
+                    t.messages.len(),
+                    t.loading,
+                    t.load_failures,
+                    t.load_error,
+                    t.retry_at.map(|at| at.saturating_duration_since(Instant::now()).as_millis()),
+                    t.loaded_at,
+                )
+            })
+            .collect();
+        format!(
+            "requests outstanding {}, timed request in flight {}, offline {:?}, onboarding open {}, transcripts [{}]",
+            self.requests_outstanding(),
+            self.timed_request_in_flight(),
+            self.offline.as_ref().map(|(e, at)| (e.clone(), at.elapsed().as_secs())),
+            self.onboarding_open(),
+            transcripts.join("; "),
+        )
+    }
+
     pub fn timed_request_in_flight(&self) -> bool {
         self.client.as_ref().is_some_and(|c| c.has_timed_request())
     }
