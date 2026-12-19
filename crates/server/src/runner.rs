@@ -2562,7 +2562,7 @@ fn digest_of(all: Vec<Deferred>) -> Message {
     let numbered = shown.len() > 1;
     for (n, d) in shown.iter().enumerate() {
         let at = if numbered { format!("{}. ", n + 1) } else { String::new() };
-        lines.push(format!("{at}[{} UTC] {}: {}", clock(d.created_at), label(d), d.text));
+        lines.push(format!("{at}{}", agentbench_core::notice::digest_entry(&clock(d.created_at), &label(d), &d.text)));
     }
     Message { text: lines.join("\n\n"), attachments: Vec::new(), from, voice: false, reply_to: None, client_ids: Vec::new() }
 }

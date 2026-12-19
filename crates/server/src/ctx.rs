@@ -240,6 +240,12 @@ fn wire_messages(store: &Store, session: SessionId) -> Result<Vec<Value>> {
     Ok(out)
 }
 
+pub fn snapshot_text(store: &Store, session: SessionId, window: u64, compact_at: u64) -> Result<String> {
+    let messages = wire_messages(store, session)?;
+    let limit = agent_native::ctx::limit_for(window, compact_at, &agent_native::ctx::MEASURED, "bash");
+    Ok(agent_native::ctx::snapshot(&messages, limit))
+}
+
 fn content_of(m: &Value) -> String {
     match &m["content"] {
         Value::String(s) => s.clone(),
