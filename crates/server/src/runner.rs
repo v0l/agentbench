@@ -2576,7 +2576,7 @@ fn file_name(name: &str) -> String {
 }
 
 fn restart_note(at: i64) -> String {
-    format!("The server restarted at {} UTC; continue where you left off.", &clock(at)[..5])
+    format!("{}{} UTC; continue where you left off.", agentbench_core::notice::RESTART_NOTE, &clock(at)[..5])
 }
 
 const COMPACT_PROMPT: &str = "Summarise this conversation so another agent can carry on from it without the transcript. \
@@ -3210,6 +3210,32 @@ impl Io for Sink {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn every_harness_notice_the_runner_and_agent_produce_classifies_as_a_notice() {
+        use super::{Deferred, digest_of, restart_note};
+        use agentbench_core::notice::{Item, classify};
+        let only_notice = |what: &str, text: &str| {
+            let items = classify(text);
+            assert!(!items.is_empty() && items.iter().all(|i| matches!(i, Item::Notice(_))), "{what}: {items:?} for {text}");
+        };
+        only_notice("restart", &restart_note(1_000_000));
+        only_notice("context", &agent_native::ctx::context_notice(70));
+        only_notice("context stop", &agent_native::ctx::context_stop_notice(90));
+        only_notice("media", &agent_native::native::media_note());
+        only_notice("todo", crate::ledger::TODO_CONTINUE);
+        let mk = |i: i64, source: &str| Deferred {
+            id: i,
+            source: source.into(),
+            worker: None,
+            urgent: false,
+            text: format!("text {i}"),
+            created_at: i * 1000,
+        };
+        let sources = ["judge", "check_in", "watch", "idle", "judge_issues x", "process"];
+        let all: Vec<Deferred> = sources.iter().enumerate().map(|(i, s)| mk(i as i64, s)).collect();
+        only_notice("digest", &digest_of(all).text);
+    }
+
     #[test]
     fn the_voice_instruction_is_added_only_for_a_spoken_supervisor_turn() {
         use super::{VOICE_STYLE, styled_for_voice};

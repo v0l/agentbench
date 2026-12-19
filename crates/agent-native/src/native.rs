@@ -2776,7 +2776,7 @@ impl Agent for Native {
             if !attached.is_empty() {
                 let mut content = vec![json!({
                     "type": "text",
-                    "text": "The media from read_file, screenshot or mcp, as the tool results above described:",
+                    "text": media_note(),
                 })];
                 content.extend(attached);
                 messages.push(json!({ "role": "user", "content": content }));
@@ -3528,9 +3528,13 @@ fn degenerate_ending(count: usize) -> String {
 
 const MAX_CONTINUES: u32 = 4;
 
-const CONTINUE: &str = "Your reply hit the output limit and was cut off. Continue exactly where you stopped, without repeating what you already wrote.";
+pub fn media_note() -> String {
+    format!("{}read_file, screenshot or mcp, as the tool results above described:", agentbench_core::notice::MEDIA_NOTE)
+}
 
-const SPLIT_CALL: &str = "Your reply hit the output limit in the middle of a tool call, so the call was not run. Do the work in smaller pieces: split it into several shorter tool calls, such as smaller files or fewer changes per call.";
+const CONTINUE: &str = agentbench_core::notice::OUTPUT_CUT;
+
+const SPLIT_CALL: &str = agentbench_core::notice::OUTPUT_CUT_IN_CALL;
 
 fn calmer(effort: &str) -> Option<&'static str> {
     match effort {

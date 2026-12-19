@@ -5,14 +5,16 @@ pub const STORED_MARK: &str = "[result stored as ";
 pub fn context_notice(percent: u64) -> String {
     let pct = percent.min(100);
     format!(
-        "context at {pct} percent of the model window: commit now, write a handover note (what is done, the exact next step, the commands) to the issue as a comment, then continue with short output only (head -30 on every command, no whole file reads)"
+        "{}{pct} percent of the model window: commit now, write a handover note (what is done, the exact next step, the commands) to the issue as a comment, then continue with short output only (head -30 on every command, no whole file reads)",
+        agentbench_core::notice::CONTEXT_AT
     )
 }
 
 pub fn context_stop_notice(percent: u64) -> String {
     let pct = percent.min(100);
     format!(
-        "context at {pct} percent of the model window: this turn is ending so a fresh session can continue from a handover. Write your final report now, starting with the handover note: what is done, the exact next step, the commands."
+        "{at}{pct} percent of the model window: this turn is ending so a fresh session can continue from a handover. Write your final report now, starting with the handover note: what is done, the exact next step, the commands.",
+        at = agentbench_core::notice::CONTEXT_AT
     )
 }
 

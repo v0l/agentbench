@@ -46,6 +46,23 @@ fn delivered_with_head(store: &Store, supervisor: agentbench_core::SessionId, wo
 }
 
 #[test]
+fn the_ledger_notices_classify_as_notices() {
+    use agentbench_core::notice::{Item, classify};
+    let w = world();
+    delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
+    let now = crate::store::now();
+    let block = pending_block(&w.store, w.boss.id, now + LATER);
+    let nudge = match at_turn_end(&w.store, w.boss.id, now) {
+        Hold::Nudge(text) => text,
+        _ => panic!("expected a nudge"),
+    };
+    for (what, text) in [("pending", block), ("nudge", nudge)] {
+        let items = classify(&text);
+        assert!(!items.is_empty() && items.iter().all(|i| matches!(i, Item::Notice(_))), "{what}: {items:?}");
+    }
+}
+
+#[test]
 fn an_item_older_than_a_minute_shows_in_the_pending_block_oldest_first() {
     let w = world();
     delivered(&w.store, w.boss.id, "user", None, "where is the thing");

@@ -3,6 +3,9 @@ pub const STILL_OPEN: &str = "You still have ";
 pub const CONTEXT_AT: &str = "context at ";
 pub const RESTART_NOTE: &str = "The server restarted at ";
 pub const MEDIA_NOTE: &str = "The media from ";
+pub const OUTPUT_CUT: &str = "Your reply hit the output limit and was cut off. Continue exactly where you stopped, without repeating what you already wrote.";
+pub const OUTPUT_CUT_IN_CALL: &str = "Your reply hit the output limit in the middle of a tool call, so the call was not run. Do the work in smaller pieces: split it into several shorter tool calls, such as smaller files or fewer changes per call.";
+pub const TODO_CONTINUE: &str = "Your todo list still has items that are not done. Do not stop with items you can do yourself: do them now, then run the tests once and end with a conclusion. If an item cannot be done by you, say why in the list and end the turn.";
 pub const DIGEST_COUNT_MARK: &str = "messages for you, sent while you were busy";
 pub const DIGEST_OLDER_MARK: &str = "older ones are folded in and not repeated here";
 pub const USER_SOURCE: &str = "user";
@@ -34,6 +37,9 @@ pub const FIXED_NOTICES: &[(&str, &str)] = &[
     (CONTEXT_AT, "context"),
     (RESTART_NOTE, "restart"),
     (MEDIA_NOTE, "media"),
+    (OUTPUT_CUT, "output_cut"),
+    (OUTPUT_CUT_IN_CALL, "output_cut"),
+    (TODO_CONTINUE, "todo_nudge"),
 ];
 
 pub fn digest_entry(clock: &str, label: &str, text: &str) -> String {
