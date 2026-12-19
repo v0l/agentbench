@@ -122,13 +122,39 @@ pub fn scopes_under(root: &Path) -> Vec<(String, u64)> {
 }
 
 pub fn killed_note_since(oom_before: Option<u64>, job_cap_mb: u64) -> Option<String> {
+    killed_note_in(&root_dir()?, oom_before, job_cap_mb)
+}
+
+pub fn killed_note_in(root: &Path, oom_before: Option<u64>, job_cap_mb: u64) -> Option<String> {
     let before = oom_before?;
-    let root = root_dir()?;
-    let mem = read_dir(&root)?;
+    let mem = read_dir(root)?;
     if !slice_was_the_limit(&mem, before, job_cap_mb << 20) {
         return None;
     }
-    Some(killed_text(&mem, &scopes_under(&root)))
+    Some(killed_text(&mem, &scopes_under(root)))
+}
+
+pub fn scope_peaks_under(root: &Path) -> u64 {
+    let mut best = 0;
+    let Ok(sessions) = std::fs::read_dir(root) else { return 0 };
+    for s in sessions.flatten().filter(|e| e.path().is_dir()) {
+        let Ok(inner) = std::fs::read_dir(s.path()) else { continue };
+        for scope in inner.flatten().filter(|e| e.path().is_dir()) {
+            if !scope.file_name().to_string_lossy().ends_with(".scope") {
+                continue;
+            }
+            let peak = std::fs::read_to_string(scope.path().join("memory.peak"))
+                .ok()
+                .and_then(|t| t.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            best = best.max(peak);
+        }
+    }
+    best
+}
+
+pub fn job_peak_from(root: Option<&Path>, table_peak: u64) -> u64 {
+    root.map(scope_peaks_under).unwrap_or(0).max(table_peak)
 }
 
 pub fn oom_kills_now() -> Option<u64> {
@@ -148,12 +174,61 @@ pub fn report() -> String {
 }
 
 pub fn largest_job_peak_bytes() -> u64 {
-    crate::cap::usage().iter().map(|u| u.peak_mb << 20).max().unwrap_or(0)
+    let table = crate::cap::usage().iter().map(|u| u.peak_mb << 20).max().unwrap_or(0);
+    job_peak_from(root_dir().as_deref(), table)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn faked_slice(peaks: &[(&str, &str, &str)]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for (session, scope, peak) in peaks {
+            let dir = d.path().join(session).join(scope);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("memory.peak"), peak).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn a_fresh_process_takes_the_job_peak_from_the_scope_memory_peak_files() {
+        let d = faked_slice(&[("s1", "run-a.scope", "500\n"), ("s2", "run-b.scope", "900\n"), ("s2", "x.service", "9999\n")]);
+        assert_eq!(scope_peaks_under(d.path()), 900);
+        assert_eq!(job_peak_from(Some(d.path()), 0), 900);
+        assert_eq!(job_peak_from(Some(d.path()), 1200), 1200);
+        assert_eq!(job_peak_from(None, 0), 0);
+        let full = SliceMemory { current: 1000, max: Some(1100), oom_kill: 0 };
+        assert_eq!(holds_start(&full, 0), None);
+        assert!(holds_start(&full, job_peak_from(Some(d.path()), 0)).is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_real_kernel_kill_in_a_test_slice_gives_the_killed_text() {
+        let sh = |args: &[&str]| std::process::Command::new(args[0]).args(&args[1..]).output().ok();
+        let started = sh(&["systemd-run", "--user", "--slice=ab-test.slice", "-p", "MemoryMax=64M", "--scope", "--quiet", "true"]);
+        if !started.map(|o| o.status.success()).unwrap_or(false) {
+            return;
+        }
+        let group = sh(&["systemctl", "--user", "show", "ab-test.slice", "-p", "ControlGroup", "--value"])
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        let dir = PathBuf::from(format!("/sys/fs/cgroup{group}"));
+        if group.is_empty() || !dir.is_dir() {
+            return;
+        }
+        sh(&["systemctl", "--user", "set-property", "ab-test.slice", "MemoryMax=64M"]);
+        let before = read_dir(&dir).unwrap().oom_kill;
+        let run = sh(&["systemd-run", "--user", "--slice=ab-test.slice", "-p", "MemoryMax=64M", "--scope", "--quiet", "tail", "/dev/zero"]).unwrap();
+        assert!(!run.status.success());
+        let after = read_dir(&dir).unwrap();
+        assert!(after.oom_kill > before, "{after:?} before {before}");
+        let text = killed_note_in(&dir, Some(before), 200).expect("kill text");
+        eprintln!("{text}");
+        assert!(text.starts_with("killed by the kernel: the workers slice is out of memory"), "{text}");
+    }
 
     #[test]
     fn the_reader_parses_a_faked_cgroup_dir() {
