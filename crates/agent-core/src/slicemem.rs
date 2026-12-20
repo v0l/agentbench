@@ -192,6 +192,11 @@ mod tests {
             }
             std::fs::write(s.join("file.scope"), "9999999").unwrap();
         }
+        let decoy = d.path().join("decoy");
+        std::fs::create_dir_all(&decoy).unwrap();
+        std::fs::write(decoy.join("memory.peak"), "99999999").unwrap();
+        std::fs::write(decoy.join("memory.current"), "99999999").unwrap();
+        std::os::unix::fs::symlink(&decoy, d.path().join("s0").join("linked.scope")).unwrap();
         assert_eq!(scope_peaks_under(d.path()), 1801);
         assert_eq!(scopes_under(d.path()).len(), 7);
     }
