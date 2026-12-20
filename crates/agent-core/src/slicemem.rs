@@ -132,6 +132,33 @@ pub fn scopes_under(root: &Path) -> Vec<(String, u64)> {
     scope_dirs(root).into_iter().filter_map(|(name, path)| read_dir(&path).map(|m| (name, m.current))).collect()
 }
 
+fn holds_nothing(slice: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(slice) else { return false };
+    let no_scope = entries.flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".scope"));
+    let no_procs = std::fs::read_to_string(slice.join("cgroup.procs")).is_ok_and(|p| p.trim().is_empty());
+    no_scope && no_procs
+}
+
+pub fn empty_slices(root: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".slice") && e.path().is_dir() && holds_nothing(&e.path()))
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect()
+}
+
+pub fn clean_empty_slices(root: &Path, stop: impl Fn(&str)) -> usize {
+    let empty = empty_slices(root);
+    for slice in &empty {
+        stop(slice);
+    }
+    if !empty.is_empty() {
+        tracing::info!(count = empty.len(), "stopped empty worker slices");
+    }
+    empty.len()
+}
+
 pub fn killed_note_since(oom_before: Option<u64>, job_cap_mb: u64) -> Option<String> {
     killed_note_in(&root_dir()?, oom_before, job_cap_mb)
 }
@@ -183,6 +210,28 @@ pub fn largest_job_peak_bytes(root: Option<&Path>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fake_slice(root: &Path, name: &str, procs: &str, scope: bool) {
+        let d = root.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("cgroup.procs"), procs).unwrap();
+        if scope {
+            std::fs::create_dir_all(d.join("run-1.scope")).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_slices_with_no_scope_and_no_process_are_cleaned() {
+        let d = tempfile::tempdir().unwrap();
+        fake_slice(d.path(), "w-empty.slice", "", false);
+        fake_slice(d.path(), "w-scoped.slice", "", true);
+        fake_slice(d.path(), "w-busy.slice", "123\n", false);
+        std::fs::create_dir_all(d.path().join("not-a-unit")).unwrap();
+        let stopped = std::sync::Mutex::new(Vec::new());
+        let n = clean_empty_slices(d.path(), |s| stopped.lock().unwrap().push(s.to_string()));
+        assert_eq!(n, 1);
+        assert_eq!(*stopped.lock().unwrap(), vec!["w-empty.slice".to_string()]);
+    }
 
     #[test]
     fn a_big_slice_walk_finds_only_the_scopes_and_skips_control_files() {

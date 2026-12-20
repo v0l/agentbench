@@ -175,12 +175,89 @@ fn note_client(headers: &HeaderMap) {
     }
 }
 
-pub fn log_if_slow(method: &str, path: &str, took: Duration) -> bool {
-    let slow = crate::jobs::is_slow(took);
-    if slow {
-        tracing::warn!(method, path, took_ms = took.as_millis() as u64, slow_after_ms = crate::jobs::SLOW_AFTER.as_millis() as u64, "request ran slow");
+#[derive(Default)]
+pub struct RequestTimes {
+    window: std::collections::VecDeque<(std::time::Instant, Duration)>,
+    cached: Option<(std::time::Instant, Duration)>,
+}
+
+impl RequestTimes {
+    pub const WINDOW: Duration = Duration::from_secs(3600);
+    const REFRESH: Duration = Duration::from_secs(10);
+
+    pub fn limit(&self) -> Duration {
+        let mut times: Vec<Duration> = self.window.iter().map(|(_, d)| *d).collect();
+        if times.len() < 100 {
+            return crate::jobs::SLOW_AFTER;
+        }
+        times.sort();
+        times[(times.len() * 99 / 100).min(times.len() - 1)]
     }
-    slow
+
+    pub fn record(&mut self, now: std::time::Instant, took: Duration) -> Option<Duration> {
+        while self.window.front().is_some_and(|(at, _)| now.duration_since(*at) > Self::WINDOW) {
+            self.window.pop_front();
+        }
+        let limit = match self.cached {
+            Some((at, limit)) if now.duration_since(at) < Self::REFRESH => limit,
+            _ => {
+                let limit = self.limit();
+                self.cached = Some((now, limit));
+                limit
+            }
+        };
+        self.window.push_back((now, took));
+        (took > limit).then_some(limit)
+    }
+}
+
+static REQUEST_TIMES: std::sync::Mutex<Option<RequestTimes>> = std::sync::Mutex::new(None);
+
+pub fn log_if_slow(method: &str, path: &str, took: Duration) -> bool {
+    let mut guard = REQUEST_TIMES.lock().unwrap_or_else(|e| e.into_inner());
+    let limit = guard.get_or_insert_with(RequestTimes::default).record(std::time::Instant::now(), took);
+    drop(guard);
+    if let Some(limit) = limit {
+        tracing::warn!(method, path, took_ms = took.as_millis() as u64, p99_ms = limit.as_millis() as u64, "request ran slow");
+    }
+    limit.is_some()
+}
+
+#[cfg(test)]
+mod request_times_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn a_request_is_slow_above_the_p99_of_the_last_hour_and_the_job_limit_before_that() {
+        let mut t = RequestTimes::default();
+        let start = Instant::now();
+        assert!(t.record(start, Duration::from_secs(7)).is_none());
+        assert!(t.record(start, crate::jobs::SLOW_AFTER + Duration::from_secs(1)).is_some());
+        let mut t = RequestTimes::default();
+        for _ in 0..200 {
+            t.record(start, Duration::from_millis(20));
+        }
+        assert_eq!(t.limit(), Duration::from_millis(20));
+        assert!(t.record(start + Duration::from_secs(11), Duration::from_secs(7)).is_some());
+    }
+
+    #[test]
+    fn samples_older_than_an_hour_leave_the_window() {
+        let mut t = RequestTimes::default();
+        let start = Instant::now();
+        for _ in 0..200 {
+            t.record(start, Duration::from_millis(20));
+        }
+        t.record(start + RequestTimes::WINDOW + Duration::from_secs(1), Duration::from_secs(7));
+        assert_eq!(t.window.len(), 1);
+        assert_eq!(t.limit(), crate::jobs::SLOW_AFTER);
+    }
+
+    #[test]
+    fn log_if_slow_reports_a_slow_request() {
+        assert!(log_if_slow("GET", "/api/overview", crate::jobs::SLOW_AFTER + Duration::from_secs(1)));
+    }
 }
 
 async fn slow_requests(req: Request, next: Next) -> Response {
