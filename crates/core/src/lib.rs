@@ -2844,6 +2844,28 @@ pub struct IssueTally {
     pub updated_at: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeReaction {
+    RefetchChats,
+    RefetchOverview,
+}
+
+pub const CHANGE_KINDS: &[(&str, ChangeReaction)] = &[
+    ("message", ChangeReaction::RefetchChats),
+    ("supervisor_log", ChangeReaction::RefetchChats),
+    ("session", ChangeReaction::RefetchOverview),
+    ("issue", ChangeReaction::RefetchOverview),
+    ("project", ChangeReaction::RefetchOverview),
+    ("autopilot", ChangeReaction::RefetchOverview),
+    ("triage", ChangeReaction::RefetchOverview),
+    ("pull_request", ChangeReaction::RefetchOverview),
+    ("usage", ChangeReaction::RefetchOverview),
+];
+
+pub fn change_reaction(kind: &str) -> ChangeReaction {
+    CHANGE_KINDS.iter().find(|(k, _)| *k == kind).map_or(ChangeReaction::RefetchOverview, |(_, r)| *r)
+}
+
 pub const OVERVIEW_PATH: &str = "/api/overview?issues=open";
 pub const DONE_PAGE: usize = 100;
 

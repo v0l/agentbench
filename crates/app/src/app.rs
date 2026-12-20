@@ -3527,6 +3527,9 @@ impl App {
     fn handle(&mut self, reply: Reply) {
         match reply {
             Reply::Overview(mut o) => {
+                if let Some(c) = &mut self.client {
+                    c.overview_again();
+                }
                 self.unconfirmed.retain(|s| !o.sessions.iter().any(|x| x.id == s.id));
                 o.sessions.extend(self.unconfirmed.iter().cloned());
                 if self.failures > 0 {

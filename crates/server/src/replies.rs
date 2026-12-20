@@ -320,6 +320,29 @@ mod tests {
     }
 
     #[test]
+    fn every_change_kind_the_server_writes_has_a_declared_client_reaction() {
+        let sources = [include_str!("store.rs"), include_str!("api.rs"), include_str!("git.rs")];
+        let mut written = std::collections::BTreeSet::new();
+        for source in sources {
+            for call in source.split("Store::changed(").skip(1) {
+                let args: String = call.chars().take(80).collect();
+                let mut parts = args.splitn(3, ',');
+                parts.next();
+                if let Some(kind) = parts.next().map(str::trim).and_then(|k| k.strip_prefix('"')?.split('"').next()) {
+                    written.insert(kind.to_string());
+                }
+            }
+        }
+        assert!(written.len() >= 8, "found only {written:?}");
+        for kind in &written {
+            assert!(
+                agentbench_core::CHANGE_KINDS.iter().any(|(k, _)| k == kind),
+                "change kind {kind} has no declared client reaction in agentbench_core::CHANGE_KINDS"
+            );
+        }
+    }
+
+    #[test]
     fn the_nudge_ignores_messages_from_before_the_cutoff_and_fires_once() {
         let w = world();
         for n in 0..5 {

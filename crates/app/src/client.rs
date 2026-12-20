@@ -113,6 +113,7 @@ pub struct Client {
     rx: Receiver<Reply>,
     wake: Arc<dyn Fn() + Send + Sync>,
     watch_wait: u64,
+    overview_state: Arc<Mutex<(bool, bool)>>,
     waiting: Arc<Mutex<BTreeMap<u64, web_time::Instant>>>,
     started: u64,
     pub pending: usize,
@@ -187,7 +188,6 @@ pub struct IssuePageKey {
 }
 
 const CHANGES_PAGE: usize = 1000;
-const MESSAGE_ONLY: [&str; 2] = ["message", "supervisor_log"];
 
 #[derive(serde::Deserialize)]
 pub struct Changes {
@@ -208,7 +208,7 @@ impl Changes {
     pub fn reply(self) -> Reply {
         let light = !self.changes.is_empty()
             && self.changes.len() < CHANGES_PAGE
-            && self.changes.iter().all(|c| MESSAGE_ONLY.contains(&c.kind.as_str()));
+            && self.changes.iter().all(|c| agentbench_core::change_reaction(&c.kind) == agentbench_core::ChangeReaction::RefetchChats);
         if !light {
             return Reply::Changed(self.cursor);
         }
@@ -298,6 +298,7 @@ impl Client {
             rx,
             wake: Arc::new(wake),
             watch_wait: WATCH_WAIT,
+            overview_state: Arc::default(),
             waiting: Arc::default(),
             started: 0,
             pending: 0,
@@ -341,6 +342,9 @@ impl Client {
 
     pub fn reset(&mut self) {
         self.http = http(&self.server.pin);
+        if let Ok(mut s) = self.overview_state.lock() {
+            *s = (false, false);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.cancel.send_modify(|n| *n += 1);
@@ -483,8 +487,35 @@ impl Client {
     }
 
     pub fn overview(&mut self) {
+        {
+            let Ok(mut s) = self.overview_state.lock() else { return };
+            if s.0 {
+                s.1 = true;
+                return;
+            }
+            s.0 = true;
+        }
+        let state = self.overview_state.clone();
         let req = self.request(Method::GET, &agentbench_core::overview_list_path(), None);
-        self.send(req, Reply::Overview);
+        self.dispatch(req, move |res| {
+            if let Ok(mut s) = state.lock() {
+                s.0 = false;
+            }
+            match res {
+                Err(r) => r,
+                Ok(bytes) => match serde_json::from_slice(&bytes) {
+                    Ok(v) => Reply::Overview(v),
+                    Err(e) => Reply::Failed(format!("unexpected reply: {e}")),
+                },
+            }
+        });
+    }
+
+    pub fn overview_again(&mut self) {
+        let again = self.overview_state.lock().map(|mut s| std::mem::take(&mut s.1)).unwrap_or(false);
+        if again {
+            self.overview();
+        }
     }
 
     pub fn issue(&mut self, id: Id) {
