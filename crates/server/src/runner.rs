@@ -2983,7 +2983,7 @@ impl Sink {
                 approval: approval.clone(),
             },
         );
-        let _open = OpenGuard { runner: self.runner.clone(), id: id.clone() };
+        let _open = OpenGuard { runner: self.runner.clone(), id: id.clone(), session: self.session, approval: approval.clone() };
         let reply = self
             .wait(&id, open, |a| {
                 let decision = shown.from_reply(a, "user", agentbench_core::now_ms());
@@ -2997,11 +2997,36 @@ impl Sink {
 struct OpenGuard {
     runner: Runner,
     id: String,
+    session: SessionId,
+    approval: agentbench_core::Approval,
+}
+
+impl OpenGuard {
+    fn abandon(&self) {
+        let Ok(rows) = self.runner.store.messages(self.session, 0) else { return };
+        let Some(row) = rows
+            .iter()
+            .rev()
+            .find(|m| matches!(&m.entry, Entry::Approval { id, decision: None, .. } if *id == self.id))
+        else {
+            return;
+        };
+        let now = agentbench_core::now_ms();
+        let mut decision = self.approval.denied("system", now);
+        decision.choice.label = "No longer waiting".into();
+        decision.reason = "the turn ended".into();
+        let closed = Entry::Approval { id: self.id.clone(), approval: Box::new(self.approval.clone()), decision: Some(decision), at: now };
+        if self.runner.store.update_message(row.id, &closed).is_ok() {
+            tracing::info!(approval = %self.id, kind = ?self.approval.kind, session = %self.session, "approval closed because its turn ended");
+            self.runner.changed.notify_waiters();
+        }
+    }
 }
 
 impl Drop for OpenGuard {
     fn drop(&mut self) {
         self.runner.approvals.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
+        self.abandon();
     }
 }
 

@@ -67,6 +67,11 @@ fn question(q: &Question) -> shared::Question<'_> {
     shared::Question { text: &q.text, options: &q.options, multiple: q.multiple, secret: q.secret }
 }
 
+pub(super) fn closed_approval_line(ui: &mut Ui, title: &str) {
+    let line = Line::new().legend("no longer waiting").size(10.0).tint(LEGEND).gap(8.0).note(title.to_string()).size(11.0).elided(ui);
+    line.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("no longer waiting {title}")));
+}
+
 pub(super) struct ApprovalOwned {
     kind: String,
     weight: agent_ui::approval::Weight,
@@ -139,18 +144,20 @@ impl App {
     }
 
     pub(super) fn approval_card_in(&mut self, ui: &mut Ui, place: &str, session: SessionId, id: &str, a: &agentbench_core::Approval, decision: Option<&agentbench_core::ApprovalDecision>) {
+        if decision.is_none() && !self.approval_asking(id) {
+            closed_approval_line(ui, &a.title);
+            return;
+        }
         let owned = approval_owned(a, decision);
         let view = owned.view();
-        if let Some(p) = agent_ui::approval::approval(ui, (place.to_string(), id.to_string()), &view)
-            && let Some(c) = &mut self.client
-        {
-            c.decide_approval(session, id, p.choice, &p.reason);
+        if let Some(p) = agent_ui::approval::approval(ui, (place.to_string(), id.to_string()), &view) {
+            self.decide_approval_now(session, id, p.choice, &p.reason);
         }
     }
 
     pub(super) fn open_approval(&self, sid: SessionId) -> Option<Message> {
         let t = self.transcripts.get(&sid)?;
-        t.rows.iter().rev().find(|m| matches!(&m.entry, Entry::Approval { decision: None, .. })).cloned()
+        t.rows.iter().rev().find(|m| matches!(&m.entry, Entry::Approval { id, decision: None, .. } if self.approval_asking(id))).cloned()
     }
 
     fn show_item(&mut self, ui: &mut Ui, session: SessionId, id: Id, item: &Item, mark: Option<shared::Mark>, delivered: bool) -> Option<Action> {
@@ -237,9 +244,10 @@ impl App {
             }
             Entry::Approval { id, approval, decision, .. } => {
                 match decision {
-                    None => {
+                    None if self.approval_asking(id) => {
                         Line::new().legend("waiting for you").size(10.0).tint(READOUT).gap(8.0).note(approval.title.clone()).size(11.0).elided(ui);
                     }
+                    None => closed_approval_line(ui, &approval.title),
                     Some(_) => self.approval_card(ui, session, id, approval, decision.as_ref()),
                 }
                 return;

@@ -287,3 +287,87 @@ fn an_open_approval_shows_as_a_card_in_the_panel_and_closes_once_decided() {
         assert!(msgs.iter().any(|m| matches!(&m.entry, Entry::Approval { decision: Some(d), .. } if d.choice.label == "Allow once")), "{msgs:?}");
     }
 }
+
+fn every_kind() -> Vec<agentbench_core::ApprovalKind> {
+    use agentbench_core::{ApprovalKind, Risky};
+    let kinds = vec![
+        ApprovalKind::RestartServer,
+        ApprovalKind::RiskyAction { action: Risky::ExternalMessages },
+        ApprovalKind::MergeBranch,
+        ApprovalKind::StartInOtherProject,
+        ApprovalKind::SetAutomation,
+        ApprovalKind::Other,
+        ApprovalKind::Unknown,
+    ];
+    for k in &kinds {
+        match k {
+            ApprovalKind::RestartServer
+            | ApprovalKind::RiskyAction { .. }
+            | ApprovalKind::MergeBranch
+            | ApprovalKind::StartInOtherProject
+            | ApprovalKind::SetAutomation
+            | ApprovalKind::Other
+            | ApprovalKind::Unknown => {}
+        }
+    }
+    kinds
+}
+
+#[test]
+fn a_stored_proposal_the_server_no_longer_lists_never_shows_buttons() {
+    use agentbench_core::{Approval, Risk};
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        for kind in every_kind() {
+            let rig = rig();
+            let sup = agentbench_server::projects::ensure_supervisor(&rig.store, &rig._dir.path().join("supervisor")).unwrap();
+            let tree = rig.store.main_worktree(sup.id).unwrap();
+            let boss = rig.store.add_session(tree.id, "echo", "Supervisor", None, None).unwrap();
+            let approval = Approval {
+                kind: kind.clone(),
+                title: "Send the mail to the customer".into(),
+                risk: Risk::High,
+                choices: Approval::standard_choices(),
+                ..Default::default()
+            };
+            rig.store
+                .add_message(boss.id, &Entry::Approval { id: "gone".into(), approval: Box::new(approval), decision: None, at: agentbench_core::now_ms() })
+                .unwrap();
+            let mut h = harness_at(rig.url.clone(), size);
+            until(&mut h, "the overview", |h| h.state().overview().is_some_and(|o| o.supervisor.is_some()));
+            let sid = h.state().supervisor_chat().unwrap();
+            h.state_mut().open_supervisor_chat(sid);
+            h.run_steps(5);
+            if h.state().drawer_open() {
+                click(&mut h, size[0] - 10.0, 600.0);
+                h.run_steps(5);
+            }
+            until(&mut h, "the closed line", |h| h.query_by_label_contains("no longer waiting").is_some());
+            run_settled(&mut h, 5);
+            assert_eq!(h.query_all_by_label("Allow once").count(), 0, "{kind:?} at {size:?}");
+            assert_eq!(h.query_all_by_label("Deny").count(), 0, "{kind:?} at {size:?}");
+            if matches!(kind, agentbench_core::ApprovalKind::RestartServer) {
+                shot(&mut h, &format!("approval-closed-{}", size[0] as u32));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_turn_that_ends_with_its_proposal_open_closes_it_on_the_server() {
+    let rig = rig_with(vec![Box::new(Approver)]);
+    let sup = agentbench_server::projects::ensure_supervisor(&rig.store, &rig._dir.path().join("supervisor")).unwrap();
+    let tree = rig.store.main_worktree(sup.id).unwrap();
+    let boss = rig.store.add_session(tree.id, "approver", "Supervisor", None, None).unwrap();
+    let mut h = harness_at(rig.url.clone(), [1280.0, 800.0]);
+    until(&mut h, "the overview", |h| h.state().overview().is_some_and(|o| o.supervisor.is_some()));
+    let mut c = agentbench::client::Client::new(agentbench::client::Server::new(rig.url.clone(), TOKEN), || {});
+    c.send_message(boss.id, "deploy");
+    until(&mut h, "an open approval", |_| http(&rig.url, "GET", "/api/approvals", "").1.contains("\"id\""));
+    c.interrupt(boss.id);
+    until(&mut h, "the approval closed", |_| http(&rig.url, "GET", "/api/approvals", "").1.trim() == "[]");
+    let msgs = rig.store.messages(boss.id, 0).unwrap();
+    assert!(
+        msgs.iter().any(|m| matches!(&m.entry, Entry::Approval { decision: Some(d), .. } if d.by == "system" && d.reason == "the turn ended")),
+        "{msgs:?}"
+    );
+}

@@ -263,6 +263,31 @@ pub fn config_command(store: &Store, fallback: &crate::agent::native::Model, act
     Ok(lines.join("\n"))
 }
 
+pub fn approvals_text(rows: &[(agentbench_core::SessionId, agentbench_core::Entry)], now: i64) -> String {
+    let lines: Vec<String> = rows
+        .iter()
+        .filter_map(|(session, entry)| match entry {
+            agentbench_core::Entry::Approval { id, approval, decision: None, at } => {
+                Some(format!("{id}  {:?}  session {session}  {} ago", approval.kind, agentbench_core::span(now - at)))
+            }
+            _ => None,
+        })
+        .collect();
+    if lines.is_empty() { "no open approvals".to_string() } else { lines.join("\n") }
+}
+
+pub fn approvals_command(home: &std::path::Path) -> Result<String, String> {
+    let db = std::env::var("AGENTBENCH_DB").map(PathBuf::from).unwrap_or_else(|_| home.join("agentbench.db"));
+    let store = Store::open_with_memory(&db, crate::memory::default_root()).map_err(|e| e.0)?;
+    let mut rows = Vec::new();
+    for s in store.sessions().map_err(|e| e.0)? {
+        for m in store.messages(s.id, 0).map_err(|e| e.0)? {
+            rows.push((s.id, m.entry));
+        }
+    }
+    Ok(approvals_text(&rows, agentbench_core::now_ms()))
+}
+
 pub fn ctx_command(home: &std::path::Path, action: CtxAction) -> Result<String, String> {
     let db = std::env::var("AGENTBENCH_DB").map(PathBuf::from).unwrap_or_else(|_| home.join("agentbench.db"));
     let store = Store::open_with_memory(&db, crate::memory::default_root()).map_err(|e| e.0)?;
@@ -882,6 +907,8 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<DiskAction>,
     },
+    #[command(about = "List approvals the store still holds as waiting: id, kind, session and age. Reads the store, no window.")]
+    Approvals,
     #[command(about = "Stored tool results of a session: what was kept out of the context, search it, read a slice, replay a session through the limit.")]
     Ctx {
         #[command(subcommand)]
@@ -1755,6 +1782,10 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
+    if let Some(Command::Approvals) = &cli.command {
+        println!("{}", approvals_command(&home)?);
+        return Ok(());
+    }
     if let Some(Command::Ctx { .. }) = &cli.command {
         let Some(Command::Ctx { action }) = cli.command else { unreachable!() };
         println!("{}", ctx_command(&home, action)?);
@@ -1984,6 +2015,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::StallCheck { .. } => Err("stall-check is part of the agentbench window binary, not agentbench-server".into()),
         Command::Disk { .. } => unreachable!("handled before the store opens"),
         Command::Ctx { .. } => unreachable!("handled before the store opens"),
+        Command::Approvals => unreachable!("handled before the store opens"),
         Command::Config { action } => {
             println!("{}", config_command(&store, &config.model, action)?);
             Ok(())

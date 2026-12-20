@@ -100,6 +100,7 @@ pub enum Reply {
     Search(agentbench_core::SearchResults),
     Disk(agentbench_core::disk::DiskReport),
     Done(String),
+    ApprovalGone(String),
     Failed(String),
     Offline(String),
     Reset,
@@ -883,7 +884,13 @@ impl Client {
 
     pub fn decide_approval(&mut self, id: &str, choice: usize, reason: &str) {
         let body = agentbench_core::Decide { choice, reason: reason.to_string() };
-        self.act(Method::POST, &format!("/api/approvals/{id}"), Some(&body), "");
+        let req = self.request(Method::POST, &format!("/api/approvals/{id}"), Self::json(&body));
+        let id = id.to_string();
+        self.dispatch(req, move |res| match res {
+            Ok(_) => Reply::Done(String::new()),
+            Err(Reply::Failed(e)) if e.contains("no longer open") => Reply::ApprovalGone(id),
+            Err(other) => other,
+        });
     }
 
     pub fn answer(&mut self, session: SessionId, question: &str, answers: &[String]) {

@@ -3608,7 +3608,11 @@ impl App {
                 }
             }
             Reply::SupervisorLog(..) => {}
-            Reply::Approvals(list) => self.questions.approvals = list,
+            Reply::Approvals(list) => {
+                self.questions.approvals = list;
+                self.questions.approvals_known = true;
+            }
+            Reply::ApprovalGone(id) => self.approval_gone(&id),
             Reply::OpenMessages(sid, list) => {
                 self.transcripts.entry(sid).or_default().open = list;
             }
@@ -3954,6 +3958,7 @@ impl App {
 
     fn tick(&mut self, ctx: &egui::Context) {
         self.poll_starting(ctx);
+        self.approvals_refresh();
         let title = window_title(match &self.client {
             Some(c) if c.multi() => c.waiting_total(),
             _ => self.overview.as_ref().map_or(0, |o| waiting_on_you(&o.sessions)),
