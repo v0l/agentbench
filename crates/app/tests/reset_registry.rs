@@ -10,7 +10,14 @@ struct Handler {
 }
 
 const fn cancel(declared_in: &'static str, field: &'static str, clears: &'static str) -> Handler {
-    Handler { declared_in, field, handler_file: "app.rs", handler_start: "fn requests_cancelled", called_from_cancel: "", clears }
+    Handler {
+        declared_in,
+        field,
+        handler_file: "app.rs",
+        handler_start: "fn requests_cancelled",
+        called_from_cancel: "",
+        clears,
+    }
 }
 
 const fn via(
@@ -20,7 +27,14 @@ const fn via(
     called_from_cancel: &'static str,
     clears: &'static str,
 ) -> Handler {
-    Handler { declared_in, field, handler_file: declared_in, handler_start, called_from_cancel, clears }
+    Handler {
+        declared_in,
+        field,
+        handler_file: declared_in,
+        handler_start,
+        called_from_cancel,
+        clears,
+    }
 }
 
 const HANDLERS: &[Handler] = &[
@@ -33,15 +47,43 @@ const HANDLERS: &[Handler] = &[
     cancel("app.rs", "nodes_asked", "self.nodes_asked = None;"),
     cancel("app.rs", "memory_asked", "self.memory_asked = None;"),
     via("hub.rs", "watching", "Reply::Reset => {", "", "l.watching = false;"),
-    via("app/issue_store.rs", "asked", "fn forget_in_flight", "forget_in_flight(", "self.asked.clear();"),
-    via("app/issue_store.rs", "loading", "fn forget_in_flight", "forget_in_flight(", "page.loading = false;"),
+    via(
+        "app/issue_store.rs",
+        "asked",
+        "fn forget_in_flight",
+        "forget_in_flight(",
+        "self.asked.clear();",
+    ),
+    via(
+        "app/issue_store.rs",
+        "loading",
+        "fn forget_in_flight",
+        "forget_in_flight(",
+        "page.loading = false;",
+    ),
     via("app/github.rs", "asked", "fn github_cancelled", "github_cancelled(", "v.asked = None;"),
-    via("app/github.rs", "status_asked", "fn github_cancelled", "github_cancelled(", "v.status_asked = None;"),
-    via("app/github.rs", "syncing", "fn github_cancelled", "github_cancelled(", "v.syncing = false;"),
-    via("app/questions.rs", "asked", "fn stale", "questions.stale(", "self.asked = None;"),
+    via(
+        "app/github.rs",
+        "status_asked",
+        "fn github_cancelled",
+        "github_cancelled(",
+        "v.status_asked = None;",
+    ),
+    via(
+        "app/github.rs",
+        "syncing",
+        "fn github_cancelled",
+        "github_cancelled(",
+        "v.syncing = false;",
+    ),
 ];
 
 const NOT_A_REQUEST: &[(&str, &str, &str)] = &[
+    (
+        "app/questions.rs",
+        "asked",
+        "a poll marker that expires by itself after REFRESH, so a lost reply is asked again within seconds",
+    ),
     ("app.rs", "restart_asked", "a confirm button state, no request waits on it"),
     ("app.rs", "disk_asked", "a confirm button state, no request waits on it"),
     ("app/nodes.rs", "asked", "a link form state shown until the next click"),
@@ -72,11 +114,17 @@ fn declared_flags(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|l| {
             let l = l.trim_start();
-            let l = ["pub(super) ", "pub(crate) ", "pub "].iter().find_map(|p| l.strip_prefix(p)).unwrap_or(l);
+            let l = ["pub(super) ", "pub(crate) ", "pub "]
+                .iter()
+                .find_map(|p| l.strip_prefix(p))
+                .unwrap_or(l);
             let (name, ty) = l.split_once(": ")?;
-            let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            let field_type = ty == "bool," || ["Option<", "HashMap<", "HashSet<"].iter().any(|p| ty.starts_with(p));
-            (plain && field_type && ty.ends_with(',') && is_flag_name(name)).then(|| name.to_string())
+            let plain =
+                !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            let field_type = ty == "bool,"
+                || ["Option<", "HashMap<", "HashSet<"].iter().any(|p| ty.starts_with(p));
+            (plain && field_type && ty.ends_with(',') && is_flag_name(name))
+                .then(|| name.to_string())
         })
         .collect()
 }
@@ -132,15 +180,22 @@ fn every_in_flight_flag_of_the_app_is_cleared_when_the_client_resets() {
     let cancelled = block_from(&read("app.rs"), "fn requests_cancelled");
     for h in HANDLERS {
         if !found.iter().any(|(f, n)| f == h.declared_in && n == h.field) {
-            problems.push(format!("{}: `{}` is listed but no longer declared", h.declared_in, h.field));
+            problems
+                .push(format!("{}: `{}` is listed but no longer declared", h.declared_in, h.field));
             continue;
         }
         let body = block_from(&read(h.handler_file), h.handler_start);
         if !body.contains(h.clears) {
-            problems.push(format!("{}: `{}` is not cleared by `{}` (expected `{}`)", h.declared_in, h.field, h.handler_start, h.clears));
+            problems.push(format!(
+                "{}: `{}` is not cleared by `{}` (expected `{}`)",
+                h.declared_in, h.field, h.handler_start, h.clears
+            ));
         }
         if !h.called_from_cancel.is_empty() && !cancelled.contains(h.called_from_cancel) {
-            problems.push(format!("{}: `{}` is cleared in `{}` but requests_cancelled never calls `{}`", h.declared_in, h.field, h.handler_start, h.called_from_cancel));
+            problems.push(format!(
+                "{}: `{}` is cleared in `{}` but requests_cancelled never calls `{}`",
+                h.declared_in, h.field, h.handler_start, h.called_from_cancel
+            ));
         }
     }
     for (file, name, _) in NOT_A_REQUEST {

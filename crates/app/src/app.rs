@@ -3918,7 +3918,6 @@ impl App {
         self.memory_asked = None;
         self.issue_store.forget_in_flight();
         self.github_cancelled();
-        self.questions.stale();
         self.fetch_shown();
     }
 
