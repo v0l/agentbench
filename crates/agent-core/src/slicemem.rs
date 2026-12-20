@@ -94,8 +94,8 @@ pub fn root_dir() -> Option<PathBuf> {
     None
 }
 
-pub fn read_root() -> Option<SliceMemory> {
-    read_dir(&root_dir()?)
+pub fn read_root(root: Option<&Path>) -> Option<SliceMemory> {
+    read_dir(root?)
 }
 
 pub fn slice_was_the_limit(mem: &SliceMemory, kills_before: u64, job_cap_bytes: u64) -> bool {
@@ -158,7 +158,7 @@ pub fn job_peak_from(root: Option<&Path>, table_peak: u64) -> u64 {
 }
 
 pub fn oom_kills_now() -> Option<u64> {
-    read_root().map(|m| m.oom_kill)
+    read_root(root_dir().as_deref()).map(|m| m.oom_kill)
 }
 
 pub fn report() -> String {
@@ -166,16 +166,16 @@ pub fn report() -> String {
     let Some(mem) = read_dir(&root) else { return format!("workers slice: {} unreadable", root.display()) };
     let mut scopes = scopes_under(&root);
     scopes.sort_by_key(|s| std::cmp::Reverse(s.1));
-    let mut out = format!("{}\ncgroup {}\n{} scopes", status_line(&mem, largest_job_peak_bytes()), root.display(), scopes.len());
+    let mut out = format!("{}\ncgroup {}\n{} scopes", status_line(&mem, largest_job_peak_bytes(Some(&root))), root.display(), scopes.len());
     for (n, b) in scopes.iter().take(5) {
         out.push_str(&format!("\n  {n} {b} bytes"));
     }
     out
 }
 
-pub fn largest_job_peak_bytes() -> u64 {
+pub fn largest_job_peak_bytes(root: Option<&Path>) -> u64 {
     let table = crate::cap::usage().iter().map(|u| u.peak_mb << 20).max().unwrap_or(0);
-    job_peak_from(root_dir().as_deref(), table)
+    job_peak_from(root, table)
 }
 
 #[cfg(test)]
