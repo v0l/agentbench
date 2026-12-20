@@ -4640,6 +4640,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_tick_with_fifty_candidates_walks_the_workers_slice_once() {
+        let mut r = pressure_rig(4, 50);
+        let slice = r._dir.path().join("slice");
+        let scope = slice.join("s1").join("run-a.scope");
+        std::fs::create_dir_all(&scope).unwrap();
+        std::fs::write(scope.join("memory.peak"), "10").unwrap();
+        std::fs::write(slice.join("memory.current"), "10").unwrap();
+        std::fs::write(slice.join("memory.max"), "1000000").unwrap();
+        r.ap.runner.slice_dir = Some(slice);
+        let before = agent_core::slicemem::walks_on_this_thread();
+        r.ap.tick_at(crate::store::now());
+        assert_eq!(agent_core::slicemem::walks_on_this_thread() - before, 1);
+    }
+
+    #[tokio::test]
+    async fn an_autopilot_state_call_walks_the_workers_slice_once() {
+        let mut r = pressure_rig(4, 50);
+        let slice = r._dir.path().join("slice");
+        std::fs::create_dir_all(slice.join("s1").join("run-a.scope")).unwrap();
+        std::fs::write(slice.join("memory.current"), "10").unwrap();
+        std::fs::write(slice.join("memory.max"), "1000000").unwrap();
+        r.ap.runner.slice_dir = Some(slice);
+        let before = agent_core::slicemem::walks_on_this_thread();
+        state_for(&r.ap.runner);
+        assert_eq!(agent_core::slicemem::walks_on_this_thread() - before, 1);
+    }
+
+    #[tokio::test]
     async fn a_rig_never_reads_the_host_workers_slice_and_a_given_slice_dir_decides_the_hold() {
         let mut r = pressure_rig(4, 6);
         assert!(r.ap.runner.slice_dir.is_none());

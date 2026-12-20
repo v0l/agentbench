@@ -103,22 +103,33 @@ pub fn slice_was_the_limit(mem: &SliceMemory, kills_before: u64, job_cap_bytes: 
     mem.oom_kill > kills_before && max.saturating_sub(mem.current) < job_cap_bytes
 }
 
-pub fn scopes_under(root: &Path) -> Vec<(String, u64)> {
+thread_local! {
+    static WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn walks_on_this_thread() -> u64 {
+    WALKS.with(|w| w.get())
+}
+
+fn scope_dirs(root: &Path) -> Vec<(String, PathBuf)> {
+    WALKS.with(|w| w.set(w.get() + 1));
+    let is_dir = |e: &std::fs::DirEntry| e.file_type().map(|t| t.is_dir()).unwrap_or(false);
     let mut out = Vec::new();
     let Ok(sessions) = std::fs::read_dir(root) else { return out };
-    for s in sessions.flatten().filter(|e| e.path().is_dir()) {
+    for s in sessions.flatten().filter(is_dir) {
         let Ok(inner) = std::fs::read_dir(s.path()) else { continue };
-        for scope in inner.flatten().filter(|e| e.path().is_dir()) {
+        for scope in inner.flatten() {
             let name = scope.file_name().to_string_lossy().to_string();
-            if !name.ends_with(".scope") {
-                continue;
-            }
-            if let Some(m) = read_dir(&scope.path()) {
-                out.push((name, m.current));
+            if name.ends_with(".scope") && is_dir(&scope) {
+                out.push((name, scope.path()));
             }
         }
     }
     out
+}
+
+pub fn scopes_under(root: &Path) -> Vec<(String, u64)> {
+    scope_dirs(root).into_iter().filter_map(|(name, path)| read_dir(&path).map(|m| (name, m.current))).collect()
 }
 
 pub fn killed_note_since(oom_before: Option<u64>, job_cap_mb: u64) -> Option<String> {
@@ -135,22 +146,11 @@ pub fn killed_note_in(root: &Path, oom_before: Option<u64>, job_cap_mb: u64) -> 
 }
 
 pub fn scope_peaks_under(root: &Path) -> u64 {
-    let mut best = 0;
-    let Ok(sessions) = std::fs::read_dir(root) else { return 0 };
-    for s in sessions.flatten().filter(|e| e.path().is_dir()) {
-        let Ok(inner) = std::fs::read_dir(s.path()) else { continue };
-        for scope in inner.flatten().filter(|e| e.path().is_dir()) {
-            if !scope.file_name().to_string_lossy().ends_with(".scope") {
-                continue;
-            }
-            let peak = std::fs::read_to_string(scope.path().join("memory.peak"))
-                .ok()
-                .and_then(|t| t.trim().parse::<u64>().ok())
-                .unwrap_or(0);
-            best = best.max(peak);
-        }
-    }
-    best
+    scope_dirs(root)
+        .into_iter()
+        .map(|(_, path)| std::fs::read_to_string(path.join("memory.peak")).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0))
+        .max()
+        .unwrap_or(0)
 }
 
 pub fn job_peak_from(root: Option<&Path>, table_peak: u64) -> u64 {
@@ -164,9 +164,11 @@ pub fn oom_kills_now() -> Option<u64> {
 pub fn report() -> String {
     let Some(root) = root_dir() else { return "workers slice: not found".into() };
     let Some(mem) = read_dir(&root) else { return format!("workers slice: {} unreadable", root.display()) };
+    let walked = std::time::Instant::now();
     let mut scopes = scopes_under(&root);
+    let walk_ms = walked.elapsed().as_secs_f64() * 1000.0;
     scopes.sort_by_key(|s| std::cmp::Reverse(s.1));
-    let mut out = format!("{}\ncgroup {}\n{} scopes", status_line(&mem, largest_job_peak_bytes(Some(&root))), root.display(), scopes.len());
+    let mut out = format!("{}\ncgroup {}\n{} scopes, walk {walk_ms:.1} ms", status_line(&mem, largest_job_peak_bytes(Some(&root))), root.display(), scopes.len());
     for (n, b) in scopes.iter().take(5) {
         out.push_str(&format!("\n  {n} {b} bytes"));
     }
@@ -181,6 +183,32 @@ pub fn largest_job_peak_bytes(root: Option<&Path>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_big_slice_walk_finds_only_the_scopes_and_skips_control_files() {
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..2000 {
+            let s = d.path().join(format!("s{i}"));
+            std::fs::create_dir_all(&s).unwrap();
+            for f in 0..47 {
+                std::fs::write(s.join(format!("memory.f{f}")), "0").unwrap();
+            }
+            if i % 300 == 0 {
+                let scope = s.join("run.scope");
+                std::fs::create_dir_all(&scope).unwrap();
+                std::fs::write(scope.join("memory.peak"), (i + 1).to_string()).unwrap();
+                std::fs::write(scope.join("memory.current"), "5").unwrap();
+            }
+            std::fs::write(s.join("file.scope"), "9999999").unwrap();
+        }
+        let decoy = d.path().join("decoy");
+        std::fs::create_dir_all(&decoy).unwrap();
+        std::fs::write(decoy.join("memory.peak"), "99999999").unwrap();
+        std::fs::write(decoy.join("memory.current"), "99999999").unwrap();
+        std::os::unix::fs::symlink(&decoy, d.path().join("s0").join("linked.scope")).unwrap();
+        assert_eq!(scope_peaks_under(d.path()), 1801);
+        assert_eq!(scopes_under(d.path()).len(), 7);
+    }
 
     fn faked_slice(peaks: &[(&str, &str, &str)]) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
