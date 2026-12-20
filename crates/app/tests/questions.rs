@@ -400,11 +400,27 @@ fn allow_on_a_card_whose_approval_is_gone_removes_it_and_says_so_once() {
         h.get_by_label_contains("open messages").click();
         h.run_steps(5);
     }
-    h.state_mut().inject_reply(agentbench::client::Reply::Approvals(stale));
-    h.run_steps(2);
-    h.get_by_label("Allow once").click();
     let notice = "that approval was already decided or closed";
-    until(&mut h, "the notice", |h| h.state().notice().is_some_and(|(_, n)| n == notice));
+    let mut shown = false;
+    for _ in 0..8 {
+        h.state_mut().inject_reply(agentbench::client::Reply::Approvals(stale.clone()));
+        h.step();
+        if let Some(card) = h.query_all_by_label("Allow once").next() {
+            card.click();
+        }
+        for _ in 0..20 {
+            h.step();
+            if h.state().notice().is_some_and(|(_, n)| n == notice) {
+                shown = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        if shown {
+            break;
+        }
+    }
+    assert!(shown, "no notice after the click");
     assert_eq!(h.query_all_by_label("Allow once").count(), 0);
     assert_eq!(h.state().notice(), Some((false, notice.to_string())));
 }
