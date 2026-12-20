@@ -63,6 +63,7 @@ static WATCHER_THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
 
 struct State {
     baseline: Vec<f64>,
+    latency: Vec<f64>,
     baseline_start: Option<Instant>,
     refresh_mhz: Option<u32>,
     limit_source: String,
@@ -76,6 +77,7 @@ impl State {
     const fn new() -> State {
         State {
             baseline: Vec::new(),
+            latency: Vec::new(),
             baseline_start: None,
             refresh_mhz: None,
             limit_source: String::new(),
@@ -144,7 +146,7 @@ pub struct Limit {
     pub source: String,
 }
 
-pub fn derive_limit(baseline_ms: &[f64], refresh_mhz: Option<u32>) -> Result<Limit, String> {
+pub fn derive_limit(baseline_ms: &[f64], latency_ms: &[f64], refresh_mhz: Option<u32>) -> Result<Limit, String> {
     let steady = baseline_ms.get(1..).unwrap_or(&[]);
     let Some(worst) = steady.iter().copied().reduce(f64::max) else {
         return Err(format!(
@@ -152,15 +154,16 @@ pub fn derive_limit(baseline_ms: &[f64], refresh_mhz: Option<u32>) -> Result<Lim
             baseline_ms.len()
         ));
     };
+    let wait = latency_ms.get(1..).unwrap_or(&[]).iter().copied().reduce(f64::max).unwrap_or(0.0);
     let refresh_ms = refresh_mhz.filter(|m| *m > 0).map(|m| 1_000_000.0 / m as f64);
-    let ms = worst + refresh_ms.unwrap_or(0.0);
+    let ms = worst + wait + refresh_ms.unwrap_or(0.0);
     let source = match refresh_ms {
         Some(r) => format!(
-            "worst of {} idle baseline frames {worst:.2} ms plus one display refresh period {r:.2} ms from the compositor",
+            "worst of {} idle baseline frames {worst:.2} ms plus worst repaint wait {wait:.2} ms plus one display refresh period {r:.2} ms from the compositor",
             steady.len()
         ),
         None => format!(
-            "worst of {} idle baseline frames {worst:.2} ms, display refresh rate not readable so no refresh period added",
+            "worst of {} idle baseline frames {worst:.2} ms plus worst repaint wait {wait:.2} ms, display refresh rate not readable so no refresh period added",
             steady.len()
         ),
     };
@@ -214,7 +217,13 @@ impl Drop for Guard {
 }
 
 pub fn frame_begin() -> Instant {
-    PENDING_SINCE.store(0, Ordering::Relaxed);
+    let pending = PENDING_SINCE.swap(0, Ordering::Relaxed);
+    if pending > 0
+        && LIMIT_NS.load(Ordering::Relaxed) == 0
+        && let Ok(mut s) = STATE.lock()
+    {
+        s.latency.push(now_ns().saturating_sub(pending) as f64 / 1e6);
+    }
     FRAME_NO.fetch_add(1, Ordering::Relaxed);
     PHASE.store(Phase::Layout as u8, Ordering::Relaxed);
     PHASE_SINCE.store(now_ns(), Ordering::Relaxed);
@@ -234,7 +243,7 @@ pub fn frame_end(begin: Instant) {
         if start.elapsed() < BASELINE_WINDOW {
             s.baseline.push(ms);
         } else {
-            match derive_limit(&s.baseline, s.refresh_mhz) {
+            match derive_limit(&s.baseline, &s.latency, s.refresh_mhz) {
                 Ok(l) => {
                     let source = l.source.clone();
                     s.limit_source = l.source;
@@ -415,13 +424,13 @@ mod tests {
 
     #[test]
     fn the_limit_is_derived_from_the_baseline_and_the_refresh_period() {
-        let l = derive_limit(&[900.0, 4.0, 6.0, 5.0], Some(60_000)).unwrap();
-        assert!((l.limit.as_secs_f64() * 1000.0 - (6.0 + 1000.0 / 60.0)).abs() < 0.01);
+        let l = derive_limit(&[900.0, 4.0, 6.0, 5.0], &[0.0, 3.0, 2.0], Some(60_000)).unwrap();
+        assert!((l.limit.as_secs_f64() * 1000.0 - (6.0 + 3.0 + 1000.0 / 60.0)).abs() < 0.01);
         assert!(l.source.contains("compositor"));
-        let l = derive_limit(&[900.0, 4.0, 6.0], None).unwrap();
+        let l = derive_limit(&[900.0, 4.0, 6.0], &[], None).unwrap();
         assert!((l.limit.as_secs_f64() * 1000.0 - 6.0).abs() < 0.01);
         assert!(l.source.contains("not readable"));
-        assert!(derive_limit(&[900.0], Some(60_000)).err().unwrap().contains("not derivable"));
-        assert!(derive_limit(&[], None).is_err());
+        assert!(derive_limit(&[900.0], &[], Some(60_000)).err().unwrap().contains("not derivable"));
+        assert!(derive_limit(&[], &[], None).is_err());
     }
 }

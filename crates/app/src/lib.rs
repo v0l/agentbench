@@ -9,6 +9,8 @@ mod notify;
 mod picker;
 pub mod probe;
 pub mod stall;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod stall_check;
 pub mod scan;
 pub mod system;
 pub mod voice;
