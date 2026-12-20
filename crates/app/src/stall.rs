@@ -60,6 +60,57 @@ static STATE: Mutex<State> = Mutex::new(State::new());
 static RECORDS: Mutex<Vec<Record>> = Mutex::new(Vec::new());
 static WATCHER: std::sync::Once = std::sync::Once::new();
 static WATCHER_THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
+static FDS_OPEN: AtomicU64 = AtomicU64::new(u64::MAX);
+static FDS_LIMIT: AtomicU64 = AtomicU64::new(u64::MAX);
+static FDS_PEAK: AtomicU64 = AtomicU64::new(0);
+static FDS_WARNED: AtomicBool = AtomicBool::new(false);
+static FDS_SAMPLED: AtomicU64 = AtomicU64::new(0);
+
+pub fn descriptors_line() -> String {
+    let open = FDS_OPEN.load(Ordering::Relaxed);
+    let limit = FDS_LIMIT.load(Ordering::Relaxed);
+    let show = |v: u64| if v == u64::MAX { "unread".to_string() } else { v.to_string() };
+    format!("open descriptors {} of soft limit {}, peak {}", show(open), show(limit), FDS_PEAK.load(Ordering::Relaxed))
+}
+
+pub fn descriptors_short_of_room(open: u64, limit: u64, peak: u64) -> bool {
+    limit.saturating_sub(open) < peak
+}
+
+#[cfg(target_os = "linux")]
+fn read_descriptors() -> Option<(u64, u64)> {
+    let open = std::fs::read_dir("/proc/self/fd").ok()?.count() as u64;
+    let mut rl = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) } != 0 {
+        return None;
+    }
+    Some((open, rl.rlim_cur))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_descriptors() -> Option<(u64, u64)> {
+    None
+}
+
+fn sample_descriptors() {
+    let now = now_ns();
+    let last = FDS_SAMPLED.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < 1_000_000_000 {
+        return;
+    }
+    FDS_SAMPLED.store(now, Ordering::Relaxed);
+    let Some((open, limit)) = read_descriptors() else { return };
+    FDS_OPEN.store(open, Ordering::Relaxed);
+    FDS_LIMIT.store(limit, Ordering::Relaxed);
+    let peak = FDS_PEAK.fetch_max(open, Ordering::Relaxed).max(open);
+    if descriptors_short_of_room(open, limit, peak) && !FDS_WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            target: "agentbench::stall",
+            "descriptors nearly out: {open} open of soft limit {limit}, the room left {} is below the {peak} this process has needed at peak since start",
+            limit.saturating_sub(open)
+        );
+    }
+}
 
 struct State {
     baseline: Vec<f64>,
@@ -99,12 +150,13 @@ pub struct Record {
     pub limit_ms: u64,
     pub limit_source: String,
     pub pressure: String,
+    pub descriptors: String,
 }
 
 impl Record {
     pub fn line(&self) -> String {
         format!(
-            "in [{}] for {} ms, {} ms since the last frame, outstanding requests {}, offline {}, limit {} ms ({}), {}",
+            "in [{}] for {} ms, {} ms since the last frame, outstanding requests {}, offline {}, limit {} ms ({}), {}, {}",
             self.phase,
             self.elapsed_ms,
             self.since_last_frame_ms,
@@ -112,7 +164,8 @@ impl Record {
             self.offline,
             self.limit_ms,
             self.limit_source,
-            self.pressure
+            self.pressure,
+            self.descriptors
         )
     }
 }
@@ -269,7 +322,7 @@ pub fn frame_end(begin: Instant) {
         let frames = std::mem::take(&mut s.window);
         s.window_start = Some(Instant::now());
         if let Some(sum) = summarize(&frames) {
-            tracing::info!(target: "agentbench::stall", count = sum.count, median_ms = sum.median_ms, worst_ms = sum.worst_ms, "frame summary {}", sum.line());
+            tracing::info!(target: "agentbench::stall", count = sum.count, median_ms = sum.median_ms, worst_ms = sum.worst_ms, "frame summary {}, {}", sum.line(), descriptors_line());
         }
     }
 }
@@ -382,6 +435,7 @@ pub fn check_now() {
         limit_ms: limit / 1_000_000,
         limit_source: source(),
         pressure: pressure(),
+        descriptors: descriptors_line(),
     };
     tracing::warn!(target: "agentbench::stall", "UI stall {}", r.line());
     if let Ok(mut all) = RECORDS.lock() {
@@ -394,6 +448,7 @@ pub fn start_watcher() {
         let spawned = std::thread::Builder::new().name("agentbench-stall".into()).spawn(|| {
             loop {
                 check_now();
+                sample_descriptors();
                 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
                 crate::applog::apply_level_file();
                 let wait = limit().map_or(BASELINE_WINDOW, |l| (l / 2).max(Duration::from_millis(1)));
@@ -412,6 +467,24 @@ pub fn start_watcher() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_descriptor_warning_fires_when_the_room_left_is_below_the_peak_need() {
+        assert!(!descriptors_short_of_room(40, 1024, 40));
+        assert!(!descriptors_short_of_room(512, 1024, 512));
+        assert!(descriptors_short_of_room(513, 1024, 513));
+        assert!(descriptors_short_of_room(1022, 1024, 1022));
+        assert!(!descriptors_short_of_room(10, 1_048_576, 10));
+    }
+
+    #[test]
+    fn the_watcher_reads_this_process_descriptors() {
+        FDS_SAMPLED.store(0, Ordering::Relaxed);
+        sample_descriptors();
+        let line = descriptors_line();
+        assert!(!line.contains("unread"), "{line}");
+        assert!(FDS_PEAK.load(Ordering::Relaxed) > 0);
+    }
 
     #[test]
     fn the_summary_has_count_median_and_worst() {
