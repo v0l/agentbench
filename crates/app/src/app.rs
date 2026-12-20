@@ -3921,7 +3921,7 @@ impl App {
         self.nodes_asked = None;
         self.memory_asked = None;
         self.issue_store.forget_in_flight();
-        self.github_stale();
+        self.github_cancelled();
         self.fetch_shown();
     }
 
