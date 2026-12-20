@@ -103,7 +103,16 @@ pub fn slice_was_the_limit(mem: &SliceMemory, kills_before: u64, job_cap_bytes: 
     mem.oom_kill > kills_before && max.saturating_sub(mem.current) < job_cap_bytes
 }
 
+thread_local! {
+    static WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn walks_on_this_thread() -> u64 {
+    WALKS.with(|w| w.get())
+}
+
 fn scope_dirs(root: &Path) -> Vec<(String, PathBuf)> {
+    WALKS.with(|w| w.set(w.get() + 1));
     let is_dir = |e: &std::fs::DirEntry| e.file_type().map(|t| t.is_dir()).unwrap_or(false);
     let mut out = Vec::new();
     let Ok(sessions) = std::fs::read_dir(root) else { return out };

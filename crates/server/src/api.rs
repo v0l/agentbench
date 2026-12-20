@@ -175,6 +175,23 @@ fn note_client(headers: &HeaderMap) {
     }
 }
 
+pub fn log_if_slow(method: &str, path: &str, took: Duration) -> bool {
+    let slow = crate::jobs::is_slow(took);
+    if slow {
+        tracing::warn!(method, path, took_ms = took.as_millis() as u64, slow_after_ms = crate::jobs::SLOW_AFTER.as_millis() as u64, "request ran slow");
+    }
+    slow
+}
+
+async fn slow_requests(req: Request, next: Next) -> Response {
+    let method = req.method().to_string();
+    let path = req.uri().path().to_string();
+    let started = std::time::Instant::now();
+    let res = next.run(req).await;
+    log_if_slow(&method, &path, started.elapsed());
+    res
+}
+
 async fn api_header(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     res.headers_mut().insert(
@@ -321,6 +338,7 @@ pub fn router(api: Api) -> Router {
         )
         .merge(protected)
         .layer(middleware::from_fn(nosniff))
+        .layer(middleware::from_fn(slow_requests))
         .layer(middleware::from_fn(api_header))
         .layer(tower_http::cors::CorsLayer::permissive())
         .with_state(api)
