@@ -6657,21 +6657,25 @@ for line in sys.stdin:
         let sh = agent_core::shell::Shell::current;
         let _ = bash(dir.path(), "true", None, Default::default(), sh(), &c, &io).await;
         let before = count();
-        for i in 0..60 {
-            let command = match i % 3 {
-                0 => "echo hi",
-                1 => "sleep 30 &\necho started",
-                _ => "sleep 30",
+        for i in 0..200 {
+            let command = match i % 10 {
+                0 => "sleep 30 &\necho started",
+                1..=4 => "sleep 30",
+                _ => "echo hi",
             };
-            let limit = if i % 3 == 2 { Some(1) } else { None };
-            if i % 3 == 2 && i > 5 {
-                continue;
+            let stop = tokio_util::sync::CancellationToken::new();
+            if (1..=4).contains(&(i % 10)) {
+                let later = stop.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    later.cancel();
+                });
             }
-            let _ = bash(dir.path(), command, limit, Default::default(), sh(), &c, &io).await;
+            let _ = bash_run(dir.path(), command, Duration::from_secs(30), Default::default(), sh(), c.session, &c.env(), &stop).await;
         }
         tokio::time::sleep(Duration::from_secs(3)).await;
         let after = count();
-        assert!(after <= before + 2, "60 bash calls left {} descriptors", after.saturating_sub(before));
+        assert!(after <= before + 2, "200 bash calls, 80 of them cancelled and 20 with a background job, left {} descriptors", after.saturating_sub(before));
     }
 
     #[cfg(unix)]
