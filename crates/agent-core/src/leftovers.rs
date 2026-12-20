@@ -239,6 +239,11 @@ pub fn sweep_with(
 }
 
 pub fn sweep(known: &HashSet<String>, tree_roots: &[String], live_trees: &[String], tracker: &Tracker) -> Vec<String> {
+    if let Some(root) = crate::slicemem::root_dir() {
+        std::thread::spawn(move || {
+            crate::slicemem::clean_empty_slices(&root, systemctl_stop);
+        });
+    }
     sweep_with(&read_procs(), crate::cap::root_slice(), known, tree_roots, live_trees, tracker)
 }
 
