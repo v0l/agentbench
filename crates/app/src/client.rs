@@ -116,6 +116,8 @@ pub struct Client {
     pub pending: usize,
     #[cfg(not(target_arch = "wasm32"))]
     writes: tokio::sync::mpsc::UnboundedSender<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    cancel: tokio::sync::watch::Sender<u64>,
 }
 
 /// The long poll asks the server to hold for this long (the server's `wait` parameter). No client timer follows it: a dead peer is reported by TCP keepalive.
@@ -274,6 +276,8 @@ impl Client {
             pending: 0,
             #[cfg(not(target_arch = "wasm32"))]
             writes: ordered_writes(),
+            #[cfg(not(target_arch = "wasm32"))]
+            cancel: tokio::sync::watch::channel(0).0,
         }
     }
 
@@ -308,6 +312,14 @@ impl Client {
 
     pub fn reset(&mut self) {
         self.http = http(&self.server.pin);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.cancel.send_modify(|n| *n += 1);
+            self.pending = 0;
+            if let Ok(mut w) = self.waiting.lock() {
+                w.clear();
+            }
+        }
     }
 
     fn request(
@@ -402,20 +414,28 @@ impl Client {
             let _ = tx.send(finish(res));
             wake();
         };
-        self.run(task, ordered);
+        self.run(task, ordered, reading);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn run(&self, task: impl std::future::Future<Output = ()> + Send + 'static, ordered: bool) {
+    fn run(&self, task: impl std::future::Future<Output = ()> + Send + 'static, ordered: bool, cancellable: bool) {
         if ordered {
             let _ = self.writes.send(Box::pin(task));
-        } else {
+        } else if !cancellable {
             crate::spawn(task);
+        } else {
+            let mut cancelled = self.cancel.subscribe();
+            crate::spawn(async move {
+                tokio::select! {
+                    _ = task => {}
+                    _ = cancelled.changed() => {}
+                }
+            });
         }
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn run(&self, task: impl std::future::Future<Output = ()> + 'static, _ordered: bool) {
+    fn run(&self, task: impl std::future::Future<Output = ()> + 'static, _ordered: bool, _cancellable: bool) {
         crate::spawn(task);
     }
 
