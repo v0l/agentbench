@@ -12,19 +12,59 @@ pub fn cutoff(store: &Store) -> Option<Id> {
     store.setting(CUTOFF_SETTING).ok().flatten().and_then(|v| v.parse().ok())
 }
 
+const SAID_CHUNK: usize = 64;
+
+fn has_plain_assistant_text(row: &agentbench_core::Message) -> bool {
+    agentbench_core::shown(std::slice::from_ref(row))
+        .iter()
+        .any(|m| m.reply.is_none() && matches!(&m.entry, Entry::Assistant { text } if !text.trim().is_empty()))
+}
+
+fn last_said_row(store: &Store, session: SessionId, cut: Id) -> Id {
+    let mut before = None;
+    loop {
+        let page = store.messages_page(session, cut, before, SAID_CHUNK).unwrap_or_default();
+        let Some(first) = page.first() else { return cut };
+        if let Some(row) = page.iter().rev().find(|m| has_plain_assistant_text(m)) {
+            return row.id;
+        }
+        before = Some(first.id);
+    }
+}
+
+fn open_slice(store: &Store, session: SessionId, cut: Id) -> Vec<agentbench_core::Message> {
+    let tail_from = last_said_row(store, session, cut).saturating_sub(1).max(cut);
+    let mut rows = store.messages(session, tail_from).unwrap_or_default();
+    let mut known: std::collections::HashSet<Id> = rows.iter().map(|m| m.id).collect();
+    let replied = store.replied_messages(session, cut).unwrap_or_default();
+    let mut targets = std::collections::BTreeSet::new();
+    for m in &replied {
+        if let Some(r) = &m.reply {
+            targets.insert(r.to.div_euclid(SHOWN_PER_ROW));
+        }
+    }
+    for m in replied {
+        if known.insert(m.id) {
+            rows.push(m);
+        }
+    }
+    let targets: Vec<Id> = targets.into_iter().filter(|id| *id > cut && !known.contains(id)).collect();
+    rows.extend(store.message_rows(session, &targets).unwrap_or_default());
+    rows.sort_by_key(|m| m.id);
+    rows
+}
+
 pub fn open_for(store: &Store, session: SessionId) -> Vec<Id> {
-    let Some(cut) = cutoff(store) else { return Vec::new() };
-    let shown = agentbench_core::shown(&store.messages(session, cut).unwrap_or_default());
-    agentbench_core::reply::open_messages(&shown)
-        .into_iter()
-        .filter(|id| id.div_euclid(SHOWN_PER_ROW) > cut)
-        .collect()
+    open_list(store, session).into_iter().map(|m| m.id).collect()
 }
 
 pub fn open_list(store: &Store, session: SessionId) -> Vec<agentbench_core::OpenMessage> {
-    let ids = open_for(store, session);
-    let from = cutoff(store).unwrap_or(0);
-    let shown = agentbench_core::shown(&store.messages(session, from).unwrap_or_default());
+    let Some(cut) = cutoff(store) else { return Vec::new() };
+    let shown = agentbench_core::shown(&open_slice(store, session, cut));
+    let ids: std::collections::HashSet<Id> = agentbench_core::reply::open_messages(&shown)
+        .into_iter()
+        .filter(|id| id.div_euclid(SHOWN_PER_ROW) > cut)
+        .collect();
     shown
         .iter()
         .filter(|m| ids.contains(&m.id))
@@ -36,6 +76,7 @@ pub fn open_list(store: &Store, session: SessionId) -> Vec<agentbench_core::Open
         })
         .collect()
 }
+
 
 pub fn supervisor_sessions(store: &Store) -> Vec<SessionId> {
     let Some(project) = store.supervisor_project().ok().flatten() else { return Vec::new() };
@@ -205,6 +246,77 @@ mod tests {
         let expected: Vec<Id> = agentbench_core::reply::open_messages(&full);
         assert_eq!(listed, expected);
         assert_eq!(listed, vec![a.id * SHOWN_PER_ROW, b.id * SHOWN_PER_ROW]);
+    }
+
+    fn generated(w: &World, rows: usize) {
+        let mut seed = 7u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize
+        };
+        let mut users: Vec<Id> = Vec::new();
+        for n in 0..rows {
+            match next() % 12 {
+                0 | 1 => {
+                    let m = w.store.add_message(w.boss, &Entry::user(format!("question {n}?"))).unwrap();
+                    users.push(m.id);
+                }
+                2 => {
+                    w.store.add_message(w.boss, &Entry::user("thanks")).unwrap();
+                }
+                3 => {
+                    w.store.add_message(w.boss, &Entry::Assistant { text: format!("said {n}") }).unwrap();
+                }
+                4 if !users.is_empty() => {
+                    let to = users[next() % users.len()] * SHOWN_PER_ROW;
+                    let status = [ReplyStatus::Answered, ReplyStatus::Later, ReplyStatus::Logged][next() % 3];
+                    let reply = Reply { to, status, issue: None, due: None };
+                    w.store.add_reply(w.boss, &Entry::Assistant { text: "r".into() }, &reply).unwrap();
+                }
+                5 => {
+                    w.store.add_message(w.boss, &Entry::Notice { text: format!("notice {n}") }).unwrap();
+                }
+                6 if n % 97 == 0 && !users.is_empty() => {
+                    let at = users[next() % users.len()];
+                    w.store.rewind_after(w.boss, at, "").unwrap();
+                }
+                _ => {
+                    w.store.add_message(w.boss, &Entry::Thinking { text: format!("t{n}") }).unwrap();
+                }
+            }
+        }
+    }
+
+    fn full_scan(w: &World, cut: Id) -> Vec<Id> {
+        let shown = agentbench_core::shown(&w.store.messages(w.boss, cut).unwrap());
+        agentbench_core::reply::open_messages(&shown)
+            .into_iter()
+            .filter(|id| id.div_euclid(SHOWN_PER_ROW) > cut)
+            .collect()
+    }
+
+    #[test]
+    fn the_bounded_open_set_equals_the_full_scan_over_a_generated_store() {
+        let w = world();
+        generated(&w, 4000);
+        for cut in [0, 500, 2000, 3900] {
+            w.store.set_setting(CUTOFF_SETTING, &cut.to_string()).unwrap();
+            let got = open_for(&w.store, w.boss);
+            let want = full_scan(&w, cut);
+            assert_eq!(got, want, "cutoff {cut}");
+            assert_eq!(open_list(&w.store, w.boss).len(), want.len());
+        }
+    }
+
+    #[test]
+    fn one_open_list_call_loads_a_bounded_number_of_rows_from_a_forty_thousand_row_session() {
+        let w = world();
+        w.store.set_setting(CUTOFF_SETTING, "0").unwrap();
+        generated(&w, 40_000);
+        let before = crate::store::rows_loaded_on_this_thread();
+        let _ = open_list(&w.store, w.boss);
+        let loaded = crate::store::rows_loaded_on_this_thread() - before;
+        assert!(loaded < 40_000 / 2, "loaded {loaded} rows of 40000, one old load was all of them");
     }
 
     #[test]

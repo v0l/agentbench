@@ -1252,6 +1252,19 @@ fn comment_row(row: &Row) -> rusqlite::Result<Comment> {
     })
 }
 
+thread_local! {
+    static ROWS_LOADED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn rows_loaded_on_this_thread() -> u64 {
+    ROWS_LOADED.with(|c| c.get())
+}
+
+fn counted(rows: Vec<Message>) -> Vec<Message> {
+    ROWS_LOADED.with(|c| c.set(c.get() + rows.len() as u64));
+    rows
+}
+
 fn message_row(row: &Row) -> rusqlite::Result<Message> {
     let entry: String = row.get("entry")?;
     Ok(Message {
@@ -1556,6 +1569,9 @@ impl Store {
                 conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition};"))?;
             }
         }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS messages_replied ON messages(session_id, id) WHERE reply IS NOT NULL;",
+        )?;
         let pr_trust = conn
             .prepare("PRAGMA table_info(pull_requests)")?
             .query_map([], |r| r.get::<_, String>(1))?
@@ -4456,7 +4472,7 @@ impl Store {
             params![session_id, after, before.unwrap_or(i64::MAX), limit as i64],
             message_row,
         )?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(counted(rows.collect::<rusqlite::Result<Vec<_>>>()?))
     }
 
     pub fn messages_since_summary(&self, session_id: SessionId) -> Result<Vec<Message>> {
@@ -4483,7 +4499,28 @@ impl Store {
         let mut stmt =
             db.prepare("SELECT * FROM messages WHERE session_id = ?1 AND id > ?2 ORDER BY id")?;
         let rows = stmt.query_map(params![session_id, after], message_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(counted(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+    }
+
+    pub fn replied_messages(&self, session_id: SessionId, after: Id) -> Result<Vec<Message>> {
+        let db = self.read_db();
+        let mut stmt = db.prepare(
+            "SELECT * FROM messages WHERE session_id = ?1 AND id > ?2 AND reply IS NOT NULL ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![session_id, after], message_row)?;
+        Ok(counted(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+    }
+
+    pub fn message_rows(&self, session_id: SessionId, ids: &[Id]) -> Result<Vec<Message>> {
+        let db = self.read_db();
+        let mut stmt = db.prepare("SELECT * FROM messages WHERE session_id = ?1 AND id = ?2")?;
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(row) = stmt.query_row(params![session_id, id], message_row).optional()? {
+                out.push(row);
+            }
+        }
+        Ok(counted(out))
     }
 }
 
@@ -5534,6 +5571,10 @@ mod tests {
             ),
             ("SELECT * FROM issues WHERE state != 'done' ORDER BY priority DESC", "issues"),
             ("SELECT * FROM messages WHERE session_id = 1 ORDER BY id", "messages_session"),
+            (
+                "SELECT * FROM messages WHERE session_id = 1 AND id > 5 AND reply IS NOT NULL ORDER BY id",
+                "messages_replied",
+            ),
         ];
         let mut missing = Vec::new();
         for (sql, want) in checked {
