@@ -68,7 +68,8 @@ fn question(q: &Question) -> shared::Question<'_> {
 }
 
 pub(super) fn closed_approval_line(ui: &mut Ui, title: &str) {
-    Line::new().legend("no longer waiting").size(10.0).tint(LEGEND).gap(8.0).note(title.to_string()).size(11.0).elided(ui);
+    let line = Line::new().legend("no longer waiting").size(10.0).tint(LEGEND).gap(8.0).note(title.to_string()).size(11.0).elided(ui);
+    line.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("no longer waiting {title}")));
 }
 
 pub(super) struct ApprovalOwned {
