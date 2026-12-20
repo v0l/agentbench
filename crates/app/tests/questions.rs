@@ -371,3 +371,56 @@ fn a_turn_that_ends_with_its_proposal_open_closes_it_on_the_server() {
         "{msgs:?}"
     );
 }
+
+#[test]
+fn allow_on_a_card_whose_approval_is_gone_removes_it_and_says_so_once() {
+    let rig = rig_with(vec![Box::new(Approver)]);
+    let sup = agentbench_server::projects::ensure_supervisor(&rig.store, &rig._dir.path().join("supervisor")).unwrap();
+    let tree = rig.store.main_worktree(sup.id).unwrap();
+    let boss = rig.store.add_session(tree.id, "approver", "Supervisor", None, None).unwrap();
+    let mut h = harness_at(rig.url.clone(), [1280.0, 800.0]);
+    until(&mut h, "the overview", |h| h.state().overview().is_some_and(|o| o.supervisor.is_some()));
+    let mut c = agentbench::client::Client::new(agentbench::client::Server::new(rig.url.clone(), TOKEN), || {});
+    c.send_message(boss.id, "deploy");
+    until(&mut h, "an open approval", |_| http(&rig.url, "GET", "/api/approvals", "").1.contains("\"id\""));
+    let open = http(&rig.url, "GET", "/api/approvals", "").1;
+    let stale: Vec<agentbench_core::OpenApproval> = serde_json::from_str(&open).unwrap();
+    let id = stale[0].id.clone();
+    c.interrupt(boss.id);
+    until(&mut h, "the approval closed", |_| http(&rig.url, "GET", "/api/approvals", "").1.trim() == "[]");
+    assert_eq!(http(&rig.url, "POST", &format!("/api/approvals/{id}"), "{\"choice\":0}").0, 404);
+    let sid = h.state().supervisor_chat().unwrap();
+    h.state_mut().open_supervisor_chat(sid);
+    h.run_steps(5);
+    if h.state().drawer_open() {
+        click(&mut h, 1270.0, 600.0);
+        h.run_steps(5);
+    }
+    if h.query_by_label_contains("open messages panel").is_none() {
+        h.get_by_label_contains("open messages").click();
+        h.run_steps(5);
+    }
+    let notice = "that approval was already decided or closed";
+    let mut shown = false;
+    for _ in 0..8 {
+        h.state_mut().inject_reply(agentbench::client::Reply::Approvals(stale.clone()));
+        h.step();
+        if let Some(card) = h.query_all_by_label("Allow once").next() {
+            card.click();
+        }
+        for _ in 0..20 {
+            h.step();
+            if h.state().notice().is_some_and(|(_, n)| n == notice) {
+                shown = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        if shown {
+            break;
+        }
+    }
+    assert!(shown, "no notice after the click");
+    assert_eq!(h.query_all_by_label("Allow once").count(), 0);
+    assert_eq!(h.state().notice(), Some((false, notice.to_string())));
+}
