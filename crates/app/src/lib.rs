@@ -86,7 +86,7 @@ pub fn run_native(home: Option<std::path::PathBuf>) -> eframe::Result<()> {
         );
     let mut opts = eframe::NativeOptions { viewport, ..Default::default() };
     opts.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
-    let result = eframe::run_native(
+    eframe::run_native(
         "agentbench",
         opts,
         Box::new(move |cc| {
@@ -99,8 +99,7 @@ pub fn run_native(home: Option<std::path::PathBuf>) -> eframe::Result<()> {
             }
             Ok(Box::new(app))
         }),
-    );
-    result
+    )
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
