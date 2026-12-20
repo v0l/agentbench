@@ -16,7 +16,7 @@ impl QuestionsLog {
         QuestionsLog { open, ..Default::default() }
     }
 
-    fn stale(&mut self) {
+    pub(super) fn stale(&mut self) {
         self.asked = None;
     }
 }

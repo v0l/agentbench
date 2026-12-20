@@ -152,6 +152,14 @@ impl App {
         }
     }
 
+    pub(super) fn github_cancelled(&mut self) {
+        for v in self.github.values_mut() {
+            v.asked = None;
+            v.status_asked = None;
+            v.syncing = false;
+        }
+    }
+
     pub(super) fn github_stale(&mut self) {
         for v in self.github.values_mut() {
             v.asked = None;
