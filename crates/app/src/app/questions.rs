@@ -23,6 +23,10 @@ impl QuestionsLog {
     pub(super) fn stale(&mut self) {
         self.asked = None;
     }
+
+    pub(super) fn forget_in_flight(&mut self) {
+        self.in_flight = false;
+    }
 }
 
 pub fn touches_open_set(row: &Message) -> bool {

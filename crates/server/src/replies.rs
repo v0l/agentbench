@@ -343,6 +343,22 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
+    fn measure_open_list_on_a_store_copy() {
+        let path = std::env::var("STORE_COPY").unwrap();
+        let store = Store::open(std::path::Path::new(&path)).unwrap();
+        for id in std::env::var("SESSIONS").unwrap().split(',') {
+            let session: SessionId = id.parse().unwrap();
+            for _ in 0..2 {
+                let before = crate::store::rows_loaded_on_this_thread();
+                let started = std::time::Instant::now();
+                let n = open_list(&store, session).len();
+                println!("MEASURED {id} open {n} rows_loaded {} ms {:.1}", crate::store::rows_loaded_on_this_thread() - before, started.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+    }
+
+    #[test]
     fn the_nudge_ignores_messages_from_before_the_cutoff_and_fires_once() {
         let w = world();
         for n in 0..5 {

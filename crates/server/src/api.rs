@@ -213,12 +213,12 @@ impl RequestTimes {
 
 static REQUEST_TIMES: std::sync::Mutex<Option<RequestTimes>> = std::sync::Mutex::new(None);
 
-pub fn log_if_slow(method: &str, path: &str, took: Duration) -> bool {
+pub fn log_if_slow(method: &str, path: &str, took: Duration, rows_loaded: u64) -> bool {
     let mut guard = REQUEST_TIMES.lock().unwrap_or_else(|e| e.into_inner());
     let limit = guard.get_or_insert_with(RequestTimes::default).record(std::time::Instant::now(), took);
     drop(guard);
     if let Some(limit) = limit {
-        tracing::warn!(method, path, took_ms = took.as_millis() as u64, p99_ms = limit.as_millis() as u64, "request ran slow");
+        tracing::warn!(method, path, rows_loaded, took_ms = took.as_millis() as u64, p99_ms = limit.as_millis() as u64, "request ran slow");
     }
     limit.is_some()
 }
@@ -256,7 +256,54 @@ mod request_times_tests {
 
     #[test]
     fn log_if_slow_reports_a_slow_request() {
-        assert!(log_if_slow("GET", "/api/overview", crate::jobs::SLOW_AFTER + Duration::from_secs(1)));
+        assert!(log_if_slow("GET", "/api/overview", crate::jobs::SLOW_AFTER + Duration::from_secs(1), 0));
+    }
+
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_slow_open_messages_request_logs_its_route_and_its_row_count() {
+        let out = Captured::default();
+        let sink = out.clone();
+        let subscriber = tracing_subscriber::fmt().with_writer(move || sink.clone()).with_ansi(false).finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let path = "/api/sessions/92a409df/open-messages";
+            assert!(log_if_slow("GET", path, crate::jobs::SLOW_AFTER + Duration::from_secs(60), 38_601));
+        });
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("open-messages"), "{text}");
+        assert!(text.contains("rows_loaded=38601"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn rows_loaded_by_a_request_are_counted_in_its_task() {
+        let store = crate::store::Store::memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let sup = crate::projects::ensure_supervisor(&store, &dir.path().join("sup")).unwrap();
+        let tree = store.main_worktree(sup.id).unwrap();
+        let s = store.add_session(tree.id, "native", "boss", None, None).unwrap();
+        for n in 0..5 {
+            store.add_message(s.id, &agentbench_core::Entry::user(format!("q{n}?"))).unwrap();
+        }
+        let counted = crate::store::REQUEST_ROWS
+            .scope(std::cell::Cell::new(0), async {
+                store.messages(s.id, 0).unwrap();
+                tokio::task::yield_now().await;
+                crate::store::REQUEST_ROWS.with(|c| c.get())
+            })
+            .await;
+        assert_eq!(counted, 5);
     }
 }
 
@@ -264,8 +311,14 @@ async fn slow_requests(req: Request, next: Next) -> Response {
     let method = req.method().to_string();
     let path = req.uri().path().to_string();
     let started = std::time::Instant::now();
-    let res = next.run(req).await;
-    log_if_slow(&method, &path, started.elapsed());
+    let res = crate::store::REQUEST_ROWS
+        .scope(std::cell::Cell::new(0), async {
+            let res = next.run(req).await;
+            (res, crate::store::REQUEST_ROWS.with(|c| c.get()))
+        })
+        .await;
+    let (res, rows) = res;
+    log_if_slow(&method, &path, started.elapsed(), rows);
     res
 }
 

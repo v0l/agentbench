@@ -283,8 +283,9 @@ fn an_open_approval_shows_as_a_card_in_the_panel_and_closes_once_decided() {
             h.query_all_by_label("Allow once").next().unwrap().click();
         }
         until(&mut h, "decided", |h| h.query_all_by_label("Allow once").count() == 0);
-        let msgs = rig.store.messages(boss.id, 0).unwrap();
-        assert!(msgs.iter().any(|m| matches!(&m.entry, Entry::Approval { decision: Some(d), .. } if d.choice.label == "Allow once")), "{msgs:?}");
+        until(&mut h, "the decision stored", |_| {
+            rig.store.messages(boss.id, 0).unwrap().iter().any(|m| matches!(&m.entry, Entry::Approval { decision: Some(d), .. } if d.choice.label == "Allow once"))
+        });
     }
 }
 

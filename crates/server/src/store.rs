@@ -1256,12 +1256,18 @@ thread_local! {
     static ROWS_LOADED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+tokio::task_local! {
+    pub static REQUEST_ROWS: std::cell::Cell<u64>;
+}
+
 pub fn rows_loaded_on_this_thread() -> u64 {
     ROWS_LOADED.with(|c| c.get())
 }
 
 fn counted(rows: Vec<Message>) -> Vec<Message> {
-    ROWS_LOADED.with(|c| c.set(c.get() + rows.len() as u64));
+    let n = rows.len() as u64;
+    ROWS_LOADED.with(|c| c.set(c.get() + n));
+    let _ = REQUEST_ROWS.try_with(|c| c.set(c.get() + n));
     rows
 }
 

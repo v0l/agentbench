@@ -61,8 +61,8 @@ const HANDLERS: &[Handler] = &[
         "forget_in_flight(",
         "page.loading = false;",
     ),
-    via("app/github.rs", "asked", "fn github_cancelled", "github_cancelled(", "v.asked = None;"),
-    via(
+    via("app/questions.rs", "in_flight", "fn forget_in_flight", "questions.forget_in_flight(", "self.in_flight = false;"),
+    via("app/github.rs", "asked", "fn github_cancelled", "github_cancelled(", "v.asked = None;"),    via(
         "app/github.rs",
         "status_asked",
         "fn github_cancelled",
@@ -107,7 +107,7 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn is_flag_name(name: &str) -> bool {
-    ["loading", "asked", "watching", "syncing"].iter().any(|k| name.contains(k))
+    ["loading", "asked", "watching", "syncing", "in_flight"].iter().any(|k| name.contains(k))
 }
 
 fn declared_flags(text: &str) -> Vec<String> {

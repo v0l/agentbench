@@ -3932,6 +3932,7 @@ impl App {
         self.prompts_asked.clear();
         self.nodes_asked = None;
         self.memory_asked = None;
+        self.questions.forget_in_flight();
         self.issue_store.forget_in_flight();
         self.github_cancelled();
         self.fetch_shown();
