@@ -82,7 +82,7 @@ fn a_send_in_flight_at_a_reset_still_ends_sent() {
     h.state_mut().send_from_composer(s.id, "sent across a reset", Vec::new(), false, None);
     h.state_mut().drop_connection();
     until(&mut h, "the send to leave the outbox", |h| h.state().pending_sends(s.id) == 0);
-    until(&mut h, "the sent message in the chat", |h| {
+    until(&mut h, "the sent message in the chat", |_h| {
         rig.store.messages(s.id, 0).unwrap().iter().any(|m| format!("{:?}", m.entry).contains("sent across a reset"))
     });
 }
