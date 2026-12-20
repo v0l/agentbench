@@ -8,6 +8,7 @@ pub mod hub;
 mod notify;
 mod picker;
 pub mod probe;
+pub mod stall;
 pub mod scan;
 pub mod system;
 pub mod voice;
