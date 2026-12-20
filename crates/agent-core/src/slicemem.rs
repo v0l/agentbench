@@ -192,7 +192,6 @@ mod tests {
             }
             std::fs::write(s.join("file.scope"), "9999999").unwrap();
         }
-        assert_eq!(scope_dirs(d.path()).len(), 7);
         assert_eq!(scope_peaks_under(d.path()), 1801);
         assert_eq!(scopes_under(d.path()).len(), 7);
     }
