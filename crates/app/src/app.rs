@@ -3614,6 +3614,7 @@ impl App {
             }
             Reply::ApprovalGone(id) => self.approval_gone(&id),
             Reply::OpenMessages(sid, list) => {
+                self.questions.in_flight = false;
                 self.transcripts.entry(sid).or_default().open = list;
             }
             Reply::Search(found) => self.found = Some(found),
@@ -3655,6 +3656,8 @@ impl App {
                 };
                 self.note_consumed(sid, &fresh);
                 self.rows_arrived(sid, &msgs);
+                let boss = self.supervisor_chat() == Some(sid);
+                let mut opens = false;
                 let t = self.transcripts.entry(sid).or_default();
                 t.loading = false;
                 if t.rows.is_empty() && msgs.len() < FIRST_PAGE {
@@ -3672,10 +3675,16 @@ impl App {
                         t.heights.forget(m.id * agentbench_core::SHOWN_PER_ROW + i);
                     }
                     changed = true;
+                    if boss && questions::touches_open_set(&m) {
+                        opens = true;
+                    }
                 }
                 if changed || t.messages.is_empty() && !t.rows.is_empty() {
                     t.messages = agentbench_core::shown(&t.rows);
                     t.rebuilds += 1;
+                }
+                if opens {
+                    self.questions.dirty = true;
                 }
             }
             Reply::VisionVersions(pid, v) => {

@@ -8,6 +8,8 @@ pub(super) struct QuestionsLog {
     pub open: bool,
     asked: Option<Instant>,
     seen_cursor: Option<Id>,
+    pub dirty: bool,
+    pub in_flight: bool,
     pub approvals: Vec<agentbench_core::OpenApproval>,
     pub approvals_known: bool,
     approvals_cursor: Option<Id>,
@@ -21,6 +23,14 @@ impl QuestionsLog {
     pub(super) fn stale(&mut self) {
         self.asked = None;
     }
+}
+
+pub fn touches_open_set(row: &Message) -> bool {
+    row.reply.is_some()
+        || row.rewound.is_some()
+        || agentbench_core::shown(std::slice::from_ref(row))
+            .iter()
+            .any(|m| matches!(m.entry, Entry::User { .. } | Entry::Assistant { .. }))
 }
 
 pub fn quote_line(text: &str) -> String {
@@ -74,8 +84,11 @@ impl App {
         if !c.replies_supported(sid) {
             return;
         }
-        let changed = self.cursor != self.questions.seen_cursor;
+        let changed = self.cursor != self.questions.seen_cursor && self.questions.dirty;
         let due = self.questions.asked.is_none_or(|t| t.elapsed() >= REFRESH);
+        if self.questions.in_flight && !self.questions.asked.is_none_or(|t| t.elapsed() >= c.slow_after()) {
+            return;
+        }
         if !(changed || due) {
             return;
         }
@@ -84,6 +97,8 @@ impl App {
             self.questions.approvals_cursor = self.cursor;
         }
         self.questions.seen_cursor = self.cursor;
+        self.questions.dirty = false;
+        self.questions.in_flight = true;
         self.questions.asked = Some(Instant::now());
         c.open_messages(sid);
     }
@@ -235,6 +250,7 @@ impl App {
         self.questions.open = !self.questions.open;
         self.questions.stale();
         self.questions.seen_cursor = None;
+        self.questions.dirty = true;
         self.questions_fetch();
     }
 
@@ -326,4 +342,27 @@ fn open_rows(ui: &mut Ui, list: &[agentbench_core::OpenMessage]) -> Option<OpenA
         ui.add_space(4.0);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(entry: Entry, reply: Option<agentbench_core::Reply>) -> Message {
+        Message { id: 1, session_id: Default::default(), entry, created_at: 0, rewound: None, reply, client_ids: Vec::new() }
+    }
+
+    #[test]
+    fn only_rows_that_can_alter_the_open_set_ask_for_the_open_list_again() {
+        assert!(touches_open_set(&row(Entry::user("is it shipped?"), None)));
+        assert!(touches_open_set(&row(Entry::Assistant { text: "yes".into() }, None)));
+        let reply = agentbench_core::Reply { to: 256, ..Default::default() };
+        assert!(touches_open_set(&row(Entry::Notice { text: "n".into() }, Some(reply))));
+        let mut rewound = row(Entry::Notice { text: "n".into() }, None);
+        rewound.rewound = Some(agentbench_core::REWOUND_OPEN.into());
+        assert!(touches_open_set(&rewound));
+        for quiet in [Entry::Notice { text: "n".into() }, Entry::Thinking { text: "t".into() }] {
+            assert!(!touches_open_set(&row(quiet, None)));
+        }
+    }
 }
