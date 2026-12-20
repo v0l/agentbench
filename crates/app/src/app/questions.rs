@@ -9,6 +9,8 @@ pub(super) struct QuestionsLog {
     asked: Option<Instant>,
     seen_cursor: Option<Id>,
     pub approvals: Vec<agentbench_core::OpenApproval>,
+    pub approvals_known: bool,
+    approvals_cursor: Option<Id>,
 }
 
 impl QuestionsLog {
@@ -38,6 +40,34 @@ impl App {
         self.open_messages().len()
     }
 
+    pub(super) fn approval_asking(&self, id: &str) -> bool {
+        !self.questions.approvals_known || self.questions.approvals.iter().any(|o| o.id == id)
+    }
+
+    pub(super) fn approvals_refresh(&mut self) {
+        let Some(c) = &mut self.client else { return };
+        if !c.approvals_supported() || self.cursor.is_none() {
+            return;
+        }
+        if self.questions.approvals_cursor == self.cursor {
+            return;
+        }
+        self.questions.approvals_cursor = self.cursor;
+        c.approvals();
+    }
+
+    pub(super) fn decide_approval_now(&mut self, session: SessionId, id: &str, choice: usize, reason: &str) {
+        if let Some(c) = &mut self.client {
+            c.decide_approval(session, id, choice, reason);
+        }
+        self.questions.approvals.retain(|o| o.id != id);
+    }
+
+    pub(super) fn approval_gone(&mut self, id: &str) {
+        self.questions.approvals.retain(|o| o.id != id);
+        self.notice = Some((false, "that approval was already decided or closed".to_string()));
+    }
+
     pub(super) fn questions_fetch(&mut self) {
         let Some(sid) = self.supervisor_chat() else { return };
         let Some(c) = &mut self.client else { return };
@@ -51,6 +81,7 @@ impl App {
         }
         if c.approvals_supported() {
             c.approvals();
+            self.questions.approvals_cursor = self.cursor;
         }
         self.questions.seen_cursor = self.cursor;
         self.questions.asked = Some(Instant::now());
@@ -119,11 +150,8 @@ impl App {
             });
         });
         ui.add_space(4.0);
-        if let Some((sid, aid, choice, reason)) = decided
-            && let Some(c) = &mut self.client
-        {
-            c.decide_approval(sid, &aid, choice, &reason);
-            self.questions.approvals.retain(|o| o.id != aid);
+        if let Some((sid, aid, choice, reason)) = decided {
+            self.decide_approval_now(sid, &aid, choice, &reason);
         }
         if toggle {
             self.toggle_questions();

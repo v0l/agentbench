@@ -104,7 +104,7 @@ impl App {
 
     fn open_question(&self, sid: SessionId) -> Option<Message> {
         let t = self.transcripts.get(&sid)?;
-        t.rows.iter().rev().find(|m| matches!(&m.entry, Entry::Question { answer: None, .. } | Entry::Questions { answers: None, .. } | Entry::Approval { decision: None, .. })).cloned()
+        t.rows.iter().rev().find(|m| matches!(&m.entry, Entry::Question { answer: None, .. } | Entry::Questions { answers: None, .. }) || matches!(&m.entry, Entry::Approval { id, decision: None, .. } if self.approval_asking(id))).cloned()
     }
 
     fn needs_you_panel(&mut self, ui: &mut Ui) {
