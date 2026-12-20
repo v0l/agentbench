@@ -935,7 +935,7 @@ pub(super) fn servers_section(ui: &mut Ui, st: &mut Settings) {
                 field(ui, &mut r.icon, "/path/to/icon.png");
             });
             crate::app::bar::pick_icon_button(ui, r.slot);
-            if let Some(e) = crate::app::bar::icon_problem(&r.icon) {
+            if let Some(e) = crate::app::bar::icon_problem(ui.ctx(), &r.icon) {
                 note(ui, e, FAULT);
             }
             if let Some((_, up, text)) = line(r.slot) {

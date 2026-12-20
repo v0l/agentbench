@@ -521,6 +521,12 @@ impl Hub {
                         }
                         out.push(Reply::Pulls(tag(slot, id), list));
                     }
+                    Reply::Reset => {
+                        let l = &mut self.links[i];
+                        l.watching = false;
+                        l.watch();
+                        out.push(Reply::Reset);
+                    }
                     other => out.push(other),
                 }
             }

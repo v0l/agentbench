@@ -111,12 +111,37 @@ pub(super) fn icon_from_file(path: &str) -> Result<String, String> {
     }
 }
 
-pub(super) fn icon_problem(icon: &str) -> Option<String> {
+type IconChecks = std::collections::HashMap<String, Option<Option<String>>>;
+
+static ICON_CHECKS: std::sync::Mutex<Option<IconChecks>> = std::sync::Mutex::new(None);
+
+pub(super) fn icon_problem(ctx: &egui::Context, icon: &str) -> Option<String> {
     let t = icon.trim();
     if t.is_empty() || t.len() > 2048 || decode_icon(t).is_some() {
         return None;
     }
-    icon_from_file(t).err()
+    let mut guard = ICON_CHECKS.lock().unwrap_or_else(|e| e.into_inner());
+    let checks = guard.get_or_insert_with(Default::default);
+    if checks.len() > 64 {
+        checks.clear();
+    }
+    match checks.get(t) {
+        Some(Some(done)) => return done.clone(),
+        Some(None) => return None,
+        None => {}
+    }
+    checks.insert(t.to_string(), None);
+    let (key, ctx) = (t.to_string(), ctx.clone());
+    crate::spawn_blocking(move || {
+        let result = icon_from_file(&key).err();
+        ICON_CHECKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(Default::default)
+            .insert(key, Some(result));
+        ctx.request_repaint();
+    });
+    None
 }
 
 pub(super) fn keep_icon(icon: &mut String) -> Option<String> {
@@ -448,7 +473,7 @@ impl App {
                         }
                         field(ui, &mut w.icon, "/path/to/icon.png");
                     });
-                    pick_icon_button(ui, w.slot);                    if let Some(e) = icon_problem(&w.icon) {
+                    pick_icon_button(ui, w.slot);                    if let Some(e) = icon_problem(ui.ctx(), &w.icon) {
                         note(ui, e, FAULT);
                     }
                 });

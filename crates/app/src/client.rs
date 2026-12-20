@@ -102,6 +102,7 @@ pub enum Reply {
     Done(String),
     Failed(String),
     Offline(String),
+    Reset,
 }
 
 pub struct Client {
@@ -347,6 +348,8 @@ impl Client {
                 w.clear();
             }
         }
+        let _ = self.tx.send(Reply::Reset);
+        (self.wake)();
     }
 
     fn request(

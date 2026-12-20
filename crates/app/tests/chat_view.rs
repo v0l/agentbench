@@ -1,4 +1,5 @@
 use agentbench::App;
+use std::time::Duration;
 use agentbench_core::ChatFilter;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -27,6 +28,39 @@ fn opened(size: [f32; 2], turns: usize) -> (Rig, agentbench_core::Session, Harne
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= turns * 5);
     h.run_steps(4);
     (rig, s, h)
+}
+
+#[test]
+fn a_failed_first_transcript_load_is_retried_after_the_backoff() {
+    for offline in [false, true] {
+        let rig = rig();
+        let s = long_chat(&rig, 2);
+        let mut h = harness_at(rig.url.clone(), [1280.0, 800.0]);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        assert_eq!(h.state().transcript_len(s.id), 0, "never opened");
+        h.state_mut().inject_reply(agentbench::client::Reply::LoadFailed(s.id, false, "x".into(), offline));
+        let (failures, left) = h.state().load_retry(s.id).expect("a retry is scheduled");
+        assert_eq!(failures, 1);
+        assert!(left <= App::backoff_for(1), "offline {offline}: {left:?}");
+        let failed_at = std::time::Instant::now();
+        until(&mut h, "the retried transcript", |h| h.state().transcript_len(s.id) >= 10);
+        assert!(failed_at.elapsed() >= App::backoff_for(1) - Duration::from_millis(100), "retried before the backoff");
+        assert_eq!(h.state().load_failures(s.id), 0, "offline {offline}");
+        assert!(h.state().load_retry(s.id).is_none());
+    }
+}
+
+#[test]
+fn a_failed_older_page_load_is_retried_after_the_backoff() {
+    let (_rig, s, mut h) = opened([1280.0, 800.0], 3);
+    let before = h.state().transcript_len(s.id);
+    h.state_mut().inject_reply(agentbench::client::Reply::LoadFailed(s.id, true, "x".into(), false));
+    assert_eq!(h.state().load_retry(s.id).map(|(f, _)| f), Some(1));
+    let failed_at = std::time::Instant::now();
+    until(&mut h, "the retry to clear the failure", |h| h.state().load_failures(s.id) == 0);
+    assert!(failed_at.elapsed() >= App::backoff_for(1) - Duration::from_millis(100));
+    assert!(h.state().transcript_len(s.id) >= before);
+    assert!(h.state().load_retry(s.id).is_none());
 }
 
 #[test]

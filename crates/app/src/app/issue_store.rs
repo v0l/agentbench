@@ -74,6 +74,14 @@ impl IssueStore {
         self.pages.clear();
     }
 
+    pub(super) fn forget_in_flight(&mut self) {
+        self.asked.clear();
+        self.looked_up.clear();
+        for page in self.pages.values_mut() {
+            page.loading = false;
+        }
+    }
+
     pub(super) fn done_complete(&self, key: &IssuePageKey) -> bool {
         self.pages.get(key).is_some_and(|p| p.end)
     }

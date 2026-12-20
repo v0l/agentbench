@@ -329,6 +329,7 @@ pub async fn serve_config(
         web,
         ownership,
         config.prices.clone(),
+        agent_core::slicemem::root_dir(),
         shutdown,
     )
     .await
@@ -365,7 +366,7 @@ pub async fn serve_with(
     web: Option<PathBuf>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
-    serve_inner(store, agents, None, None, None, bind(listen).await?, None, web, Default::default(), Default::default(), shutdown).await.map(|_| ())
+    serve_inner(store, agents, None, None, None, bind(listen).await?, None, web, Default::default(), Default::default(), None, shutdown).await.map(|_| ())
 }
 
 /// Serve with these agents, keeping downloaded models in `models` rather than the data folder:
@@ -403,7 +404,7 @@ pub async fn serve_agents_tls(
 ) -> Result<(), String> {
     let audio = Audio::new(engine::Settings::default(), models.clone(), &speech_model(&store), models.join("speech-engine"));
     let secure = Some((tls::acceptor(id)?, allow_plain));
-    serve_inner(store, agents, None, None, Some(audio), listener, secure, None, Default::default(), Default::default(), shutdown).await.map(|_| ())
+    serve_inner(store, agents, None, None, Some(audio), listener, secure, None, Default::default(), Default::default(), None, shutdown).await.map(|_| ())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -418,7 +419,7 @@ pub async fn serve_agents_with(
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
     let audio = Audio::new(speech, models, &speech_model(&store), engine_dir);
-    serve_inner(store, agents, model, None, Some(audio), listener, None, None, Default::default(), Default::default(), shutdown).await.map(|_| ())
+    serve_inner(store, agents, model, None, Some(audio), listener, None, None, Default::default(), Default::default(), None, shutdown).await.map(|_| ())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -433,6 +434,7 @@ async fn serve_inner(
     web: Option<PathBuf>,
     ownership: ownership::Ownership,
     prices: quota::Prices,
+    slice_dir: Option<PathBuf>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<bool, String> {
     let listen = listener.local_addr().map_err(|e| e.to_string())?;
@@ -459,6 +461,7 @@ async fn serve_inner(
     });
     let mut runner = runner::Runner::new(store, agents);
     runner.prices = prices;
+    runner.slice_dir = slice_dir;
     if let Some(why) = ownership.disabled() {
         runner.disable_agents(why);
     }

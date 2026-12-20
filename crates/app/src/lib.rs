@@ -1,4 +1,6 @@
 pub mod app;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod applog;
 pub mod attach;
 pub mod client;
 pub mod fonts;
@@ -6,6 +8,9 @@ pub mod hub;
 mod notify;
 mod picker;
 pub mod probe;
+pub mod stall;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod stall_check;
 pub mod scan;
 pub mod system;
 pub mod voice;
@@ -81,17 +86,39 @@ pub fn run_native(home: Option<std::path::PathBuf>) -> eframe::Result<()> {
         );
     let mut opts = eframe::NativeOptions { viewport, ..Default::default() };
     opts.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
-    eframe::run_native(
+    let result = eframe::run_native(
         "agentbench",
         opts,
         Box::new(move |cc| {
+            if let Some(rs) = cc.wgpu_render_state.as_ref() {
+                applog::log_adapters(rs, &format!("{:?}", opts_present()));
+            }
             let mut app = App::with_local(&cc.egui_ctx, cc.storage, None, Some(local_server(home)));
             if let Some(dir) = eframe::storage_dir("agentbench") {
                 app.watch_speech_file(dir.join("app.ron"));
             }
             Ok(Box::new(app))
         }),
-    )
+    );
+    result
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub fn begin_window(dir: &std::path::Path) -> Option<applog::Logging> {
+    let logging = applog::init_in(dir);
+    agentbench_server::fdlimit::raise_and_log();
+    if let Some(l) = &logging {
+        applog::log_startup(&l.dir);
+    }
+    let _in = runtime().enter();
+    agentbench_server::fdlimit::watch_descriptors();
+    log_request_counts();
+    logging
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn opts_present() -> eframe::wgpu::PresentMode {
+    eframe::wgpu::PresentMode::AutoNoVsync
 }
 
 #[cfg(target_os = "android")]
