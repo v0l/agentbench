@@ -27,6 +27,10 @@ Download a `.deb`, `.msi`, `.dmg` or archive for your platform from the
 [releases](https://github.com/v0l/agentbench/releases). Each release lists its
 changes in [CHANGELOG.md](CHANGELOG.md).
 
+## Window log and stall check
+
+The window logs through `tracing` to `agentbench/logs/agentbench-app.<date>.log` in the user data directory (`~/.local/share` on Linux), 7 daily files, plus stderr. `AGENTBENCH_LOG` sets the level (for example `debug`), and a `level` file in that folder changes it while the window runs. Every UI stall (a frame blocked longer than a limit derived from the idle frame times and the display refresh) is logged once with the phase it blocked in, with a frame summary every minute. `agentbench stall-check [--seconds N] [--delay-ms N] [--json]` walks the window headless on lavapipe (set `VK_ICD_FILENAMES` and `__EGL_VENDOR_LIBRARY_FILENAMES`) and exits 1 when it finds a stall.
+
 ## Run
 
 ```sh

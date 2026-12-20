@@ -12,6 +12,17 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
+    if let Some(agentbench_server::cli::Command::StallCheck { seconds, delay_ms, rows, json }) = &cli.command {
+        let _logging = agentbench::applog::init();
+        let options = agentbench::stall_check::Options { seconds: *seconds, delay_ms: *delay_ms, transcript_rows: *rows, json: *json };
+        return match agentbench::stall_check::run(options) {
+            Ok(code) => std::process::ExitCode::from(code as u8),
+            Err(e) => {
+                eprintln!("agentbench stall-check: {e}");
+                std::process::ExitCode::from(2)
+            }
+        };
+    }
     if !cli.interactive() {
         logging();
     }

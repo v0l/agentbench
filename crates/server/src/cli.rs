@@ -857,6 +857,17 @@ pub enum Command {
     },
     #[command(about = "Print the workers slice memory read straight from the cgroup files: in use, limit, oom kills, biggest scopes.")]
     WorkersSlice,
+    #[command(name = "stall-check", about = "Run the window headless on lavapipe against a throwaway server and print the frame summary and every UI stall. Exit 0 no stall, 1 stalls.")]
+    StallCheck {
+        #[arg(long, default_value_t = 20, help = "How long the scripted walk runs.")]
+        seconds: u64,
+        #[arg(long, default_value_t = 0, help = "Delay every server reply by this many milliseconds.")]
+        delay_ms: u64,
+        #[arg(long, default_value_t = 400, help = "Rows in the supervisor transcript.")]
+        rows: usize,
+        #[arg(long, help = "Print one JSON object.")]
+        json: bool,
+    },
     #[command(about = "Show the build directory inventory and what the policy will do.")]
     Disk {
         #[command(subcommand)]
@@ -1944,6 +1955,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Nodes { .. } => unreachable!("handled before the store opens"),
         Command::Work { .. } => unreachable!("handled before the store opens"),
         Command::WorkersSlice => unreachable!("handled before the store opens"),
+        Command::StallCheck { .. } => Err("stall-check is part of the agentbench window binary, not agentbench-server".into()),
         Command::Disk { .. } => unreachable!("handled before the store opens"),
         Command::Ctx { .. } => unreachable!("handled before the store opens"),
         Command::Config { action } => {

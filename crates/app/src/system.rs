@@ -320,6 +320,7 @@ fn set_system_clipboard_text(text: &str) -> Result<(), String> {
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn set_system_clipboard_text(text: &str) -> Result<(), String> {
+    let _g = crate::stall::phase(crate::stall::Phase::ClipboardWrite);
     let mut held = PICTURE_CLIPBOARD.lock().map_err(|e| e.to_string())?;
     if held.is_none() {
         *held = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);

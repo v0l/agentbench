@@ -109,7 +109,8 @@ pub fn reset() {
 }
 
 pub fn count_repaints(ctx: &egui::Context) {
-    ctx.set_repaint_observer(|_| {
+    ctx.set_repaint_observer(|info| {
+        crate::stall::note_repaint_requested(info.delay);
         if enabled() {
             REPAINTS.fetch_add(1, Ordering::Relaxed);
         }

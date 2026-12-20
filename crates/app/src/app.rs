@@ -776,6 +776,7 @@ pub struct App {
     cursor: Option<Id>,
     watching: bool,
     offline: Option<(String, Instant)>,
+    stall_block: Option<(crate::stall::Phase, Duration)>,
     notice: Option<(bool, String)>,
     tab: Tab,
     fresh: Option<Fresh>,
@@ -1051,6 +1052,7 @@ impl App {
             cursor: None,
             watching: false,
             offline: None,
+            stall_block: None,
             notice: None,
             tab: if storage.and_then(|s| s.get_string("issues_first")).as_deref() == Some("true") {
                 Tab::Issues
@@ -1384,15 +1386,18 @@ impl App {
     }
 
     fn keep_pairing(&self, server: &Server) {
-        let Some(file) = self.pairing_file.as_deref().filter(|_| self.remote) else {
+        let Some(file) = self.pairing_file.clone().filter(|_| self.remote) else {
             return;
         };
-        if pairing::read(file).as_ref() == Some(server) {
-            return;
-        }
-        if let Err(e) = pairing::write(file, server) {
-            log::warn!("could not keep the pairing in {}: {e}", file.display());
-        }
+        let server = server.clone();
+        crate::spawn_blocking(move || {
+            if pairing::read(&file).as_ref() == Some(&server) {
+                return;
+            }
+            if let Err(e) = pairing::write(&file, &server) {
+                log::warn!("could not keep the pairing in {}: {e}", file.display());
+            }
+        });
     }
 
     /// Whether a project is the built-in home folder, which has no git repo behind it.
@@ -2392,6 +2397,7 @@ impl App {
     fn absorb_speech(&mut self, force: bool) {
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let _g = crate::stall::phase(crate::stall::Phase::SpeechFile);
             let Some(w) = &mut self.speech_watch else { return };
             let before = self.speech.keys();
             if !w.absorb(&mut self.speech, Instant::now(), force) {
@@ -2590,6 +2596,7 @@ impl App {
             return Err("record at least a second of your voice".into());
         }
         let pcm = &pcm[..pcm.len().min(rate as usize * crate::voice::VOICE_SECONDS)];
+        let _g = crate::stall::phase(crate::stall::Phase::VoiceClipWrite);
         let path = self.clip_path();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -4118,8 +4125,12 @@ impl App {
         let Some(client) = &mut self.client else {
             return;
         };
-        let replies = client.poll();
+        let replies = {
+            let _g = crate::stall::phase(crate::stall::Phase::Replies);
+            client.poll()
+        };
         for r in replies {
+            let _g = crate::stall::phase(crate::stall::Phase::Replies);
             self.handle(r);
         }
         self.send_due(ctx);
@@ -4376,6 +4387,16 @@ impl App {
         let focus = self.focus_slot();
         self.focus_at = place(&mut self.slots, shown, focus, sid);
         self.fetch_messages(sid);
+    }
+
+    #[doc(hidden)]
+    pub fn block_ui_in_for_test(&mut self, phase: crate::stall::Phase, wait: Duration) {
+        self.stall_block = Some((phase, wait));
+    }
+
+    #[doc(hidden)]
+    pub fn stop_blocking_ui_for_test(&mut self) {
+        self.stall_block = None;
     }
 
     pub fn set_frame_stats(&mut self, on: bool) {
@@ -5258,6 +5279,10 @@ impl App {
 
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        if let Some(block) = self.stall_block {
+            let _g = crate::stall::phase(block.0);
+            std::thread::sleep(block.1);
+        }
         crate::system::ime_before_frame(&ctx);
         crate::system::deliver_paste(&ctx);
         self.absorb_speech(false);
@@ -5451,11 +5476,21 @@ impl eframe::App for App {
         self.watch_paste(ctx, raw);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        let begin = crate::probe::frame_begin();
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if crate::stall::refresh_unread() {
+            crate::stall::start_watcher();
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            crate::stall::set_refresh_millihertz(
+                frame.winit_window().and_then(|w| w.current_monitor()).and_then(|m| m.refresh_rate_millihertz()),
+            );
+        }
+        crate::stall::set_status(self.requests_outstanding(), self.offline.is_some());
+        let begin = crate::stall::frame_begin();
+        let begin_probe = crate::probe::frame_begin();
         crate::probe::log_surface(ui.ctx());
         self.frame(ui);
-        crate::probe::frame_end(begin);
+        crate::probe::frame_end(begin_probe);
+        crate::stall::frame_end(begin);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
