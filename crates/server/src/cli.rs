@@ -857,6 +857,15 @@ pub enum Command {
     },
     #[command(about = "Print the workers slice memory read straight from the cgroup files: in use, limit, oom kills, biggest scopes.")]
     WorkersSlice,
+    #[command(about = "Print the open descriptors of the running server by type, read from /proc without calling the server.")]
+    Fds {
+        #[arg(long, help = "The server's process id; default the process listening on the port.")]
+        pid: Option<u32>,
+        #[arg(long, default_value_t = 7420, help = "The port the server listens on.")]
+        port: u16,
+        #[arg(long, help = "Print JSON.")]
+        json: bool,
+    },
     #[command(about = "Show the build directory inventory and what the policy will do.")]
     Disk {
         #[command(subcommand)]
@@ -1744,6 +1753,22 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{}", agent_core::slicemem::report());
         return Ok(());
     }
+    if let Some(Command::Fds { pid, port, json }) = &cli.command {
+        let pid = match pid {
+            Some(p) => *p,
+            None => agent_core::fds::listener_pid(*port)?,
+        };
+        let b = agent_core::fds::read_pid(pid)?;
+        if *json {
+            println!(
+                "{}",
+                serde_json::json!({ "pid": pid, "open": b.total, "soft": b.soft, "hard": b.hard, "by_type": b.by_type })
+            );
+        } else {
+            println!("pid {pid}: {}", b.line());
+        }
+        return Ok(());
+    }
     if let Some(Command::Disk { .. }) = &cli.command {
         let Some(Command::Disk { action }) = cli.command else { unreachable!() };
         let out = disk_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), action).await?;
@@ -1944,6 +1969,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Nodes { .. } => unreachable!("handled before the store opens"),
         Command::Work { .. } => unreachable!("handled before the store opens"),
         Command::WorkersSlice => unreachable!("handled before the store opens"),
+        Command::Fds { .. } => unreachable!("handled before the store opens"),
         Command::Disk { .. } => unreachable!("handled before the store opens"),
         Command::Ctx { .. } => unreachable!("handled before the store opens"),
         Command::Config { action } => {
@@ -2260,6 +2286,12 @@ mod tests {
     #[cfg(unix)]
     use agentbench_core::Trust;
     use serde_json::json;
+
+    #[test]
+    fn fds_parses_a_pid_and_a_port() {
+        let Some(Command::Fds { pid, port, json }) = Cli::try_parse_from(["agentbench", "fds", "--pid", "7", "--json"]).unwrap().command else { panic!("fds parses") };
+        assert_eq!((pid, port, json), (Some(7), 7420, true));
+    }
 
     #[test]
     fn config_get_prints_the_defaults_and_set_changes_one_and_rejects_over_range() {

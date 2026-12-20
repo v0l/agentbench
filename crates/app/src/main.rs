@@ -3,6 +3,7 @@ fn main() -> std::process::ExitCode {
     use agentbench_server::cli::{Cli, exit, logging, run};
     use clap::Parser;
     let cli = Cli::parse();
+    agentbench_server::fdlimit::raise_and_log();
     if cli.command.is_none() {
         return match agentbench::run_native(cli.home) {
             Ok(()) => std::process::ExitCode::SUCCESS,

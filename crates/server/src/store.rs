@@ -851,9 +851,86 @@ pub struct SeenTree {
     pub main: bool,
 }
 
+struct Readers {
+    slots: Vec<std::sync::OnceLock<Mutex<Connection>>>,
+    path: std::path::PathBuf,
+    settings: Option<ConnectionSettings>,
+}
+
+impl Readers {
+    fn none() -> Readers {
+        Readers { slots: Vec::new(), path: std::path::PathBuf::new(), settings: None }
+    }
+
+    fn new(path: &Path, settings: &ConnectionSettings) -> Readers {
+        let capacity = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let mut shared = settings.clone();
+        shared.cache_kib = (settings.cache_kib / (capacity as i64 + 1)).max(1024);
+        let readers = Readers {
+            slots: (0..capacity).map(|_| std::sync::OnceLock::new()).collect(),
+            path: path.to_path_buf(),
+            settings: Some(shared),
+        };
+        if readers.open(0).is_none() {
+            return Readers::none();
+        }
+        readers
+    }
+
+    fn open(&self, index: usize) -> Option<&Mutex<Connection>> {
+        let slot = self.slots.get(index)?;
+        if let Some(c) = slot.get() {
+            return Some(c);
+        }
+        let settings = self.settings.as_ref()?;
+        let opened = Connection::open_with_flags(
+            &self.path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .and_then(|c| {
+            for (name, value, _) in pragmas(settings) {
+                if name != "journal_mode" && name != "foreign_keys" {
+                    c.pragma_update(None, &name, &value)?;
+                }
+            }
+            Ok(c)
+        });
+        match opened {
+            Ok(c) => Some(slot.get_or_init(|| Mutex::new(c))),
+            Err(e) => {
+                tracing::warn!("read connection not opened, reads share another connection: {e}");
+                None
+            }
+        }
+    }
+
+    fn opened(&self) -> usize {
+        self.slots.iter().filter(|s| s.get().is_some()).count()
+    }
+
+    fn acquire(&self) -> Option<MutexGuard<'_, Connection>> {
+        let mut first = None;
+        for slot in self.slots.iter() {
+            let Some(reader) = slot.get() else { break };
+            first = first.or(Some(reader));
+            if let Ok(guard) = reader.try_lock() {
+                return Some(guard);
+            }
+        }
+        let first = first?;
+        let next = self.opened();
+        if let Some(reader) = self.open(next)
+            && let Ok(guard) = reader.try_lock()
+        {
+            return Some(guard);
+        }
+        Some(first.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
 #[derive(Clone)]
 pub struct Store {
-    readers: Arc<Vec<Mutex<Connection>>>,
+    readers: Arc<Readers>,
     conn: Arc<Mutex<Connection>>,
     memory: Arc<Memory>,
     path: Option<std::path::PathBuf>,
@@ -863,7 +940,7 @@ pub struct Store {
 #[derive(Clone)]
 pub struct WeakStore {
     conn: std::sync::Weak<Mutex<Connection>>,
-    readers: std::sync::Weak<Vec<Mutex<Connection>>>,
+    readers: std::sync::Weak<Readers>,
     memory: std::sync::Weak<Memory>,
     path: Option<std::path::PathBuf>,
     cached_settings: std::sync::Weak<Mutex<HashMap<String, String>>>,
@@ -1349,7 +1426,7 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let store = Store {
             conn: Arc::new(Mutex::new(conn)),
-            readers: Arc::new(Vec::new()),
+            readers: Arc::new(Readers::none()),
             memory: Arc::new(Memory::temporary()),
             path: Some(path.to_path_buf()),
             cached_settings: Arc::new(Mutex::new(HashMap::new())),
@@ -1488,8 +1565,8 @@ impl Store {
         }
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let readers = match (dir, conn.path()) {
-            (Some(_), Some(file)) if !file.is_empty() => Store::open_readers(Path::new(file), &settings),
-            _ => Vec::new(),
+            (Some(_), Some(file)) if !file.is_empty() => Readers::new(Path::new(file), &settings),
+            _ => Readers::none(),
         };
         let store = Store {
             conn: Arc::new(Mutex::new(conn)),
@@ -1543,44 +1620,13 @@ impl Store {
         self.db()
     }
 
-    fn open_readers(path: &Path, settings: &ConnectionSettings) -> Vec<Mutex<Connection>> {
-        let wanted = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        let mut shared = settings.clone();
-        shared.cache_kib = (settings.cache_kib / (wanted as i64 + 1)).max(1024);
-        let settings = &shared;
-        let mut readers = Vec::new();
-        for _ in 0..wanted {
-            let opened = Connection::open_with_flags(
-                path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )
-            .and_then(|c| {
-                for (name, value, _) in pragmas(settings) {
-                    if name != "journal_mode" && name != "foreign_keys" {
-                        c.pragma_update(None, &name, &value)?;
-                    }
-                }
-                Ok(c)
-            });
-            match opened {
-                Ok(c) => readers.push(Mutex::new(c)),
-                Err(e) => {
-                    tracing::warn!("read connection not opened, reads share the writer: {e}");
-                    return Vec::new();
-                }
-            }
-        }
-        readers
+    pub fn read_connections_open(&self) -> usize {
+        self.readers.opened()
     }
 
     pub(crate) fn read_db(&self) -> MutexGuard<'_, Connection> {
-        for reader in self.readers.iter() {
-            if let Ok(guard) = reader.try_lock() {
-                return guard;
-            }
-        }
-        match self.readers.first() {
-            Some(reader) => reader.lock().unwrap_or_else(|e| e.into_inner()),
+        match self.readers.acquire() {
+            Some(guard) => guard,
             None => self.db(),
         }
     }
@@ -5406,10 +5452,29 @@ mod tests {
     }
 
     #[test]
+    fn readers_open_only_as_concurrent_reads_need_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("agentbench.db")).unwrap();
+        assert_eq!(s.read_connections_open(), 1);
+        for _ in 0..50 {
+            s.cursor().unwrap();
+        }
+        assert_eq!(s.read_connections_open(), 1, "serial reads reuse one connection");
+        let held = s.read_db();
+        let second = s.read_db();
+        assert_eq!(s.read_connections_open(), 2, "a read while another is held opens one more");
+        drop((held, second));
+        for _ in 0..50 {
+            s.cursor().unwrap();
+        }
+        assert_eq!(s.read_connections_open(), 2);
+    }
+
+    #[test]
     fn a_read_connection_sees_every_write_and_no_row_goes_in_a_full_read_run() {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(&dir.path().join("agentbench.db")).unwrap();
-        assert!(!s.readers.is_empty(), "a file store opens read connections");
+        assert!(s.read_connections_open() == 1, "a file store opens one read connection and grows with concurrent reads");
         let (p, _) = project(&s, "/r");
         let sess = s.add_session(p.id, "pi", "t", None, None).unwrap();
         let held = s.db();

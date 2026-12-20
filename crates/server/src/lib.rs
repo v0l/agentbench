@@ -436,6 +436,7 @@ async fn serve_inner(
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<bool, String> {
     let listen = listener.local_addr().map_err(|e| e.to_string())?;
+    crate::fdlimit::watch_descriptors();
     let stale = store.reset_running().map_err(|e| e.0)?;
     if let Some(why) = ownership.disabled() {
         tracing::warn!("{why}: no turn is resumed and no agent, autopilot or judge runs");

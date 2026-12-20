@@ -5,6 +5,7 @@ pub mod cap;
 pub mod leftovers;
 pub mod code;
 pub mod config;
+pub mod fds;
 pub mod grants;
 pub mod http;
 pub mod jobs;

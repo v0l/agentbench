@@ -2750,7 +2750,7 @@ impl Agent for Native {
                 }
                 let (output, error) = match &result {
                     Ok(o) => (o.clone(), false),
-                    Err(e) => (e.clone(), true),
+                    Err(e) => (agent_core::fds::explain(e), true),
                 };
                 io.emit(Event::ToolEnd {
                     call_id: call.id.clone(),

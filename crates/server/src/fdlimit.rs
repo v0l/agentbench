@@ -38,8 +38,31 @@ pub fn raise_and_log() {
         Some(r) if r.soft_after < r.hard => {
             tracing::warn!("open file soft limit stays at {} (hard {})", r.soft_after, r.hard)
         }
-        _ => {}
+        Some(r) => tracing::info!("open file limit soft {} hard {}", r.soft_after, r.hard),
+        None => {}
     }
+}
+
+pub fn watch_descriptors() {
+    agent_core::fds::reserve();
+    #[cfg(target_os = "linux")]
+    tokio::spawn(async move {
+        let mut trend = agent_core::fds::Trend::default();
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            let Ok(now) = agent_core::fds::read_self() else { continue };
+            tracing::info!("descriptors: {}", now.line());
+            if let Some(w) = trend.observe(&now) {
+                tracing::warn!(
+                    "descriptors: headroom {} is below the {} the process grew in one step: {}",
+                    w.headroom,
+                    w.biggest_step,
+                    now.line()
+                );
+            }
+        }
+    });
 }
 
 #[cfg(all(test, unix))]
