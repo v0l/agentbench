@@ -6641,6 +6641,15 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn bash_calls_ended_normally_timed_out_or_with_a_background_job_leave_no_descriptor() {
+        if std::env::var("AGENTBENCH_BASH_FD_CHILD").is_err() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "native::tests::bash_calls_ended_normally_timed_out_or_with_a_background_job_leave_no_descriptor", "--nocapture"])
+                .env("AGENTBENCH_BASH_FD_CHILD", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let io = TestIo::new(Arc::new(FakeApi));
         let c = context();
