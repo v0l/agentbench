@@ -256,8 +256,9 @@ pub fn state_for(runner: &Runner) -> AutopilotState {
         pressure.effective_cap = crate::placing::combined_cap(runner, st.cap, pressure.effective_cap);
     }
     st.combined_cap = pressure.effective_cap;
-    st.workers_slice = agent_core::slicemem::read_root()
-        .map(|m| agent_core::slicemem::status_line(&m, agent_core::slicemem::largest_job_peak_bytes()))
+    let slice_dir = runner.slice_dir.as_deref();
+    st.workers_slice = agent_core::slicemem::read_root(slice_dir)
+        .map(|m| agent_core::slicemem::status_line(&m, agent_core::slicemem::largest_job_peak_bytes(slice_dir)))
         .unwrap_or_default();
     st.host_caps = {
         let mut primary = {
@@ -2472,8 +2473,9 @@ impl Autopilot {
     }
 
     fn workers_slice_holds(&self) -> bool {
-        let mem = agent_core::slicemem::read_root();
-        self.slice_hold(mem, agent_core::slicemem::largest_job_peak_bytes())
+        let dir = self.runner.slice_dir.as_deref();
+        let mem = agent_core::slicemem::read_root(dir);
+        self.slice_hold(mem, agent_core::slicemem::largest_job_peak_bytes(dir))
     }
 
     fn slice_hold(&self, mem: Option<agent_core::slicemem::SliceMemory>, job_peak: u64) -> bool {
@@ -4635,6 +4637,24 @@ mod tests {
         assert_eq!(held, vec![format!("held: workers slice at {} of {} bytes, one job needs {} bytes", 20 * GB, 25 * GB, 8 * GB)]);
         assert!(!r.ap.slice_hold(roomy, 8 * GB));
         assert!(!r.ap.slice_hold(None, 8 * GB));
+    }
+
+    #[tokio::test]
+    async fn a_rig_never_reads_the_host_workers_slice_and_a_given_slice_dir_decides_the_hold() {
+        let mut r = pressure_rig(4, 6);
+        assert!(r.ap.runner.slice_dir.is_none());
+        assert!(!r.ap.workers_slice_holds());
+        r.ap.runner.slice_dir = Some(r._dir.path().join("no-such-slice"));
+        assert!(!r.ap.workers_slice_holds());
+        let slice = r._dir.path().join("slice");
+        let scope = slice.join("s1").join("run-a.scope");
+        std::fs::create_dir_all(&scope).unwrap();
+        std::fs::write(scope.join("memory.peak"), "900").unwrap();
+        std::fs::write(slice.join("memory.current"), "1000").unwrap();
+        std::fs::write(slice.join("memory.max"), "1100").unwrap();
+        r.ap.runner.slice_dir = Some(slice);
+        assert!(r.ap.workers_slice_holds());
+        assert!(feed(&r).iter().any(|l| l.starts_with("held: workers slice at 1000 of 1100 bytes, one job needs 900 bytes")));
     }
 
     #[tokio::test]
