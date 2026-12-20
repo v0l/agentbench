@@ -4,8 +4,15 @@ use std::time::{Duration, Instant};
 mod common;
 use common::*;
 
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn a_blocked_frame_is_recorded_with_the_phase_it_blocked_in() {
+    let _s = serial();
     let rig = rig();
     let mut h = harness_at(rig.url.clone(), [800.0, 600.0]);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
@@ -35,6 +42,7 @@ fn a_blocked_frame_is_recorded_with_the_phase_it_blocked_in() {
 
 #[test]
 fn a_quick_frame_leaves_no_record() {
+    let _s = serial();
     let rig = rig();
     let mut h = harness_at(rig.url.clone(), [800.0, 600.0]);
     until(&mut h, "the overview", |h| h.state().overview().is_some());

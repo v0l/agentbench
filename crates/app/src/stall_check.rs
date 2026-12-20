@@ -45,7 +45,7 @@ fn seed(dir: &std::path::Path, rows: usize) -> Result<Store, String> {
     let session = store.add_session(tree.id, "echo", "Supervisor", None, None).map_err(|e| e.0)?;
     for i in 0..rows {
         let entry = if i % 2 == 0 {
-            Entry::user(&format!("question {i}: what is the state of the queue and what should run next?"))
+            Entry::user(format!("question {i}: what is the state of the queue and what should run next?"))
         } else {
             Entry::Assistant { text: format!("Answer {i}.\n\n{}\n\n```\nlet x = {i};\n```", "The queue holds several issues and the workers are busy. ".repeat(6)) }
         };
