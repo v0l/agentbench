@@ -5,6 +5,10 @@ fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     agentbench_server::fdlimit::raise_and_log();
     if cli.command.is_none() {
+        logging();
+        let _in = agentbench::runtime().enter();
+        agentbench_server::fdlimit::watch_descriptors();
+        agentbench::log_request_counts();
         return match agentbench::run_native(cli.home) {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(e) => {

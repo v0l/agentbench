@@ -118,12 +118,36 @@ pub struct Client {
     writes: tokio::sync::mpsc::UnboundedSender<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
     #[cfg(not(target_arch = "wasm32"))]
     cancel: tokio::sync::watch::Sender<u64>,
+    #[cfg(not(target_arch = "wasm32"))]
+    reads: Arc<tokio::sync::Semaphore>,
 }
 
 /// The long poll asks the server to hold for this long (the server's `wait` parameter). No client timer follows it: a dead peer is reported by TCP keepalive.
 const WATCH_WAIT: u64 = 20;
 const KEEPALIVE: Duration = Duration::from_secs(15);
 pub const TOKEN_REFUSED: &str = "the server refused the token";
+
+pub const REQUEST_KINDS_AT_ONCE: usize = 16;
+
+fn request_counts_cell() -> &'static Mutex<BTreeMap<String, u64>> {
+    static COUNTS: std::sync::OnceLock<Mutex<BTreeMap<String, u64>>> = std::sync::OnceLock::new();
+    COUNTS.get_or_init(Default::default)
+}
+
+fn count_request(what: &str) {
+    let shape: String = what
+        .split('/')
+        .map(|p| if p.chars().any(|c| c.is_ascii_digit()) { "N" } else { p })
+        .collect::<Vec<_>>()
+        .join("/");
+    if let Ok(mut c) = request_counts_cell().lock() {
+        *c.entry(shape).or_insert(0) += 1;
+    }
+}
+
+pub fn request_counts() -> BTreeMap<String, u64> {
+    request_counts_cell().lock().map(|c| c.clone()).unwrap_or_default()
+}
 
 async fn describe(r: reqwest::Response) -> String {
     #[derive(serde::Deserialize)]
@@ -251,6 +275,7 @@ pub(crate) fn http(pin: &str) -> reqwest::Client {
         .tcp_keepalive(KEEPALIVE)
         .tcp_keepalive_interval(KEEPALIVE)
         .pool_idle_timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(REQUEST_KINDS_AT_ONCE)
         .build()
         .expect("an http client")
 }
@@ -278,6 +303,8 @@ impl Client {
             writes: ordered_writes(),
             #[cfg(not(target_arch = "wasm32"))]
             cancel: tokio::sync::watch::channel(0).0,
+            #[cfg(not(target_arch = "wasm32"))]
+            reads: Arc::new(tokio::sync::Semaphore::new(REQUEST_KINDS_AT_ONCE)),
         }
     }
 
@@ -375,6 +402,9 @@ impl Client {
             method.as_ref().is_some_and(|m| matches!(*m, Method::PUT | Method::PATCH | Method::DELETE));
         let reading = method == Some(Method::GET);
         let long_poll = what.ends_with("/api/changes");
+        #[cfg(not(target_arch = "wasm32"))]
+        let gate = (reading && !long_poll).then(|| self.reads.clone());
+        count_request(&what);
         self.started += 1;
         let ticket = self.started;
         let waiting = self.waiting.clone();
@@ -383,6 +413,11 @@ impl Client {
         }
         self.pending += 1;
         let task = async move {
+            #[cfg(not(target_arch = "wasm32"))]
+            let _permit = match &gate {
+                Some(g) => g.acquire().await.ok(),
+                None => None,
+            };
             let started = web_time::Instant::now();
             let res = match req.send().await {
                 Err(e) => {

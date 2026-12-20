@@ -25,6 +25,18 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub fn log_request_counts() {
+    runtime().spawn(async {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            let counts: Vec<String> = client::request_counts().into_iter().map(|(p, n)| format!("{p}={n}")).collect();
+            log::info!("requests since start: {}", counts.join(" "));
+        }
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn spawn(task: impl std::future::Future<Output = ()> + Send + 'static) {
     runtime().spawn(task);
 }
