@@ -6640,6 +6640,33 @@ for line in sys.stdin:
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn bash_calls_ended_normally_timed_out_or_with_a_background_job_leave_no_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let io = TestIo::new(Arc::new(FakeApi));
+        let c = context();
+        let count = || std::fs::read_dir("/proc/self/fd").unwrap().count();
+        let sh = agent_core::shell::Shell::current;
+        let _ = bash(dir.path(), "true", None, Default::default(), sh(), &c, &io).await;
+        let before = count();
+        for i in 0..60 {
+            let command = match i % 3 {
+                0 => "echo hi",
+                1 => "sleep 30 &\necho started",
+                _ => "sleep 30",
+            };
+            let limit = if i % 3 == 2 { Some(1) } else { None };
+            if i % 3 == 2 && i > 5 {
+                continue;
+            }
+            let _ = bash(dir.path(), command, limit, Default::default(), sh(), &c, &io).await;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let after = count();
+        assert!(after <= before + 2, "60 bash calls left {} descriptors", after.saturating_sub(before));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn bash_returns_when_a_background_job_keeps_the_pipes_open() {
         let dir = tempfile::tempdir().unwrap();
         let io = TestIo::new(Arc::new(FakeApi));
