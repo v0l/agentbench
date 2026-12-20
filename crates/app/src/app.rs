@@ -2956,6 +2956,20 @@ impl App {
         self.outbox.pending(session).count()
     }
 
+    pub fn load_retry(&self, session: SessionId) -> Option<(u32, Duration)> {
+        let t = self.transcripts.get(&session)?;
+        let at = t.retry_at?;
+        Some((t.load_failures, at.saturating_duration_since(Instant::now())))
+    }
+
+    pub fn load_failures(&self, session: SessionId) -> u32 {
+        self.transcripts.get(&session).map_or(0, |t| t.load_failures)
+    }
+
+    pub fn backoff_for(failures: u32) -> Duration {
+        Duration::from_millis(delivery::backoff_ms(failures) as u64)
+    }
+
     pub fn transcript_len(&self, session: SessionId) -> usize {
         self.transcripts.get(&session).map_or(0, |t| t.messages.len())
     }
