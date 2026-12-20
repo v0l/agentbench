@@ -38,13 +38,15 @@ pub fn raise_and_log() {
         Some(r) if r.soft_after < r.hard => {
             tracing::warn!("open file soft limit stays at {} (hard {})", r.soft_after, r.hard)
         }
-        Some(r) => tracing::info!("open file limit soft {} hard {}", r.soft_after, r.hard),
-        None => {}
+        _ => {}
     }
 }
 
 pub fn watch_descriptors() {
     agent_core::fds::reserve();
+    if let Ok(now) = agent_core::fds::read_self() {
+        tracing::info!("descriptors at start: {}", now.line());
+    }
     #[cfg(target_os = "linux")]
     tokio::spawn(async move {
         let mut trend = agent_core::fds::Trend::default();
