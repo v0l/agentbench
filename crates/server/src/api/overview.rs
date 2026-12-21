@@ -1,4 +1,6 @@
 use super::*;
+use serde::Serialize;
+use std::sync::Arc;
 
 pub(super) fn usage_report(api: &Api) -> Result<agentbench_core::UsageReport, StoreError> {
     let now = crate::quota::now();
@@ -45,6 +47,11 @@ pub struct OverviewKey {
     cursor: Id,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn overview_cached(key: &OverviewKey, held: Option<&CachedOverview>) -> bool {
     match held {
         Some(cached) => &cached.key == key,
@@ -54,32 +61,61 @@ pub fn overview_cached(key: &OverviewKey, held: Option<&CachedOverview>) -> bool
 
 pub struct CachedOverview {
     key: OverviewKey,
-    body: serde_json::Value,
+    body: Arc<serde_json::Value>,
 }
 
-pub(super) async fn overview(State(api): State<Api>, Query(q): Query<OverviewQuery>) -> Reply<serde_json::Value> {
+pub struct SharedBody(Arc<serde_json::Value>);
+
+impl Serialize for SharedBody {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(s)
+    }
+}
+
+type Building = Arc<tokio::sync::OnceCell<Arc<serde_json::Value>>>;
+
+#[derive(Default)]
+pub struct OverviewCache {
+    cached: Option<CachedOverview>,
+    building: std::collections::HashMap<OverviewKey, Building>,
+}
+
+pub(super) async fn overview(State(api): State<Api>, Query(q): Query<OverviewQuery>) -> Reply<SharedBody> {
     let store = api.runner.store();
     let listing = q.list.as_deref() == Some("1") || q.list.as_deref() == Some("true");
     let open_only = q.issues.as_deref() == Some("open");
     let live = api.runner.agents_disabled().is_none();
     let cursor = store.cursor()?;
     let key = OverviewKey { listing, open_only, bodies: q.bodies.as_deref() == Some("1"), cursor };
-    let held = api.overview.lock().await;
-    let hit = held
-        .as_ref()
-        .filter(|cached| overview_cached(&key, Some(cached)))
-        .filter(|_| live)
-        .map(|cached| cached.body.clone());
-    drop(held);
-    if let Some(body) = hit {
-        return Ok(Json(body));
+    let slot = {
+        let mut held = api.overview.lock().await;
+        let hit = held.cached.as_ref().filter(|cached| overview_cached(&key, Some(cached))).filter(|_| live).map(|cached| cached.body.clone());
+        if let Some(body) = hit {
+            return Ok(Json(SharedBody(body)));
+        }
+        held.building.entry(key.clone()).or_default().clone()
+    };
+    let built = slot
+        .get_or_try_init(|| async {
+            let started = std::time::Instant::now();
+            tracing::debug!(?key, "overview build start");
+            #[cfg(test)]
+            BUILDS.with(|b| b.set(b.get() + 1));
+            let body = build_overview(&api, store, &key)?;
+            let value = Arc::new(serde_json::to_value(&body).map_err(|e| StoreError(e.to_string()))?);
+            tracing::debug!(?key, ms = started.elapsed().as_millis() as u64, "overview build end");
+            let mut held = api.overview.lock().await;
+            held.building.remove(&key);
+            if live {
+                held.cached = Some(CachedOverview { key: key.clone(), body: value.clone() });
+            }
+            Ok::<_, StoreError>(value)
+        })
+        .await;
+    if built.is_err() {
+        api.overview.lock().await.building.remove(&key);
     }
-    let body = build_overview(&api, store, &key)?;
-    let value = serde_json::to_value(&body).map_err(|e| StoreError(e.to_string()))?;
-    if live {
-        *api.overview.lock().await = Some(CachedOverview { key, body: value.clone() });
-    }
-    Ok(Json(value))
+    Ok(Json(SharedBody(built?.clone())))
 }
 
 pub(super) fn build_overview(api: &Api, store: &crate::store::Store, key: &OverviewKey) -> Result<Overview, StoreError> {

@@ -18,6 +18,7 @@ pub struct Timing {
     pub module: &'static str,
     pub status: u16,
     pub median_ms: f64,
+    pub slowest_ms: f64,
     pub bytes: usize,
 }
 
@@ -45,7 +46,7 @@ fn median(mut samples: Vec<f64>) -> f64 {
     samples[samples.len() / 2]
 }
 
-pub async fn measure(store_path: &std::path::Path, runs: usize) -> Result<Vec<Timing>, String> {
+pub async fn measure(store_path: &std::path::Path, runs: usize, parallel: usize, only: &[String]) -> Result<Vec<Timing>, String> {
     let store = crate::store::Store::open(store_path).map_err(|e| e.0)?;
     let first_project = store.projects().map_err(|e| e.0)?.into_iter().find(|p| !p.supervisor).ok_or("the copy has no project")?;
     let issue = store.issues().map_err(|e| e.0)?.into_iter().find(|i| i.project_id == first_project.id).ok_or("the copy has no issue")?;
@@ -67,34 +68,51 @@ pub async fn measure(store_path: &std::path::Path, runs: usize) -> Result<Vec<Ti
         .collect();
     paths.extend(EXTRA.iter().map(|p| (p.to_string(), "overview")));
     paths.sort();
+    if !only.is_empty() {
+        paths.retain(|(path, _)| only.contains(path));
+    }
     let mut out = Vec::new();
     for (path, module) in paths {
         let mut samples = Vec::new();
+        let mut slowest = 0f64;
         let (mut status, mut bytes) = (0, 0);
         for _ in 0..runs {
-            let req = axum::http::Request::builder().uri(&path).header("authorization", format!("Bearer {token}")).body(Body::empty()).map_err(|e| e.to_string())?;
             let started = std::time::Instant::now();
-            let mut service = app.clone();
-            let Ok(res) = tower_service::Service::call(&mut service, req).await;
-            status = res.status().as_u16();
-            bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.map_err(|e| e.to_string())?.len();
+            let calls = (0..parallel.max(1)).map(|_| {
+                let mut service = app.clone();
+                let path = path.clone();
+                let token = token.clone();
+                tokio::spawn(async move {
+                    let req = axum::http::Request::builder().uri(&path).header("authorization", format!("Bearer {token}")).body(Body::empty()).map_err(|e| e.to_string())?;
+                    let call_started = std::time::Instant::now();
+                    let Ok(res) = tower_service::Service::call(&mut service, req).await;
+                    let status = res.status().as_u16();
+                    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.map_err(|e| e.to_string())?.len();
+                    Ok::<_, String>((status, bytes, call_started.elapsed().as_secs_f64() * 1000.0))
+                })
+            });
+            for reply in futures_util::future::join_all(calls).await {
+                let (s, b, took) = reply.map_err(|e| e.to_string())??;
+                (status, bytes) = (s, b);
+                slowest = slowest.max(took);
+            }
             samples.push(started.elapsed().as_secs_f64() * 1000.0);
         }
-        tracing::info!(path = %path, status, bytes, median_ms = median(samples.clone()), "api timing");
-        out.push(Timing { path, module, status, median_ms: median(samples), bytes });
+        tracing::info!(path = %path, status, bytes, parallel, median_ms = median(samples.clone()), slowest_ms = slowest, "api timing");
+        out.push(Timing { path, module, status, median_ms: median(samples), slowest_ms: slowest, bytes });
     }
     Ok(out)
 }
 
 pub fn timing_text(rows: &[Timing]) -> String {
     let width = rows.iter().map(|r| r.path.len()).max().unwrap_or(0);
-    let mut lines = vec![format!("{:<width$}  {:>6}  {:>10}  {:>10}  module", "path", "status", "median ms", "bytes")];
-    lines.extend(rows.iter().map(|r| format!("{:<width$}  {:>6}  {:>10.1}  {:>10}  {}", r.path, r.status, r.median_ms, r.bytes, r.module)));
+    let mut lines = vec![format!("{:<width$}  {:>6}  {:>10}  {:>10}  {:>10}  module", "path", "status", "median ms", "slowest ms", "bytes")];
+    lines.extend(rows.iter().map(|r| format!("{:<width$}  {:>6}  {:>10.1}  {:>10.1}  {:>10}  {}", r.path, r.status, r.median_ms, r.slowest_ms, r.bytes, r.module)));
     lines.join("\n")
 }
 
 pub fn timing_json(rows: &[Timing]) -> serde_json::Value {
-    rows.iter().map(|r| json!({"path": r.path, "module": r.module, "status": r.status, "median_ms": r.median_ms, "bytes": r.bytes})).collect()
+    rows.iter().map(|r| json!({"path": r.path, "module": r.module, "status": r.status, "median_ms": r.median_ms, "slowest_ms": r.slowest_ms, "bytes": r.bytes})).collect()
 }
 
 #[cfg(test)]

@@ -224,8 +224,9 @@ pub fn outdated_of(name: &str, s: &crate::link::State) -> String {
 
 pub fn waiting_for_host(runner: &Runner) -> Vec<agentbench_core::WaitingIssue> {
     let store = runner.store();
-    let todo: Vec<agentbench_core::Issue> = store.issues().unwrap_or_default().into_iter().filter(|i| i.state == agentbench_core::IssueState::Todo).collect();
-    let wanted: Vec<(Id, Vec<String>)> = todo.iter().map(|i| (i.id, crate::needs::of_issue(store, i))).filter(|(_, c)| !c.is_empty()).collect();
+    let todo = store.todo_issues().unwrap_or_default();
+    let needs = crate::needs::of_issues(store, &todo);
+    let wanted: Vec<(Id, Vec<String>)> = todo.iter().map(|i| i.id).zip(needs).filter(|(_, c)| !c.is_empty()).collect();
     if wanted.is_empty() {
         return Vec::new();
     }

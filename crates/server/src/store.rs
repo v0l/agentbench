@@ -2251,6 +2251,15 @@ impl Store {
         Ok(issues)
     }
 
+    pub fn todo_issues(&self) -> Result<Vec<Issue>> {
+        let db = self.read_db();
+        let mut stmt = db.prepare("SELECT * FROM issues WHERE state = 'todo' ORDER BY priority DESC, updated_at DESC")?;
+        let mut issues: Vec<Issue> = stmt.query_map([], issue_row)?.collect::<rusqlite::Result<_>>()?;
+        drop(stmt);
+        fill_deps(&db, &mut issues)?;
+        Ok(issues)
+    }
+
     pub fn open_issue_list_rows(&self) -> Result<Vec<agentbench_core::IssueList>> {
         let db = self.read_db();
         let sql = format!("SELECT {ISSUE_LIST} FROM issues WHERE state != 'done' ORDER BY priority DESC, updated_at DESC");

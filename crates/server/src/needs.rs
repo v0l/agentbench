@@ -135,9 +135,20 @@ pub fn set_project_needs(store: &Store, project: Id, raw: &str) -> Result<Vec<St
 }
 
 pub fn of_issue(store: &Store, issue: &Issue) -> Vec<String> {
-    let project = store.project(issue.project_id).map(|p| p.name).unwrap_or_default();
-    let set = project_needs(store, issue.project_id);
-    derive(&issue.title, &issue.body, &issue.labels, &project, set.as_deref())
+    of_issues(store, std::slice::from_ref(issue)).pop().unwrap_or_default()
+}
+
+pub fn of_issues(store: &Store, issues: &[Issue]) -> Vec<Vec<String>> {
+    let mut per_project: std::collections::HashMap<agentbench_core::Id, (String, Option<Vec<String>>)> = std::collections::HashMap::new();
+    issues
+        .iter()
+        .map(|issue| {
+            let (project, set) = per_project.entry(issue.project_id).or_insert_with(|| {
+                (store.project(issue.project_id).map(|p| p.name).unwrap_or_default(), project_needs(store, issue.project_id))
+            });
+            derive(&issue.title, &issue.body, &issue.labels, project, set.as_deref())
+        })
+        .collect()
 }
 
 pub fn node_refusal(node: &agentbench_core::nodes::Node, wanted: &[String]) -> Option<String> {

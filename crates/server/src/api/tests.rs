@@ -137,7 +137,7 @@ fn fixture_on(store: Store) -> Fixture {
         plain: false,
     };
     let api = Api {
-        overview: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+        overview: Default::default(),
         runner: Runner::new(
             store,
             vec![
@@ -320,6 +320,57 @@ async fn an_old_server_answer_without_list_rows_is_still_read() {
     let json = serde_json::to_value(&o).unwrap();
     let back: Overview = serde_json::from_value(json).unwrap();
     assert_eq!(back.issues.len(), 1);
+}
+
+#[tokio::test]
+async fn thirteen_concurrent_overview_calls_build_once() {
+    let f = fixture();
+    let pid = project(&f).await;
+    file_issues(&f, pid, 5, agentbench_core::IssueState::Todo);
+    let before = super::overview::BUILDS.with(|b| b.get());
+    let calls = (0..13).map(|_| call(&f.app, "GET", "/api/overview", None, T));
+    let replies = futures_util::future::join_all(calls).await;
+    let built = super::overview::BUILDS.with(|b| b.get()) - before;
+    assert_eq!(built, 1, "13 concurrent requests built the overview {built} times");
+    assert!(replies.iter().all(|(s, b)| *s == StatusCode::OK && *b == replies[0].1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gui_overview_does_not_wait_for_a_slow_full_overview_build() {
+    let f = fixture();
+    let pid = project(&f).await;
+    file_issues(&f, pid, 1500, agentbench_core::IssueState::Todo);
+    let full = {
+        let app = f.app.clone();
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            call(&app, "GET", "/api/overview?bodies=1", None, T).await;
+            started.elapsed()
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let started = std::time::Instant::now();
+    call(&f.app, "GET", &agentbench_core::overview_list_path(), None, T).await;
+    let gui = started.elapsed();
+    let full = full.await.unwrap();
+    eprintln!("gui overview {gui:?} while the full build took {full:?}");
+    assert!(gui < full, "the GUI overview took {gui:?}, as long as the full build {full:?}");
+}
+
+#[tokio::test]
+async fn waiting_for_host_rows_match_the_per_issue_needs() {
+    let f = fixture();
+    let pid = project(&f).await;
+    file_issues(&f, pid, 4, agentbench_core::IssueState::Todo);
+    file_issues(&f, pid, 3, agentbench_core::IssueState::Done);
+    let store = f.api.runner.store();
+    let old: Vec<_> = store.issues().unwrap().into_iter().filter(|i| i.state == agentbench_core::IssueState::Todo).collect();
+    let todo = store.todo_issues().unwrap();
+    assert_eq!(old.iter().map(|i| i.id).collect::<Vec<_>>(), todo.iter().map(|i| i.id).collect::<Vec<_>>());
+    let batch = crate::needs::of_issues(store, &todo);
+    for (issue, got) in todo.iter().zip(batch) {
+        assert_eq!(got, crate::needs::of_issue(store, issue));
+    }
 }
 
 #[tokio::test]
@@ -1612,7 +1663,7 @@ async fn a_busy_worktree_cannot_be_removed() {
     };
     slow.plain = true;
     let api = Api {
-        overview: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+        overview: Default::default(),
         runner: Runner::new(f.api.runner.store().clone(), vec![Box::new(slow)]),
         token: "secret".into(),
         model: None,
