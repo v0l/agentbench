@@ -324,7 +324,9 @@ mod tests {
         let api_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/api");
         let api_sources: Vec<String> = std::fs::read_dir(api_dir)
             .unwrap()
-            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+            .map(|p| std::fs::read_to_string(p).unwrap())
             .collect();
         let mut sources: Vec<&str> = vec![include_str!("store.rs"), include_str!("git.rs")];
         sources.extend(api_sources.iter().map(String::as_str));
