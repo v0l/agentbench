@@ -149,10 +149,12 @@ struct World {
     sessions: Vec<Session>,
     trees: Vec<Worktree>,
     recorded: Vec<crate::store::TargetDir>,
+    holders: agent_core::builds::Holders,
 }
 
-fn world(store: &Store) -> World {
+fn world(store: &Store, ctx: &Ctx) -> World {
     World {
+        holders: agent_core::builds::Holders::read(&ctx.proc),
         projects: store
             .projects()
             .unwrap_or_default()
@@ -167,12 +169,11 @@ fn world(store: &Store) -> World {
 
 fn holder(
     w: &World,
-    ctx: &Ctx,
     path: &Path,
     project: Option<&Project>,
     issue: Option<(Id, &[i64])>,
 ) -> Option<String> {
-    if let Some(pid) = used_by(&ctx.proc, path) {
+    if let Some(pid) = w.holders.user_of(path) {
         return Some(format!("process {pid} uses it"));
     }
     let text = path.to_string_lossy();
@@ -255,7 +256,7 @@ pub fn plan(store: &Store, ctx: &Ctx, cfg: &Config) -> Vec<Row> {
     let mut names: Vec<String> =
         entries.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
     names.sort();
-    let w = world(store);
+    let w = world(store, ctx);
     let sizes = store.disk_sizes().unwrap_or_default();
     let mut rows = Vec::new();
     for name in names {
@@ -296,7 +297,7 @@ pub fn plan(store: &Store, ctx: &Ctx, cfg: &Config) -> Vec<Row> {
             OWNER_TRASH => 0,
             _ => cfg.hand_hours as i64 * HOUR_MS,
         };
-        let held = holder(&w, ctx, &path, project.as_ref(), issue.map(|i| (i, numbers.as_slice())));
+        let held = holder(&w, &path, project.as_ref(), issue.map(|i| (i, numbers.as_slice())));
         dir.live = held.is_some();
         dir.live_reason = held.clone().unwrap_or_default();
         if root_owned(&path) {

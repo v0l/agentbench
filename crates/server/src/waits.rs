@@ -110,6 +110,16 @@ impl Store {
         waits
     }
 
+    pub fn waits_of_completed(&self, issue: Id, rows: &[WorkRow], completed: i64) -> Waits {
+        let stored: bool = self.db().query_row("SELECT 1 FROM issue_waits WHERE issue_id = ?1", [issue], |_| Ok(())).is_ok();
+        if stored {
+            return self.stored_waits(issue);
+        }
+        let waits = self.waits_for(issue, rows, Some(completed), completed);
+        let _ = self.work_store_waits(issue, &waits);
+        waits
+    }
+
     pub fn work_store_waits(&self, issue: Id, w: &Waits) -> Result<()> {
         self.db().execute(
             "INSERT INTO issue_waits (issue_id, queued_ms, queued_reason, idle_ms, judge_ms, merge_ms, nosession_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
