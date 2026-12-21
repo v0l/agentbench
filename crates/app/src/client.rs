@@ -415,10 +415,7 @@ impl Client {
         let built = req.try_clone().and_then(|r| r.build().ok());
         let method = built.as_ref().map(|r| r.method().clone());
         let slow_after = Duration::from_secs(self.watch_wait);
-        let key = built.as_ref().map(|r| match r.url().query() {
-            Some(q) => format!("{}?{q}", r.url().path()),
-            None => r.url().path().to_string(),
-        });
+        let key = built.as_ref().map(|r| tag_key(r.url()));
         let what = built.map(|r| format!("{} {}", r.method(), r.url().path())).unwrap_or_default();
         let ordered =
             method.as_ref().is_some_and(|m| matches!(*m, Method::PUT | Method::PATCH | Method::DELETE));
@@ -1365,8 +1362,29 @@ impl Client {
     }
 }
 
+fn tag_key(url: &reqwest::Url) -> String {
+    match url.query() {
+        Some(q) => format!("{}?{q}", url.path()),
+        None => url.path().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn two_overview_queries_get_two_tag_keys() {
+        let key = |p: &str| super::tag_key(&reqwest::Url::parse(&format!("http://x{p}")).unwrap());
+        let keys: std::collections::BTreeSet<String> = [
+            agentbench_core::overview_list_path().as_str(),
+            agentbench_core::OVERVIEW_PATH,
+            "/api/overview",
+            "/api/overview?bodies=1",
+        ]
+        .iter()
+        .map(|p| key(p))
+        .collect();
+        assert_eq!(keys.len(), 4);
+    }
     use super::*;
 
     fn reply_of(json: serde_json::Value) -> Reply {
