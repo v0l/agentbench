@@ -321,7 +321,13 @@ mod tests {
 
     #[test]
     fn every_change_kind_the_server_writes_has_a_declared_client_reaction() {
-        let sources = [include_str!("store.rs"), include_str!("api.rs"), include_str!("git.rs")];
+        let api_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/api");
+        let api_sources: Vec<String> = std::fs::read_dir(api_dir)
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        let mut sources: Vec<&str> = vec![include_str!("store.rs"), include_str!("git.rs")];
+        sources.extend(api_sources.iter().map(String::as_str));
         let mut written = std::collections::BTreeSet::new();
         for source in sources {
             for call in source.split("Store::changed(").skip(1) {

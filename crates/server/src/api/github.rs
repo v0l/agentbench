@@ -1,0 +1,171 @@
+use super::*;
+
+#[derive(Deserialize, Default)]
+pub(super) struct OutboxApprove {
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct Paused {
+    #[serde(default)]
+    paused: bool,
+}
+
+pub(super) async fn outbox_list(State(api): State<Api>, Query(q): Query<OutboxQuery>) -> Reply<agentbench_core::OutboxList> {
+    let store = api.runner.store();
+    Ok(Json(agentbench_core::OutboxList {
+        paused: crate::github::outbox::is_paused(store),
+        items: crate::github::outbox::linked(store, q.project)?,
+    }))
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct OutboxQuery {
+    #[serde(default)]
+    project: Option<Id>,
+}
+
+pub(super) async fn webhook_secret(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::WebhookSecret> {
+    let made = crate::github::webhook::rotate(api.runner.store(), id).map_err(bad)?;
+    changed(&api);
+    Ok(Json(made))
+}
+
+pub(super) async fn webhook_create(State(api): State<Api>, Path(id): Path<Id>) -> Reply<serde_json::Value> {
+    let store = api.runner.store().clone();
+    let done = tokio::task::spawn_blocking(move || crate::github::webhook::create(&store, &crate::github::gh_program(), id))
+        .await
+        .map_err(|e| bad(e.to_string()))?
+        .map_err(bad)?;
+    Ok(Json(done))
+}
+
+pub(super) fn github_settings_now(store: &crate::store::Store) -> agentbench_core::GithubSettings {
+    agentbench_core::GithubSettings {
+        poll_secs: Some(crate::github::poll_secs(store)),
+        webhook_base: crate::github::webhook::base(store),
+    }
+}
+
+pub(super) async fn get_github_settings(State(api): State<Api>) -> Reply<agentbench_core::GithubSettings> {
+    Ok(Json(github_settings_now(api.runner.store())))
+}
+
+pub(super) async fn put_github_settings(State(api): State<Api>, Json(s): Json<agentbench_core::GithubSettings>) -> Reply<agentbench_core::GithubSettings> {
+    let store = api.runner.store();
+    if let Some(p) = s.poll_secs {
+        if p < 5 {
+            return Err(bad("the poll interval is at least 5 seconds"));
+        }
+        store.set_setting(crate::github::POLL_SETTING, &p.to_string())?;
+    }
+    if let Some(b) = s.webhook_base {
+        let b = b.trim();
+        if !b.is_empty() && !(b.starts_with("https://") || b.starts_with("http://")) {
+            return Err(bad("the webhook base is an http or https address"));
+        }
+        store.set_setting(crate::github::webhook::BASE_SETTING, b)?;
+    }
+    changed(&api);
+    Ok(Json(github_settings_now(store)))
+}
+
+pub(super) async fn github_webhook(State(api): State<Api>, Path(id): Path<Id>, headers: HeaderMap, body: axum::body::Bytes) -> StatusCode {
+    use crate::github::webhook::{Delivery, Received, receive};
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let (event, delivery, signature) = (header("x-github-event"), header("x-github-delivery"), header("x-hub-signature-256"));
+    let store = api.runner.store().clone();
+    let got = tokio::task::spawn_blocking(move || {
+        let d = Delivery { event: event.as_deref(), id: delivery.as_deref(), signature: signature.as_deref(), body: &body };
+        receive(&store, &crate::github::gh_program(), id, &d, crate::store::now())
+    })
+    .await;
+    match got {
+        Ok(Received::Unauthorized) => StatusCode::UNAUTHORIZED,
+        Ok(Received::Refetched) => {
+            changed(&api);
+            StatusCode::NO_CONTENT
+        }
+        Ok(Received::Ignored(_)) => StatusCode::ACCEPTED,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+pub(super) async fn outbox_approve(State(api): State<Api>, Path(id): Path<Id>, body: Option<Json<OutboxApprove>>) -> Reply<serde_json::Value> {
+    let text = body.and_then(|b| b.0.text);
+    crate::github::outbox::approve(api.runner.store(), id, text.as_deref(), "user").map_err(bad)?;
+    changed(&api);
+    Ok(Json(json!({ "approved": id })))
+}
+
+pub(super) async fn outbox_approve_all(State(api): State<Api>, Path(id): Path<Id>) -> Reply<serde_json::Value> {
+    let done = crate::github::outbox::approve_all(api.runner.store(), id, "user").map_err(bad)?;
+    changed(&api);
+    Ok(Json(json!({ "approved": done })))
+}
+
+pub(super) async fn outbox_reject(State(api): State<Api>, Path(id): Path<Id>) -> Reply<serde_json::Value> {
+    crate::github::outbox::reject(api.runner.store(), id).map_err(bad)?;
+    changed(&api);
+    Ok(Json(json!({ "rejected": id })))
+}
+
+pub(super) async fn github_pause(State(api): State<Api>, body: Option<Json<Paused>>) -> Reply<serde_json::Value> {
+    let paused = body.map(|b| b.0.paused).unwrap_or(true);
+    crate::github::outbox::set_paused(api.runner.store(), paused).map_err(bad)?;
+    changed(&api);
+    Ok(Json(json!({ "paused": paused })))
+}
+
+pub(super) async fn pulls_list(State(api): State<Api>, Path(id): Path<Id>) -> Reply<Vec<agentbench_core::PullRequest>> {
+    Ok(Json(api.runner.store().pull_requests(id)?))
+}
+
+pub(super) async fn pull_review(State(api): State<Api>, Path((id, number)): Path<(Id, i64)>) -> Reply<serde_json::Value> {
+    let store = api.runner.store();
+    store.pull_request(id, number)?.ok_or_else(|| Failure(StatusCode::NOT_FOUND, format!("no mirrored pull request #{number}")))?;
+    store.ask_pr_review(id, number)?;
+    changed(&api);
+    Ok(Json(json!({ "review_asked": number })))
+}
+
+pub(super) async fn pull_merge(State(api): State<Api>, Path((id, number)): Path<(Id, i64)>) -> Reply<serde_json::Value> {
+    let store = api.runner.store().clone();
+    let done = tokio::task::spawn_blocking(move || {
+        crate::github::merge::merge(&store, &crate::github::gh_program(), id, number, crate::github::merge::OWNER)
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))?
+    .map_err(bad)?;
+    changed(&api);
+    Ok(Json(json!({ "merged": number, "result": done })))
+}
+
+pub(super) async fn github_sync_now(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::GithubStatus> {
+    let store = api.runner.store().clone();
+    let project = store.project(id)?;
+    if !project.tracker.is_github() {
+        return Err(bad("this project does not use GitHub"));
+    }
+    let s = store.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::github::sync_project(&s, &crate::github::gh_program(), id, crate::store::now(), true)
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))?;
+    changed(&api);
+    github_status(State(api), Path(id)).await
+}
+
+pub(super) async fn github_status(State(api): State<Api>, Path(id): Path<Id>) -> Reply<agentbench_core::GithubStatus> {
+    let store = api.runner.store().clone();
+    let project = store.project(id)?;
+    let last_sync = store.setting(&format!("github_last_sync_{id}")).ok().flatten().and_then(|v| v.parse().ok());
+    let status = tokio::task::spawn_blocking(move || {
+        crate::github::status(&store, &crate::github::gh_program(), &project, last_sync)
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))?;
+    Ok(Json(status))
+}
