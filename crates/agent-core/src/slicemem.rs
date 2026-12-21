@@ -261,6 +261,7 @@ mod tests {
         let real = d.path().join("s0").join("run.scope");
         std::fs::create_dir_all(&real).unwrap();
         std::fs::write(real.join("memory.peak"), "5").unwrap();
+        std::fs::write(real.join("memory.current"), "5").unwrap();
         let decoy = d.path().join("decoy");
         std::fs::create_dir_all(&decoy).unwrap();
         std::fs::write(decoy.join("memory.peak"), "99999999").unwrap();
