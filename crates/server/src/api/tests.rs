@@ -323,6 +323,35 @@ async fn an_old_server_answer_without_list_rows_is_still_read() {
 }
 
 #[tokio::test]
+async fn thirteen_concurrent_overview_calls_build_once() {
+    let f = fixture();
+    let pid = project(&f).await;
+    file_issues(&f, pid, 5, agentbench_core::IssueState::Todo);
+    let before = super::overview::BUILDS.with(|b| b.get());
+    let calls = (0..13).map(|_| call(&f.app, "GET", "/api/overview", None, T));
+    let replies = futures_util::future::join_all(calls).await;
+    let built = super::overview::BUILDS.with(|b| b.get()) - before;
+    assert_eq!(built, 1, "13 concurrent requests built the overview {built} times");
+    assert!(replies.iter().all(|(s, b)| *s == StatusCode::OK && *b == replies[0].1));
+}
+
+#[tokio::test]
+async fn waiting_for_host_rows_match_the_per_issue_needs() {
+    let f = fixture();
+    let pid = project(&f).await;
+    file_issues(&f, pid, 4, agentbench_core::IssueState::Todo);
+    file_issues(&f, pid, 3, agentbench_core::IssueState::Done);
+    let store = f.api.runner.store();
+    let old: Vec<_> = store.issues().unwrap().into_iter().filter(|i| i.state == agentbench_core::IssueState::Todo).collect();
+    let todo = store.todo_issues().unwrap();
+    assert_eq!(old.iter().map(|i| i.id).collect::<Vec<_>>(), todo.iter().map(|i| i.id).collect::<Vec<_>>());
+    let batch = crate::needs::of_issues(store, &todo);
+    for (issue, got) in todo.iter().zip(batch) {
+        assert_eq!(got, crate::needs::of_issue(store, issue));
+    }
+}
+
+#[tokio::test]
 async fn the_overview_is_held_until_a_change_arrives() {
     let f = fixture();
     let pid = project(&f).await;

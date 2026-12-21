@@ -45,6 +45,10 @@ pub struct OverviewKey {
     cursor: Id,
 }
 
+thread_local! {
+    pub static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn overview_cached(key: &OverviewKey, held: Option<&CachedOverview>) -> bool {
     match held {
         Some(cached) => &cached.key == key,
@@ -64,20 +68,23 @@ pub(super) async fn overview(State(api): State<Api>, Query(q): Query<OverviewQue
     let live = api.runner.agents_disabled().is_none();
     let cursor = store.cursor()?;
     let key = OverviewKey { listing, open_only, bodies: q.bodies.as_deref() == Some("1"), cursor };
-    let held = api.overview.lock().await;
+    let mut held = api.overview.lock().await;
     let hit = held
         .as_ref()
         .filter(|cached| overview_cached(&key, Some(cached)))
         .filter(|_| live)
         .map(|cached| cached.body.clone());
-    drop(held);
     if let Some(body) = hit {
         return Ok(Json(body));
     }
+    let started = std::time::Instant::now();
+    tracing::debug!(?key, "overview build start");
+    BUILDS.with(|b| b.set(b.get() + 1));
     let body = build_overview(&api, store, &key)?;
     let value = serde_json::to_value(&body).map_err(|e| StoreError(e.to_string()))?;
+    tracing::debug!(?key, ms = started.elapsed().as_millis() as u64, "overview build end");
     if live {
-        *api.overview.lock().await = Some(CachedOverview { key, body: value.clone() });
+        *held = Some(CachedOverview { key, body: value.clone() });
     }
     Ok(Json(value))
 }
