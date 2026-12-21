@@ -250,13 +250,24 @@ mod tests {
             }
             std::fs::write(s.join("file.scope"), "9999999").unwrap();
         }
+        assert_eq!(scope_peaks_under(d.path()), 1801);
+        assert_eq!(scopes_under(d.path()).len(), 7);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_scope_is_not_followed() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("s0").join("run.scope");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("memory.peak"), "5").unwrap();
         let decoy = d.path().join("decoy");
         std::fs::create_dir_all(&decoy).unwrap();
         std::fs::write(decoy.join("memory.peak"), "99999999").unwrap();
         std::fs::write(decoy.join("memory.current"), "99999999").unwrap();
         std::os::unix::fs::symlink(&decoy, d.path().join("s0").join("linked.scope")).unwrap();
-        assert_eq!(scope_peaks_under(d.path()), 1801);
-        assert_eq!(scopes_under(d.path()).len(), 7);
+        assert_eq!(scope_peaks_under(d.path()), 5);
+        assert_eq!(scopes_under(d.path()).len(), 1);
     }
 
     fn faked_slice(peaks: &[(&str, &str, &str)]) -> tempfile::TempDir {
