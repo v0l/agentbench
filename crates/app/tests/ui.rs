@@ -293,10 +293,9 @@ fn a_network_switch_mid_poll_keeps_waiting_until_the_transport_says_dead() {
         queue.extend(c.poll());
     };
     c.overview();
+    assert!(matches!(next(&mut c), agentbench::client::Reply::Overview(_)));
     c.overview();
-    for _ in 0..2 {
-        assert!(matches!(next(&mut c), agentbench::client::Reply::Overview(_)));
-    }
+    assert!(matches!(next(&mut c), agentbench::client::Reply::Overview(_)));
     generation.fetch_add(1, Ordering::SeqCst);
     while rx.try_recv().is_ok() {}
     c.watch(i64::MAX >> 1);
