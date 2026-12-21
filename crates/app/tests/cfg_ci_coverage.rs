@@ -34,6 +34,38 @@ fn has_platform_cfg(text: &str) -> bool {
     })
 }
 
+fn tag_input_checkout_refs(dir: &Path) -> Vec<String> {
+    let mut offenders = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.extension().is_some_and(|e| e == "yml" || e == "yaml") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.starts_with("ref:") && line.contains("inputs.tag") {
+                offenders.push(format!(
+                    "{}:{}: {}",
+                    path.file_name().unwrap().to_string_lossy(),
+                    n + 1,
+                    line
+                ));
+            }
+        }
+    }
+    offenders
+}
+
+#[test]
+fn no_workflow_checks_out_a_ref_taken_from_the_tag_input() {
+    let offenders = tag_input_checkout_refs(&root().join(".github/workflows"));
+    assert!(
+        offenders.is_empty(),
+        "the tag input is a label, checkouts must use github.ref: {offenders:#?}"
+    );
+}
+
 fn package_name(manifest: &str) -> String {
     manifest
         .lines()
