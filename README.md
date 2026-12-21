@@ -107,6 +107,8 @@ agentbench-server restart                # waits for running turns, then restart
 agentbench-server restart --drain-secs 30
 ```
 
+`agentbench-server routes` lists every API route with the module that serves it, and `agentbench-server api-timing --store <copy>` times every GET route against a copy of the store (made with `sqlite3 .backup`; the live store is refused).
+
 It prints how many turns it waited for, how many finished, which were parked and which
 were interrupted. The **restart server** key under settings does the same, and the supervisor has a
 `restart_server` tool that asks you first unless you switch it on in settings. Under
