@@ -87,3 +87,12 @@ pub(super) async fn speech_models(State(api): State<Api>) -> Json<serde_json::Va
 pub(super) async fn voices(State(api): State<Api>) -> Json<serde_json::Value> {
     Json(crate::audio::voices(&api.engines).await)
 }
+
+pub(super) fn routes() -> Router<Api> {
+    Router::new()
+        .route("/v1/audio/transcriptions", post(transcribe))
+        .route("/v1/audio/speech", post(speak))
+        .route("/v1/audio/voices", get(voices))
+        .route("/v1/audio/models", get(speech_models))
+        .route("/v1/audio/status", get(audio_status))
+}

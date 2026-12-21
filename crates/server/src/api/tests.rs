@@ -1,4 +1,5 @@
 use super::*;
+use super::audio::INPUT_MAX;
 use crate::agent::JsonCommand;
 use crate::git::testing::repo;
 use crate::store::Store;
@@ -7,6 +8,8 @@ use agentbench_core::Entry;
 use axum::body::Body;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
+
+mod golden;
 
 #[tokio::test]
 async fn the_spawn_counts_need_the_bearer_token_and_name_no_directories() {

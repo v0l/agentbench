@@ -33,7 +33,7 @@ pub fn table<S>(router: &Router<S>) -> Vec<RouteRow> {
             continue;
         }
         if let Some(id) = current
-            && let Some(method) = METHODS.iter().find(|m| line == format!("{m}: Route,"))
+            && let Some(method) = METHODS.iter().find(|m| line == format!("{m}: Route,") || line == format!("{m}: BoxedHandler,"))
         {
             methods.entry(id).or_default().insert(method);
         }
@@ -46,6 +46,39 @@ pub fn table<S>(router: &Router<S>) -> Vec<RouteRow> {
         .collect();
     rows.sort();
     rows
+}
+
+pub struct Ids {
+    pub project: agentbench_core::Id,
+    pub issue: agentbench_core::Id,
+    pub session: agentbench_core::SessionId,
+    pub worktree: agentbench_core::Id,
+}
+
+pub fn fill(path: &str, ids: &Ids) -> String {
+    let mut out = Vec::new();
+    let mut before = "";
+    for segment in path.split('/') {
+        let value = match segment {
+            "{id}" => match before {
+                "projects" => ids.project.to_string(),
+                "issues" => ids.issue.to_string(),
+                "sessions" => ids.session.to_string(),
+                "worktrees" => ids.worktree.to_string(),
+                "approvals" => "none".to_string(),
+                _ => "1".to_string(),
+            },
+            "{number}" => "9".into(),
+            "{mid}" => "1".into(),
+            "{name}" => "echo".into(),
+            "{handle}" => "h".into(),
+            "{file}" => "1".into(),
+            other => other.to_string(),
+        };
+        out.push(value);
+        before = segment;
+    }
+    out.join("/")
 }
 
 #[cfg(test)]
@@ -64,9 +97,9 @@ mod tests {
             rows,
             vec![
                 ("GET".to_string(), "/a".to_string()),
-                ("GET".to_string(), "/c".to_string()),
                 ("POST".to_string(), "/a".to_string()),
                 ("POST".to_string(), "/b/{id}".to_string()),
+                ("GET".to_string(), "/c".to_string()),
             ]
         );
     }

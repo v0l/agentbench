@@ -199,3 +199,11 @@ pub(super) async fn changes(State(api): State<Api>, Query(q): Query<Since>) -> R
 pub(super) async fn agents(State(api): State<Api>) -> Reply<Vec<agentbench_core::AgentInfo>> {
     Ok(Json(api.runner.agents().iter().map(|a| a.info()).collect()))
 }
+
+pub(super) fn routes() -> Router<Api> {
+    Router::new()
+        .route("/api/overview", get(overview))
+        .route("/api/usage", get(usage))
+        .route("/api/changes", get(changes))
+        .route("/api/agents", get(agents))
+}

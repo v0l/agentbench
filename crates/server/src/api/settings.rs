@@ -369,3 +369,25 @@ pub(super) async fn put_autorun(
     }
     get_autorun(State(api)).await
 }
+
+pub(super) fn routes() -> Router<Api> {
+    Router::new()
+        .route("/api/settings/model", get(get_model).put(put_model))
+        .route("/api/settings/models", post(list_models))
+        .route("/api/model-table", get(model_table))
+        .route("/api/settings/cross-project", get(get_cross).delete(clear_cross))
+        .route("/api/settings/autorun", get(get_autorun).put(put_autorun))
+        .route("/api/settings/restart", get(get_restart).put(put_restart))
+        .route("/api/settings/shell", get(get_shell).put(put_shell))
+        .route("/api/web-search", get(get_web_search))
+        .route("/api/web-search/test", post(test_web_search))
+        .route("/api/server/restart", post(restart_server))
+        .route("/api/global-notes", get(get_global_notes).put(put_global_note))
+        .route("/api/settings/title", get(get_title).put(put_title))
+        .route("/api/settings/supervisor-model", get(get_supervisor_model).put(put_supervisor_model))
+        .route("/api/settings/title/models", post(list_title_models))
+        .route("/api/agents/{name}/models", get(agent_models))
+        .route("/api/memory/compact", post(compact_memory))
+        .route("/api/memory/restore", post(restore_memory))
+        .route("/api/settings/memory", get(get_memory_settings).put(put_memory_settings))
+}

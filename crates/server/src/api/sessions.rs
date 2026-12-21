@@ -357,3 +357,23 @@ pub(super) async fn kill_job(
     api.runner.kill_job(id, &handle).await.map_err(|e| Failure(StatusCode::NOT_FOUND, e))?;
     Ok(Json(json!({ "ok": true })))
 }
+
+pub(super) fn routes() -> Router<Api> {
+    Router::new()
+        .route("/api/sessions", get(sessions).post(add_session))
+        .route("/api/sessions/{id}", get(session).patch(rename_session).delete(delete_session))
+        .route("/api/sessions/{id}/messages", get(messages).post(send))
+        .route("/api/sessions/{id}/open-messages", get(open_messages))
+        .route("/api/sessions/{id}/messages/{mid}/close", post(close_message))
+        .route("/api/search", get(search))
+        .route("/api/sessions/{id}/interrupt", post(interrupt))
+        .route("/api/sessions/{id}/rewind", post(rewind))
+        .route("/api/sessions/{id}/release", post(release))
+        .route("/api/sessions/{id}/cap", put(put_session_cap))
+        .route("/api/sessions/{id}/adopt", post(adopt))
+        .route( "/api/sessions/{id}/terminal", get(terminal_screen).post(terminal_input).delete(terminal_close), )
+        .route("/api/sessions/{id}/jobs", get(jobs))
+        .route("/api/sessions/{id}/jobs/{handle}/kill", post(kill_job))
+        .route("/api/sessions/{id}/answer", post(answer))
+        .route("/api/sessions/{id}/attachments/{file}", get(attachment))
+}

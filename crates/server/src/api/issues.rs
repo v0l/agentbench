@@ -267,3 +267,15 @@ pub(super) async fn start_issue(
     }
     Ok(Json(session))
 }
+
+pub(super) fn routes() -> Router<Api> {
+    Router::new()
+        .route("/api/issues", get(issues).post(add_issue))
+        .route("/api/issues/{id}", get(issue).patch(update_issue).delete(delete_issue))
+        .route("/api/issues/{id}/comments", get(comments).post(add_comment))
+        .route("/api/issues/{id}/deps", get(issue_deps).put(set_issue_deps))
+        .route("/api/issues/{id}/work", get(issue_work))
+        .route("/api/work/summary", get(work_summary))
+        .route("/api/work/estimate", post(work_estimate))
+        .route("/api/issues/{id}/start", post(start_issue))
+}

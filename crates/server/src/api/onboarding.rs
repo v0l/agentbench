@@ -117,3 +117,14 @@ pub(super) async fn login_close(State(api): State<Api>) -> Result<StatusCode, Fa
     api.runner.terminals.close(LOGIN_TERMINAL);
     Ok(StatusCode::NO_CONTENT)
 }
+
+pub(super) fn routes() -> Router<Api> {
+    Router::new()
+        .route("/api/onboarding", get(get_onboarding).patch(patch_onboarding))
+        .route("/api/onboarding/providers", get(get_providers).put(put_providers))
+        .route("/api/onboarding/test", post(test_provider))
+        .route("/api/onboarding/models", post(provider_models))
+        .route("/api/onboarding/health", get(provider_health))
+        .route("/api/onboarding/login", post(start_login))
+        .route("/api/onboarding/login/screen", get(login_screen).post(login_input).delete(login_close))
+}

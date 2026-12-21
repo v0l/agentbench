@@ -1,0 +1,1829 @@
+{
+  "DELETE /api/issues/{id}": {
+    "content_type": "",
+    "shape": "no bytes of ",
+    "status": 204
+  },
+  "DELETE /api/nodes/{id}": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "DELETE /api/onboarding/login/screen": {
+    "content_type": "",
+    "shape": "no bytes of ",
+    "status": 204
+  },
+  "DELETE /api/projects/{id}": {
+    "content_type": "",
+    "shape": "no bytes of ",
+    "status": 204
+  },
+  "DELETE /api/sessions/{id}": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "DELETE /api/sessions/{id}/terminal": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "DELETE /api/settings/cross-project": {
+    "content_type": "",
+    "shape": "no bytes of ",
+    "status": 204
+  },
+  "DELETE /api/worktrees/{id}": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "GET /api/agents": {
+    "content_type": "application/json",
+    "shape": [
+      {
+        "about": "string",
+        "available": "bool",
+        "label": "string",
+        "name": "string",
+        "resumable": "bool",
+        "rewinds": "bool"
+      }
+    ],
+    "status": 200
+  },
+  "GET /api/agents/{name}/models": {
+    "content_type": "application/json",
+    "shape": [],
+    "status": 200
+  },
+  "GET /api/approvals": {
+    "content_type": "application/json",
+    "shape": [],
+    "status": 200
+  },
+  "GET /api/autopilot": {
+    "content_type": "application/json",
+    "shape": {
+      "activity": [],
+      "auto_close": "bool",
+      "auto_escalate": "bool",
+      "cap": "number",
+      "check_in_all": "bool",
+      "check_in_minutes": "number",
+      "combined_cap": "number",
+      "default_level": "string",
+      "disk_low_free": "number",
+      "enabled": "bool",
+      "escalate_after_rework": "bool",
+      "escalate_level": "string",
+      "groom": "bool",
+      "groom_hours": "number",
+      "host_caps": [
+        {
+          "cap": "number",
+          "configured": "number",
+          "cooldown": "string",
+          "drained": "bool",
+          "held_back": "number",
+          "held_why": "string",
+          "name": "string",
+          "online": "bool",
+          "running": "number",
+          "state": "string",
+          "status": "string"
+        }
+      ],
+      "idle": "bool",
+      "idle_minutes": "number",
+      "intake_per_hour": "number",
+      "judge_unset_goals": "bool",
+      "kept_worktrees": [],
+      "max_nudges": "number",
+      "nodes": [],
+      "paused_projects": [],
+      "pressure": {
+        "areas": [],
+        "configured_cap": "number",
+        "effective_cap": "number",
+        "enabled": "bool",
+        "ignored": "string",
+        "intentional": "string",
+        "lines": {
+          "cpu": "number",
+          "disk": "number",
+          "hold_secs": "number",
+          "ram": "number",
+          "settings": {
+            "cpu": "string",
+            "disk": "string",
+            "hold": "string",
+            "ram": "string"
+          }
+        },
+        "lsp_resident": "number",
+        "lsp_servers": "number",
+        "measures": [
+          {
+            "line": "number",
+            "measure": "string",
+            "note": "string",
+            "sixty": "null",
+            "ten": "null"
+          }
+        ],
+        "not_workers": "bool",
+        "readings": {
+          "cpu_busy10": "null",
+          "cpu_some10": "null",
+          "cpu_some60": "null",
+          "disks": [],
+          "io_devices": [],
+          "io_full10": "null",
+          "io_full60": "null",
+          "io_some10": "null",
+          "io_some60": "null",
+          "known": "bool",
+          "load_per_core": "null",
+          "mem_available": "null",
+          "mem_total": "null",
+          "memory_full10": "null",
+          "memory_full60": "null",
+          "memory_some10": "null",
+          "memory_some60": "null",
+          "swap_device": "null",
+          "swap_in_rate": "null",
+          "swap_out_rate": "null",
+          "swap_total": "null",
+          "swap_used": "null",
+          "worker_resident": "null"
+        },
+        "reason": "string",
+        "reason_detail": "string",
+        "since": "number",
+        "state": "string"
+      },
+      "pressure_cpu_pct": "number",
+      "pressure_disk_pct": "number",
+      "pressure_hold_secs": "number",
+      "pressure_intentional": [],
+      "pressure_ram_pct": "number",
+      "project_cap": "number",
+      "stuck_compactions": "number",
+      "stuck_failed_runs": "number",
+      "stuck_minutes": "number",
+      "stuck_no_commit_minutes": "number",
+      "untrusted_turns_per_day": "number",
+      "untrusted_turns_today": "number",
+      "waiting_for_host": [],
+      "workers": "number",
+      "workers_slice": "string"
+    },
+    "status": 200
+  },
+  "GET /api/caps": {
+    "content_type": "application/json",
+    "shape": [],
+    "status": 200
+  },
+  "GET /api/changes": {
+    "content_type": "application/json",
+    "shape": {
+      "changes": [],
+      "cursor": "number",
+      "entries": [
+        {
+          "kind": "string",
+          "last_id": "number",
+          "ref": "string",
+          "rows": "number"
+        }
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/debug/connection": {
+    "skipped": "reads the host network"
+  },
+  "GET /api/debug/spawns": {
+    "content_type": "application/json",
+    "shape": {
+      "by_call": [
+        {
+          "call": "string",
+          "count": "number"
+        }
+      ],
+      "total": "number"
+    },
+    "status": 200
+  },
+  "GET /api/devices": {
+    "content_type": "application/json",
+    "shape": [],
+    "status": 200
+  },
+  "GET /api/devices/{name}": {
+    "content_type": "application/json",
+    "shape": {
+      "device": "string",
+      "lease": "null",
+      "stale": "bool"
+    },
+    "status": 200
+  },
+  "GET /api/disk": {
+    "skipped": "sizes the host's build directories"
+  },
+  "GET /api/global-notes": {
+    "content_type": "application/json",
+    "shape": [],
+    "status": 200
+  },
+  "GET /api/issues": {
+    "content_type": "application/json",
+    "shape": [
+      {
+        "blocks": [],
+        "body": "string",
+        "created_at": "number",
+        "depends_on": [],
+        "external_author": "null",
+        "external_number": "null",
+        "external_updated_at": "null",
+        "external_url": "null",
+        "goal": "null",
+        "held": "null",
+        "id": "number",
+        "labels": [],
+        "model_level": "null",
+        "off_vision": "bool",
+        "priority": "number",
+        "project_id": "number",
+        "ready_by": "null",
+        "source": "string",
+        "state": "string",
+        "title": "string",
+        "trust": "string",
+        "updated_at": "number",
+        "waiting_on": []
+      }
+    ],
+    "status": 200
+  },
+  "GET /api/issues/{id}": {
+    "content_type": "application/json",
+    "shape": {
+      "blocks": [],
+      "body": "string",
+      "created_at": "number",
+      "depends_on": [],
+      "external_author": "null",
+      "external_number": "null",
+      "external_updated_at": "null",
+      "external_url": "null",
+      "goal": "null",
+      "held": "null",
+      "id": "number",
+      "labels": [],
+      "model_level": "null",
+      "off_vision": "bool",
+      "priority": "number",
+      "project_id": "number",
+      "ready_by": "null",
+      "source": "string",
+      "state": "string",
+      "title": "string",
+      "trust": "string",
+      "updated_at": "number",
+      "waiting_on": []
+    },
+    "status": 200
+  },
+  "GET /api/issues/{id}/comments": {
+    "content_type": "application/json",
+    "shape": [],
+    "status": 200
+  },
+  "GET /api/issues/{id}/deps": {
+    "content_type": "application/json",
+    "shape": {
+      "blocks": [],
+      "depends_on": [],
+      "waiting_on": []
+    },
+    "status": 200
+  },
+  "GET /api/issues/{id}/work": {
+    "content_type": "application/json",
+    "shape": {
+      "estimate": {
+        "active_ms": "null",
+        "cost_usd": "null",
+        "elapsed_ms": "null",
+        "issues": [],
+        "judge_rounds": "null",
+        "note": "string",
+        "sample": "number",
+        "status": "string"
+      },
+      "facts": "null",
+      "issue_id": "number",
+      "rows": [],
+      "times": {
+        "active_ms": "number",
+        "elapsed_ms": "number",
+        "finished": "bool",
+        "flag": "null",
+        "judge_rounds": "number",
+        "phases": {
+          "first_edit_at": "null",
+          "harness_wait_ms": "number",
+          "planning_ms": "number",
+          "provider_wait_ms": "number",
+          "review_wait_ms": "number",
+          "tools": {
+            "active_secs": "number",
+            "broad_cycle_secs": "number",
+            "broad_runs": "number",
+            "build_ms": "number",
+            "counted": [],
+            "edit_ms": "number",
+            "model_ms": "number",
+            "narrow_secs": "number",
+            "other_ms": "number",
+            "other_secs": "number",
+            "read_ms": "number",
+            "shell_ms": "number",
+            "slow_commands": "number",
+            "slow_secs": "number"
+          },
+          "working_ms": "number"
+        },
+        "restarts": "number",
+        "slow_planning": "null",
+        "takeovers": "number",
+        "unattributed_ms": "null",
+        "waiting_ms": "number",
+        "waits": {
+          "idle_between_turns_ms": "null",
+          "judge_wait_ms": "null",
+          "merge_wait_ms": "null",
+          "no_session_ms": "null",
+          "queued_ms": "null",
+          "queued_reason": "string"
+        }
+      },
+      "totals": {
+        "cache_read_tokens": "number",
+        "cache_write_tokens": "number",
+        "cost_usd": "number",
+        "input_tokens": "number",
+        "output_tokens": "number",
+        "sessions": "number",
+        "turns": "number"
+      }
+    },
+    "status": 200
+  },
+  "GET /api/model-table": {
+    "content_type": "application/json",
+    "shape": {
+      "rows": [
+        {
+          "agent_default": "bool",
+          "level": "string",
+          "model": "string",
+          "price": "null",
+          "quota": [],
+          "set_here": "bool"
+        }
+      ],
+      "top_level": "null",
+      "top_model": "string"
+    },
+    "status": 200
+  },
+  "GET /api/nodes": {
+    "content_type": "application/json",
+    "shape": [],
+    "status": 200
+  },
+  "GET /api/nodes/link": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 400
+  },
+  "GET /api/onboarding": {
+    "content_type": "application/json",
+    "shape": {
+      "claude": {
+        "detail": "string",
+        "install": "string",
+        "installed": "bool",
+        "logged_in": "bool",
+        "login": "string",
+        "path": "string"
+      },
+      "codex": {
+        "detail": "string",
+        "install": "string",
+        "installed": "bool",
+        "logged_in": "bool",
+        "login": "string",
+        "path": "string"
+      },
+      "default_agent": "string",
+      "needed": "bool",
+      "providers": [],
+      "status": "string",
+      "step": "string"
+    },
+    "status": 200
+  },
+  "GET /api/onboarding/health": {
+    "skipped": "probes provider hosts"
+  },
+  "GET /api/onboarding/login/screen": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "GET /api/onboarding/providers": {
+    "content_type": "application/json",
+    "shape": [],
+    "status": 200
+  },
+  "GET /api/outbox": {
+    "content_type": "application/json",
+    "shape": {
+      "items": [],
+      "paused": "bool"
+    },
+    "status": 200
+  },
+  "GET /api/overview": {
+    "content_type": "application/json",
+    "shape": {
+      "agents": [
+        {
+          "about": "string",
+          "available": "bool",
+          "label": "string",
+          "name": "string",
+          "resumable": "bool",
+          "rewinds": "bool"
+        }
+      ],
+      "agents_disabled": "null",
+      "api_version": "number",
+      "autopilot": {
+        "activity": [],
+        "auto_close": "bool",
+        "auto_escalate": "bool",
+        "cap": "number",
+        "check_in_all": "bool",
+        "check_in_minutes": "number",
+        "combined_cap": "number",
+        "default_level": "string",
+        "disk_low_free": "number",
+        "enabled": "bool",
+        "escalate_after_rework": "bool",
+        "escalate_level": "string",
+        "groom": "bool",
+        "groom_hours": "number",
+        "host_caps": [
+          {
+            "cap": "number",
+            "configured": "number",
+            "cooldown": "string",
+            "drained": "bool",
+            "held_back": "number",
+            "held_why": "string",
+            "name": "string",
+            "online": "bool",
+            "running": "number",
+            "state": "string",
+            "status": "string"
+          }
+        ],
+        "idle": "bool",
+        "idle_minutes": "number",
+        "intake_per_hour": "number",
+        "judge_unset_goals": "bool",
+        "kept_worktrees": [],
+        "max_nudges": "number",
+        "nodes": [],
+        "paused_projects": [],
+        "pressure": {
+          "areas": [],
+          "configured_cap": "number",
+          "effective_cap": "number",
+          "enabled": "bool",
+          "ignored": "string",
+          "intentional": "string",
+          "lines": {
+            "cpu": "number",
+            "disk": "number",
+            "hold_secs": "number",
+            "ram": "number",
+            "settings": {
+              "cpu": "string",
+              "disk": "string",
+              "hold": "string",
+              "ram": "string"
+            }
+          },
+          "lsp_resident": "number",
+          "lsp_servers": "number",
+          "measures": [
+            {
+              "line": "number",
+              "measure": "string",
+              "note": "string",
+              "sixty": "null",
+              "ten": "null"
+            }
+          ],
+          "not_workers": "bool",
+          "readings": {
+            "cpu_busy10": "null",
+            "cpu_some10": "null",
+            "cpu_some60": "null",
+            "disks": [],
+            "io_devices": [],
+            "io_full10": "null",
+            "io_full60": "null",
+            "io_some10": "null",
+            "io_some60": "null",
+            "known": "bool",
+            "load_per_core": "null",
+            "mem_available": "null",
+            "mem_total": "null",
+            "memory_full10": "null",
+            "memory_full60": "null",
+            "memory_some10": "null",
+            "memory_some60": "null",
+            "swap_device": "null",
+            "swap_in_rate": "null",
+            "swap_out_rate": "null",
+            "swap_total": "null",
+            "swap_used": "null",
+            "worker_resident": "null"
+          },
+          "reason": "string",
+          "reason_detail": "string",
+          "since": "number",
+          "state": "string"
+        },
+        "pressure_cpu_pct": "number",
+        "pressure_disk_pct": "number",
+        "pressure_hold_secs": "number",
+        "pressure_intentional": [],
+        "pressure_ram_pct": "number",
+        "project_cap": "number",
+        "stuck_compactions": "number",
+        "stuck_failed_runs": "number",
+        "stuck_minutes": "number",
+        "stuck_no_commit_minutes": "number",
+        "untrusted_turns_per_day": "number",
+        "untrusted_turns_today": "number",
+        "waiting_for_host": [],
+        "workers": "number",
+        "workers_slice": "string"
+      },
+      "cursor": "number",
+      "host": {
+        "cores": "number",
+        "disk_free": "number",
+        "disk_total": "number",
+        "load": "number",
+        "mem_total": "number",
+        "mem_used": "number",
+        "nodes": []
+      },
+      "issue_tally": [],
+      "issues": [
+        {
+          "blocks": [],
+          "body": "string",
+          "created_at": "number",
+          "depends_on": [],
+          "external_author": "null",
+          "external_number": "null",
+          "external_updated_at": "null",
+          "external_url": "null",
+          "goal": "null",
+          "held": "null",
+          "id": "number",
+          "labels": [],
+          "model_level": "null",
+          "off_vision": "bool",
+          "priority": "number",
+          "project_id": "number",
+          "ready_by": "null",
+          "source": "string",
+          "state": "string",
+          "title": "string",
+          "trust": "string",
+          "updated_at": "number",
+          "waiting_on": []
+        }
+      ],
+      "leases": [],
+      "list_issues": [
+        {
+          "body_length": "number",
+          "created_at": "number",
+          "external_author": "null",
+          "external_number": "null",
+          "goal": "null",
+          "has_edges": "bool",
+          "id": "number",
+          "labels": [],
+          "model_level": "null",
+          "off_vision": "bool",
+          "priority": "number",
+          "project_id": "number",
+          "source": "string",
+          "state": "string",
+          "title": "string",
+          "trust": "string",
+          "updated_at": "number",
+          "waiting_on": []
+        }
+      ],
+      "min_client_api": "number",
+      "projects": [
+        {
+          "automation": "null",
+          "automerge": "string",
+          "branch": "string",
+          "created_at": "number",
+          "default_branch": "null",
+          "deploy": "null",
+          "devices": [],
+          "folder": "bool",
+          "home": "bool",
+          "id": "number",
+          "judge_unset_goals": "null",
+          "merge_method": "string",
+          "merge_mode": "string",
+          "model_levels": {
+            "high": "string",
+            "low": "string",
+            "med": "string"
+          },
+          "name": "string",
+          "open_pull_requests": "string",
+          "path": "string",
+          "paused": "null",
+          "pinned": "bool",
+          "post_mode": "string",
+          "remote": "null",
+          "risky": [],
+          "ship_remote": "null",
+          "sign_commits": "bool",
+          "supervisor": "bool",
+          "tags": [],
+          "top_model": "string",
+          "tracker": {
+            "kind": "string"
+          }
+        }
+      ],
+      "sessions": [
+        {
+          "agent": "string",
+          "agent_session": "null",
+          "created_at": "number",
+          "cwd": "string",
+          "effort": "null",
+          "id": "string",
+          "issue_id": "null",
+          "model": "null",
+          "node": "string",
+          "parent": "null",
+          "project_id": "number",
+          "status": "string",
+          "stopped_by": "null",
+          "title": "string",
+          "updated_at": "number",
+          "usage": {
+            "bash_edits": "number",
+            "bash_sleeps": "number",
+            "cache_read_tokens": "number",
+            "cache_write_tokens": "number",
+            "context": "number",
+            "cost_usd": "number",
+            "ctx_kept_bytes": "number",
+            "ctx_resumed_bytes": "number",
+            "ctx_saved_bytes": "number",
+            "ctx_searched_bytes": "number",
+            "effort": "string",
+            "file_edits": "number",
+            "host": "string",
+            "input_tokens": "number",
+            "lsp": [],
+            "max_tokens": "number",
+            "model": "string",
+            "output_tokens": "number",
+            "turns": "number",
+            "window": "number"
+          },
+          "worktree_id": "number"
+        }
+      ],
+      "supervisor": "null",
+      "triage": {
+        "budget_tokens": "number",
+        "every_hours": "number",
+        "last_run": "null",
+        "last_status": "string",
+        "notes": [],
+        "proposals": [],
+        "running": "bool"
+      },
+      "usage": {
+        "quotas": [],
+        "spend": {
+          "projects": [],
+          "today_usd": "number",
+          "total_usd": "number"
+        }
+      },
+      "version": "string",
+      "visions": [],
+      "worktrees": [
+        {
+          "base": "null",
+          "branch": "string",
+          "created_at": "number",
+          "head": "string",
+          "id": "number",
+          "main": "bool",
+          "missing": "bool",
+          "node": "number",
+          "node_name": "string",
+          "owned": "bool",
+          "path": "string",
+          "project_id": "number"
+        }
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/projects": {
+    "content_type": "application/json",
+    "shape": [
+      {
+        "automation": "null",
+        "automerge": "string",
+        "branch": "string",
+        "created_at": "number",
+        "default_branch": "null",
+        "deploy": "null",
+        "devices": [],
+        "folder": "bool",
+        "home": "bool",
+        "id": "number",
+        "judge_unset_goals": "null",
+        "merge_method": "string",
+        "merge_mode": "string",
+        "model_levels": {
+          "high": "string",
+          "low": "string",
+          "med": "string"
+        },
+        "name": "string",
+        "open_pull_requests": "string",
+        "path": "string",
+        "paused": "null",
+        "pinned": "bool",
+        "post_mode": "string",
+        "remote": "null",
+        "risky": [],
+        "ship_remote": "null",
+        "sign_commits": "bool",
+        "supervisor": "bool",
+        "tags": [],
+        "top_model": "string",
+        "tracker": {
+          "kind": "string"
+        }
+      }
+    ],
+    "status": 200
+  },
+  "GET /api/projects/{id}/github": {
+    "content_type": "application/json",
+    "shape": {
+      "authenticated": "bool",
+      "installed": "bool",
+      "last_sync": "null",
+      "paused": "bool",
+      "poll_secs": "number",
+      "post_mode": "string",
+      "problem": "string",
+      "rate_limit_remaining": "null",
+      "repo": "null",
+      "sync_error": "null",
+      "tracker": {
+        "kind": "string"
+      },
+      "webhook_last": "null",
+      "webhook_secret_set": "bool",
+      "webhook_url": "null",
+      "write_access": "null"
+    },
+    "status": 200
+  },
+  "GET /api/projects/{id}/icon": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "GET /api/projects/{id}/notes": {
+    "content_type": "application/json",
+    "shape": [],
+    "status": 200
+  },
+  "GET /api/projects/{id}/prompts": {
+    "content_type": "application/json",
+    "shape": [
+      {
+        "argument_hint": "string",
+        "body": "string",
+        "description": "string",
+        "name": "string",
+        "source": "string"
+      }
+    ],
+    "status": 200
+  },
+  "GET /api/projects/{id}/pulls": {
+    "content_type": "application/json",
+    "shape": [],
+    "status": 200
+  },
+  "GET /api/projects/{id}/vision": {
+    "content_type": "application/json",
+    "shape": "null",
+    "status": 200
+  },
+  "GET /api/projects/{id}/vision/versions": {
+    "content_type": "application/json",
+    "shape": [],
+    "status": 200
+  },
+  "GET /api/projects/{id}/worktrees": {
+    "content_type": "application/json",
+    "shape": [
+      {
+        "base": "null",
+        "branch": "string",
+        "created_at": "number",
+        "head": "string",
+        "id": "number",
+        "main": "bool",
+        "missing": "bool",
+        "node": "number",
+        "node_name": "string",
+        "owned": "bool",
+        "path": "string",
+        "project_id": "number"
+      }
+    ],
+    "status": 200
+  },
+  "GET /api/search": {
+    "content_type": "application/json",
+    "shape": {
+      "hits": [],
+      "more": "bool",
+      "ms": "number",
+      "query": "string",
+      "scanned": "number"
+    },
+    "status": 200
+  },
+  "GET /api/sessions": {
+    "content_type": "application/json",
+    "shape": [
+      {
+        "agent": "string",
+        "agent_session": "null",
+        "created_at": "number",
+        "cwd": "string",
+        "effort": "null",
+        "id": "string",
+        "issue_id": "null",
+        "model": "null",
+        "node": "string",
+        "parent": "null",
+        "project_id": "number",
+        "status": "string",
+        "stopped_by": "null",
+        "title": "string",
+        "updated_at": "number",
+        "usage": {
+          "bash_edits": "number",
+          "bash_sleeps": "number",
+          "cache_read_tokens": "number",
+          "cache_write_tokens": "number",
+          "context": "number",
+          "cost_usd": "number",
+          "ctx_kept_bytes": "number",
+          "ctx_resumed_bytes": "number",
+          "ctx_saved_bytes": "number",
+          "ctx_searched_bytes": "number",
+          "effort": "string",
+          "file_edits": "number",
+          "host": "string",
+          "input_tokens": "number",
+          "lsp": [],
+          "max_tokens": "number",
+          "model": "string",
+          "output_tokens": "number",
+          "turns": "number",
+          "window": "number"
+        },
+        "worktree_id": "number"
+      }
+    ],
+    "status": 200
+  },
+  "GET /api/sessions/{id}": {
+    "content_type": "application/json",
+    "shape": {
+      "agent": "string",
+      "agent_session": "null",
+      "created_at": "number",
+      "cwd": "string",
+      "effort": "null",
+      "id": "string",
+      "issue_id": "null",
+      "model": "null",
+      "node": "string",
+      "parent": "null",
+      "project_id": "number",
+      "status": "string",
+      "stopped_by": "null",
+      "title": "string",
+      "updated_at": "number",
+      "usage": {
+        "bash_edits": "number",
+        "bash_sleeps": "number",
+        "cache_read_tokens": "number",
+        "cache_write_tokens": "number",
+        "context": "number",
+        "cost_usd": "number",
+        "ctx_kept_bytes": "number",
+        "ctx_resumed_bytes": "number",
+        "ctx_saved_bytes": "number",
+        "ctx_searched_bytes": "number",
+        "effort": "string",
+        "file_edits": "number",
+        "host": "string",
+        "input_tokens": "number",
+        "lsp": [],
+        "max_tokens": "number",
+        "model": "string",
+        "output_tokens": "number",
+        "turns": "number",
+        "window": "number"
+      },
+      "worktree_id": "number"
+    },
+    "status": 200
+  },
+  "GET /api/sessions/{id}/attachments/{file}": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "GET /api/sessions/{id}/jobs": {
+    "content_type": "application/json",
+    "shape": [],
+    "status": 200
+  },
+  "GET /api/sessions/{id}/messages": {
+    "content_type": "application/json",
+    "shape": [
+      {
+        "created_at": "number",
+        "entry": {
+          "kind": "string",
+          "text": "string"
+        },
+        "id": "number",
+        "session_id": "string"
+      }
+    ],
+    "status": 200
+  },
+  "GET /api/sessions/{id}/open-messages": {
+    "content_type": "application/json",
+    "shape": [],
+    "status": 200
+  },
+  "GET /api/sessions/{id}/terminal": {
+    "content_type": "application/json",
+    "shape": {
+      "alive": "bool",
+      "cursor_col": "number",
+      "cursor_row": "number",
+      "cursor_shown": "bool",
+      "height": "number",
+      "rows": [
+        "string"
+      ],
+      "width": "number"
+    },
+    "status": 200
+  },
+  "GET /api/settings/autorun": {
+    "content_type": "application/json",
+    "shape": {
+      "agent": "string",
+      "enabled": "bool"
+    },
+    "status": 200
+  },
+  "GET /api/settings/cross-project": {
+    "content_type": "application/json",
+    "shape": {
+      "any": "bool",
+      "projects": []
+    },
+    "status": 200
+  },
+  "GET /api/settings/github": {
+    "content_type": "application/json",
+    "shape": {
+      "poll_secs": "number"
+    },
+    "status": 200
+  },
+  "GET /api/settings/memory": {
+    "content_type": "application/json",
+    "shape": {
+      "auto": "bool",
+      "model": "string",
+      "note_budget": "number",
+      "scope_budget": "number"
+    },
+    "status": 200
+  },
+  "GET /api/settings/model": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 400
+  },
+  "GET /api/settings/restart": {
+    "content_type": "application/json",
+    "shape": {
+      "drain_secs": "number",
+      "supervisor_may_restart": "bool"
+    },
+    "status": 200
+  },
+  "GET /api/settings/shell": {
+    "content_type": "application/json",
+    "shape": {
+      "choices": [
+        "string"
+      ],
+      "shell": "string",
+      "windows": "bool"
+    },
+    "status": 200
+  },
+  "GET /api/settings/supervisor-log": {
+    "content_type": "application/json",
+    "shape": {
+      "days": "number"
+    },
+    "status": 200
+  },
+  "GET /api/settings/supervisor-model": {
+    "content_type": "application/json",
+    "shape": {
+      "default": "string",
+      "model": "string"
+    },
+    "status": 200
+  },
+  "GET /api/settings/title": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 400
+  },
+  "GET /api/supervisor/log": {
+    "content_type": "application/json",
+    "shape": {
+      "items": [],
+      "next_before": "null",
+      "open": "number"
+    },
+    "status": 200
+  },
+  "GET /api/supervisor/log/export": {
+    "content_type": "text/markdown",
+    "shape": "some bytes of text/markdown",
+    "status": 200
+  },
+  "GET /api/supervisor/log/{id}": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "GET /api/usage": {
+    "content_type": "application/json",
+    "shape": {
+      "quotas": [],
+      "spend": {
+        "projects": [],
+        "today_usd": "number",
+        "total_usd": "number"
+      }
+    },
+    "status": 200
+  },
+  "GET /api/web-search": {
+    "content_type": "application/json",
+    "shape": {
+      "configured_in": "string",
+      "providers": [
+        {
+          "avg_ms": "number",
+          "dead": "bool",
+          "empty": "number",
+          "failed": "number",
+          "group": "string",
+          "junk": "number",
+          "last_error": "string",
+          "name": "string",
+          "ok": "number",
+          "problem": "string"
+        }
+      ]
+    },
+    "status": 200
+  },
+  "GET /api/work/summary": {
+    "content_type": "application/json",
+    "shape": {
+      "by": "string",
+      "cuts": "null",
+      "groups": [],
+      "phases": {
+        "active_ms": "number",
+        "elapsed_ms": "number",
+        "flagged": "number",
+        "harness_wait_ms": "number",
+        "idle_between_turns_ms": "number",
+        "issues": "number",
+        "judge_wait_ms": "number",
+        "merge_wait_ms": "number",
+        "no_session_ms": "number",
+        "provider_wait_ms": "number",
+        "queued_ms": "number",
+        "unattributed_ms": "number",
+        "uncomputable_issues": "number",
+        "uncomputable_ms": "number",
+        "unknown_idle": "number",
+        "unknown_judge": "number",
+        "unknown_merge": "number",
+        "unknown_no_session": "number",
+        "unknown_queued": "number"
+      }
+    },
+    "status": 200
+  },
+  "GET /health": {
+    "content_type": "application/json",
+    "shape": {
+      "ok": "bool",
+      "tls_warnings": []
+    },
+    "status": 200
+  },
+  "GET /v1/audio/models": {
+    "content_type": "application/json",
+    "shape": {
+      "data": [
+        {
+          "default": "bool",
+          "id": "string",
+          "installed": "bool",
+          "label": "string",
+          "object": "string",
+          "size_mb": "number"
+        }
+      ],
+      "object": "string"
+    },
+    "status": 200
+  },
+  "GET /v1/audio/status": {
+    "skipped": "asks the speech engine child"
+  },
+  "GET /v1/audio/voices": {
+    "skipped": "asks the speech engine child"
+  },
+  "PATCH /api/autopilot": {
+    "content_type": "application/json",
+    "shape": {
+      "activity": [],
+      "auto_close": "bool",
+      "auto_escalate": "bool",
+      "cap": "number",
+      "check_in_all": "bool",
+      "check_in_minutes": "number",
+      "combined_cap": "number",
+      "default_level": "string",
+      "disk_low_free": "number",
+      "enabled": "bool",
+      "escalate_after_rework": "bool",
+      "escalate_level": "string",
+      "groom": "bool",
+      "groom_hours": "number",
+      "host_caps": [
+        {
+          "cap": "number",
+          "configured": "number",
+          "cooldown": "string",
+          "drained": "bool",
+          "held_back": "number",
+          "held_why": "string",
+          "name": "string",
+          "online": "bool",
+          "running": "number",
+          "state": "string",
+          "status": "string"
+        }
+      ],
+      "idle": "bool",
+      "idle_minutes": "number",
+      "intake_per_hour": "number",
+      "judge_unset_goals": "bool",
+      "kept_worktrees": [],
+      "max_nudges": "number",
+      "nodes": [],
+      "paused_projects": [],
+      "pressure": {
+        "areas": [],
+        "configured_cap": "number",
+        "effective_cap": "number",
+        "enabled": "bool",
+        "ignored": "string",
+        "intentional": "string",
+        "lines": {
+          "cpu": "number",
+          "disk": "number",
+          "hold_secs": "number",
+          "ram": "number",
+          "settings": {
+            "cpu": "string",
+            "disk": "string",
+            "hold": "string",
+            "ram": "string"
+          }
+        },
+        "lsp_resident": "number",
+        "lsp_servers": "number",
+        "measures": [
+          {
+            "line": "number",
+            "measure": "string",
+            "note": "string",
+            "sixty": "null",
+            "ten": "null"
+          }
+        ],
+        "not_workers": "bool",
+        "readings": {
+          "cpu_busy10": "null",
+          "cpu_some10": "null",
+          "cpu_some60": "null",
+          "disks": [],
+          "io_devices": [],
+          "io_full10": "null",
+          "io_full60": "null",
+          "io_some10": "null",
+          "io_some60": "null",
+          "known": "bool",
+          "load_per_core": "null",
+          "mem_available": "null",
+          "mem_total": "null",
+          "memory_full10": "null",
+          "memory_full60": "null",
+          "memory_some10": "null",
+          "memory_some60": "null",
+          "swap_device": "null",
+          "swap_in_rate": "null",
+          "swap_out_rate": "null",
+          "swap_total": "null",
+          "swap_used": "null",
+          "worker_resident": "null"
+        },
+        "reason": "string",
+        "reason_detail": "string",
+        "since": "number",
+        "state": "string"
+      },
+      "pressure_cpu_pct": "number",
+      "pressure_disk_pct": "number",
+      "pressure_hold_secs": "number",
+      "pressure_intentional": [],
+      "pressure_ram_pct": "number",
+      "project_cap": "number",
+      "stuck_compactions": "number",
+      "stuck_failed_runs": "number",
+      "stuck_minutes": "number",
+      "stuck_no_commit_minutes": "number",
+      "untrusted_turns_per_day": "number",
+      "untrusted_turns_today": "number",
+      "waiting_for_host": [],
+      "workers": "number",
+      "workers_slice": "string"
+    },
+    "status": 200
+  },
+  "PATCH /api/issues/{id}": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "PATCH /api/onboarding": {
+    "content_type": "",
+    "shape": "no bytes of ",
+    "status": 204
+  },
+  "PATCH /api/projects/{id}": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "PATCH /api/sessions/{id}": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/approvals/{id}": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/devices/{name}": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/disk/sweep": {
+    "skipped": "deletes directories on the host"
+  },
+  "POST /api/github/pause": {
+    "content_type": "application/json",
+    "shape": {
+      "paused": "bool"
+    },
+    "status": 200
+  },
+  "POST /api/github/webhook/{id}": {
+    "content_type": "",
+    "shape": "no bytes of ",
+    "status": 401
+  },
+  "POST /api/issues": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/issues/{id}/comments": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/issues/{id}/start": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/memory/compact": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 400
+  },
+  "POST /api/memory/restore": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/nodes/link": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 400
+  },
+  "POST /api/nodes/{id}/drain": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/nodes/{id}/forget": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 400
+  },
+  "POST /api/nodes/{id}/update": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/onboarding/login": {
+    "skipped": "starts a login program"
+  },
+  "POST /api/onboarding/login/screen": {
+    "content_type": "",
+    "shape": "no bytes of ",
+    "status": 204
+  },
+  "POST /api/onboarding/models": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/onboarding/test": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/outbox/{id}/approve": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 400
+  },
+  "POST /api/outbox/{id}/reject": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 400
+  },
+  "POST /api/projects": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/projects/{id}/github/sync": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/projects/{id}/github/webhook": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 400
+  },
+  "POST /api/projects/{id}/github/webhook/create": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 400
+  },
+  "POST /api/projects/{id}/notes/restore": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/projects/{id}/outbox/approve-all": {
+    "content_type": "application/json",
+    "shape": {
+      "approved": []
+    },
+    "status": 200
+  },
+  "POST /api/projects/{id}/pause": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/projects/{id}/pulls/{number}/merge": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 400
+  },
+  "POST /api/projects/{id}/pulls/{number}/review": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/projects/{id}/resume": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/projects/{id}/sync": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/projects/{id}/vision/restore": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/projects/{id}/worktrees": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/server/restart": {
+    "skipped": "shuts the runner down"
+  },
+  "POST /api/sessions": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/sessions/{id}/adopt": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/sessions/{id}/answer": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/sessions/{id}/interrupt": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/sessions/{id}/jobs/{handle}/kill": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/sessions/{id}/messages": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/sessions/{id}/messages/{mid}/close": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/sessions/{id}/release": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/sessions/{id}/rewind": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/sessions/{id}/terminal": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/settings/models": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/settings/title/models": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/supervisor": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "POST /api/triage/{id}/accept": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/triage/{id}/reject": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "POST /api/web-search/test": {
+    "content_type": "application/json",
+    "shape": {
+      "rows": [
+        {
+          "best": "number",
+          "error": "string",
+          "ms": "number",
+          "provider": "string",
+          "query": "string",
+          "relevant": "number",
+          "results": "number"
+        }
+      ]
+    },
+    "status": 200
+  },
+  "POST /api/work/estimate": {
+    "content_type": "application/json",
+    "shape": {
+      "active_ms": "null",
+      "cost_usd": "null",
+      "elapsed_ms": "null",
+      "issues": [],
+      "judge_rounds": "null",
+      "note": "string",
+      "sample": "number",
+      "status": "string"
+    },
+    "status": 200
+  },
+  "POST /v1/audio/speech": {
+    "skipped": "runs the speech engine child"
+  },
+  "POST /v1/audio/transcriptions": {
+    "skipped": "runs the speech engine child"
+  },
+  "PUT /api/global-notes": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 400
+  },
+  "PUT /api/issues/{id}/deps": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "PUT /api/onboarding/providers": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "PUT /api/projects/{id}/vision": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
+  "PUT /api/sessions/{id}/cap": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "PUT /api/settings/autorun": {
+    "content_type": "application/json",
+    "shape": {
+      "agent": "string",
+      "enabled": "bool"
+    },
+    "status": 200
+  },
+  "PUT /api/settings/github": {
+    "content_type": "application/json",
+    "shape": {
+      "poll_secs": "number"
+    },
+    "status": 200
+  },
+  "PUT /api/settings/memory": {
+    "content_type": "application/json",
+    "shape": {
+      "auto": "bool",
+      "model": "string",
+      "note_budget": "number",
+      "scope_budget": "number"
+    },
+    "status": 200
+  },
+  "PUT /api/settings/model": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  },
+  "PUT /api/settings/restart": {
+    "content_type": "application/json",
+    "shape": {
+      "drain_secs": "number",
+      "supervisor_may_restart": "bool"
+    },
+    "status": 200
+  },
+  "PUT /api/settings/shell": {
+    "content_type": "application/json",
+    "shape": {
+      "choices": [
+        "string"
+      ],
+      "shell": "string",
+      "windows": "bool"
+    },
+    "status": 200
+  },
+  "PUT /api/settings/supervisor-log": {
+    "content_type": "application/json",
+    "shape": {
+      "days": "number"
+    },
+    "status": 200
+  },
+  "PUT /api/settings/supervisor-model": {
+    "content_type": "application/json",
+    "shape": {
+      "default": "string",
+      "model": "string"
+    },
+    "status": 200
+  },
+  "PUT /api/settings/title": {
+    "content_type": "text/plain",
+    "shape": "some bytes of text/plain",
+    "status": 422
+  }
+}

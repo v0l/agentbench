@@ -169,3 +169,20 @@ pub(super) async fn github_status(State(api): State<Api>, Path(id): Path<Id>) ->
     .map_err(|e| bad(e.to_string()))?;
     Ok(Json(status))
 }
+
+pub(super) fn routes() -> Router<Api> {
+    Router::new()
+        .route("/api/projects/{id}/github", get(github_status))
+        .route("/api/projects/{id}/github/webhook", post(webhook_secret))
+        .route("/api/projects/{id}/outbox/approve-all", post(outbox_approve_all))
+        .route("/api/projects/{id}/github/webhook/create", post(webhook_create))
+        .route("/api/settings/github", get(get_github_settings).put(put_github_settings))
+        .route("/api/projects/{id}/github/sync", post(github_sync_now))
+        .route("/api/projects/{id}/pulls", get(pulls_list))
+        .route("/api/projects/{id}/pulls/{number}/review", post(pull_review))
+        .route("/api/projects/{id}/pulls/{number}/merge", post(pull_merge))
+        .route("/api/outbox", get(outbox_list))
+        .route("/api/outbox/{id}/approve", post(outbox_approve))
+        .route("/api/outbox/{id}/reject", post(outbox_reject))
+        .route("/api/github/pause", post(github_pause))
+}

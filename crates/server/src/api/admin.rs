@@ -168,3 +168,16 @@ pub fn watch_worktrees(api: Api, every: Duration) {
         }
     });
 }
+
+pub(super) fn routes() -> Router<Api> {
+    Router::new()
+        .route("/api/disk", get(get_disk))
+        .route("/api/debug/connection", get(get_connection))
+        .route("/api/debug/spawns", get(get_spawns))
+        .route("/api/disk/sweep", post(post_disk_sweep))
+        .route("/api/devices", get(get_devices))
+        .route("/api/devices/{name}", get(get_device).post(post_device))
+        .route("/api/caps", get(get_caps))
+        .route("/api/approvals", get(get_approvals))
+        .route("/api/approvals/{id}", post(decide_approval))
+}

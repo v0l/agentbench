@@ -247,3 +247,21 @@ pub(super) async fn remove_worktree(
     changed(&api);
     Ok(StatusCode::NO_CONTENT)
 }
+
+pub(super) fn routes() -> Router<Api> {
+    Router::new()
+        .route("/api/projects", get(list_projects).post(add_project))
+        .route("/api/projects/{id}", delete(delete_project).patch(update_project))
+        .route("/api/projects/{id}/sync", post(sync_project))
+        .route("/api/projects/{id}/pause", post(pause_project))
+        .route("/api/projects/{id}/resume", post(resume_project))
+        .route("/api/projects/{id}/notes", get(list_notes))
+        .route("/api/projects/{id}/prompts", get(list_prompts))
+        .route("/api/projects/{id}/notes/restore", post(restore_note))
+        .route("/api/projects/{id}/vision", get(get_vision).put(put_vision))
+        .route("/api/projects/{id}/vision/versions", get(vision_history))
+        .route("/api/projects/{id}/vision/restore", post(restore_vision))
+        .route("/api/projects/{id}/icon", get(project_icon))
+        .route("/api/projects/{id}/worktrees", get(list_worktrees).post(add_worktree))
+        .route("/api/worktrees/{id}", delete(remove_worktree))
+}

@@ -94,3 +94,13 @@ pub(super) async fn node_link(State(api): State<Api>, mut req: Request) -> Respo
         .body(axum::body::Body::empty())
         .unwrap_or_default()
 }
+
+pub(super) fn routes() -> Router<Api> {
+    Router::new()
+        .route("/api/nodes", get(list_nodes))
+        .route("/api/nodes/link", post(make_node_link))
+        .route("/api/nodes/{id}", delete(revoke_node))
+        .route("/api/nodes/{id}/forget", post(forget_node))
+        .route("/api/nodes/{id}/drain", post(drain_node))
+        .route("/api/nodes/{id}/update", post(update_node))
+}

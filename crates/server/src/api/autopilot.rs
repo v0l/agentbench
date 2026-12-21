@@ -92,3 +92,10 @@ pub(super) async fn decide_add_project(
     changed(api);
     Ok(store.proposal(id)?)
 }
+
+pub(super) fn routes() -> Router<Api> {
+    Router::new()
+        .route("/api/autopilot", get(get_autopilot).patch(patch_autopilot))
+        .route("/api/triage/{id}/accept", post(accept_proposal))
+        .route("/api/triage/{id}/reject", post(reject_proposal))
+}

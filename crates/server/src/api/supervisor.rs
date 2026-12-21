@@ -51,3 +51,12 @@ pub(super) async fn open_supervisor(
         .map_err(Failure::from)?;
     Ok(Json(session))
 }
+
+pub(super) fn routes() -> Router<Api> {
+    Router::new()
+        .route("/api/supervisor", post(open_supervisor))
+        .route("/api/supervisor/log", get(supervisor_log))
+        .route("/api/supervisor/log/export", get(supervisor_log_export))
+        .route("/api/supervisor/log/{id}", get(supervisor_log_item))
+        .route("/api/settings/supervisor-log", get(get_supervisor_log_settings).put(put_supervisor_log_settings))
+}

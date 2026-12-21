@@ -909,6 +909,20 @@ pub enum Command {
     },
     #[command(about = "List approvals the store still holds as waiting: id, kind, session and age. Reads the store, no window.")]
     Approvals,
+    #[command(about = "List every route of the API with the module that serves it, read from the router. Needs no server and no store.")]
+    Routes {
+        #[arg(long, help = "Print JSON.")]
+        json: bool,
+    },
+    #[command(about = "Time every GET route against a copy of the store, in process, and print median milliseconds and bytes. Refuses the live store.")]
+    ApiTiming {
+        #[arg(long, help = "The copy of the store, made with sqlite3 .backup.")]
+        store: std::path::PathBuf,
+        #[arg(long, default_value_t = crate::api::timing_runs(), help = "Runs per route; the median is printed.")]
+        runs: usize,
+        #[arg(long, help = "Print JSON.")]
+        json: bool,
+    },
     #[command(about = "Stored tool results of a session: what was kept out of the context, search it, read a slice, replay a session through the limit.")]
     Ctx {
         #[command(subcommand)]
@@ -1782,6 +1796,18 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
+    if let Some(Command::Routes { json }) = &cli.command {
+        let out = if *json { serde_json::to_string_pretty(&crate::api::routes_json()).map_err(|e| e.to_string())? } else { crate::api::routes_text() };
+        println!("{out}");
+        return Ok(());
+    }
+    if let Some(Command::ApiTiming { store, runs, json }) = &cli.command {
+        crate::api::refuse_live_store(store, &home)?;
+        let rows = crate::api::measure(store, *runs).await?;
+        let out = if *json { serde_json::to_string_pretty(&crate::api::timing_json(&rows)).map_err(|e| e.to_string())? } else { crate::api::timing_text(&rows) };
+        println!("{out}");
+        return Ok(());
+    }
     if let Some(Command::Approvals) = &cli.command {
         println!("{}", approvals_command(&home)?);
         return Ok(());
@@ -2016,6 +2042,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Disk { .. } => unreachable!("handled before the store opens"),
         Command::Ctx { .. } => unreachable!("handled before the store opens"),
         Command::Approvals => unreachable!("handled before the store opens"),
+        Command::Routes { .. } | Command::ApiTiming { .. } => unreachable!("handled before the store opens"),
         Command::Config { action } => {
             println!("{}", config_command(&store, &config.model, action)?);
             Ok(())
