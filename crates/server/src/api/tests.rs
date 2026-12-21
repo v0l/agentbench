@@ -184,6 +184,49 @@ async fn call(
 
 const T: Option<&str> = Some("secret");
 
+async fn etag_get(f: &Fixture, uri: &str, if_none_match: Option<&str>) -> (StatusCode, Option<String>, usize) {
+    let mut req = axum::http::Request::builder().uri(uri).header("authorization", "Bearer secret");
+    if let Some(tag) = if_none_match {
+        req = req.header("if-none-match", tag);
+    }
+    let res = f.app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+    let status = res.status();
+    let tag = res.headers().get("etag").map(|v| v.to_str().unwrap().to_string());
+    (status, tag, res.into_body().collect().await.unwrap().to_bytes().len())
+}
+
+#[tokio::test]
+async fn overview_and_issues_answer_304_on_the_same_cursor_and_200_after_a_change() {
+    let f = fixture();
+    let pid = project(&f).await;
+    file_issues(&f, pid, 2, agentbench_core::IssueState::Todo);
+    for uri in ["/api/overview", "/api/issues"] {
+        let (s, tag, len) = etag_get(&f, uri, None).await;
+        let tag = tag.expect("etag");
+        assert_eq!((s, len > 0), (StatusCode::OK, true), "{uri}");
+        let builds = super::overview::BUILDS.with(|b| b.get());
+        let (s, again, len) = etag_get(&f, uri, Some(&tag)).await;
+        assert_eq!((s, len, again.as_deref()), (StatusCode::NOT_MODIFIED, 0, Some(tag.as_str())), "{uri}");
+        assert_eq!(super::overview::BUILDS.with(|b| b.get()), builds, "a 304 built the overview");
+        call(&f.app, "POST", "/api/issues", Some(json!({"project_id": pid, "title": format!("more {uri}")})), T).await;
+        let (s, fresh, _) = etag_get(&f, uri, Some(&tag)).await;
+        assert_eq!(s, StatusCode::OK, "{uri}");
+        assert_ne!(fresh.unwrap(), tag);
+    }
+}
+
+#[tokio::test]
+async fn the_etag_differs_per_query_key() {
+    let f = fixture();
+    let pid = project(&f).await;
+    file_issues(&f, pid, 1, agentbench_core::IssueState::Todo);
+    let mut tags = std::collections::HashSet::new();
+    for uri in ["/api/overview", "/api/overview?list=1", "/api/overview?issues=open", "/api/overview?bodies=1", "/api/issues", "/api/issues?state=todo", "/api/issues?summary=true"] {
+        tags.insert(etag_get(&f, uri, None).await.1.expect("etag"));
+    }
+    assert_eq!(tags.len(), 7);
+}
+
 async fn slim_overview_bytes(f: &Fixture) -> usize {
     let req = axum::http::Request::builder()
         .uri(agentbench_core::OVERVIEW_PATH)

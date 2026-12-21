@@ -80,18 +80,37 @@ pub struct OverviewCache {
     building: std::collections::HashMap<OverviewKey, Building>,
 }
 
-pub(super) async fn overview(State(api): State<Api>, Query(q): Query<OverviewQuery>) -> Reply<SharedBody> {
+pub(super) async fn overview(
+    State(api): State<Api>,
+    headers: header::HeaderMap,
+    Query(q): Query<OverviewQuery>,
+) -> Result<Response, Failure> {
     let store = api.runner.store();
+    let live = api.runner.agents_disabled().is_none();
+    let key = overview_key(&q, store.cursor()?);
+    let etag = strong_etag(&[&"o", &agentbench_core::API_VERSION, &key.cursor, &(key.listing as u8), &(key.open_only as u8), &(key.bodies as u8), &(live as u8)]);
+    if let Some(res) = not_modified(&headers, &etag) {
+        return Ok(res);
+    }
+    let body = overview_body(api.clone(), q, key.cursor).await?;
+    Ok(tagged(Json(body).into_response(), &etag))
+}
+
+fn overview_key(q: &OverviewQuery, cursor: Id) -> OverviewKey {
     let listing = q.list.as_deref() == Some("1") || q.list.as_deref() == Some("true");
     let open_only = q.issues.as_deref() == Some("open");
+    OverviewKey { listing, open_only, bodies: q.bodies.as_deref() == Some("1"), cursor }
+}
+
+async fn overview_body(api: Api, q: OverviewQuery, cursor: Id) -> Result<SharedBody, Failure> {
+    let store = api.runner.store();
     let live = api.runner.agents_disabled().is_none();
-    let cursor = store.cursor()?;
-    let key = OverviewKey { listing, open_only, bodies: q.bodies.as_deref() == Some("1"), cursor };
+    let key = overview_key(&q, cursor);
     let slot = {
         let mut held = api.overview.lock().await;
         let hit = held.cached.as_ref().filter(|cached| overview_cached(&key, Some(cached))).filter(|_| live).map(|cached| cached.body.clone());
         if let Some(body) = hit {
-            return Ok(Json(SharedBody(body)));
+            return Ok(SharedBody(body));
         }
         held.building.entry(key.clone()).or_default().clone()
     };
@@ -115,7 +134,7 @@ pub(super) async fn overview(State(api): State<Api>, Query(q): Query<OverviewQue
     if built.is_err() {
         api.overview.lock().await.building.remove(&key);
     }
-    Ok(Json(SharedBody(built?.clone())))
+    Ok(SharedBody(built?.clone()))
 }
 
 pub(super) fn build_overview(api: &Api, store: &crate::store::Store, key: &OverviewKey) -> Result<Overview, StoreError> {

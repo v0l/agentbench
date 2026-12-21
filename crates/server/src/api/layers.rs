@@ -166,12 +166,50 @@ impl RequestTimes {
 
 pub(super) static REQUEST_TIMES: std::sync::Mutex<Option<RequestTimes>> = std::sync::Mutex::new(None);
 
+static CONDITIONAL_REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static NOT_MODIFIED_REPLIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(super) fn strong_etag(parts: &[&dyn std::fmt::Display]) -> String {
+    let joined: Vec<String> = parts.iter().map(|p| p.to_string()).collect();
+    format!("\"{}\"", joined.join("-"))
+}
+
+pub(super) fn if_none_match_hits(headers: &header::HeaderMap, etag: &str) -> bool {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|candidate| {
+            let candidate = candidate.trim();
+            candidate == "*" || candidate == etag
+        })
+}
+
+pub(super) fn not_modified(headers: &header::HeaderMap, etag: &str) -> Option<Response> {
+    if !if_none_match_hits(headers, etag) {
+        return None;
+    }
+    let mut res = Response::new(axum::body::Body::empty());
+    *res.status_mut() = StatusCode::NOT_MODIFIED;
+    Some(tagged(res, etag))
+}
+
+pub(super) fn tagged(mut res: Response, etag: &str) -> Response {
+    if let Ok(value) = header::HeaderValue::from_str(etag) {
+        res.headers_mut().insert(header::ETAG, value);
+    }
+    res
+}
+
 pub fn log_if_slow(method: &str, path: &str, took: Duration, rows_loaded: u64) -> bool {
     let mut guard = REQUEST_TIMES.lock().unwrap_or_else(|e| e.into_inner());
     let limit = guard.get_or_insert_with(RequestTimes::default).record(std::time::Instant::now(), took);
     drop(guard);
     if let Some(limit) = limit {
-        tracing::warn!(method, path, rows_loaded, took_ms = took.as_millis() as u64, p99_ms = limit.as_millis() as u64, "request ran slow");
+        let conditional = CONDITIONAL_REQUESTS.load(std::sync::atomic::Ordering::Relaxed);
+        let not_modified = NOT_MODIFIED_REPLIES.load(std::sync::atomic::Ordering::Relaxed);
+        tracing::warn!(method, path, rows_loaded, took_ms = took.as_millis() as u64, p99_ms = limit.as_millis() as u64, conditional, not_modified, "request ran slow");
     }
     limit.is_some()
 }
@@ -179,6 +217,7 @@ pub fn log_if_slow(method: &str, path: &str, took: Duration, rows_loaded: u64) -
 pub(super) async fn slow_requests(req: Request, next: Next) -> Response {
     let method = req.method().to_string();
     let path = req.uri().path().to_string();
+    let conditional = req.headers().contains_key(header::IF_NONE_MATCH);
     let started = std::time::Instant::now();
     let res = crate::store::REQUEST_ROWS
         .scope(std::cell::Cell::new(0), async {
@@ -187,6 +226,12 @@ pub(super) async fn slow_requests(req: Request, next: Next) -> Response {
         })
         .await;
     let (res, rows) = res;
+    if conditional {
+        CONDITIONAL_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if res.status() == StatusCode::NOT_MODIFIED {
+            NOT_MODIFIED_REPLIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     log_if_slow(&method, &path, started.elapsed(), rows);
     res
 }
