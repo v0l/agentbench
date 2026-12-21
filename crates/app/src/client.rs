@@ -415,6 +415,10 @@ impl Client {
         let built = req.try_clone().and_then(|r| r.build().ok());
         let method = built.as_ref().map(|r| r.method().clone());
         let slow_after = Duration::from_secs(self.watch_wait);
+        let key = built.as_ref().map(|r| match r.url().query() {
+            Some(q) => format!("{}?{q}", r.url().path()),
+            None => r.url().path().to_string(),
+        });
         let what = built.map(|r| format!("{} {}", r.method(), r.url().path())).unwrap_or_default();
         let ordered =
             method.as_ref().is_some_and(|m| matches!(*m, Method::PUT | Method::PATCH | Method::DELETE));
@@ -453,10 +457,10 @@ impl Client {
                 Ok(r) if !r.status().is_success() => Err(Reply::Failed(describe(r).await)),
                 Ok(r) => {
                     let tag = r.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
-                    if reading && what.ends_with("/api/overview") && let Ok(mut e) = etags.lock() {
+                    if reading && let Some(k) = &key && k.starts_with("/api/overview") && let Ok(mut e) = etags.lock() {
                         match tag {
-                            Some(t) => e.insert(what.clone(), t),
-                            None => e.remove(&what),
+                            Some(t) => e.insert(k.clone(), t),
+                            None => e.remove(k),
                         };
                     }
                     match read_body(r).await {
@@ -526,7 +530,7 @@ impl Client {
             .and_then(|c| c.clone())
             .filter(|o| o.api_version >= agentbench_core::API_CONDITIONAL_GET);
         if cached.is_some()
-            && let Some(tag) = self.etags.lock().ok().and_then(|e| e.get(&format!("GET {}", path.split('?').next().unwrap_or(&path))).cloned())
+            && let Some(tag) = self.etags.lock().ok().and_then(|e| e.get(&path).cloned())
         {
             req = req.header("If-None-Match", tag);
         }
