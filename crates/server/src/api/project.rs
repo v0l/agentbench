@@ -144,7 +144,7 @@ pub(super) async fn list_prompts(
     Path(id): Path<Id>,
 ) -> Reply<Vec<agentbench_core::prompts::Template>> {
     let project = api.runner.store().project(id)?;
-    let home = dirs::home_dir().unwrap_or_default();
+    let home = api.home.clone();
     Ok(Json(agentbench_core::prompts::load(&home, Some(std::path::Path::new(&project.path)))))
 }
 

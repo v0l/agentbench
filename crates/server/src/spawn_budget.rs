@@ -39,6 +39,7 @@ fn forty() -> Forty {
     let runner = Runner::new(store, vec![]);
     let api = Api {
         overview: Default::default(),
+        home: Default::default(),
         runner: runner.clone(),
         token: TOKEN.into(),
         model: None,

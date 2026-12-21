@@ -10,6 +10,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 mod golden;
+mod host_reads;
 
 #[tokio::test]
 async fn the_spawn_counts_need_the_bearer_token_and_name_no_directories() {
@@ -138,6 +139,7 @@ fn fixture_on(store: Store) -> Fixture {
     };
     let api = Api {
         overview: Default::default(),
+        home: dir.path().join("home"),
         runner: Runner::new(
             store,
             vec![
@@ -1707,6 +1709,7 @@ async fn a_busy_worktree_cannot_be_removed() {
     slow.plain = true;
     let api = Api {
         overview: Default::default(),
+        home: f.api.home.clone(),
         runner: Runner::new(f.api.runner.store().clone(), vec![Box::new(slow)]),
         token: "secret".into(),
         model: None,

@@ -58,7 +58,7 @@ pub async fn measure(store_path: &std::path::Path, runs: usize, parallel: usize,
     let engines = crate::engine::Engines::new(Default::default(), scratch.join("models"), "whisper-base.en", scratch.join("engine"));
     let runner = Runner::new(store, Vec::new());
     runner.disable_agents("api-timing reads a copy of the store and runs no agents");
-    let app = router(Api { runner, token: token.clone(), model: None, engines, overview: Default::default() });
+    let app = router(Api { runner, token: token.clone(), model: None, engines, overview: Default::default(), home: Default::default() });
     let modules: std::collections::HashMap<String, &'static str> =
         route_modules().into_iter().filter(|(m, _, _)| m == "GET").map(|(_, p, module)| (p, module)).collect();
     let mut paths: Vec<(String, &'static str)> = modules

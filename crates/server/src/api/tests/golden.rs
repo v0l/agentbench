@@ -82,6 +82,9 @@ async fn every_route_of_the_router_answers_as_recorded() {
     let rows = table(&f.app);
     assert!(rows.len() >= 100, "found only {} routes", rows.len());
     let pid = project(&f).await;
+    let prompts = f.api.home.join(".agents/prompts");
+    std::fs::create_dir_all(&prompts).unwrap();
+    std::fs::write(prompts.join("golden.md"), "say hi\n").unwrap();
     let (_, issue) = call(&f.app, "POST", "/api/issues", Some(json!({"project_id": pid, "title": "golden", "body": "b", "state": "todo"})), T).await;
     let (_, session) = call(
         &f.app,

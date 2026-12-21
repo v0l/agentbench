@@ -77,7 +77,7 @@ pub(super) async fn decide_add_project(
 ) -> Result<agentbench_core::Proposal, Failure> {
     let store = api.runner.store();
     let request = crate::add_project::request_of(&store.proposal(id)?).cloned();
-    let home = dirs::home_dir().unwrap_or_default();
+    let home = api.home.clone();
     let outcome = {
         let (store, home) = (store.clone(), home.clone());
         tokio::task::spawn_blocking(move || crate::add_project::decide(&store, &home, id, accept))

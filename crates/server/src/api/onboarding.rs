@@ -82,7 +82,7 @@ pub(super) async fn start_login(
     let (program, args) = crate::providers::login_command(&start.cli).ok_or_else(|| {
         bad(format!("{} is not installed on this machine", start.cli))
     })?;
-    let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+    let home = api.home.clone();
     api.runner.terminals.close(LOGIN_TERMINAL);
     api.runner
         .terminals
