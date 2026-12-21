@@ -114,6 +114,8 @@ pub struct Client {
     wake: Arc<dyn Fn() + Send + Sync>,
     watch_wait: u64,
     overview_state: Arc<Mutex<(bool, bool)>>,
+    overview_cache: Arc<Mutex<Option<Overview>>>,
+    etags: Arc<Mutex<BTreeMap<String, String>>>,
     waiting: Arc<Mutex<BTreeMap<u64, web_time::Instant>>>,
     started: u64,
     pub pending: usize,
@@ -299,6 +301,8 @@ impl Client {
             wake: Arc::new(wake),
             watch_wait: WATCH_WAIT,
             overview_state: Arc::default(),
+            overview_cache: Arc::default(),
+            etags: Arc::default(),
             waiting: Arc::default(),
             started: 0,
             pending: 0,
@@ -344,6 +348,12 @@ impl Client {
         self.http = http(&self.server.pin);
         if let Ok(mut s) = self.overview_state.lock() {
             *s = (false, false);
+        }
+        if let Ok(mut c) = self.overview_cache.lock() {
+            *c = None;
+        }
+        if let Ok(mut e) = self.etags.lock() {
+            e.clear();
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -416,6 +426,7 @@ impl Client {
         self.started += 1;
         let ticket = self.started;
         let waiting = self.waiting.clone();
+        let etags = self.etags.clone();
         if !long_poll && let Ok(mut w) = waiting.lock() {
             w.insert(ticket, web_time::Instant::now());
         }
@@ -438,14 +449,24 @@ impl Client {
                     Err(Reply::Offline(TOKEN_REFUSED.into()))
                 }
                 Ok(r) if reading && r.status() == 404 => Err(Reply::Done(String::new())),
+                Ok(r) if reading && r.status() == 304 => Ok(Vec::new()),
                 Ok(r) if !r.status().is_success() => Err(Reply::Failed(describe(r).await)),
-                Ok(r) => match read_body(r).await {
-                    Ok(b) => Ok(b),
-                    Err(text) => {
-                        log::info!("{}", failure_line(&what, "body", &text));
-                        Err(Reply::Offline(text))
+                Ok(r) => {
+                    let tag = r.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
+                    if reading && what.ends_with("/api/overview") && let Ok(mut e) = etags.lock() {
+                        match tag {
+                            Some(t) => e.insert(what.clone(), t),
+                            None => e.remove(&what),
+                        };
                     }
-                },
+                    match read_body(r).await {
+                        Ok(b) => Ok(b),
+                        Err(text) => {
+                            log::info!("{}", failure_line(&what, "body", &text));
+                            Err(Reply::Offline(text))
+                        }
+                    }
+                }
             };
             let waited = started.elapsed();
             if let Ok(mut w) = waiting.lock() {
@@ -496,15 +517,37 @@ impl Client {
             s.0 = true;
         }
         let state = self.overview_state.clone();
-        let req = self.request(Method::GET, &agentbench_core::overview_list_path(), None);
+        let path = agentbench_core::overview_list_path();
+        let mut req = self.request(Method::GET, &path, None);
+        let cached = self
+            .overview_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.clone())
+            .filter(|o| o.api_version >= agentbench_core::API_CONDITIONAL_GET);
+        if cached.is_some()
+            && let Some(tag) = self.etags.lock().ok().and_then(|e| e.get(&format!("GET {}", path.split('?').next().unwrap_or(&path))).cloned())
+        {
+            req = req.header("If-None-Match", tag);
+        }
+        let cache = self.overview_cache.clone();
         self.dispatch(req, move |res| {
             if let Ok(mut s) = state.lock() {
                 s.0 = false;
             }
             match res {
                 Err(r) => r,
-                Ok(bytes) => match serde_json::from_slice(&bytes) {
-                    Ok(v) => Reply::Overview(v),
+                Ok(bytes) if bytes.is_empty() => match cached {
+                    Some(o) => Reply::Overview(o),
+                    None => Reply::Failed("unexpected empty overview".into()),
+                },
+                Ok(bytes) => match serde_json::from_slice::<Overview>(&bytes) {
+                    Ok(v) => {
+                        if let Ok(mut c) = cache.lock() {
+                            *c = Some(v.clone());
+                        }
+                        Reply::Overview(v)
+                    }
                     Err(e) => Reply::Failed(format!("unexpected reply: {e}")),
                 },
             }
