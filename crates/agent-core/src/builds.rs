@@ -113,6 +113,7 @@ pub fn sweep_named(root: &Path, proc: &Path, now: i64, stale_ms: i64, names: &[S
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn used_by_per_directory(proc: &Path, path: &Path) -> Option<u32> {
         fn link_under(link: &Path, path: &str) -> bool {
             std::fs::read_link(link).is_ok_and(|t| under(&t.to_string_lossy(), path))

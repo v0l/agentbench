@@ -124,7 +124,10 @@ fn with_reserve_released<T>(read: impl FnOnce() -> T) -> T {
 
 pub fn read_self() -> Result<Breakdown, String> {
     let targets = with_reserve_released(|| fd_targets(std::process::id()))?;
+    #[cfg(unix)]
     let mut b = tally(targets, None, None);
+    #[cfg(not(unix))]
+    let b = tally(targets, None, None);
     #[cfg(unix)]
     {
         let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
@@ -229,6 +232,7 @@ mod tests {
         Breakdown { total, soft: Some(soft), hard: Some(soft), by_type: BTreeMap::new() }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_running_process_is_read_by_pid() {
         let b = read_pid(std::process::id()).unwrap();
@@ -306,6 +310,7 @@ mod tests {
         assert_eq!(t.baseline(), Some(120));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_raw_emfile_error_is_rewritten_with_the_breakdown() {
         let text = explain(&format!("bash: {EMFILE_TEXT}"));
