@@ -920,6 +920,10 @@ pub enum Command {
         store: std::path::PathBuf,
         #[arg(long, default_value_t = crate::api::timing_runs(), help = "Runs per route; the median is printed.")]
         runs: usize,
+        #[arg(long, default_value_t = 1, help = "Fire this many identical calls of each route at once; prints the median wall time of the batch and the slowest single call.")]
+        parallel: usize,
+        #[arg(long = "path", help = "Time only this route (repeat for several); default every GET route.")]
+        only: Vec<String>,
         #[arg(long, help = "Print JSON.")]
         json: bool,
     },
@@ -1801,9 +1805,9 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
-    if let Some(Command::ApiTiming { store, runs, json }) = &cli.command {
+    if let Some(Command::ApiTiming { store, runs, parallel, only, json }) = &cli.command {
         crate::api::refuse_live_store(store, &home)?;
-        let rows = crate::api::measure(store, *runs).await?;
+        let rows = crate::api::measure(store, *runs, *parallel, only).await?;
         let out = if *json { serde_json::to_string_pretty(&crate::api::timing_json(&rows)).map_err(|e| e.to_string())? } else { crate::api::timing_text(&rows) };
         println!("{out}");
         return Ok(());

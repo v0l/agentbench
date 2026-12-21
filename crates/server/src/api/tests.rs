@@ -137,7 +137,7 @@ fn fixture_on(store: Store) -> Fixture {
         plain: false,
     };
     let api = Api {
-        overview: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+        overview: Default::default(),
         runner: Runner::new(
             store,
             vec![
@@ -333,6 +333,28 @@ async fn thirteen_concurrent_overview_calls_build_once() {
     let built = super::overview::BUILDS.with(|b| b.get()) - before;
     assert_eq!(built, 1, "13 concurrent requests built the overview {built} times");
     assert!(replies.iter().all(|(s, b)| *s == StatusCode::OK && *b == replies[0].1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gui_overview_does_not_wait_for_a_slow_full_overview_build() {
+    let f = fixture();
+    let pid = project(&f).await;
+    file_issues(&f, pid, 1500, agentbench_core::IssueState::Todo);
+    let full = {
+        let app = f.app.clone();
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            call(&app, "GET", "/api/overview?bodies=1", None, T).await;
+            started.elapsed()
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let started = std::time::Instant::now();
+    call(&f.app, "GET", &agentbench_core::overview_list_path(), None, T).await;
+    let gui = started.elapsed();
+    let full = full.await.unwrap();
+    eprintln!("gui overview {gui:?} while the full build took {full:?}");
+    assert!(gui < full, "the GUI overview took {gui:?}, as long as the full build {full:?}");
 }
 
 #[tokio::test]
@@ -1641,7 +1663,7 @@ async fn a_busy_worktree_cannot_be_removed() {
     };
     slow.plain = true;
     let api = Api {
-        overview: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+        overview: Default::default(),
         runner: Runner::new(f.api.runner.store().clone(), vec![Box::new(slow)]),
         token: "secret".into(),
         model: None,

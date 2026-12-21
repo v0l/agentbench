@@ -61,7 +61,7 @@ pub struct Api {
     pub token: String,
     pub model: Option<crate::agent::native::Shared>,
     pub engines: crate::engine::Engines,
-    pub overview: std::sync::Arc<tokio::sync::Mutex<Option<CachedOverview>>>,
+    pub overview: std::sync::Arc<tokio::sync::Mutex<OverviewCache>>,
 }
 
 pub struct Failure(StatusCode, String);
