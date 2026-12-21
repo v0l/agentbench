@@ -9,8 +9,15 @@ All notable changes to Agentbench are listed here. The format follows
 ## [0.15.0] - 2026-12-19
 
 ### Fixed
+- Chats and the overview load much faster. Open messages no longer scan the whole chat, and the disk, work summary and issue work routes are quicker.
+- The overview no longer stalls for 30 seconds or more on a busy server. It lists only the issues you need, without their bodies, and shares one cached build between requests.
+- The desktop app keeps its connections bounded, so a 1024 descriptor limit no longer stalls it.
+- The approval card closes when its turn ends.
+- The compaction summary separates your own messages from notices.
+- Empty worker slices are cleaned up, and a kernel out of memory kill is named in the log.
+- The AUR package lists the window libraries it loads, which fixes a start panic on a clean Arch install.
+- The release workflow checks out the ref it was dispatched on.
 - A slow server reply, or a server under load, no longer shows as Offline in the phone, desktop and terminal apps. They show Waiting instead, the check interval is a setting, and the terminal app shows timers while it waits.
-- The overview no longer stalls for 30 seconds or more on a busy server. It lists issues without their bodies and loads them when asked.
 - The server raises its open file limit at start, so a large number of sessions no longer runs out of files.
 - A follow-up sent to a worker is delivered, or kept open and flagged, and is never dropped silently. Follow-ups judged before a turn ends are delivered.
 - When a session you drive yourself ends a turn, the supervisor is told.
@@ -19,7 +26,9 @@ All notable changes to Agentbench are listed here. The format follows
 
 ### Added
 - Linux archives include the desktop file and icon, and releases are published to the AUR.
-- The API is now v46: the overview can list issues without bodies. The change is additive and older apps keep working.
+- The API is now v47: the overview and issues answer 304 when nothing changed, and the app sends If-None-Match. The change is additive and older apps keep working.
+- The window writes a log file and runs a stall watchdog. `agentbench stall-check` runs it headless and prints every stall.
+- `agentbench-server fds` shows open descriptors by type, and `agentbench-server routes` and `api-timing` list the routes and time them.
 
 ## [0.14.4] - 2026-12-15
 
