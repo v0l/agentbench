@@ -42,7 +42,29 @@ pub fn has_label(issue: &agentbench_core::Issue, label: &str) -> bool {
 pub(super) async fn issues(
     State(api): State<Api>,
     scope: Option<axum::Extension<SessionScope>>,
+    headers: header::HeaderMap,
+    uri: axum::http::Uri,
     Query(q): Query<IssuesQuery>,
+) -> Result<Response, Failure> {
+    let scope_key = scope.as_ref().map(|axum::Extension(SessionScope(p))| *p).unwrap_or(0);
+    let query_key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        uri.query().unwrap_or("").hash(&mut h);
+        h.finish()
+    };
+    let etag = strong_etag(&[&"i", &agentbench_core::API_VERSION, &api.runner.store().cursor()?, &scope_key, &format_args!("{query_key:x}")]);
+    if let Some(res) = not_modified(&headers, &etag) {
+        return Ok(res);
+    }
+    let body = issues_body(api, scope, q).await?;
+    Ok(tagged(body.into_response(), &etag))
+}
+
+async fn issues_body(
+    api: Api,
+    scope: Option<axum::Extension<SessionScope>>,
+    q: IssuesQuery,
 ) -> Reply<serde_json::Value> {
     if q.rows.as_deref().map(|r| r == "1" || r.eq_ignore_ascii_case("true")).unwrap_or(false) {
         let page = crate::store::IssuePage {

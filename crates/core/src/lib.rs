@@ -3624,7 +3624,8 @@ pub struct TriagePatch {
 
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
 pub const ROW_TEXT_CHARS: usize = 160;
-pub const API_VERSION: u32 = 46;
+pub const API_VERSION: u32 = 47;
+pub const API_CONDITIONAL_GET: u32 = 47;
 pub const API_OVERVIEW_LIST_ISSUES: u32 = 46;
 pub const API_CHANGE_FEED_GROUPED: u32 = 46;
 pub const API_HOST_SLOTS: u32 = slots::API_HOST_SLOTS;
