@@ -176,6 +176,43 @@ pub fn log_if_slow(method: &str, path: &str, took: Duration, rows_loaded: u64) -
     limit.is_some()
 }
 
+pub(super) async fn slow_requests(req: Request, next: Next) -> Response {
+    let method = req.method().to_string();
+    let path = req.uri().path().to_string();
+    let started = std::time::Instant::now();
+    let res = crate::store::REQUEST_ROWS
+        .scope(std::cell::Cell::new(0), async {
+            let res = next.run(req).await;
+            (res, crate::store::REQUEST_ROWS.with(|c| c.get()))
+        })
+        .await;
+    let (res, rows) = res;
+    log_if_slow(&method, &path, started.elapsed(), rows);
+    res
+}
+
+pub(super) async fn api_header(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    res.headers_mut().insert(
+        agentbench_core::API_HEADER,
+        header::HeaderValue::from(agentbench_core::API_VERSION),
+    );
+    res
+}
+
+/// Room for a message with every attachment it may carry, base64 encoded.
+pub(super) const BODY_MAX: usize =
+    agentbench_core::ATTACHMENTS_MAX * agentbench_core::ATTACHMENT_MAX * 4 / 3 + (1 << 20);
+
+pub(super) fn compression() -> tower_http::compression::CompressionLayer<
+    impl tower_http::compression::Predicate,
+> {
+    use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
+    tower_http::compression::CompressionLayer::new()
+        .gzip(true)
+        .compress_when(DefaultPredicate::new().and(NotForContentType::const_new("audio/")))
+}
+
 #[cfg(test)]
 mod request_times_tests {
     use super::*;
@@ -258,41 +295,4 @@ mod request_times_tests {
             .await;
         assert_eq!(counted, 5);
     }
-}
-
-pub(super) async fn slow_requests(req: Request, next: Next) -> Response {
-    let method = req.method().to_string();
-    let path = req.uri().path().to_string();
-    let started = std::time::Instant::now();
-    let res = crate::store::REQUEST_ROWS
-        .scope(std::cell::Cell::new(0), async {
-            let res = next.run(req).await;
-            (res, crate::store::REQUEST_ROWS.with(|c| c.get()))
-        })
-        .await;
-    let (res, rows) = res;
-    log_if_slow(&method, &path, started.elapsed(), rows);
-    res
-}
-
-pub(super) async fn api_header(req: Request, next: Next) -> Response {
-    let mut res = next.run(req).await;
-    res.headers_mut().insert(
-        agentbench_core::API_HEADER,
-        header::HeaderValue::from(agentbench_core::API_VERSION),
-    );
-    res
-}
-
-/// Room for a message with every attachment it may carry, base64 encoded.
-pub(super) const BODY_MAX: usize =
-    agentbench_core::ATTACHMENTS_MAX * agentbench_core::ATTACHMENT_MAX * 4 / 3 + (1 << 20);
-
-pub(super) fn compression() -> tower_http::compression::CompressionLayer<
-    impl tower_http::compression::Predicate,
-> {
-    use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
-    tower_http::compression::CompressionLayer::new()
-        .gzip(true)
-        .compress_when(DefaultPredicate::new().and(NotForContentType::const_new("audio/")))
 }
