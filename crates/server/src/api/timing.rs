@@ -11,7 +11,7 @@ const SKIPPED: &[(&str, &str)] = &[
     ("/api/onboarding/health", "probes provider hosts"),
 ];
 
-const EXTRA: &[&str] = &["/api/overview?issues=open&list=1", "/api/overview?issues=open", "/api/changes?since=0&kinds=attention"];
+const EXTRA: &[&str] = &["/api/overview?issues=open&list=1", "/api/overview?issues=open", "/api/changes?since=0&kinds=attention", "/api/search?q=approval", "/api/search?q=zzzznotthere"];
 
 pub struct Timing {
     pub path: String,

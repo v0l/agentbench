@@ -15,11 +15,19 @@ pub fn search(store: &Store, query: &str, project: Option<Id>) -> Result<SearchR
     let mut sessions: Vec<_> =
         store.sessions()?.into_iter().filter(|s| project.is_none_or(|p| s.project_id == p)).collect();
     sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+    let (mut load, mut fold, mut scan) = (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
     'sessions: for session in sessions {
+        let t0 = Instant::now();
         let rows = store.messages(session.id, 0)?;
+        let t1 = Instant::now();
         let shown = agentbench_core::shown(&rows);
+        let t2 = Instant::now();
         out.scanned += shown.len();
-        for id in view::find(&shown, ChatFilter::TextOnly, query).into_iter().rev() {
+        let found = view::find(&shown, ChatFilter::TextOnly, query);
+        load += t1 - t0;
+        fold += t2 - t1;
+        scan += t2.elapsed();
+        for id in found.into_iter().rev() {
             if out.hits.len() >= HITS_MAX {
                 out.more = true;
                 break 'sessions;
@@ -39,6 +47,15 @@ pub fn search(store: &Store, query: &str, project: Option<Id>) -> Result<SearchR
         }
     }
     out.ms = started.elapsed().as_millis() as u64;
+    tracing::info!(
+        sessions = out.scanned,
+        hits = out.hits.len(),
+        load_ms = load.as_millis() as u64,
+        shown_ms = fold.as_millis() as u64,
+        find_ms = scan.as_millis() as u64,
+        total_ms = out.ms,
+        "search phases"
+    );
     Ok(out)
 }
 

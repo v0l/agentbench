@@ -241,13 +241,11 @@ impl Store {
              judge_rounds = excluded.judge_rounds, facts = excluded.facts",
             params![issue, it.project_id, now, rounds, facts],
         )?;
-        self.db().execute("DELETE FROM issue_waits WHERE issue_id = ?1", [issue])?;
         Ok(())
     }
 
     pub fn work_reopen(&self, issue: Id) -> Result<()> {
         self.db().execute("DELETE FROM issue_record WHERE issue_id = ?1", [issue])?;
-        self.db().execute("DELETE FROM issue_waits WHERE issue_id = ?1", [issue])?;
         Ok(())
     }
 
