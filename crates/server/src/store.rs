@@ -383,6 +383,57 @@ CREATE INDEX IF NOT EXISTS issues_state ON issues(state, project_id);
 CREATE INDEX IF NOT EXISTS worktrees_path ON worktrees(path);
 "#,
     "ALTER TABLE autopilot_workers ADD COLUMN followups INTEGER NOT NULL DEFAULT 0;",
+    r#"
+ALTER TABLE issue_waits ADD COLUMN stale INTEGER NOT NULL DEFAULT 0;
+UPDATE issue_waits SET stale = 1;
+CREATE TRIGGER issue_waits_stale_issue_work_insert AFTER INSERT ON issue_work BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id = NEW.issue_id;
+END;
+CREATE TRIGGER issue_waits_stale_issue_work_update AFTER UPDATE ON issue_work BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id IN (OLD.issue_id, NEW.issue_id);
+END;
+CREATE TRIGGER issue_waits_stale_issue_record_insert AFTER INSERT ON issue_record BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id = NEW.issue_id;
+END;
+CREATE TRIGGER issue_waits_stale_issue_record_update AFTER UPDATE ON issue_record BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id IN (OLD.issue_id, NEW.issue_id);
+END;
+CREATE TRIGGER issue_waits_stale_issue_record_delete AFTER DELETE ON issue_record BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id = OLD.issue_id;
+END;
+CREATE TRIGGER issue_waits_stale_messages_insert AFTER INSERT ON messages BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id IN (SELECT issue_id FROM issue_work WHERE session_id = NEW.session_id);
+END;
+CREATE TRIGGER issue_waits_stale_messages_update AFTER UPDATE ON messages BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id IN (SELECT issue_id FROM issue_work WHERE session_id = NEW.session_id);
+END;
+CREATE TRIGGER issue_waits_stale_messages_delete AFTER DELETE ON messages BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id IN (SELECT issue_id FROM issue_work WHERE session_id = OLD.session_id);
+END;
+CREATE TRIGGER issue_waits_stale_issue_work_delete AFTER DELETE ON issue_work BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id = OLD.issue_id;
+END;
+CREATE TRIGGER issue_waits_stale_verdicts_insert AFTER INSERT ON verdicts BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id = NEW.issue
+        OR issue_id IN (SELECT issue_id FROM issue_work WHERE session_id = NEW.session);
+END;
+CREATE TRIGGER issue_waits_stale_verdicts_update AFTER UPDATE ON verdicts BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id = NEW.issue
+        OR issue_id IN (SELECT issue_id FROM issue_work WHERE session_id = NEW.session);
+END;
+CREATE TRIGGER issue_waits_stale_supervisor_log_insert AFTER INSERT ON supervisor_log BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id = NEW.issue_id;
+END;
+CREATE TRIGGER issue_waits_stale_supervisor_log_update AFTER UPDATE ON supervisor_log BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id IN (OLD.issue_id, NEW.issue_id);
+END;
+CREATE TRIGGER issue_waits_stale_autopilot_log_insert AFTER INSERT ON autopilot_log BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id = NEW.issue_id;
+END;
+CREATE TRIGGER issue_waits_stale_todo_at AFTER UPDATE OF todo_at ON issues BEGIN
+    UPDATE issue_waits SET stale = 1 WHERE issue_id = NEW.id;
+END;
+"#,
 ];
 
 #[cfg(test)]

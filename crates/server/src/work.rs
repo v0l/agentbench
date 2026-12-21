@@ -277,16 +277,28 @@ impl Store {
             let rows = stmt.query_map([], |r| r.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        let titles: std::collections::HashMap<Id, String> = {
+            let db = self.db();
+            let mut stmt = db.prepare("SELECT id, title FROM issues")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
         let mut out = Vec::new();
+        let started = std::time::Instant::now();
+        let mut phase = [std::time::Duration::ZERO; 4];
         for id in ids {
+            let t0 = std::time::Instant::now();
             let Some((at, rounds, facts)) = self.record_of(id)? else { continue };
+            let t1 = std::time::Instant::now();
             let rows = self.work_rows(id)?;
+            let t2 = std::time::Instant::now();
             let t = work::totals(&rows);
             let mut times = work::times(&rows, rounds as usize, Some(at), at);
-            let waits = self.waits_for(id, &rows, Some(at), at);
+            let waits = self.waits_of_completed(id, &rows, at);
+            let t3 = std::time::Instant::now();
             work::explain(&mut times, waits);
             let (broad, narrow, other) = agentbench_core::commands::shares(&times.phases.tools).map_or((0.0, 0.0, 0.0), |(a, b, c)| (a as f64, b as f64, c as f64));
-            let title = self.issue(id).map(|i| i.title).unwrap_or_default();
+            let title = titles.get(&id).cloned().unwrap_or_default();
             let model = dominant_model(&rows);
             out.push(Sample {
                 level: self.level_of(&facts, &model),
@@ -316,7 +328,20 @@ impl Store {
                 unattributed_ms: times.unattributed_ms,
                 flag: times.flag.clone(),
             });
+            phase[0] += t1 - t0;
+            phase[1] += t2 - t1;
+            phase[2] += t3 - t2;
+            phase[3] += t3.elapsed();
         }
+        tracing::info!(
+            samples = out.len(),
+            record_ms = phase[0].as_millis() as u64,
+            rows_ms = phase[1].as_millis() as u64,
+            waits_ms = phase[2].as_millis() as u64,
+            rest_ms = phase[3].as_millis() as u64,
+            total_ms = started.elapsed().as_millis() as u64,
+            "work samples built"
+        );
         Ok(out)
     }
 

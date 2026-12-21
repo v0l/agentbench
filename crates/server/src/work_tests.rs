@@ -424,7 +424,7 @@ fn an_old_store_without_waits_gets_the_table_and_column_and_old_rows_still_read(
     let tables: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('issue_waits')", [], |r| r.get(0)).unwrap();
     let column: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('issues') WHERE name = 'todo_at'", [], |r| r.get(0)).unwrap();
     drop(db);
-    assert_eq!((tables, column), (7, 1));
+    assert_eq!((tables, column), (8, 1));
     assert_eq!(s.work_rows(5).unwrap()[0].active_ms, 777);
 }
 
@@ -562,4 +562,108 @@ fn an_issue_of_other_commands_shows_no_check_cycles() {
     s.set_status(w, SessionStatus::Idle).unwrap();
     let text = crate::work::issue_text(&s.issue_work(i).unwrap());
     assert!(text.contains("check cycles 0 percent (0 broad runs, 0s)") && text.contains("other commands 80 percent"), "{text}");
+}
+
+fn stale_flag(s: &Store, i: Id) -> bool {
+    s.db_for_test().query_row("SELECT stale FROM issue_waits WHERE issue_id = ?1", [i], |r| r.get::<_, i64>(0)).unwrap() == 1
+}
+
+type Event = (&'static str, fn(&Store, Id, SessionId));
+
+const EVENTS: &[Event] = &[
+    ("a work row is inserted", |s, i, _| {
+        s.db_for_test().execute("INSERT INTO issue_work (issue_id, session_id, started_at) VALUES (?1, 'late', 9)", [i]).unwrap();
+    }),
+    ("a work row is updated by usage", |s, _, w| spend(s, w, 10, 0.1)),
+    ("a work row is closed", |s, _, w| s.work_close(w, 6_000_000).unwrap()),
+    ("a work row is deleted", |s, i, _| {
+        s.db_for_test().execute("DELETE FROM issue_work WHERE issue_id = ?1", [i]).unwrap();
+    }),
+    ("a message is added", |s, _, w| {
+        s.add_message(w, &agentbench_core::Entry::user("late")).unwrap();
+    }),
+    ("a message is edited", |s, _, w| {
+        let m = s.messages(w, 0).unwrap()[0].id;
+        s.update_message(m, &agentbench_core::Entry::user("edited")).unwrap();
+    }),
+    ("a message is rewound", |s, _, w| {
+        let m = s.messages(w, 0).unwrap()[0].id;
+        s.rewind_after(w, m, "x").unwrap();
+    }),
+    ("a message is deleted", |s, _, w| {
+        s.db_for_test().execute("DELETE FROM messages WHERE session_id = ?1", [w]).unwrap();
+    }),
+    ("a verdict is recorded for the session", |s, _, w| {
+        s.add_verdict(w, None, None, "concluded_pass", "r", None, "x", w).unwrap();
+    }),
+    ("a verdict is recorded for the issue", |s, i, w| {
+        s.add_verdict(SessionId(uuid::Uuid::new_v4()), Some(i), None, "needs_followup", "r", None, "x", w).unwrap();
+    }),
+    ("a verdict is reopened", |s, _, w| {
+        s.add_verdict(w, None, None, "concluded_pass", "r", None, "x", w).unwrap();
+        s.db_for_test().execute("UPDATE issue_waits SET stale = 0", []).unwrap();
+        s.reopen_verdict(w).unwrap();
+    }),
+    ("a judge request is logged", |s, i, _| {
+        s.add_log(&crate::store::NewLogItem { kind: "judge", asker: "x", issue_id: Some(i), question: "q", needs_answer: true, ..Default::default() }).unwrap();
+    }),
+    ("a judge request is closed", |s, i, _| {
+        let id = s.add_log(&crate::store::NewLogItem { kind: "judge", asker: "x", issue_id: Some(i), question: "q", needs_answer: true, ..Default::default() }).unwrap();
+        s.db_for_test().execute("UPDATE issue_waits SET stale = 0", []).unwrap();
+        s.close_log(id, &crate::store::Closing::new("replied")).unwrap();
+    }),
+    ("an autopilot line is logged", |s, i, _| s.log_autopilot(None, Some(i), "at the cap").unwrap()),
+    ("the issue is queued again", |s, i, _| {
+        s.db_for_test().execute("UPDATE issues SET todo_at = todo_at + 1 WHERE id = ?1", [i]).unwrap();
+    }),
+    ("the record is rewritten by completing again", |s, i, _| s.work_complete_at(i, 7_000_000).unwrap()),
+    ("the issue is reopened", |s, i, _| s.work_reopen(i).unwrap()),
+];
+
+#[test]
+fn every_event_that_changes_what_the_waits_summarise_marks_the_stored_row_stale() {
+    for (name, event) in EVENTS {
+        let (s, p, tree) = rig();
+        let i = issue(&s, p, &[], "");
+        let w = worker(&s, tree, i, "worker");
+        s.add_message(w, &agentbench_core::Entry::user("first")).unwrap();
+        s.add_message(w, &agentbench_core::Entry::Assistant { text: "second".into() }).unwrap();
+        complete(&s, i);
+        let rows = s.work_rows(i).unwrap();
+        s.waits_of_completed(i, &rows, 5_000_000);
+        assert!(!stale_flag(&s, i), "{name}: waits were stored fresh");
+        event(&s, i, w);
+        let rows = s.work_rows(i).unwrap();
+        assert!(stale_flag(&s, i), "{name} left the stored waits fresh");
+        let recomputed = s.waits_of_completed(i, &rows, 5_000_000);
+        assert_eq!(recomputed, s.waits_for(i, &rows, Some(5_000_000), 5_000_000), "{name}");
+        assert!(!stale_flag(&s, i), "{name}: recomputing stores a fresh row");
+    }
+}
+
+#[test]
+fn the_samples_are_the_same_bytes_cold_cached_and_after_the_rows_change() {
+    let (s, p, tree) = rig();
+    let ids = finished(&s, tree, p, 4);
+    for (k, i) in ids.iter().enumerate() {
+        let w = s.work_rows(*i).unwrap()[0].session_id.parse::<SessionId>().unwrap();
+        s.add_message(w, &agentbench_core::Entry::user(format!("ask {k}"))).unwrap();
+        s.add_message(w, &agentbench_core::Entry::Assistant { text: "done".into() }).unwrap();
+        s.set_status(w, SessionStatus::Idle).unwrap();
+    }
+    let cached_equals_cold = |s: &Store| {
+        let cached = serde_json::to_string(&s.work_samples().unwrap()).unwrap();
+        s.db_for_test().execute("UPDATE issue_waits SET stale = 1", []).unwrap();
+        let cold = serde_json::to_string(&s.work_samples().unwrap()).unwrap();
+        assert_eq!(cached, cold);
+        cold
+    };
+    let first = cached_equals_cold(&s);
+    assert_eq!(first, cached_equals_cold(&s));
+    let changed = ids[1];
+    let w = s.work_rows(changed).unwrap()[0].session_id.parse::<SessionId>().unwrap();
+    let late = s.add_message(w, &agentbench_core::Entry::user("a much later ask")).unwrap();
+    s.db_for_test().execute("UPDATE messages SET created_at = created_at + 600_000 WHERE id = ?1", [late.id]).unwrap();
+    let after = cached_equals_cold(&s);
+    assert_ne!(first, after, "the changed rows must show up");
 }

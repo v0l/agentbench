@@ -6,35 +6,43 @@ pub fn under(value: &str, path: &str) -> bool {
     value == path || value.strip_prefix(path).is_some_and(|r| r.starts_with(['/', '\\']))
 }
 
-fn link_under(link: &Path, path: &str) -> bool {
-    std::fs::read_link(link).is_ok_and(|t| under(&t.to_string_lossy(), path))
+pub struct Holders {
+    procs: Vec<(u32, Vec<String>)>,
+}
+
+impl Holders {
+    pub fn read(proc: &Path) -> Holders {
+        let mut procs = Vec::new();
+        for entry in std::fs::read_dir(proc).into_iter().flatten().flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+            let dir = entry.path();
+            let mut named = Vec::new();
+            if let Ok(env) = std::fs::read(dir.join("environ")) {
+                for value in env.split(|b| *b == 0).filter_map(|kv| std::str::from_utf8(kv).ok()).filter_map(|kv| kv.split_once('=').map(|(_, v)| v)) {
+                    named.extend(value.split(if cfg!(windows) { ';' } else { ':' }).map(|p| p.trim_end_matches(['/', '\\']).to_string()));
+                }
+            }
+            if let Ok(t) = std::fs::read_link(dir.join("cwd")) {
+                named.push(t.to_string_lossy().into_owned());
+            }
+            for fd in std::fs::read_dir(dir.join("fd")).into_iter().flatten().flatten() {
+                if let Ok(t) = std::fs::read_link(fd.path()) {
+                    named.push(t.to_string_lossy().into_owned());
+                }
+            }
+            procs.push((pid, named));
+        }
+        Holders { procs }
+    }
+
+    pub fn user_of(&self, path: &Path) -> Option<u32> {
+        let path = path.to_string_lossy().trim_end_matches(['/', '\\']).to_string();
+        self.procs.iter().find(|(_, named)| named.iter().any(|n| under(n, &path))).map(|(pid, _)| *pid)
+    }
 }
 
 pub fn used_by(proc: &Path, path: &Path) -> Option<u32> {
-    let path = path.to_string_lossy().trim_end_matches(['/', '\\']).to_string();
-    for entry in std::fs::read_dir(proc).ok()?.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-        let dir = entry.path();
-        if let Ok(env) = std::fs::read(dir.join("environ")) {
-            let named = env
-                .split(|b| *b == 0)
-                .filter_map(|kv| std::str::from_utf8(kv).ok())
-                .filter_map(|kv| kv.split_once('=').map(|(_, v)| v))
-                .any(|v| v.split(if cfg!(windows) { ';' } else { ':' }).any(|part| under(part.trim_end_matches(['/', '\\']), &path)));
-            if named {
-                return Some(pid);
-            }
-        }
-        if link_under(&dir.join("cwd"), &path) {
-            return Some(pid);
-        }
-        if let Ok(fds) = std::fs::read_dir(dir.join("fd"))
-            && fds.flatten().any(|fd| link_under(&fd.path(), &path))
-        {
-            return Some(pid);
-        }
-    }
-    None
+    Holders::read(proc).user_of(path)
 }
 
 fn modified(path: &Path) -> i64 {
@@ -104,6 +112,91 @@ pub fn sweep_named(root: &Path, proc: &Path, now: i64, stale_ms: i64, names: &[S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn used_by_per_directory(proc: &Path, path: &Path) -> Option<u32> {
+        fn link_under(link: &Path, path: &str) -> bool {
+            std::fs::read_link(link).is_ok_and(|t| under(&t.to_string_lossy(), path))
+        }
+        let path = path.to_string_lossy().trim_end_matches(['/', '\\']).to_string();
+        let mut entries: Vec<_> = std::fs::read_dir(proc).ok()?.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+            let dir = entry.path();
+            if let Ok(env) = std::fs::read(dir.join("environ")) {
+                let named = env
+                    .split(|b| *b == 0)
+                    .filter_map(|kv| std::str::from_utf8(kv).ok())
+                    .filter_map(|kv| kv.split_once('=').map(|(_, v)| v))
+                    .any(|v| v.split(':').any(|part| under(part.trim_end_matches(['/', '\\']), &path)));
+                if named {
+                    return Some(pid);
+                }
+            }
+            if link_under(&dir.join("cwd"), &path) {
+                return Some(pid);
+            }
+            if let Ok(fds) = std::fs::read_dir(dir.join("fd"))
+                && fds.flatten().any(|fd| link_under(&fd.path(), &path))
+            {
+                return Some(pid);
+            }
+        }
+        None
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_read_of_proc_names_the_same_holder_as_a_read_per_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let proc = dir.path().join("proc");
+        let fake = |pid: u32, env: Option<&str>, cwd: Option<&str>, fd: Option<&str>| {
+            let d = proc.join(pid.to_string());
+            std::fs::create_dir_all(d.join("fd")).unwrap();
+            if let Some(env) = env {
+                std::fs::write(d.join("environ"), env).unwrap();
+            }
+            if let Some(cwd) = cwd {
+                std::os::unix::fs::symlink(cwd, d.join("cwd")).unwrap();
+            }
+            if let Some(fd) = fd {
+                std::os::unix::fs::symlink(fd, d.join("fd/3")).unwrap();
+            }
+        };
+        std::fs::create_dir_all(&proc).unwrap();
+        std::fs::create_dir_all(proc.join("self")).unwrap();
+        fake(10, Some("HOME=/h\0CARGO_TARGET_DIR=/t/by-env\0"), None, None);
+        fake(11, Some("PATH=/x:/t/in-path/bin:/y\0"), None, None);
+        fake(12, None, Some("/t/by-cwd/src"), None);
+        fake(13, None, None, Some("/t/by-fd/debug/lib.rlib"));
+        fake(14, Some("X=/a/bc\0"), Some("/a/bcd"), Some("/a/bc/file"));
+        fake(15, Some("X=/t/other/\0"), None, None);
+        let paths = [
+            "/t/by-env",
+            "/t/by-env/",
+            "/t/in-path",
+            "/t/by-cwd",
+            "/t/by-fd",
+            "/t/by-fd/debug",
+            "/t/nothing",
+            "/t/by-en",
+            "/a/b",
+            "/a/bc",
+            "/a/bcd",
+            "/t/other",
+            "/a",
+        ];
+        let holders = Holders::read(&proc);
+        for p in paths {
+            let p = Path::new(p);
+            assert_eq!(holders.user_of(p), used_by_per_directory(&proc, p), "{}", p.display());
+            assert_eq!(used_by(&proc, p), used_by_per_directory(&proc, p), "{}", p.display());
+        }
+        assert_eq!(holders.user_of(Path::new("/t/by-env")), Some(10));
+        assert_eq!(holders.user_of(Path::new("/a/b")), None);
+        assert_eq!(holders.user_of(Path::new("/t/by-cwd")), Some(12));
+        assert_eq!(holders.user_of(Path::new("/t/nothing")), None);
+    }
 
     #[test]
     fn a_name_with_a_separator_or_dots_is_never_swept() {

@@ -110,11 +110,21 @@ impl Store {
         waits
     }
 
+    pub fn waits_of_completed(&self, issue: Id, rows: &[WorkRow], completed: i64) -> Waits {
+        let fresh: bool = self.db().query_row("SELECT stale = 0 FROM issue_waits WHERE issue_id = ?1", [issue], |r| r.get(0)).unwrap_or(false);
+        if fresh {
+            return self.stored_waits(issue);
+        }
+        let waits = self.waits_for(issue, rows, Some(completed), completed);
+        let _ = self.work_store_waits(issue, &waits);
+        waits
+    }
+
     pub fn work_store_waits(&self, issue: Id, w: &Waits) -> Result<()> {
         self.db().execute(
-            "INSERT INTO issue_waits (issue_id, queued_ms, queued_reason, idle_ms, judge_ms, merge_ms, nosession_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO issue_waits (issue_id, queued_ms, queued_reason, idle_ms, judge_ms, merge_ms, nosession_ms, stale) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)
              ON CONFLICT(issue_id) DO UPDATE SET queued_ms = excluded.queued_ms, queued_reason = excluded.queued_reason,
-             idle_ms = excluded.idle_ms, judge_ms = excluded.judge_ms, merge_ms = excluded.merge_ms, nosession_ms = excluded.nosession_ms",
+             idle_ms = excluded.idle_ms, judge_ms = excluded.judge_ms, merge_ms = excluded.merge_ms, nosession_ms = excluded.nosession_ms, stale = 0",
             params![issue, w.queued_ms, w.queued_reason, w.idle_between_turns_ms, w.judge_wait_ms, w.merge_wait_ms, w.no_session_ms],
         )?;
         Ok(())
