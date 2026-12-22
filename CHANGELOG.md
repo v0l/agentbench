@@ -6,6 +6,26 @@ All notable changes to Agentbench are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-22
+
+Update every worker node together with the primary. A node on another version is refused.
+
+### Added
+- A message stuck as sent, failed or waiting can be discarded in the phone, desktop and terminal apps (`/discard` in the terminal) and with `agentbench message discard`. A message the agent already read cannot be discarded.
+- A message the server accepted and never sent now shows as failed, with the reason, so you can retry or discard it.
+- The API is now v48: queued messages of a session can be listed and discarded. The change is additive and older apps keep working.
+
+### Fixed
+- The apps ask for settings again after a reconnect, so a request lost with the connection no longer leaves them unloaded.
+- Search is faster because it skips chats that cannot match.
+- The overview cache is stored before the next overview request can start, and an overview that cannot be read is fetched again.
+- An approval stays listed as open until its closing is saved.
+- A server restart note no longer counts as you typing in a session, so it does not take the session away from the supervisor.
+- A manual escalate uses `escalate_level`.
+- A job killed by the kernel for memory is reported that way.
+- CLI commands no longer log the open file limit.
+- Several flaky tests were made steady, and the layout sweep runs in CI.
+
 ## [0.15.0] - 2026-12-19
 
 ### Fixed
