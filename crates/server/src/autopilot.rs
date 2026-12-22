@@ -7974,7 +7974,36 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn escalate_starts_a_takeover_in_the_same_worktree_on_the_top_model() {
+    async fn a_manual_escalate_runs_on_the_configured_level_and_names_its_model() {
+        for (setting, level, model) in [(None, "med", "mid-model"), (Some("low"), "low", "small-model"), (Some("med"), "med", "mid-model"), (Some("high"), "med", "mid-model")] {
+            let r = rig(LONG);
+            let (sid, _) = running_worker(&r).await;
+            let table = agentbench_core::ModelLevels { low: "small-model".into(), med: "mid-model".into(), high: "dear-model".into() };
+            let project = r.store.session(sid).unwrap().project_id;
+            r.ap.runner.base.lock().unwrap().model = Some(agent_native::native::Model {
+                model: "small-model".into(),
+                medium: agent_native::native::Level { model: "mid-model".into(), ..Default::default() },
+                ..Default::default()
+            });
+            r.store.update_project(project, &agentbench_core::ProjectPatch { model_levels: Some(table), ..Default::default() }).unwrap();
+            if let Some(v) = setting {
+                r.store.set_setting(ESCALATE_LEVEL, v).unwrap();
+            }
+            for _ in 0..3 {
+                ran(&r, sid, "cargo test", BAD, true);
+            }
+            r.ap.tick();
+            let told = check_ins(&r).await;
+            assert!(told[0].contains(&format!("takeover on the {level} level, model {model},")), "{setting:?}: {}", told[0]);
+            let out = escalate_tool(&r, sid, "escalate").unwrap();
+            assert_eq!((out["level"].as_str(), out["model"].as_str()), (Some(level), Some(model)), "{setting:?}");
+            let taken: agentbench_core::SessionId = serde_json::from_value(out["takeover"].clone()).unwrap();
+            assert_eq!(r.store.session(taken).unwrap().model.as_deref(), Some(model), "{setting:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn escalate_starts_a_takeover_in_the_same_worktree() {
         let r = rig(LONG);
         let (sid, _) = running_worker(&r).await;
         let before = r.store.session(sid).unwrap();
@@ -7984,7 +8013,7 @@ mod tests {
         let taken: agentbench_core::SessionId = serde_json::from_value(out["takeover"].clone()).unwrap();
         let t = r.store.session(taken).unwrap();
         assert_eq!(t.worktree_id, before.worktree_id);
-        assert_eq!(t.model.as_deref(), Some("high"));
+        assert_eq!(t.model.as_deref(), Some("med"));
         assert_eq!(t.issue_id, before.issue_id);
         idle(&r, sid).await;
         let workers = r.store.workers().unwrap();

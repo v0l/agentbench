@@ -1850,10 +1850,10 @@ impl Api for StoreApi {
                     "escalate" => {
                         let why = text(args, "text").unwrap_or_default();
                         let brief = format!("Why the supervisor escalated: {}\n\n{}", why.trim(), crate::autopilot::last_reply(s, worker.id));
-                        let takeover = crate::checkin::Takeover { level: agentbench_core::ModelLevel::High, why: "the supervisor chose to escalate it" };
+                        let takeover = crate::checkin::Takeover { level: crate::checkin::takeover_level(s), why: "the supervisor chose to escalate it" };
                         let taken = crate::checkin::escalate(&runner, &worker, &brief, &takeover).map_err(|e| e.0)?;
-                        let _ = s.log_autopilot(Some(worker.project_id), worker.issue_id, &format!("session {}: escalated to the top model in session {}", worker.id, taken.id));
-                        json!({ "checked_in": worker.id, "action": "escalate", "takeover": taken.id, "model": taken.model })
+                        let _ = s.log_autopilot(Some(worker.project_id), worker.issue_id, &format!("session {}: escalated to the {} level in session {}", worker.id, takeover.level.as_str(), taken.id));
+                        json!({ "checked_in": worker.id, "action": "escalate", "takeover": taken.id, "level": takeover.level.as_str(), "model": taken.model })
                     }
                     _ => return Err("`action` is one of continue, message, escalate".into()),
                 }
