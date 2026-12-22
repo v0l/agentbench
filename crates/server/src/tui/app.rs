@@ -17,8 +17,9 @@ pub struct Command {
     pub about: String,
 }
 
-const CLIENT: [(&str, &str, &str); 5] = [
+const CLIENT: [(&str, &str, &str); 6] = [
     ("retry", "", "send the messages that failed or are waiting for the network again"),
+    ("discard", "", "drop the messages of this chat that are sent, failed or waiting and not yet read by the agent"),
     ("resume", "", "pick an earlier chat to carry on"),
     ("agent", "<name>", "use another agent for the next new chat"),
     ("help", "", "keys and commands"),
@@ -55,6 +56,7 @@ pub enum Cmd {
     Send(String),
     SendReply(String, Id),
     Retry,
+    Discard,
     Resend,
     Answer { question: String, answers: Vec<String> },
     Decide { id: String, choice: usize },
@@ -80,7 +82,7 @@ pub enum Reply {
     Slots(Option<String>),
     Work(Option<Box<agentbench_core::work::IssueWork>>),
     Base(Option<String>),
-    Sent(String),
+    Sent(String, agentbench_core::SendAck),
     SendFailed(String, String, bool),
     Failed(String),
 }
@@ -376,7 +378,7 @@ impl App {
                 self.report = Some(report);
                 self.dirty = true;
             }
-            Reply::Sent(client_id) => self.outbox.accepted(&client_id),
+            Reply::Sent(client_id, ack) => self.outbox.acked(&client_id, &ack),
             Reply::SendFailed(client_id, error, offline) => {
                 self.outbox.failed(&client_id, &error, offline, agentbench_core::now_ms());
             }
@@ -1036,6 +1038,13 @@ impl App {
         self.overlay = Overlay::Reply { rows, at: 0 };
     }
 
+    pub(crate) fn discard_pending(&mut self) -> Vec<(SessionId, String)> {
+        let Some(session) = self.session.as_ref().map(|s| s.id) else { return Vec::new() };
+        let ids: Vec<String> = self.outbox.pending(session).map(|o| o.client_id.clone()).collect();
+        self.lines_stale = true;
+        ids.into_iter().filter(|id| self.outbox.discard(id).is_some()).map(|id| (session, id)).collect()
+    }
+
     pub(crate) fn slash(&mut self, name: &str, arg: &str, text: &str) -> Option<Option<Cmd>> {
         if !commands().iter().any(|c| c.name == name) {
             return None;
@@ -1043,6 +1052,7 @@ impl App {
         Some(match name {
             "quit" => Some(Cmd::Quit),
             "retry" => Some(Cmd::Retry),
+            "discard" => Some(Cmd::Discard),
             "help" => {
                 self.overlay = Overlay::Help;
                 None

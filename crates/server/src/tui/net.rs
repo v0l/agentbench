@@ -186,9 +186,9 @@ impl Net {
         done(self.post(&format!("/api/sessions/{id}/messages"), Some(&body)).await?).await
     }
 
-    pub async fn submit(&self, id: SessionId, body: &SendMessage) -> Result<(), (String, bool)> {
+    pub async fn submit(&self, id: SessionId, body: &SendMessage) -> Result<agentbench_core::SendAck, (String, bool)> {
         let r = self.post(&format!("/api/sessions/{id}/messages"), Some(body)).await.map_err(|e| (e, true))?;
-        done(r).await.map_err(|e| (e, false))
+        read(r).await.map_err(|e| (e, false))
     }
 
     pub async fn answer(
@@ -226,6 +226,15 @@ impl Net {
             .post::<serde_json::Value>(&format!("/api/sessions/{id}/rewind"), Some(&body))
             .await?;
         Ok(read::<serde_json::Value>(r).await?["rewound"].as_u64().unwrap_or_default() as usize)
+    }
+
+    pub async fn discard_message(&self, id: SessionId, client_id: &str) -> Result<(), String> {
+        let r = self
+            .request(reqwest::Method::DELETE, &format!("/api/sessions/{id}/messages/{client_id}"))
+            .send()
+            .await
+            .map_err(|e| reason(&e))?;
+        done(r).await
     }
 
     pub async fn delete(&self, id: SessionId) -> Result<(), String> {

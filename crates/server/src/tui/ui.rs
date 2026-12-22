@@ -1601,6 +1601,28 @@ mod tests {
     }
 
     #[test]
+    fn a_sent_message_the_server_never_sent_turns_failed_and_slash_discard_is_offered() {
+        let mut a = app();
+        let s = session(SessionStatus::Idle);
+        let sid = s.id;
+        a.open(s, vec![msg(1, Entry::user("go"))]);
+        let body = a.outbox.queue(sid, "squash lumina", Vec::new(), false, None, 1);
+        let id = body.client_id.clone().unwrap();
+        a.reply(crate::tui::app::Reply::Sent(id.clone(), Default::default()));
+        let mut row = msg(2, Entry::Notice { text: "not sent, the turn ended first: squash lumina".into() });
+        row.client_ids = vec![id];
+        a.reply(crate::tui::app::Reply::Refreshed(session(SessionStatus::Idle), vec![row]));
+        a.lines_stale = true;
+        let shown = joined(&render(&mut a, 90, 12));
+        assert!(shown.contains("(failed: not sent, the turn ended first)"), "{shown}");
+        assert_eq!(a.slash("discard", "", "/discard"), Some(Some(crate::tui::app::Cmd::Discard)));
+        assert_eq!(a.discard_pending().len(), 1);
+        let shown = joined(&render(&mut a, 90, 12));
+        assert!(!shown.contains("(failed"), "{shown}");
+        assert!(a.outbox.is_empty());
+    }
+
+    #[test]
     fn each_send_state_shows_in_the_transcript() {
         let mut a = app();
         let s = session(SessionStatus::Idle);
@@ -1620,7 +1642,7 @@ mod tests {
         let shown = joined(&render(&mut a, 80, 12));
         assert!(shown.contains("(failed: the server said no)"), "{shown}");
         a.outbox.retry(&id);
-        a.reply(crate::tui::app::Reply::Sent(id.clone()));
+        a.reply(crate::tui::app::Reply::Sent(id.clone(), Default::default()));
         a.lines_stale = true;
         let shown = joined(&render(&mut a, 60, 12));
         assert!(shown.contains("(sent)"), "{shown}");
