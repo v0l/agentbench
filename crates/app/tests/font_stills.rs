@@ -1,6 +1,8 @@
 mod common;
 use common::*;
 
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn header_pixels(img: &image::RgbaImage, rows: u32) -> Vec<u8> {
     image::imageops::crop_imm(img, 0, 0, img.width(), rows.min(img.height())).to_image().into_raw()
 }
@@ -52,7 +54,24 @@ fn first_and_settled(size: [f32; 2], name: &str) {
 }
 
 #[test]
+fn a_held_font_scan_stays_held_past_a_slow_overview() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = rig();
+    agentbench::app::hold_font_scan_for_test();
+    let mut h = harness_unsettled(vec![("url".into(), rig.url.clone())], Cfg::default());
+    let begun = std::time::Instant::now();
+    while begun.elapsed() < std::time::Duration::from_millis(900) {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!h.state().fonts_settled(), "the fonts arrived while the scan was held");
+    assert_eq!(h.state().header_bottoms()[0], 0.0, "the header painted before the fonts arrived");
+    agentbench::app::release_font_scan_for_test();
+}
+
+#[test]
 fn the_first_painted_header_equals_the_settled_one_on_desktop_and_phone() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     first_and_settled([1280.0, 800.0], "desktop-1280x800");
     first_and_settled([390.0, 844.0], "phone-390x844");
 }
