@@ -2,8 +2,14 @@ mod common;
 
 use std::time::{Duration, Instant};
 
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn a_lock_held_by_another_binary_fails_fast_naming_the_lock() {
+    let _serial = serial();
     let path = std::env::temp_dir().join(format!("agentbench-hang-ceiling-{}.lock", std::process::id()));
     let open = || std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).unwrap();
     let holder = common::lock_within(open(), Duration::from_secs(5)).unwrap();
@@ -17,6 +23,7 @@ fn a_lock_held_by_another_binary_fails_fast_naming_the_lock() {
 
 #[test]
 fn a_waiter_queues_past_the_ceiling_behind_a_holder_that_is_still_working() {
+    let _serial = serial();
     let path = std::env::temp_dir().join(format!("agentbench-hang-queue-{}.lock", std::process::id()));
     let open = || std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).unwrap();
     let holder = common::lock_within(open(), Duration::from_secs(5)).unwrap();
@@ -34,6 +41,7 @@ fn a_waiter_queues_past_the_ceiling_behind_a_holder_that_is_still_working() {
 
 #[test]
 fn a_mutex_that_is_never_released_fails_fast_naming_what_it_waited_for() {
+    let _serial = serial();
     let mutex = std::sync::Mutex::new(());
     let _held = mutex.lock().unwrap();
     let err = common::mutex_within(&mutex, "the harness build lock", Duration::from_millis(100)).unwrap_err();
@@ -50,6 +58,7 @@ fn keep_stepping() {
 
 #[test]
 fn a_waiter_queues_past_the_ceiling_behind_a_mutex_holder_that_is_still_stepping() {
+    let _serial = serial();
     let mutex = std::sync::Mutex::new(());
     let (held, holding) = std::sync::mpsc::channel();
     let got = std::thread::scope(|s| {
@@ -66,6 +75,7 @@ fn a_waiter_queues_past_the_ceiling_behind_a_mutex_holder_that_is_still_stepping
 
 #[test]
 fn a_waiter_queues_past_the_ceiling_while_the_mutex_keeps_changing_hands() {
+    let _serial = serial();
     let mutex = std::sync::Mutex::new(());
     let failed: Vec<String> = std::thread::scope(|s| {
         let queued: Vec<_> = (0..8)
@@ -83,6 +93,7 @@ fn a_waiter_queues_past_the_ceiling_while_the_mutex_keeps_changing_hands() {
 
 #[test]
 fn a_mutex_holder_queued_behind_a_working_binary_does_not_fail_its_own_waiters() {
+    let _serial = serial();
     let path = std::env::temp_dir().join(format!("agentbench-hang-nested-{}.lock", std::process::id()));
     let open = || std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).unwrap();
     let other_binary = common::lock_within(open(), Duration::from_secs(5)).unwrap();
@@ -109,6 +120,7 @@ fn a_mutex_holder_queued_behind_a_working_binary_does_not_fail_its_own_waiters()
 
 #[test]
 fn a_start_permit_granted_late_by_a_test_that_is_still_stepping_is_taken() {
+    let _serial = serial();
     let permits = std::sync::atomic::AtomicI64::new(0);
     let got = std::thread::scope(|s| {
         s.spawn(|| {
@@ -122,6 +134,7 @@ fn a_start_permit_granted_late_by_a_test_that_is_still_stepping_is_taken() {
 
 #[test]
 fn a_state_wait_outlasts_the_ceiling_while_other_waits_keep_finishing() {
+    let _serial = serial();
     let mutex = std::sync::Mutex::new(());
     let done = std::sync::atomic::AtomicBool::new(false);
     let got = std::thread::scope(|s| {
@@ -142,6 +155,7 @@ fn a_state_wait_outlasts_the_ceiling_while_other_waits_keep_finishing() {
 
 #[test]
 fn a_state_wait_that_is_never_met_fails_even_while_frames_are_stepped() {
+    let _serial = serial();
     let over = std::sync::atomic::AtomicBool::new(false);
     let start = Instant::now();
     std::thread::scope(|s| {
@@ -164,6 +178,7 @@ fn a_state_wait_that_is_never_met_fails_even_while_frames_are_stepped() {
 
 #[test]
 fn a_frame_step_that_never_returns_trips_the_watchdog_with_the_state_waited_for() {
+    let _serial = serial();
     let (tx, rx) = std::sync::mpsc::channel();
     let _dog = common::Watchdog::arm("the countdown to send", Duration::from_millis(100), move |m| {
         tx.send(m).unwrap();
@@ -174,6 +189,7 @@ fn a_frame_step_that_never_returns_trips_the_watchdog_with_the_state_waited_for(
 
 #[test]
 fn a_start_permit_that_never_comes_fails_fast_instead_of_spinning_forever() {
+    let _serial = serial();
     let permits = std::sync::atomic::AtomicI64::new(0);
     let start = Instant::now();
     assert!(!common::take_permit_within(&permits, Duration::from_millis(100)));
@@ -184,6 +200,7 @@ fn a_start_permit_that_never_comes_fails_fast_instead_of_spinning_forever() {
 
 #[test]
 fn a_waiter_that_keeps_stepping_never_trips_the_watchdog() {
+    let _serial = serial();
     let (tx, rx) = std::sync::mpsc::channel();
     let dog = common::Watchdog::arm("a busy wait", Duration::from_millis(100), move |m| {
         tx.send(m).unwrap();
