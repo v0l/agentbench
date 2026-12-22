@@ -323,6 +323,41 @@ fn pytest_weight(args: &[&str]) -> Weight {
     if named { Weight::Narrow } else { Weight::Broad }
 }
 
+pub fn words(command: &str) -> Vec<String> {
+    segments(command).concat()
+}
+
+pub fn output_files(command: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    for segment in segments(command) {
+        let tee = segment.iter().position(|w| base(w) == "tee");
+        let mut words = segment.iter().enumerate();
+        while let Some((at, word)) = words.next() {
+            if let Some(script) = word.contains(' ').then(|| output_files(word)) {
+                files.extend(script);
+                continue;
+            }
+            if is_redirect(word) {
+                let rest = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
+                if rest.starts_with('>') {
+                    let target = rest.trim_start_matches('>');
+                    let target = if target.is_empty() { words.next().map_or("", |(_, w)| w) } else { target };
+                    files.push(target.to_string());
+                }
+            } else if tee.is_some_and(|t| at > t) && !word.starts_with('-') {
+                files.push(word.clone());
+            }
+        }
+    }
+    files.retain(|f| !f.is_empty() && !f.starts_with('&') && f != "/dev/null");
+    files
+}
+
+pub fn detaches(command: &str) -> bool {
+    words(command).iter().any(|w| matches!(base(w), "setsid" | "nohup"))
+        || command.replace("&&", "").replace(">&", "").replace("&>", "").contains('&')
+}
+
 pub fn classify(command: &str) -> Weight {
     segments(command)
         .iter()

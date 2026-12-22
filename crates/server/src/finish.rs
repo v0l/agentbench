@@ -1,7 +1,8 @@
 use crate::store::Store;
-use agentbench_core::commands::Weight;
+use agentbench_core::commands::{self, Weight};
 use agentbench_core::work::{self, Sample};
 use agentbench_core::{Entry, Id, Issue, Session};
+use std::collections::HashMap;
 use std::path::Path;
 
 pub const GATE_SETTING_PREFIX: &str = "finish_gate/";
@@ -17,6 +18,7 @@ pub struct Run {
     pub output: String,
     pub failed: bool,
     pub edit: bool,
+    pub running: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,7 +92,7 @@ fn weight(run: &Run) -> Weight {
 }
 
 fn is_test_run(run: &Run) -> bool {
-    weight(run) >= Weight::Narrow && summary_of(run).is_some()
+    !run.running && weight(run) >= Weight::Narrow && summary_of(run).is_some()
 }
 
 fn clippy_part(gate: &str) -> Option<&str> {
@@ -99,7 +101,7 @@ fn clippy_part(gate: &str) -> Option<&str> {
 
 fn clippy_check(gate: &str, runs: &[Run]) -> Option<Check> {
     let part = clippy_part(gate)?;
-    let last = runs.iter().rfind(|r| (r.command.contains("clippy") || (r.output.contains("clippy") && weight(r) == Weight::Broad)) && weight(r) >= Weight::Narrow);
+    let last = runs.iter().rfind(|r| (r.command.contains("clippy") || (r.output.contains("clippy") && weight(r) == Weight::Broad)) && weight(r) >= Weight::Narrow && !r.running);
     match last {
         Some(r) if !r.failed => None,
         Some(_) => Some(Check::Missing(format!("the last clippy run failed; fix the warnings and run `{part}` again until it passes"))),
@@ -112,7 +114,7 @@ fn summary_check(gate: Option<&str>, runs: &[Run]) -> Check {
     if let Some(missing) = clippy_check(gate, runs) {
         return missing;
     }
-    let mine: Vec<(usize, &Run)> = runs.iter().enumerate().filter(|(_, r)| weight(r) == Weight::Broad && summary_of(r).is_some()).collect();
+    let mine: Vec<(usize, &Run)> = runs.iter().enumerate().filter(|(_, r)| weight(r) == Weight::Broad && !r.running && summary_of(r).is_some()).collect();
     let Some(&(last_at, last)) = mine.last() else {
         return Check::Missing(format!(
             "no whole project gate run (`{gate}`) with a summary line appears in your transcript; run it and quote its summary line. Commands looked at: {}",
@@ -142,6 +144,8 @@ fn looked_at(runs: &[Run]) -> String {
         .map(|r| {
             let why = if weight(r) != Weight::Broad {
                 "not a whole project run"
+            } else if r.running {
+                "still running or its result was never read"
             } else if summary_of(r).is_none() {
                 "no summary line in its output"
             } else {
@@ -238,20 +242,81 @@ pub fn is_bug_fix(issue: &Issue) -> bool {
     issue.labels.iter().any(|l| l.eq_ignore_ascii_case("bug"))
 }
 
-pub fn runs_of(store: &Store, session: agentbench_core::SessionId) -> Vec<Run> {
-    let mut runs = Vec::new();
-    for m in agentbench_core::shown(&store.messages(session, 0).unwrap_or_default()) {
-        let Entry::Tool { name, input, output, error, .. } = m.entry else { continue };
-        if ["edit_file", "write_file", "replace_in_files"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
-            runs.push(Run { command: name, output: String::new(), failed: false, edit: true });
+pub(crate) fn runs_of(store: &Store, session: agentbench_core::SessionId) -> Vec<Run> {
+    runs_from(agentbench_core::shown(&store.messages(session, 0).unwrap_or_default()).into_iter().map(|m| m.entry))
+}
+
+fn runs_from(entries: impl IntoIterator<Item = Entry>) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    let mut jobs: HashMap<String, usize> = HashMap::new();
+    let mut logs: HashMap<String, usize> = HashMap::new();
+    for entry in entries {
+        let Entry::Tool { name, input, output, error, .. } = entry else { continue };
+        let output = output.unwrap_or_default();
+        let text = |key: &str| input.get(key).and_then(|v| v.as_str());
+        let edit = ["edit_file", "write_file", "replace_in_files"].iter().any(|n| name.eq_ignore_ascii_case(n));
+        if edit {
+            runs.push(Run { command: name.clone(), output: String::new(), failed: false, edit, running: false });
+        }
+        if name == "bash_output" {
+            let Some(handle) = text("handle").or_else(|| text("id")) else { continue };
+            if let Some(&at) = jobs.get(handle) {
+                read_job(&mut runs[at], handle, &output);
+            }
             continue;
         }
-        let Some(command) = input.get("command").and_then(|c| c.as_str()) else { continue };
-        let output = output.unwrap_or_default();
-        let red = output.contains("test result: FAILED") || output.lines().any(|l| l.trim_start().starts_with("error[") || l.trim_end().ends_with("FAILED"));
-        runs.push(Run { command: command.to_string(), output, failed: error || red, edit: false });
+        if name == "read_file" {
+            if let Some(&at) = text("path").and_then(|p| logs.get(p)) {
+                read_log(&mut runs[at], &output);
+            }
+            continue;
+        }
+        let Some(command) = text(if edit { "then" } else { "command" }) else { continue };
+        let writes = commands::output_files(command);
+        if commands::classify(command) < Weight::Narrow {
+            let mut read: Vec<usize> = commands::words(command).iter().filter_map(|w| logs.get(w).copied()).collect();
+            read.dedup();
+            for at in read {
+                read_log(&mut runs[at], &output);
+            }
+            for file in &writes {
+                logs.remove(file);
+            }
+        } else {
+            logs.extend(writes.iter().map(|f| (f.clone(), runs.len())));
+        }
+        let handle = output.strip_prefix("started in the background as ").and_then(|r| r.split_once('.')).map(|(h, _)| h.to_string());
+        let running = handle.is_some() || (!writes.is_empty() && commands::detaches(command));
+        if let Some(handle) = handle {
+            jobs.insert(handle, runs.len());
+        }
+        let failed = !edit && error || is_red(&output);
+        runs.push(Run { command: command.to_string(), output, failed, edit: false, running });
     }
     runs
+}
+
+fn is_red(output: &str) -> bool {
+    output.contains("test result: FAILED") || output.lines().any(|l| l.trim_start().starts_with("error[") || l.trim_end().ends_with("FAILED"))
+}
+
+fn read_log(run: &mut Run, output: &str) {
+    run.output.push('\n');
+    run.output.push_str(output);
+    run.failed |= is_red(output);
+    run.running = false;
+}
+
+fn read_job(run: &mut Run, handle: &str, output: &str) {
+    let exited = format!("[{handle} exited ");
+    let code = output.lines().rev().find_map(|l| l.strip_prefix(&exited)?.strip_suffix(']'));
+    let ended = code.is_some() || output.contains(&format!("[{handle} ended]"));
+    let running = !ended && output.contains(&format!("[{handle} still running"));
+    run.output.push('\n');
+    run.output.push_str(output);
+    run.failed |= is_red(output) || ended && code != Some("0");
+    run.running &= !ended;
+    run.running |= running;
 }
 
 pub fn ends_with_done(reply: &str) -> bool {
