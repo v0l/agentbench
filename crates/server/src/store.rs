@@ -441,6 +441,8 @@ pub(crate) fn schema_steps() -> &'static [&'static str] {
     SCHEMA
 }
 
+type ShownCache = Mutex<HashMap<SessionId, (i64, Id, usize)>>;
+
 const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "title_auto", "INTEGER NOT NULL DEFAULT 0"),
     ("projects", "home", "INTEGER NOT NULL DEFAULT 0"),
@@ -986,6 +988,7 @@ pub struct Store {
     memory: Arc<Memory>,
     path: Option<std::path::PathBuf>,
     cached_settings: Arc<Mutex<HashMap<String, String>>>,
+    shown_cache: Arc<ShownCache>,
 }
 
 #[derive(Clone)]
@@ -995,6 +998,7 @@ pub struct WeakStore {
     memory: std::sync::Weak<Memory>,
     path: Option<std::path::PathBuf>,
     cached_settings: std::sync::Weak<Mutex<HashMap<String, String>>>,
+    shown_cache: std::sync::Weak<ShownCache>,
 }
 
 impl WeakStore {
@@ -1005,6 +1009,7 @@ impl WeakStore {
             memory: self.memory.upgrade()?,
             path: self.path.clone(),
             cached_settings: self.cached_settings.upgrade()?,
+            shown_cache: self.shown_cache.upgrade()?,
         })
     }
 }
@@ -1017,6 +1022,7 @@ impl Store {
             memory: Arc::downgrade(&self.memory),
             path: self.path.clone(),
             cached_settings: Arc::downgrade(&self.cached_settings),
+            shown_cache: Arc::downgrade(&self.shown_cache),
         }
     }
 }
@@ -1500,6 +1506,7 @@ impl Store {
             memory: Arc::new(Memory::temporary()),
             path: Some(path.to_path_buf()),
             cached_settings: Arc::new(Mutex::new(HashMap::new())),
+            shown_cache: Arc::new(Mutex::new(HashMap::new())),
         };
         Ok(store)
     }
@@ -1647,6 +1654,7 @@ impl Store {
             memory: Arc::new(memory),
             path: dir.map(|d| d.join("agentbench.db")),
             cached_settings: Arc::new(Mutex::new(HashMap::new())),
+            shown_cache: Arc::new(Mutex::new(HashMap::new())),
         };
         if store.setting(WIRE_TRANSCRIPTS)?.is_none() {
             store.convert_native_transcripts()?;
@@ -4519,6 +4527,7 @@ impl Store {
             "UPDATE messages SET entry = ?1 WHERE id = ?2",
             params![serde_json::to_string(entry).unwrap_or_default(), id],
         )?;
+        self.shown_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(&session_id);
         Store::changed(&db, "message", session_id)
     }
 
@@ -4566,6 +4575,89 @@ impl Store {
             db.prepare("SELECT * FROM messages WHERE session_id = ?1 AND id > ?2 ORDER BY id")?;
         let rows = stmt.query_map(params![session_id, after], message_row)?;
         Ok(counted(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+    }
+
+    pub fn sessions_maybe_containing(&self, sessions: &[SessionId], needle: &str) -> Result<Option<std::collections::HashSet<SessionId>>> {
+        let lowered = needle.to_lowercase();
+        let plain = lowered.is_ascii() && !lowered.chars().any(|c| c.is_control() || c == '"' || c == '\\');
+        if !plain {
+            return Ok(None);
+        }
+        let pattern = format!("%{}%", lowered.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        let db = self.read_db();
+        let mut clauses = vec!["entry LIKE ?2 ESCAPE '\\'"];
+        if lowered.contains('k') {
+            clauses.push("instr(entry, char(8490)) > 0");
+        }
+        if lowered.contains('i') {
+            clauses.push("instr(entry, char(304)) > 0");
+        }
+        let mut stmt = db.prepare(&format!(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE session_id = ?1 AND ({}))",
+            clauses.join(" OR ")
+        ))?;
+        let mut found = std::collections::HashSet::new();
+        for session in sessions {
+            if stmt.query_row(params![session, pattern], |r| r.get::<_, bool>(0))? {
+                found.insert(*session);
+            }
+        }
+        Ok(Some(found))
+    }
+
+    pub fn shown_counts(&self, sessions: &[SessionId]) -> Result<HashMap<SessionId, usize>> {
+        let db = self.read_db();
+        let mut out = HashMap::new();
+        for session in sessions {
+            let (rows, last): (i64, Id) = db.query_row(
+                "SELECT count(*), COALESCE(max(id), 0) FROM messages WHERE session_id = ?1",
+                [session],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let cached = self.shown_cache.lock().unwrap_or_else(|e| e.into_inner()).get(session).copied();
+            let shown = match cached {
+                Some((r, l, shown)) if r == rows && l == last => shown,
+                Some((r, l, shown)) => {
+                    let added: i64 = db.query_row(
+                        "SELECT count(*) FROM messages WHERE session_id = ?1 AND id > ?2",
+                        params![session, l],
+                        |r| r.get(0),
+                    )?;
+                    if r + added == rows {
+                        shown + Store::shown_count_of(&db, *session, l)?
+                    } else {
+                        Store::shown_count_of(&db, *session, 0)?
+                    }
+                }
+                None => Store::shown_count_of(&db, *session, 0)?,
+            };
+            self.shown_cache.lock().unwrap_or_else(|e| e.into_inner()).insert(*session, (rows, last, shown));
+            out.insert(*session, shown);
+        }
+        Ok(out)
+    }
+
+    fn shown_count_of(db: &Connection, session: SessionId, after: Id) -> Result<usize> {
+        let blank = "' ' || char(9) || char(10) || char(11) || char(12) || char(13)";
+        let filled = format!(
+            "CASE json_type(v.value, '$.message.content') \
+             WHEN 'text' THEN trim(json_extract(v.value, '$.message.content'), {blank}) <> '' \
+             WHEN 'array' THEN EXISTS (SELECT 1 FROM json_each(v.value, '$.message.content') p \
+                 WHERE json_type(p.value, '$.text') = 'text' AND trim(json_extract(p.value, '$.text'), {blank}) <> '') \
+             ELSE 0 END"
+        );
+        let sql = format!(
+            "SELECT SUM(CASE WHEN m.entry LIKE '{{\"kind\":\"wire\"%' THEN (\
+                 SELECT COALESCE(SUM(CASE \
+                     WHEN json_extract(v.value, '$.said.as') = 'kept' THEN 0 \
+                     WHEN json_extract(v.value, '$.message.role') = 'system' THEN 1 \
+                     WHEN json_extract(v.value, '$.message.role') = 'assistant' THEN ({filled}) + COALESCE(json_array_length(v.value, '$.message.tool_calls'), 0) \
+                     WHEN json_extract(v.value, '$.message.role') = 'tool' THEN 0 \
+                     WHEN json_extract(v.value, '$.said.as') IN ('typed', 'diagnostics') THEN 1 \
+                     ELSE 0 END), 0) FROM json_each(m.entry, '$.messages') v) \
+                 ELSE 1 END) FROM messages m WHERE m.session_id = ?1 AND m.id > ?2"
+        );
+        Ok(db.query_row(&sql, params![session, after], |r| r.get::<_, Option<i64>>(0))?.unwrap_or(0) as usize)
     }
 
     pub fn replied_messages(&self, session_id: SessionId, after: Id) -> Result<Vec<Message>> {

@@ -661,7 +661,7 @@ pub fn human_wrote_after(store: &Store, session: &Session, at: i64) -> bool {
 }
 
 fn is_human(entry: &Entry) -> bool {
-    matches!(entry, Entry::User { from, .. } if from.is_empty())
+    matches!(entry, Entry::User { from, .. } if agentbench_core::notice::typed_by_user(from))
 }
 
 pub fn tell_user_driven_finish(runner: &Runner, session: &Session) {
@@ -715,7 +715,7 @@ pub fn human_ahead_of_supervisor(store: &Store, session: &Session) -> bool {
     let rows = agentbench_core::shown(&store.messages(session.id, 0).unwrap_or_default());
     let said = rows
         .iter()
-        .filter(|m| matches!(&m.entry, Entry::User { from, .. } if !from.is_empty()))
+        .filter(|m| matches!(&m.entry, Entry::User { from, .. } if !from.is_empty() && !from.iter().all(|f| f == "server")))
         .map(|m| m.created_at)
         .max()
         .unwrap_or(0);
