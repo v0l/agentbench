@@ -243,7 +243,6 @@ fn report(
     now: i64,
     reasons: &[String],
     note: &str,
-    takeover: &str,
 ) -> String {
     let mut out = format!(
         "\"{title}\"{issue}, model {model}{stuck}\n",
@@ -287,11 +286,14 @@ fn report(
     for l in results {
         out.push_str(&format!("  {l}\n"));
     }
-    out.push_str(&format!(
-        "Answer with the check_in tool, id={}, action continue, message (with `text`, sent to the worker) or escalate (stops it and starts a takeover on {takeover}, in the same worktree; the autopilot setting escalate_level picks it).",
-        session.id
-    ));
     out
+}
+
+fn answer_line(id: SessionId, level: agentbench_core::ModelLevel, model: &str) -> String {
+    format!(
+        "Answer with the check_in tool, id={id}, action continue, message (with `text`, sent to the worker) or escalate (stops it and starts a takeover on the {} level, model {model}, in the same worktree; the autopilot setting escalate_level picks it).",
+        level.as_str()
+    )
 }
 
 const STOP_POLLS_PER_LIMIT: u32 = 100;
@@ -542,8 +544,8 @@ impl Autopilot {
             hints.push(h);
         }
         let note = hints.iter().fold(note, |n, h| if n.is_empty() { format!("- {h}") } else { format!("{n}\n- {h}") });
-        let takeover = format!("the {} level, model {}", level.as_str(), takeover_model(&self.runner, session, level).1);
-        let body = report(session, first_on_issue, &t, &f, now, &reasons, &note, &takeover);
+        let mut body = report(session, first_on_issue, &t, &f, now, &reasons, &note);
+        body.push_str(&answer_line(session.id, level, &takeover_model(&self.runner, session, level).1));
         if stuck {
             if !fresh.is_empty() {
                 crate::process::stuck(store, session, &reasons);
