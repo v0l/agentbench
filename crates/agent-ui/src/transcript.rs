@@ -143,6 +143,7 @@ pub enum Action {
     Close,
     Jump(i64),
     Retry,
+    Discard,
 }
 
 pub enum Thumb {
@@ -629,6 +630,12 @@ fn outgoing(ui: &mut Ui, show: &mut Show, id: i64, text: &str, state: Delivery) 
                 paint_mark(ui, kind, tint);
             }
             Line::new().legend(&label).size(10.0).tint(tint).wrapped(ui);
+            if !matches!(state, Delivery::Sending) {
+                ui.add_space(10.0);
+                if legend_button(ui, id, "discard", "discard".into()) {
+                    action = Some(Action::Discard);
+                }
+            }
         });
         ui.add_space(2.0);
         if !text.is_empty() {

@@ -1,76 +1,10 @@
 use agentbench::App;
 use egui_kittest::Harness;
-use std::io::{Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 mod common;
 use common::*;
-
-const OPEN: u8 = 0;
-const DOWN: u8 = 1;
-const LOSE_THE_ACK: u8 = 2;
-
-struct Link {
-    url: String,
-    mode: Arc<AtomicU8>,
-}
-
-fn flaky(upstream: &str) -> Link {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = listener.local_addr().unwrap().to_string();
-    let mode = Arc::new(AtomicU8::new(OPEN));
-    let seen = mode.clone();
-    let upstream = upstream.to_string();
-    std::thread::spawn(move || {
-        for client in listener.incoming().flatten() {
-            if seen.load(Ordering::SeqCst) == DOWN {
-                let _ = client.shutdown(Shutdown::Both);
-                continue;
-            }
-            let Ok(up) = TcpStream::connect(&upstream) else { continue };
-            let mode = seen.clone();
-            let (mut from, mut to) = (client.try_clone().unwrap(), up.try_clone().unwrap());
-            let cut = client.try_clone().unwrap();
-            std::thread::spawn(move || {
-                let mut buf = vec![0u8; 1 << 20];
-                while let Ok(n) = from.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    match mode.load(Ordering::SeqCst) {
-                        DOWN => break,
-                        LOSE_THE_ACK if buf[..n].starts_with(b"POST /api/sessions/") => {
-                            let _ = to.write_all(&buf[..n]);
-                            std::thread::sleep(Duration::from_millis(400));
-                            mode.store(OPEN, Ordering::SeqCst);
-                            let _ = cut.shutdown(Shutdown::Both);
-                            break;
-                        }
-                        _ => {
-                            if to.write_all(&buf[..n]).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-                let _ = to.shutdown(Shutdown::Both);
-            });
-            let (mut from, mut to) = (up, client);
-            std::thread::spawn(move || {
-                let mut buf = vec![0u8; 1 << 20];
-                while let Ok(n) = from.read(&mut buf) {
-                    if n == 0 || to.write_all(&buf[..n]).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-    });
-    Link { url, mode }
-}
 
 fn wait(h: &mut Harness<'_, App>, what: &str, ok: impl Fn(&Harness<'_, App>) -> bool) {
     let start = Instant::now();

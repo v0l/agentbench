@@ -286,11 +286,14 @@ fn report(
     for l in results {
         out.push_str(&format!("  {l}\n"));
     }
-    out.push_str(&format!(
-        "Answer with the check_in tool, id={}, action continue, message (with `text`, sent to the worker) or escalate (stops it and starts a takeover on the top model in the same worktree).",
-        session.id
-    ));
     out
+}
+
+fn answer_line(id: SessionId, level: agentbench_core::ModelLevel, model: &str) -> String {
+    format!(
+        "Answer with the check_in tool, id={id}, action continue, message (with `text`, sent to the worker) or escalate (stops it and starts a takeover on the {} level, model {model}, in the same worktree; the autopilot setting escalate_level picks it).",
+        level.as_str()
+    )
 }
 
 const STOP_POLLS_PER_LIMIT: u32 = 100;
@@ -317,6 +320,16 @@ pub struct Takeover<'a> {
     pub why: &'a str,
 }
 
+fn takeover_model(runner: &Runner, session: &Session, level: agentbench_core::ModelLevel) -> (Option<String>, String) {
+    match runner.level_choice(&session.agent, session.project_id, level) {
+        Ok(c) => {
+            let name = c.session.clone().unwrap_or(c.quota);
+            (c.session, name)
+        }
+        Err(_) => (Some(level.as_str().to_string()), level.as_str().to_string()),
+    }
+}
+
 pub fn escalate(runner: &Runner, session: &Session, brief: &str, takeover: &Takeover) -> Result<Session, StoreError> {
     let store = runner.store();
     runner.refuse_lost_node(session.worktree_id)?;
@@ -330,13 +343,7 @@ pub fn escalate(runner: &Runner, session: &Session, brief: &str, takeover: &Take
             )));
         }
     }
-    let (model, model_name) = match runner.level_choice(&session.agent, session.project_id, takeover.level) {
-        Ok(c) => {
-            let name = c.session.clone().unwrap_or(c.quota);
-            (c.session, name)
-        }
-        Err(_) => (Some(takeover.level.as_str().to_string()), takeover.level.as_str().to_string()),
-    };
+    let (model, model_name) = takeover_model(runner, session, takeover.level);
     let worker: Option<Worker> = store.workers()?.into_iter().find(|w| w.session == session.id);
     if worker.is_some() {
         store.remove_worker(session.id)?;
@@ -369,15 +376,15 @@ pub fn escalate(runner: &Runner, session: &Session, brief: &str, takeover: &Take
     Ok(new)
 }
 
-impl Autopilot {
-    pub(crate) fn takeover_level(&self) -> agentbench_core::ModelLevel {
-        use agentbench_core::ModelLevel;
-        match self.store().setting(autopilot::ESCALATE_LEVEL).ok().flatten().as_deref().and_then(ModelLevel::parse) {
-            Some(ModelLevel::Low) => ModelLevel::Low,
-            _ => ModelLevel::Med,
-        }
+pub(crate) fn takeover_level(store: &Store) -> agentbench_core::ModelLevel {
+    use agentbench_core::ModelLevel;
+    match store.setting(autopilot::ESCALATE_LEVEL).ok().flatten().as_deref().and_then(ModelLevel::parse) {
+        Some(ModelLevel::Low) => ModelLevel::Low,
+        _ => ModelLevel::Med,
     }
+}
 
+impl Autopilot {
     pub(crate) fn escalate_after_rework(&self, w: &Worker, session: &Session, followup: &str, line: &str) -> bool {
         let store = self.store();
         let t = read_session(store, session);
@@ -388,7 +395,7 @@ impl Autopilot {
             followup.trim(),
             tried.join("\n")
         );
-        let level = self.takeover_level();
+        let level = takeover_level(store);
         let why = format!("the setting {} is on and the judge asked for a second follow-up", autopilot::ESCALATE_AFTER_REWORK);
         match escalate(&self.runner, session, &brief, &Takeover { level, why: &why }) {
             Ok(new) => {
@@ -523,7 +530,7 @@ impl Autopilot {
             })
             .unwrap_or(session.created_at);
         let escalating = stuck && !fresh.is_empty() && flag(store, autopilot::AUTO_ESCALATE);
-        let level = self.takeover_level();
+        let level = takeover_level(store);
         let note = if escalating {
             format!("Auto-escalate is on (setting {}): the session was stopped and a takeover started on the {} level because it was stuck: {}.", autopilot::AUTO_ESCALATE, level.as_str(), reasons.join("; "))
         } else {
@@ -537,7 +544,8 @@ impl Autopilot {
             hints.push(h);
         }
         let note = hints.iter().fold(note, |n, h| if n.is_empty() { format!("- {h}") } else { format!("{n}\n- {h}") });
-        let body = report(session, first_on_issue, &t, &f, now, &reasons, &note);
+        let mut body = report(session, first_on_issue, &t, &f, now, &reasons, &note);
+        body.push_str(&answer_line(session.id, level, &takeover_model(&self.runner, session, level).1));
         if stuck {
             if !fresh.is_empty() {
                 crate::process::stuck(store, session, &reasons);

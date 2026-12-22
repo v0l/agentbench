@@ -812,6 +812,32 @@ fn a_stored_row_hides_the_outbox_and_queued_copies_of_the_same_message() {
 }
 
 #[test]
+fn a_message_stuck_in_sent_is_discarded_from_the_chat_and_from_the_server_queue() {
+    for (tag, size) in [("desktop", [1280.0, 800.0]), ("phone", [390.0, 844.0])] {
+        let rig = rig_with(vec![Box::new(Holder)]);
+        let (mut a, _b, s) = two_windows("holder", size, &rig);
+        let text = "that pve node is thermal throttling";
+        a.state_mut().send_from_composer(s.id, text, Vec::new(), false, None);
+        until(&mut a, "the send to be accepted", |h| {
+            h.state().send_states(s.id) == [(text.to_string(), "sent".to_string())]
+        });
+        until(&mut a, "the queued line from the server", |h| {
+            h.state().overview().is_some_and(|o| o.sessions.iter().any(|x| x.id == s.id && !x.queued.is_empty()))
+        });
+        a.run_steps(3);
+        shot(&mut a, &format!("discard-before-{tag}"));
+        a.get_by_label("discard").click();
+        until(&mut a, "the server to drop it from its queue", |h| {
+            h.state().pending_sends(s.id) == 0
+                && h.state().overview().is_some_and(|o| o.sessions.iter().any(|x| x.id == s.id && x.queued.is_empty()))
+        });
+        a.run_steps(3);
+        shot(&mut a, &format!("discard-after-{tag}"));
+        assert_eq!(a.query_all_by_label_contains(text).count(), 0, "{tag}: nothing of it is left on screen");
+    }
+}
+
+#[test]
 fn every_interleaving_of_row_overview_and_frame_paints_one_entry() {
     let orders: [(&str, &[char]); 5] = [
         ("stored first then a frame then the stale overview", &['r', 'f', 's', 'f']),
@@ -2251,6 +2277,7 @@ fn new_chat_stays_blank_while_other_agents_work() {
     h.key_press(egui::Key::Enter);
     until(&mut h, "my chat", |h| h.state().open().is_some());
     let mine = rig.store.session(h.state().open().unwrap()).unwrap();
+    until(&mut h, "my message stored", |_| !rig.store.messages(mine.id, 0).unwrap().is_empty());
     let first = rig.store.messages(mine.id, 0).unwrap();
     assert!(matches!(&first[0].entry, Entry::User { text, .. } if text == "mine"), "{first:?}");
 }

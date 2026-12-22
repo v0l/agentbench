@@ -12,6 +12,76 @@ use std::time::{Duration, Instant};
 
 pub const TOKEN: &str = "test-token";
 
+pub const OPEN: u8 = 0;
+pub const DOWN: u8 = 1;
+pub const LOSE_THE_ACK: u8 = 2;
+pub const HOLD_POSTS: u8 = 3;
+
+pub struct Link {
+    pub url: String,
+    pub mode: std::sync::Arc<std::sync::atomic::AtomicU8>,
+}
+
+pub fn flaky(upstream: &str) -> Link {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicU8, Ordering};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = listener.local_addr().unwrap().to_string();
+    let mode = std::sync::Arc::new(AtomicU8::new(OPEN));
+    let seen = mode.clone();
+    let upstream = upstream.trim_start_matches("http://").trim_start_matches("https://").to_string();
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            if seen.load(Ordering::SeqCst) == DOWN {
+                let _ = client.shutdown(Shutdown::Both);
+                continue;
+            }
+            let Ok(up) = TcpStream::connect(&upstream) else { continue };
+            let mode = seen.clone();
+            let (mut from, mut to) = (client.try_clone().unwrap(), up.try_clone().unwrap());
+            let cut = client.try_clone().unwrap();
+            std::thread::spawn(move || {
+                let mut buf = vec![0u8; 1 << 20];
+                while let Ok(n) = from.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    while buf[..n].starts_with(b"POST ") && mode.load(Ordering::SeqCst) == HOLD_POSTS {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    match mode.load(Ordering::SeqCst) {
+                        DOWN => break,
+                        LOSE_THE_ACK if buf[..n].starts_with(b"POST /api/sessions/") => {
+                            let _ = to.write_all(&buf[..n]);
+                            std::thread::sleep(Duration::from_millis(400));
+                            mode.store(OPEN, Ordering::SeqCst);
+                            let _ = cut.shutdown(Shutdown::Both);
+                            break;
+                        }
+                        _ => {
+                            if to.write_all(&buf[..n]).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = to.shutdown(Shutdown::Both);
+            });
+            let (mut from, mut to) = (up, client);
+            std::thread::spawn(move || {
+                let mut buf = vec![0u8; 1 << 20];
+                while let Ok(n) = from.read(&mut buf) {
+                    if n == 0 || to.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    Link { url, mode }
+}
+
 pub struct Rig {
     pub url: String,
     pub store: Store,

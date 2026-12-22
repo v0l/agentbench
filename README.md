@@ -689,7 +689,7 @@ A worker on a model below the top level (anything but the `high` level) gets a
 commands with exit codes, last `test result:` lines and compactions. The
 supervisor answers with the `check_in` tool: `continue`, `message` (send text)
 or `escalate`, which stops the session and starts a takeover in the same
-worktree on the top model. A check_in is marked stuck, and sent at once and
+worktree on `escalate_level` (`low` or `med`, default `med`). A check_in is marked stuck, and sent at once and
 only once per signal, when the same test or build command failed
 `stuck_failed_runs` times in a row (3), a test that passed now fails,
 `stuck_compactions` compactions happened in one turn (2), or there was no commit

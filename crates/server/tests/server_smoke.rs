@@ -365,6 +365,7 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("code", "starts language servers"),
     ("projects", "every action needs a named project"),
     ("ctx", "every action needs a stored session"),
+    ("message", "every action needs a stored session"),
 ];
 
 const CLI_RUNS: &[(&str, &[&str])] = &[

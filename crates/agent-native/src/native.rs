@@ -730,7 +730,7 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "check_in",
-            "Supervisor chat only. Answer a check_in message about a running worker on a lower model: continue (leave it), message (send `text` to it) or escalate (stop it and start a takeover in the same worktree on the top model, with `text` as the reason). A check_in marked STUCK means repeated failing runs, a test that went from passing to failing, repeated compactions, or no commit while dirty files grow: a stuck worker goes to the top model at once.",
+            "Supervisor chat only. Answer a check_in message about a running worker on a lower model: continue (leave it), message (send `text` to it) or escalate (stop it and start a takeover in the same worktree on the autopilot's escalate_level, with `text` as the reason). A check_in marked STUCK means repeated failing runs, a test that went from passing to failing, repeated compactions, or no commit while dirty files grow: escalate a stuck worker at once.",
             object(
                 json!({
                     "id": string("The worker session id"),
@@ -970,7 +970,7 @@ fn agentbench_specs() -> Vec<Spec> {
                     "judge_unset_goals": json!({ "type": "boolean", "description": "Send you judge_issues messages listing backlog and todo issues with no goal, to judge against the vision with judge_issue (default on; a project can override it with set_automation)" }),
                     "auto_escalate": json!({ "type": "boolean", "description": "Escalate a stuck worker to the top model without waiting for you (default off)" }),
                     "escalate_after_rework": json!({ "type": "boolean", "description": "Start a takeover after a second needs_followup verdict on a session below the top model (default off)" }),
-                    "escalate_level": json!({ "type": "string", "description": "Level an automatic takeover runs on, low or med, never high (default: one step above the session's level, at most med)" }),
+                    "escalate_level": json!({ "type": "string", "description": "Level a takeover runs on, automatic or by check_in escalate, low or med, never high (default: med)" }),
                     "stuck_failed_runs": id("Same test or build command failing this many times in a row marks a check_in stuck"),
                     "stuck_compactions": id("Compactions in one turn that mark a check_in stuck"),
                     "stuck_no_commit_minutes": id("Minutes with no commit while dirty files grow that mark a check_in stuck"),
