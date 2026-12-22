@@ -13,6 +13,7 @@ agent = ["dep:agent-core", "dep:dirs", "dep:futures-util", "dep:tokio", "dep:req
 mcp = ["agent", "agent-core?/mcp"]
 web = ["agent", "agent-core?/web"]
 sandbox = ["agent", "agent-core?/sandbox"]
+testing = ["dep:egui_kittest", "dep:egui-wgpu"]
 
 [dependencies]
 egui_bench = { version = "0.10.0", features = ["markdown"] }
@@ -21,6 +22,8 @@ serde_json.workspace = true
 dirs = { version = "6", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 base64 = { version = "0.23", optional = true }
+egui_kittest = { version = "0.37", features = ["wgpu"], optional = true }
+egui-wgpu = { version = "0.37", optional = true }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
@@ -35,4 +38,5 @@ tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util"] }
 egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
 egui-wgpu = "0.37"
+pollster = "1"
 egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }

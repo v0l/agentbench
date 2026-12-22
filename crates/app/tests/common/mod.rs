@@ -356,39 +356,20 @@ pub fn gpu_setup() -> eframe::egui_wgpu::WgpuSetup {
 
 fn shared_gpu_setup() -> eframe::egui_wgpu::WgpuSetup {
     hold_gpu_lock();
-    static SHARED: std::sync::OnceLock<eframe::egui_wgpu::WgpuSetupExisting> =
-        std::sync::OnceLock::new();
-    SHARED
-        .get_or_init(|| {
-            let mut setup = egui_kittest::wgpu::default_wgpu_setup();
-            if let eframe::egui_wgpu::WgpuSetup::CreateNew(new) = &mut setup {
-                new.instance_descriptor.flags = eframe::egui_wgpu::wgpu::InstanceFlags::empty();
-                new.instance_descriptor.backends = eframe::egui_wgpu::wgpu::Backends::VULKAN;
-                if std::env::var_os("AGENTBENCH_UI_TESTS_HARDWARE").is_none() {
-                    new.native_adapter_selector = Some(std::sync::Arc::new(|adapters, _| {
-                        adapters
-                            .iter()
-                            .find(|a| a.get_info().device_type == eframe::egui_wgpu::wgpu::DeviceType::Cpu)
-                            .cloned()
-                            .ok_or_else(|| {
-                                "no software adapter: set VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json (or AGENTBENCH_UI_TESTS_HARDWARE=1 to use the GPU)".to_string()
-                            })
-                    }));
-                }
-            }
-            let state = egui_kittest::wgpu::create_render_state(
-                setup,
-                eframe::egui_wgpu::RendererOptions::PREDICTABLE,
-            );
-            eframe::egui_wgpu::WgpuSetupExisting {
-                instance: state.instance.clone(),
-                adapter: state.adapter.clone(),
-                device: state.device.clone(),
-                queue: state.queue.clone(),
-            }
-        })
-        .clone()
-        .into()
+    agent_ui::testing::shared_gpu_setup(|new| {
+        new.instance_descriptor.backends = eframe::egui_wgpu::wgpu::Backends::VULKAN;
+        if std::env::var_os("AGENTBENCH_UI_TESTS_HARDWARE").is_none() {
+            new.native_adapter_selector = Some(std::sync::Arc::new(|adapters, _| {
+                adapters
+                    .iter()
+                    .find(|a| a.get_info().device_type == eframe::egui_wgpu::wgpu::DeviceType::Cpu)
+                    .cloned()
+                    .ok_or_else(|| {
+                        "no software adapter: set VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json (or AGENTBENCH_UI_TESTS_HARDWARE=1 to use the GPU)".to_string()
+                    })
+            }));
+        }
+    })
 }
 
 fn wait_while_working<T, M: PartialEq>(

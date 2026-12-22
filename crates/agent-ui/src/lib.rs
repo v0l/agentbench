@@ -6,6 +6,8 @@ pub mod form;
 pub mod transcript;
 pub mod viewer;
 pub mod widgets;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 #[cfg(all(feature = "agent", not(target_arch = "wasm32")))]
 pub mod chat;

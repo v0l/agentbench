@@ -98,6 +98,7 @@ jni = "0.22"
 ndk-context = "0.1"
 
 [dev-dependencies]
+agent-ui = { workspace = true, default-features = false, features = ["testing"] }
 qrcode = { version = "0.14", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 egui_kittest = { version = "0.37", features = ["wgpu", "snapshot", "eframe"] }

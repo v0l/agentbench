@@ -190,6 +190,7 @@ dependencies = [
  "egui_bench",
  "egui_kittest",
  "futures-util",
+ "pollster 1.0.1",
  "reqwest",
  "rfd",
  "serde_json",
