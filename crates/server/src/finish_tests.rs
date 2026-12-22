@@ -2,11 +2,11 @@ use super::*;
 use agentbench_core::work::Sample;
 
 fn run(command: &str, output: &str, failed: bool) -> Run {
-    Run { command: command.into(), output: output.into(), failed, edit: false }
+    Run { command: command.into(), output: output.into(), failed, edit: false, running: false }
 }
 
 fn edit() -> Run {
-    Run { command: "edit_file".into(), output: String::new(), failed: false, edit: true }
+    Run { command: "edit_file".into(), output: String::new(), failed: false, edit: true, running: false }
 }
 
 fn green() -> Run {
@@ -32,6 +32,106 @@ fn a_gate_with_clippy_needs_a_green_clippy_run() {
     let both = [run(clippy, "Finished dev profile", false), green()];
     i.runs = &both;
     assert!(evaluate(&i).summary.missing().is_none());
+}
+
+fn tool(name: &str, input: serde_json::Value, output: &str, error: bool) -> Entry {
+    Entry::Tool { call_id: "c".into(), name: name.into(), input, output: Some(output.into()), error }
+}
+
+fn bash(command: &str, output: &str, error: bool) -> Entry {
+    tool("bash", serde_json::json!({"command": command}), output, error)
+}
+
+fn background(command: &str, handle: &str) -> Entry {
+    let started = format!("started in the background as {handle}. bash_output {handle} reads what it prints");
+    tool("bash", serde_json::json!({"command": command, "background": true}), &started, false)
+}
+
+fn job_read(handle: &str, output: &str) -> Entry {
+    tool("bash_output", serde_json::json!({"handle": handle, "until": "exit"}), output, false)
+}
+
+fn edited() -> Entry {
+    tool("edit_file", serde_json::json!({"path": "a.rs"}), "ok", false)
+}
+
+const OK: &str = "test result: ok. 3 passed; 0 failed";
+const RED: &str = "test result: FAILED. 0 passed; 1 failed";
+
+fn summary(entries: Vec<Entry>) -> Check {
+    summary_check(Some("cargo test"), &runs_from(entries))
+}
+
+fn assert_passed(entries: Vec<Entry>) {
+    let check = summary(entries);
+    assert!(matches!(check, Check::Passed(_)), "{check:?}");
+}
+
+fn assert_sent_back(entries: Vec<Entry>, why: &str) {
+    let check = summary(entries);
+    assert!(check.missing().is_some_and(|m| m.contains(why)), "{check:?}");
+}
+
+#[test]
+fn a_background_run_read_with_bash_output_counts_from_its_start() {
+    let gate = "cargo test && cargo clippy";
+    assert_passed(vec![
+        bash(gate, &format!("{RED}\n[exit 101 in 1.0s]"), true),
+        edited(),
+        background(gate, "job-1"),
+        job_read("job-1", "Compiling\n[job-1 still running after 5s]"),
+        job_read("job-1", &format!("{OK}\n[job-1 exited 0]")),
+    ]);
+    assert_sent_back(vec![background(gate, "job-1"), edited(), job_read("job-1", &format!("{OK}\n[job-1 exited 0]"))], "edited after");
+    assert_sent_back(vec![background(gate, "job-1"), job_read("job-1", &format!("{OK}\n[job-1 exited 101]"))], "failed");
+    assert_sent_back(vec![background(gate, "job-1"), job_read("job-1", &format!("{OK}\n[job-1 still running after 5s]"))], "still running");
+    assert_passed(vec![
+        background(gate, "job-1"),
+        job_read("job-1", OK),
+        job_read("job-1", "Finished\n[job-1 exited 0]"),
+    ]);
+}
+
+#[test]
+fn a_redirected_or_detached_run_counts_when_its_log_is_read() {
+    let gate = "cargo test && cargo clippy";
+    let red = bash(gate, &format!("{RED}\n[exit 101 in 1.0s]"), true);
+    let read = |command: &str| bash(command, &format!("{OK}\n[exit 0 in 0.1s]"), false);
+    for (launch, later) in [
+        ("(cargo test && cargo clippy) > /tmp/t.log 2>&1", read("tail -5 /tmp/t.log")),
+        ("setsid nohup cargo test >/tmp/t.log 2>&1 &", read("grep 'test result' /tmp/t.log | head")),
+        ("setsid bash -c 'cargo test &> /tmp/t.log' &", read("cat /tmp/t.log")),
+        ("cargo test 2>&1 | tee /tmp/t.log | tail -1", read("tail /tmp/t.log")),
+        ("cargo test >> /tmp/t.log", tool("read_file", serde_json::json!({"path": "/tmp/t.log"}), OK, false)),
+    ] {
+        let entries = vec![red.clone(), edited(), bash(launch, "[exit 0 in 0.1s]", false), later.clone()];
+        assert_passed(entries);
+        assert_sent_back(vec![bash(launch, "[exit 0 in 0.1s]", false), edited(), later], "edited after");
+    }
+    assert_passed(vec![background("cargo test > /tmp/t.log", "job-2"), read("tail /tmp/t.log")]);
+    assert_sent_back(
+        vec![bash("cargo test > /tmp/t.log", "", false), bash("tail /tmp/t.log", RED, false)],
+        "failed",
+    );
+}
+
+#[test]
+fn a_background_gate_with_clippy_passes_once_it_exits_cleanly() {
+    let gate = "cargo test && cargo clippy";
+    let runs = runs_from(vec![
+        bash(gate, &format!("{RED}\n[exit 101 in 1.0s]"), true),
+        background(gate, "job-1"),
+        job_read("job-1", &format!("{OK}\n[job-1 exited 0]")),
+    ]);
+    let check = summary_check(Some(gate), &runs);
+    assert!(matches!(check, Check::Passed(_)), "{check:?}");
+}
+
+#[test]
+fn a_run_chained_to_an_edit_counts_after_the_edit() {
+    let then = |out: &str, error| tool("edit_file", serde_json::json!({"path": "a.rs", "then": "cargo test && cargo clippy"}), out, error);
+    assert_passed(vec![then(OK, false)]);
+    assert_sent_back(vec![then(RED, true)], "failed");
 }
 
 #[test]

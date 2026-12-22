@@ -293,3 +293,13 @@ fn shares_are_the_three_parts_of_the_active_time() {
     assert_eq!(shares(&split), Some((50, 20, 10)));
     assert_eq!(shares(&crate::work::ToolSplit::default()), None);
 }
+
+#[test]
+fn output_files_and_detached_commands_are_read_from_the_command_line() {
+    for command in ["t > /tmp/l", "t 2>>/tmp/l", "t &> /tmp/l", "t 2>&1 | tee -a /tmp/l | tail", "bash -c 't >/tmp/l 2>&1'"] {
+        assert_eq!(output_files(command), ["/tmp/l"], "{command}");
+    }
+    assert!(output_files("t 2>&1 >/dev/null < in").is_empty());
+    assert!(detaches("setsid t") && detaches("nohup t") && detaches("t & echo"));
+    assert!(!detaches("a && b 2>&1 &> c"));
+}

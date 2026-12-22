@@ -745,19 +745,17 @@ pub(crate) fn diff_summary(store: &Store, session: &Session) -> String {
 
 fn test_runs(store: &Store, session: agentbench_core::SessionId) -> Vec<String> {
     let mut runs = Vec::new();
-    for m in agentbench_core::shown(&store.messages(session, 0).unwrap_or_default()) {
-        let Entry::Tool { input, output, error, .. } = m.entry else { continue };
-        let Some(command) = input.get("command").and_then(|c| c.as_str()) else { continue };
-        if !command.contains("test") {
+    for run in crate::finish::runs_of(store, session) {
+        if run.edit || !run.command.contains("test") {
             continue;
         }
-        let out = output.unwrap_or_default();
+        let out = run.output;
         let tail: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).rev().take(4).collect();
         let tail: Vec<&str> = tail.into_iter().rev().collect();
         runs.push(format!(
             "$ {}{}\n{}",
-            clip(command, 200),
-            if error { " (tool error)" } else { "" },
+            clip(&run.command, 200),
+            if run.running { " (no result read)" } else if run.failed { " (failed)" } else { "" },
             tail.iter().map(|l| format!("  {}", clip(l, 200))).collect::<Vec<_>>().join("\n")
         ));
     }
