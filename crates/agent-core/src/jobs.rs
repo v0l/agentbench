@@ -187,6 +187,25 @@ pub mod scope {
     }
 }
 
+pub const KERNEL_KILL_PREFIX: &str = "killed by the kernel";
+
+pub fn kill_note(
+    by_cap: Option<u64>,
+    own_watcher_silent: bool,
+    stopped: bool,
+    cap_mb: u64,
+    kernel_note: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if stopped {
+        return None;
+    }
+    let used = by_cap?;
+    own_watcher_silent
+        .then(kernel_note)
+        .flatten()
+        .or_else(|| Some(format!("killed: used {} MB, over memory_mb {cap_mb}", used.max(cap_mb))))
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -326,14 +345,12 @@ impl Jobs {
             for r in readers {
                 let _ = tokio::time::timeout(Duration::from_secs(2), r).await;
             }
-            let slice_oom = by_cap
-                .filter(|_| over.is_none() && !lock(&watch_out).stopped)
-                .and_then(|_| crate::slicemem::killed_note_since(oom_before, cap));
-            if let Some(note) = slice_oom {
-                lock(&watch_out).killed = Some(note);
-            } else if let Some(used) = by_cap.filter(|_| !lock(&watch_out).stopped) {
-                lock(&watch_out).killed =
-                    Some(format!("killed: used {} MB, over memory_mb {cap}", used.max(cap)));
+            let stopped = lock(&watch_out).stopped;
+            let note = kill_note(by_cap, over.is_none(), stopped, cap, || {
+                crate::slicemem::killed_note_since(oom_before, cap)
+            });
+            if note.is_some() {
+                lock(&watch_out).killed = note;
             }
             lock(&watch_out).exit = Some(exit_code(status));
             watch_woke.notify_waiters();
@@ -672,6 +689,19 @@ mod tests {
         Confine::Open { env: Vec::new() }
     }
 
+    #[test]
+    fn a_kernel_kill_before_the_watcher_reports_the_kernel_text() {
+        let kernel = || Some(format!("{KERNEL_KILL_PREFIX}: the workers slice is out of memory"));
+        let note = kill_note(Some(64), true, false, 64, kernel).unwrap();
+        assert!(note.starts_with(KERNEL_KILL_PREFIX), "{note}");
+        let own = kill_note(Some(300), false, false, 64, kernel).unwrap();
+        assert_eq!(own, "killed: used 300 MB, over memory_mb 64");
+        let quiet = kill_note(Some(64), true, false, 64, || None).unwrap();
+        assert_eq!(quiet, "killed: used 64 MB, over memory_mb 64");
+        assert_eq!(kill_note(Some(64), true, true, 64, kernel), None);
+        assert_eq!(kill_note(None, true, false, 64, kernel), None);
+    }
+
     #[tokio::test]
     async fn a_background_job_over_its_memory_cap_is_killed_and_says_so() {
         let jobs = Jobs::default();
@@ -688,7 +718,8 @@ mod tests {
                 .output_until(SID, &h, Duration::from_secs(30), Some(&Until::Exit), &stop)
                 .await
                 .unwrap();
-            assert!(out.contains("killed: used") && out.contains("over memory_mb 64"), "{scoped} {out}");
+            let own = out.contains("killed: used") && out.contains("over memory_mb 64");
+            assert!(own || out.contains(KERNEL_KILL_PREFIX), "{scoped} {out}");
         }
     }
 
