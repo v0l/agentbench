@@ -73,6 +73,16 @@ fn texts(shape: &egui::epaint::Shape, clip: egui::Rect, out: &mut Vec<Text>) {
     }
 }
 
+fn label_at(h: &Harness<'static, App>, r: egui::Rect) -> String {
+    h.root()
+        .children_recursive()
+        .find(|n| n.accesskit_node().bounding_box().is_some() && n.rect() == r)
+        .map(|n| {
+            format!("{:?} {:?}", n.accesskit_node().role(), n.accesskit_node().label().unwrap_or_default())
+        })
+        .unwrap_or_else(|| "unlabelled".into())
+}
+
 fn problems(h: &Harness<'static, App>, s: Size) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     let [w, hgt] = s.size;
@@ -175,7 +185,7 @@ fn problems(h: &Harness<'static, App>, s: Size) -> Vec<(&'static str, String)> {
             }
             let x = a.intersect(*b);
             if x.width() > 2.0 && x.height() > 2.0 && !a.contains_rect(*b) && !b.contains_rect(*a) {
-                out.push(("overlap", format!("{a:?} and {b:?}")));
+                out.push(("overlap", format!("{} {a:?} and {} {b:?}", label_at(h, *a), label_at(h, *b))));
             }
         }
     }
