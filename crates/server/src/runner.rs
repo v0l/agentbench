@@ -3765,6 +3765,21 @@ mod tests {
         wait_idle(&runner, s.id).await;
     }
 
+    #[tokio::test]
+    async fn a_queued_message_the_turn_never_read_is_reported_not_sent_under_its_id() {
+        let (runner, s) = setup(script_agent("slow", r#"echo '{"text":"working"}'; sleep 30"#));
+        runner.send(&s, "go").unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        runner.send_reply(&s, "that pve node is hot", &[], false, None, Some("c-1")).unwrap();
+        assert!(runner.interrupt_by(s.id, StopBy::User));
+        wait_idle(&runner, s.id).await;
+        let rows = runner.store().messages(s.id, 0).unwrap();
+        let linked = runner.store().client_ids_of(s.id, &rows.iter().map(|m| m.id).collect::<Vec<_>>()).unwrap();
+        let row = rows.iter().find(|m| linked.get(&m.id).is_some_and(|ids| ids == &["c-1"]));
+        let row = row.unwrap_or_else(|| panic!("no row names the dropped message: {rows:?}"));
+        assert!(matches!(&row.entry, Entry::Notice { text } if text.starts_with("not sent, ")), "{:?}", row.entry);
+    }
+
     struct Steerable;
 
     #[async_trait]
