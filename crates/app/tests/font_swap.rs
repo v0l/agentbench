@@ -23,7 +23,7 @@ fn step_until(h: &mut egui_kittest::Harness<'static, agentbench::App>, what: &st
 
 #[test]
 fn the_header_does_not_move_when_the_slow_font_scan_finishes() {
-    agentbench::app::slow_font_scan_for_test(3000);
+    agentbench::app::hold_font_scan_for_test();
     let rig = rig();
     let session =
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
@@ -41,6 +41,7 @@ fn the_header_does_not_move_when_the_slow_font_scan_finishes() {
     assert!(!h.state().fonts_settled(), "the font scan was not slow enough to test");
     h.run_steps(3);
     let before = h.state().transcript_view_top(session.id);
+    agentbench::app::release_font_scan_for_test();
     step_until(&mut h, "the fonts", |h| h.state().fonts_settled());
     h.run_steps(3);
     let after = h.state().transcript_view_top(session.id);

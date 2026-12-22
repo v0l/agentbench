@@ -5467,7 +5467,7 @@ impl App {
     }
 }
 
-static SLOW_FONT_SCAN_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static HOLD_FONT_SCAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static FAIL_FONT_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -5481,8 +5481,12 @@ pub fn fail_font_scan_for_test() {
     FAIL_FONT_SCAN.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-pub fn slow_font_scan_for_test(ms: u64) {
-    SLOW_FONT_SCAN_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+pub fn hold_font_scan_for_test() {
+    HOLD_FONT_SCAN.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn release_font_scan_for_test() {
+    HOLD_FONT_SCAN.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Scan the installed fonts off the UI thread; the window draws with egui's own until it is done.
@@ -5493,9 +5497,8 @@ fn scan_fonts(ctx: &egui::Context) -> Option<std::sync::mpsc::Receiver<Installed
     let (tx, rx) = std::sync::mpsc::channel();
     let ctx = ctx.clone();
     crate::spawn_blocking(move || {
-        let lag = SLOW_FONT_SCAN_MS.load(std::sync::atomic::Ordering::Relaxed);
-        if lag > 0 {
-            std::thread::sleep(Duration::from_millis(lag));
+        while HOLD_FONT_SCAN.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
         }
         if FAIL_FONT_SCAN.load(std::sync::atomic::Ordering::Relaxed) {
             drop(tx);
