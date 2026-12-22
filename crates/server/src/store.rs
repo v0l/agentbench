@@ -441,7 +441,9 @@ pub(crate) fn schema_steps() -> &'static [&'static str] {
     SCHEMA
 }
 
-static SHOWN_COUNTS: std::sync::LazyLock<Mutex<HashMap<SessionId, (i64, Id, usize)>>> =
+type ShownCache = Mutex<HashMap<SessionId, (i64, Id, usize)>>;
+
+static SHOWN_COUNTS: std::sync::LazyLock<ShownCache> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
