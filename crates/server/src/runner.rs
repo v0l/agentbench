@@ -3095,8 +3095,9 @@ impl OpenGuard {
 
 impl Drop for OpenGuard {
     fn drop(&mut self) {
-        self.runner.approvals.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
         self.abandon();
+        self.runner.approvals.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
+        self.runner.changed.notify_waiters();
     }
 }
 
@@ -3307,6 +3308,24 @@ impl Io for Sink {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn a_proposal_stays_listed_as_open_until_its_closing_is_recorded() {
+        let (runner, s) = setup(script_agent("echo", "read p"));
+        let approval = agentbench_core::Approval::default();
+        let open = Entry::Approval { id: "a1".into(), approval: Box::new(approval.clone()), decision: None, at: 1 };
+        runner.store.add_message(s.id, &open).unwrap();
+        runner.approvals.lock().unwrap().insert("a1".into(), Default::default());
+        let guard = super::OpenGuard { runner: runner.clone(), id: "a1".into(), session: s.id, approval };
+        let writer = runner.store.db_for_test();
+        let closing = std::thread::spawn(move || drop(guard));
+        std::thread::sleep(Duration::from_millis(200));
+        let listed = runner.open_approvals().len();
+        drop(writer);
+        closing.join().unwrap();
+        assert_eq!(listed, 1, "taken off the open list before its closing was written");
+        assert!(runner.open_approvals().is_empty());
+    }
+
     #[test]
     fn every_harness_notice_the_runner_and_agent_produce_classifies_as_a_notice() {
         use super::{Deferred, digest_of, restart_note};

@@ -11,6 +11,11 @@ const NOTHING_HAPPENS_OR_TIMED: &[(&str, &str, &str)] = &[
         "assert_eq!(h.state().nodes_shown(), 0);",
         "asserts that nothing appears: the missing endpoint is polled forever so no wait can end, and a fixed look cannot hide a failure",
     ),
+    (
+        "font_stills.rs",
+        "assert_eq!(h.state().header_bottoms()[0], 0.0, \"the header painted before the fonts arrived\");",
+        "asserts that nothing paints while the font scan is held by the test: no state can end the wait",
+    ),
 ];
 
 fn allowed(file: &str, source_line: &str) -> bool {
