@@ -60,7 +60,8 @@ pub fn killed_text(mem: &SliceMemory, others: &[(String, u64)]) -> String {
     let names: Vec<String> = biggest.iter().take(3).map(|(n, b)| format!("{n} {b} bytes")).collect();
     let list = if names.is_empty() { String::new() } else { format!(": the biggest are {}", names.join(", ")) };
     format!(
-        "killed by the kernel: the workers slice is out of memory ({} of {max} bytes, {} other scopes{list}). This is a capacity limit, not your command: wait for other jobs to finish or lower RUST_TEST_THREADS, do not retry at once",
+        "{}: the workers slice is out of memory ({} of {max} bytes, {} other scopes{list}). This is a capacity limit, not your command: wait for other jobs to finish or lower RUST_TEST_THREADS, do not retry at once",
+        crate::jobs::KERNEL_KILL_PREFIX,
         mem.current,
         others.len()
     )
