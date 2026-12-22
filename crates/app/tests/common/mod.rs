@@ -322,7 +322,11 @@ fn rig_model_full(
 
 static UI_LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
 
+static PROGRESS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static COMPLETED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn beat() {
+    PROGRESS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Some(file) = UI_LOCK.get() {
         let _ = file.set_modified(std::time::SystemTime::now());
     }
@@ -368,26 +372,59 @@ fn shared_gpu_setup() -> eframe::egui_wgpu::WgpuSetup {
     })
 }
 
-pub fn lock_within(file: std::fs::File, ceiling: Duration) -> Result<std::fs::File, String> {
+fn wait_while_working<T, M: PartialEq>(
+    ceiling: Duration,
+    pause: Duration,
+    mut mark: impl FnMut() -> M,
+    mut attempt: impl FnMut() -> Option<T>,
+) -> Option<T> {
     let mut start = Instant::now();
-    let mut beaten = None;
+    let mut seen = None;
     loop {
-        let now = file.metadata().and_then(|m| m.modified()).ok();
-        if now != beaten {
-            beaten = now;
+        let now = Some(mark());
+        if now != seen {
+            seen = now;
             start = Instant::now();
         }
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(e)) => return Err(format!("the ui test lock failed: {e}")),
+        if let Some(got) = attempt() {
+            COMPLETED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Some(got);
         }
         if start.elapsed() >= ceiling {
-            return Err(format!(
-                "timed out after {ceiling:?} waiting for the shared ui test lock held by another test binary that made no progress"
-            ));
+            return None;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(pause);
+    }
+}
+
+fn progress() -> usize {
+    PROGRESS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub fn settled_within<T>(ceiling: Duration, attempt: impl FnMut() -> Option<T>) -> Option<T> {
+    wait_while_working(ceiling, Duration::ZERO, || COMPLETED.load(std::sync::atomic::Ordering::SeqCst), attempt)
+}
+
+pub fn lock_within(file: std::fs::File, ceiling: Duration) -> Result<std::fs::File, String> {
+    let mut beaten = None;
+    let holder_beat = || {
+        let now = file.metadata().and_then(|m| m.modified()).ok();
+        if beaten.is_some_and(|before| before != now) {
+            beat();
+        }
+        beaten = Some(now);
+        now
+    };
+    let taken = wait_while_working(ceiling, Duration::from_millis(50), holder_beat, || match file.try_lock() {
+        Ok(()) => Some(Ok(())),
+        Err(std::fs::TryLockError::WouldBlock) => None,
+        Err(std::fs::TryLockError::Error(e)) => Some(Err(format!("the ui test lock failed: {e}"))),
+    });
+    match taken {
+        Some(result) => result.map(|()| file),
+        None => Err(format!(
+            "timed out after {ceiling:?} waiting for the shared ui test lock held by another test binary that made no progress"
+        )),
     }
 }
 
@@ -396,32 +433,24 @@ pub fn mutex_within<'a, T>(
     what: &str,
     ceiling: Duration,
 ) -> Result<std::sync::MutexGuard<'a, T>, String> {
-    let start = Instant::now();
-    loop {
-        match mutex.try_lock() {
-            Ok(guard) => return Ok(guard),
-            Err(std::sync::TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => {}
-        }
-        if start.elapsed() >= ceiling {
-            return Err(format!("timed out after {ceiling:?} waiting for {what}, held by another test"));
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let guard = wait_while_working(ceiling, Duration::from_millis(20), progress, || match mutex.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    })
+    .ok_or_else(|| {
+        format!("timed out after {ceiling:?} waiting for {what}, held by another test that made no progress")
+    })?;
+    beat();
+    Ok(guard)
 }
 
 pub fn take_permit_within(permits: &std::sync::atomic::AtomicI64, ceiling: Duration) -> bool {
-    let waiting = Instant::now();
-    while permits
-        .try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |p| (p > 0).then(|| p - 1))
-        .is_err()
-    {
-        if waiting.elapsed() >= ceiling {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    true
+    use std::sync::atomic::Ordering::SeqCst;
+    wait_while_working(ceiling, Duration::from_millis(1), progress, || {
+        permits.try_update(SeqCst, SeqCst, |p| (p > 0).then(|| p - 1)).ok()
+    })
+    .is_some()
 }
 
 pub fn build_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -504,19 +533,21 @@ impl Default for Cfg {
 
 pub fn harness_cfg(storage: Vec<(String, String)>, cfg: Cfg) -> Harness<'static, App> {
     let mut h = harness_unsettled(storage, cfg);
-    let start = Instant::now();
-    while !h.state().fonts_settled() {
-        assert!(start.elapsed() < wait_ceiling(), "the fonts never settled");
+    let settled = settled_within(wait_ceiling(), || {
+        if h.state().fonts_settled() {
+            return Some(());
+        }
         h.step();
         std::thread::sleep(Duration::from_millis(10));
-    }
+        None
+    });
+    assert!(settled.is_some(), "the fonts never settled");
     h.run_steps(3);
     h
 }
 
 pub fn harness_unsettled(storage: Vec<(String, String)>, cfg: Cfg) -> Harness<'static, App> {
     let _build = build_lock();
-    beat();
     let mut h = Harness::builder()
         .with_size(cfg.size)
         .with_pixels_per_point(cfg.ppp)
@@ -565,26 +596,30 @@ fn timed_out(h: &Harness<'_, App>, what: &str, frames: u32) -> String {
 }
 
 pub fn until(h: &mut Harness<'_, App>, what: &str, ok: impl Fn(&Harness<'_, App>) -> bool) {
-    let start = Instant::now();
     let mut frames = 0;
     let watch = watch_steps(what);
-    while !ok(h) {
-        assert!(start.elapsed() < wait_ceiling(), "{}", timed_out(h, what, frames));
+    let met = settled_within(wait_ceiling(), || {
+        if ok(h) {
+            return Some(());
+        }
         h.step();
         watch.frame();
         frames += 1;
         std::thread::sleep(Duration::from_millis(30));
-    }
+        None
+    });
+    assert!(met.is_some(), "{}", timed_out(h, what, frames));
     h.run_steps(3);
 }
 
 pub fn until_quiet(h: &mut Harness<'_, App>, what: &str, ok: impl Fn(&Harness<'_, App>) -> bool) {
-    let start = Instant::now();
     let mut quiet = 0;
     let mut frames = 0;
     let watch = watch_steps(what);
-    while !ok(h) {
-        assert!(start.elapsed() < wait_ceiling(), "{}", timed_out(h, what, frames));
+    let met = settled_within(wait_ceiling(), || {
+        if ok(h) {
+            return Some(());
+        }
         h.step();
         watch.frame();
         frames += 1;
@@ -596,7 +631,9 @@ pub fn until_quiet(h: &mut Harness<'_, App>, what: &str, ok: impl Fn(&Harness<'_
         if quiet < 3 {
             std::thread::sleep(Duration::from_millis(30));
         }
-    }
+        None
+    });
+    assert!(met.is_some(), "{}", timed_out(h, what, frames));
     h.run_steps(3);
 }
 
@@ -606,17 +643,20 @@ pub fn until_refreshing(
     session: agentbench_core::SessionId,
     ok: impl Fn(&Harness<'_, App>) -> bool,
 ) {
-    let start = Instant::now();
     let mut frames = 0;
     let watch = watch_steps(what);
-    while !ok(h) {
-        assert!(start.elapsed() < wait_ceiling(), "{}", timed_out(h, what, frames));
+    let met = settled_within(wait_ceiling(), || {
+        if ok(h) {
+            return Some(());
+        }
         frames += 1;
         h.state_mut().refresh_chat_for_test(session);
         h.step();
         watch.frame();
         std::thread::sleep(Duration::from_millis(30));
-    }
+        None
+    });
+    assert!(met.is_some(), "{}", timed_out(h, what, frames));
     h.run_steps(3);
 }
 
@@ -961,11 +1001,9 @@ pub fn give_usage(rig: &Rig) -> agentbench_core::Session {
 }
 
 pub fn click_settled(h: &mut Harness<'_, App>, label: &str) {
-    let start = Instant::now();
     let mut last = None;
     let mut still = 0;
-    while still < 5 {
-        assert!(start.elapsed() < Duration::from_secs(60), "{label} never held still");
+    let held = settled_within(Duration::from_secs(60), || {
         h.step();
         std::thread::sleep(Duration::from_millis(20));
         let now = h.query_by_label(label).map(|n| n.rect());
@@ -975,17 +1013,17 @@ pub fn click_settled(h: &mut Harness<'_, App>, label: &str) {
             still = 0;
         }
         last = now;
-    }
+        (still >= 5).then_some(())
+    });
+    assert!(held.is_some(), "{label} never held still");
     click_label(h, label);
 }
 
 pub fn run_settled(h: &mut Harness<'_, App>, frames: usize) {
     h.run_steps(frames);
-    let start = Instant::now();
     let mut quiet = 0;
     let watch = watch_steps("the requests to settle");
-    while quiet < 3 {
-        assert!(start.elapsed() < wait_ceiling(), "the requests never settled");
+    let settled = settled_within(wait_ceiling(), || {
         h.step();
         watch.frame();
         if !h.state().timed_request_in_flight() {
@@ -994,7 +1032,9 @@ pub fn run_settled(h: &mut Harness<'_, App>, frames: usize) {
             quiet = 0;
             std::thread::sleep(Duration::from_millis(30));
         }
-    }
+        (quiet >= 3).then_some(())
+    });
+    assert!(settled.is_some(), "the requests never settled");
 }
 
 pub fn click_label(h: &mut Harness<'_, App>, label: &str) {
@@ -1015,11 +1055,9 @@ fn composer_near(h: &Harness<'_, App>, at: egui::Pos2) -> Option<egui::Rect> {
 
 pub fn focus_composer(h: &mut Harness<'_, App>, x: f32, y: f32) -> egui::Pos2 {
     let at = egui::pos2(x, y);
-    let start = Instant::now();
     let mut last = None;
     let mut still = 0;
-    while still < 3 {
-        assert!(start.elapsed() < wait_ceiling(), "no text field ever held still near ({x}, {y})");
+    let held = settled_within(wait_ceiling(), || {
         h.step();
         std::thread::sleep(Duration::from_millis(20));
         let now = composer_near(h, at);
@@ -1029,7 +1067,9 @@ pub fn focus_composer(h: &mut Harness<'_, App>, x: f32, y: f32) -> egui::Pos2 {
             still = 0;
         }
         last = now;
-    }
+        (still >= 3).then_some(())
+    });
+    assert!(held.is_some(), "no text field ever held still near ({x}, {y})");
     let to = last.unwrap().center();
     click(h, to.x, to.y);
     until(h, "the text field under the click to take focus", |h| text_fields(h).any(|n| n.is_focused()));
