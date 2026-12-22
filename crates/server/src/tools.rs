@@ -1388,7 +1388,7 @@ impl Api for StoreApi {
                         &s.messages(x.id, 0).map_err(|e| e.0)?,
                     )
                     .into_iter()
-                    .filter(|m| matches!(m.entry, Entry::User { .. }))
+                    .filter(|m| matches!(&m.entry, Entry::User { from, .. } if agentbench_core::notice::typed_by_user(from)))
                     .map(|m| json!({ "at": m.created_at, "text": clip(m.entry.text(), 600) }))
                     .collect();
                     if asks.is_empty() {
@@ -3229,6 +3229,7 @@ mod tests {
         s.add_message(a.id, &Entry::user("fix the login bug")).unwrap();
         s.add_message(b.id, &Entry::user("add dark mode")).unwrap();
         s.add_message(b.id, &Entry::Assistant { text: "on it".into() }).unwrap();
+        s.add_message(a.id, &Entry::User { text: "The server restarted at 10:00 UTC; continue".into(), attachments: Vec::new(), from: vec!["server".into()] }).unwrap();
         let api = StoreApi::new(s.clone());
 
         let all = api.call("list_sessions", &json!({}), boss.id).unwrap();
@@ -3241,6 +3242,7 @@ mod tests {
             .flat_map(|x| x["asks"].as_array().unwrap().iter().map(|a| a["text"].as_str().unwrap()))
             .collect();
         assert!(texts.contains(&"fix the login bug") && texts.contains(&"add dark mode"));
+        assert!(!texts.iter().any(|t| t.starts_with("The server restarted")), "{texts:?}");
         let only = api.call("user_asks", &json!({"project": q.id}), boss.id).unwrap();
         assert_eq!(only.as_array().unwrap().len(), 1);
 

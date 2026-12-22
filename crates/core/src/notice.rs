@@ -18,6 +18,10 @@ pub fn source_of(message: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+pub fn typed_by_user(from: &[String]) -> bool {
+    from.is_empty() || from.iter().any(|f| f.split_whitespace().next() == Some(USER_SOURCE))
+}
+
 pub fn with_source(mut message: serde_json::Value, from: &[String]) -> serde_json::Value {
     if !from.is_empty() && message.is_object() {
         message[SOURCE_KEY] = serde_json::json!(from);
