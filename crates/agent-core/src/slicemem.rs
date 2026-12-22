@@ -313,7 +313,7 @@ mod tests {
         }
         sh(&["systemctl", "--user", "set-property", "ab-test.slice", "MemoryMax=64M"]);
         let before = read_dir(&dir).unwrap().oom_kill;
-        let run = sh(&["systemd-run", "--user", &unit, "--slice=ab-test.slice", "-p", "MemoryMax=64M", "--scope", "--quiet", "tail", "/dev/zero"]).unwrap();
+        let run = sh(&["systemd-run", "--user", &format!("--unit={}", crate::jobs::scope::fresh_unit()), "--slice=ab-test.slice", "-p", "MemoryMax=64M", "--scope", "--quiet", "tail", "/dev/zero"]).unwrap();
         assert!(!run.status.success());
         let after = read_dir(&dir).unwrap();
         assert!(after.oom_kill > before, "{after:?} before {before}");
