@@ -83,6 +83,7 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
           cargo test --locked -p agentbench --test ui
+          cargo test --locked -p agentbench --test sweep
 
   windows:
     name: windows agent tests
