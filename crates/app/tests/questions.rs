@@ -2,6 +2,7 @@ use agentbench::App;
 use agentbench_core::{Entry, Reply, ReplyStatus};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
+use std::sync::atomic::Ordering;
 
 mod common;
 use common::*;
@@ -40,8 +41,8 @@ fn seeded() -> Seeded {
     Seeded { rig, boss: boss.id, open, answered: answered.id * agentbench_core::SHOWN_PER_ROW, reply }
 }
 
-fn open_chat(rig: &Rig, size: [f32; 2]) -> Harness<'static, App> {
-    let mut h = harness_at(rig.url.clone(), size);
+fn open_chat(url: String, size: [f32; 2]) -> Harness<'static, App> {
+    let mut h = harness_at(url, size);
     until(&mut h, "the overview", |h| h.state().overview().is_some_and(|o| o.supervisor.is_some()));
     let sid = h.state().supervisor_chat().unwrap();
     h.state_mut().open_supervisor_chat(sid);
@@ -60,7 +61,11 @@ fn open_chat(rig: &Rig, size: [f32; 2]) -> Harness<'static, App> {
 }
 
 fn open_panel(rig: &Rig, size: [f32; 2]) -> Harness<'static, App> {
-    let mut h = open_chat(rig, size);
+    open_panel_at(rig.url.clone(), size)
+}
+
+fn open_panel_at(url: String, size: [f32; 2]) -> Harness<'static, App> {
+    let mut h = open_chat(url, size);
     if !h.state().questions_panel_open() {
         h.get_by_label_contains("open messages, 2 open").click();
     }
@@ -126,18 +131,23 @@ fn replying_from_the_panel_quotes_the_message_and_sends_reply_to() {
 #[test]
 fn done_closes_a_message_by_hand() {
     let s = seeded();
-    let mut h = open_panel(&s.rig, [1280.0, 800.0]);
+    let link = flaky(&s.rig.url);
+    let mut h = open_panel_at(link.url.clone(), [1280.0, 800.0]);
     until(&mut h, "the list", |h| h.state().open_message_ids().len() == 2);
     let id = s.open[1];
+    let closed = || s.rig.store.messages(s.boss, 0).unwrap().iter().any(|m| m.reply.is_some() && m.entry.text().contains("build number 1"));
+    link.mode.store(HOLD_POSTS, Ordering::SeqCst);
     h.get_by_label(&format!("mark open message {id} done")).click();
+    until(&mut h, "the row gone before the server has the close", |h| h.state().open_message_ids() == vec![s.open[0]]);
+    link.mode.store(OPEN, Ordering::SeqCst);
+    until(&mut h, "the close stored", |_| closed());
     until(&mut h, "it closed", |h| h.state().open_message_ids() == vec![s.open[0]]);
-    assert!(s.rig.store.messages(s.boss, 0).unwrap().iter().any(|m| m.reply.is_some() && m.entry.text().contains("build number 1")));
 }
 
 #[test]
 fn a_reply_shows_as_a_quote_that_jumps_and_the_original_shows_its_status() {
     let s = seeded();
-    let mut h = open_chat(&s.rig, [1280.0, 800.0]);
+    let mut h = open_chat(s.rig.url.clone(), [1280.0, 800.0]);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.boss) > 30);
     h.run_steps(5);
     let quoted = h.query_by_label_contains("jump to quoted message");
@@ -160,7 +170,7 @@ fn a_reply_shows_as_a_quote_that_jumps_and_the_original_shows_its_status() {
 fn a_long_press_on_a_message_under_touch_starts_a_reply() {
     let s = seeded();
     let size = [390.0, 844.0];
-    let mut h = open_chat(&s.rig, size);
+    let mut h = open_chat(s.rig.url.clone(), size);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.boss) > 30);
     h.state_mut().seek_message_for_test(s.boss, s.open[0]);
     h.run_steps(10);
