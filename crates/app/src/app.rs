@@ -501,6 +501,7 @@ struct Settings {
     face: Typeface,
     agent_error: Option<String>,
     asking_agent: bool,
+    ask_again: bool,
     model: agentbench_core::ModelSettings,
     loaded: bool,
     models: Option<Result<Vec<String>, String>>,
@@ -2925,11 +2926,13 @@ impl App {
             })
             .collect();
         format!(
-            "requests outstanding {}, timed request in flight {}, offline {:?}, onboarding open {}, transcripts [{}]",
+            "requests outstanding {}, timed request in flight {}, offline {:?}, onboarding open {}, settings loaded {:?} error {:?}, transcripts [{}]",
             self.requests_outstanding(),
             self.timed_request_in_flight(),
             self.offline.as_ref().map(|(e, at)| (e.clone(), at.elapsed().as_secs())),
             self.onboarding_open(),
+            self.settings_loaded(),
+            self.settings.as_ref().and_then(|s| s.agent_error.clone()),
             transcripts.join("; "),
         )
     }
@@ -3537,6 +3540,9 @@ impl App {
                 }
                 self.failures = 0;
                 self.offline = None;
+                if self.settings.as_mut().is_some_and(|st| std::mem::take(&mut st.ask_again) && !st.loaded) {
+                    self.ask_settings();
+                }
                 if !self.onboard_checked && !cfg!(target_os = "android") {
                     self.onboard_checked = true;
                     if let Some(c) = &mut self.client {
@@ -3921,6 +3927,9 @@ impl App {
 
     pub(super) fn requests_cancelled(&mut self) {
         self.watching = false;
+        if let Some(st) = self.settings.as_mut().filter(|s| s.asking_agent && !s.loaded) {
+            st.ask_again = true;
+        }
         for t in self.transcripts.values_mut() {
             t.loading = false;
             t.older_loading = false;

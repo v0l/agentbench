@@ -5060,23 +5060,14 @@ fn icon_file(dir: &Path, name: &str, format: image::ImageFormat, side: u32) -> S
 
 fn save_workspace_icon_when_open(h: &mut Harness<'static, App>, icon: &str) {
     let before = h.state().stored_server_icon(1).unwrap();
-    let start = Instant::now();
-    while h.state().stored_server_icon(1).unwrap() == before {
-        assert!(start.elapsed() < Duration::from_secs(60), "timed out waiting for the icon to be stored");
-        match h.state().settings_loaded() {
-            None => {
-                h.state_mut().open_settings_page("general");
-            }
-            Some(true) => {
-                h.state_mut().settings_set_server_icon(1, icon);
-                h.state_mut().settings_save();
-            }
-            Some(false) => {}
-        }
-        h.step();
-        std::thread::sleep(Duration::from_millis(30));
+    if h.state().settings_loaded() != Some(false) {
+        until(h, "the last save to close the settings", |h| h.state().settings_loaded().is_none());
+        h.state_mut().open_settings_page("general");
     }
-    h.run_steps(3);
+    until(h, "the settings to load", |h| h.state().settings_loaded() == Some(true));
+    h.state_mut().settings_set_server_icon(1, icon);
+    h.state_mut().settings_save();
+    until(h, "the icon to be stored", |h| h.state().stored_server_icon(1).as_ref() != Some(&before));
 }
 
 fn save_workspace_icon_expecting(h: &mut Harness<'static, App>, icon: &str, message: &str) {
@@ -5116,6 +5107,18 @@ fn a_saved_workspace_icon_is_stored_encoded_and_drawn_in_the_bar_at_both_sizes()
         let reloaded = saved.get_string("servers").unwrap();
         assert!(reloaded.contains(&stored), "the stored icon is in the saved servers record");
     }
+}
+
+#[test]
+fn an_icon_saves_when_the_connection_drops_while_the_settings_load() {
+    let (first, second) = (rig(), rig());
+    let mut h = two_servers(&first, &second);
+    until(&mut h, "both overviews", both_loaded);
+    let path = icon_file(&icon_dir("dropped"), "a.png", image::ImageFormat::Png, 32);
+    h.state_mut().open_settings_page("general");
+    h.state_mut().drop_connection();
+    save_workspace_icon_when_open(&mut h, &path);
+    assert_ne!(h.state().stored_server_icon(1).unwrap(), path);
 }
 
 #[test]

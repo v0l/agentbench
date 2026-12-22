@@ -83,7 +83,12 @@ impl App {
             audio: None,
             voices: None,
             speech_models: None,
+            ask_again: false,
         });
+        self.ask_settings();
+    }
+
+    pub(super) fn ask_settings(&mut self) {
         if let Some(c) = &mut self.client {
             c.audio_status();
             c.voices();
