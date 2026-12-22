@@ -15,8 +15,18 @@ pub fn search(store: &Store, query: &str, project: Option<Id>) -> Result<SearchR
     let mut sessions: Vec<_> =
         store.sessions()?.into_iter().filter(|s| project.is_none_or(|p| s.project_id == p)).collect();
     sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
-    let candidates = store.sessions_maybe_containing(query)?;
-    let counts = if candidates.is_some() { store.shown_counts()? } else { Default::default() };
+    let t_prefilter = Instant::now();
+    let candidates = store.sessions_maybe_containing(&sessions.iter().map(|s| s.id).collect::<Vec<_>>(), query)?;
+    let prefilter = t_prefilter.elapsed();
+    let t_counts = Instant::now();
+    let counts = match &candidates {
+        Some(c) => {
+            let skipped: Vec<_> = sessions.iter().map(|s| s.id).filter(|id| !c.contains(id)).collect();
+            store.shown_counts(&skipped)?
+        }
+        None => Default::default(),
+    };
+    let count_time = t_counts.elapsed();
     let (mut load, mut fold, mut scan) = (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
     'sessions: for session in sessions {
         if candidates.as_ref().is_some_and(|c| !c.contains(&session.id)) {
@@ -56,6 +66,8 @@ pub fn search(store: &Store, query: &str, project: Option<Id>) -> Result<SearchR
     tracing::info!(
         sessions = out.scanned,
         hits = out.hits.len(),
+        prefilter_ms = prefilter.as_millis() as u64,
+        counts_ms = count_time.as_millis() as u64,
         load_ms = load.as_millis() as u64,
         shown_ms = fold.as_millis() as u64,
         find_ms = scan.as_millis() as u64,
@@ -117,22 +129,63 @@ mod tests {
         let total = every_shown_entry(&store);
         for query in ["quokka", "QUOKKA", "zzzznotthere", "kelvin \u{212a}", "k", "\u{130}stanbul", "istanbul", "tail", "caf\u{e9}"] {
             let got = search(&store, query, None).unwrap();
-            let mut hits = Vec::new();
-            let mut scanned = 0;
-            let mut sessions = store.sessions().unwrap();
-            sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
-            for s in sessions {
-                let shown = agentbench_core::shown(&store.messages(s.id, 0).unwrap());
-                scanned += shown.len();
-                for id in view::find(&shown, ChatFilter::TextOnly, query.trim()).into_iter().rev() {
-                    hits.push((s.id, id));
-                }
-            }
-            let ours: Vec<_> = got.hits.iter().map(|h| (h.session_id, h.message_id)).collect();
-            assert_eq!(ours, hits, "hits for {query:?}");
-            assert_eq!(got.scanned, scanned, "scanned for {query:?}");
+            assert_same_as_full_scan(&store, query);
             assert_eq!(got.scanned, total, "scanned is every shown entry of the store for {query:?}");
         }
+    }
+
+    #[test]
+    fn two_stores_with_the_same_ids_keep_their_own_shown_counts() {
+        let counts: Vec<usize> = [1usize, 3]
+            .into_iter()
+            .map(|wire_messages| {
+                let store = Store::memory().unwrap();
+                let dir = tempfile::tempdir().unwrap();
+                let (_, tree) = crate::store::testing::project(&store, &dir.path().to_string_lossy());
+                let s = store.add_session(tree.id, "echo", "same", None, None).unwrap();
+                let messages = (0..wire_messages)
+                    .map(|i| wire("user", serde_json::json!(format!("line {i}")), agentbench_core::Said::Typed { attachments: Vec::new(), from: Vec::new() }))
+                    .collect();
+                store.add_message(s.id, &Entry::Wire { messages }).unwrap();
+                let found = search(&store, "nothing like this", None).unwrap();
+                assert_eq!(found.scanned, wire_messages);
+                found.scanned
+            })
+            .collect();
+        assert_eq!(counts, vec![1, 3]);
+    }
+
+    fn assert_same_as_full_scan(store: &Store, query: &str) {
+        let got = search(store, query, None).unwrap();
+        let mut want = SearchResults { query: query.trim().to_string(), ..Default::default() };
+        let mut sessions = store.sessions().unwrap();
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+        'sessions: for session in sessions {
+            let shown = agentbench_core::shown(&store.messages(session.id, 0).unwrap());
+            want.scanned += shown.len();
+            for id in view::find(&shown, ChatFilter::TextOnly, query.trim()).into_iter().rev() {
+                if want.hits.len() >= HITS_MAX {
+                    want.more = true;
+                    break 'sessions;
+                }
+                let m = shown.iter().find(|m| m.id == id).unwrap();
+                let text = view::text_of(&m.entry, false)
+                    .into_iter()
+                    .find(|t| t.to_lowercase().contains(&query.trim().to_lowercase()))
+                    .unwrap_or_default();
+                want.hits.push(SearchHit {
+                    session_id: session.id,
+                    message_id: id,
+                    title: session.title.clone(),
+                    snippet: view::snippet(&text, query.trim(), SNIPPET),
+                    at: m.created_at,
+                });
+            }
+        }
+        assert_eq!(got.query, want.query, "query for {query:?}");
+        assert_eq!(got.hits, want.hits, "hits for {query:?}");
+        assert_eq!(got.scanned, want.scanned, "scanned for {query:?}");
+        assert_eq!(got.more, want.more, "more for {query:?}");
     }
 
     #[test]
@@ -191,11 +244,12 @@ mod tests {
     #[test]
     #[ignore]
     fn the_scan_time_on_a_copy_of_a_real_store() {
-        let path = std::env::var("AGENTBENCH_SCAN_DB").expect("AGENTBENCH_SCAN_DB");
+        let path = std::env::var("STORE_COPY").expect("STORE_COPY");
         let store = Store::open(std::path::Path::new(&path)).unwrap();
-        for word in ["approval", "zzzznotthere"] {
+        for word in ["approval", "zzzznotthere", "quokka", "APPROVAL", "caf\u{e9}", "rewind", "kelvin", "i", "supervisor", "worktree"] {
+            assert_same_as_full_scan(&store, word);
             let found = search(&store, word, None).unwrap();
-            println!("SCAN {word}: {} messages, {} hits in {} ms", found.scanned, found.hits.len(), found.ms);
+            println!("SAME {word}: {} hits, scanned {}, more {}", found.hits.len(), found.scanned, found.more);
         }
     }
 }
