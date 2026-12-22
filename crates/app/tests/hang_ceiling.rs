@@ -16,6 +16,23 @@ fn a_lock_held_by_another_binary_fails_fast_naming_the_lock() {
 }
 
 #[test]
+fn a_waiter_queues_past_the_ceiling_behind_a_holder_that_is_still_working() {
+    let path = std::env::temp_dir().join(format!("agentbench-hang-queue-{}.lock", std::process::id()));
+    let open = || std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).unwrap();
+    let holder = common::lock_within(open(), Duration::from_secs(5)).unwrap();
+    let working = std::thread::spawn(move || {
+        for _ in 0..30 {
+            holder.set_modified(std::time::SystemTime::now()).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let got = common::lock_within(open(), Duration::from_millis(500));
+    working.join().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(got.is_ok(), "{got:?}");
+}
+
+#[test]
 fn a_mutex_that_is_never_released_fails_fast_naming_what_it_waited_for() {
     let mutex = std::sync::Mutex::new(());
     let _held = mutex.lock().unwrap();

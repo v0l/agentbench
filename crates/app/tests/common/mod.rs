@@ -250,12 +250,19 @@ fn rig_model_full(
     Rig { url: addr.to_string(), store, _dir: dir, _rt: rt }
 }
 
+static UI_LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+fn beat() {
+    if let Some(file) = UI_LOCK.get() {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
+
 fn hold_gpu_lock() {
     if std::env::var_os("AGENTBENCH_UI_LOCK_INHERITED").is_some() {
         return;
     }
-    static LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| {
+    UI_LOCK.get_or_init(|| {
         let path = std::env::temp_dir().join("agentbench-ui-tests.lock");
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -311,8 +318,14 @@ fn shared_gpu_setup() -> eframe::egui_wgpu::WgpuSetup {
 }
 
 pub fn lock_within(file: std::fs::File, ceiling: Duration) -> Result<std::fs::File, String> {
-    let start = Instant::now();
+    let mut start = Instant::now();
+    let mut beaten = None;
     loop {
+        let now = file.metadata().and_then(|m| m.modified()).ok();
+        if now != beaten {
+            beaten = now;
+            start = Instant::now();
+        }
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(std::fs::TryLockError::WouldBlock) => {}
@@ -320,7 +333,7 @@ pub fn lock_within(file: std::fs::File, ceiling: Duration) -> Result<std::fs::Fi
         }
         if start.elapsed() >= ceiling {
             return Err(format!(
-                "timed out after {ceiling:?} waiting for the shared ui test lock held by another test binary"
+                "timed out after {ceiling:?} waiting for the shared ui test lock held by another test binary that made no progress"
             ));
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -398,6 +411,7 @@ impl Watchdog {
     }
 
     pub fn frame(&self) {
+        beat();
         self.progress.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
@@ -451,6 +465,7 @@ pub fn harness_cfg(storage: Vec<(String, String)>, cfg: Cfg) -> Harness<'static,
 
 pub fn harness_unsettled(storage: Vec<(String, String)>, cfg: Cfg) -> Harness<'static, App> {
     let _build = build_lock();
+    beat();
     let mut h = Harness::builder()
         .with_size(cfg.size)
         .with_pixels_per_point(cfg.ppp)
