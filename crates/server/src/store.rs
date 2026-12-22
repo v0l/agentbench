@@ -4568,6 +4568,21 @@ impl Store {
         Ok(counted(rows.collect::<rusqlite::Result<Vec<_>>>()?))
     }
 
+    pub fn sessions_maybe_containing(&self, needle: &str) -> Result<Option<std::collections::HashSet<SessionId>>> {
+        let lowered = needle.to_lowercase();
+        let plain = lowered.is_ascii() && !lowered.chars().any(|c| c.is_control() || c == '"' || c == '\\');
+        if !plain {
+            return Ok(None);
+        }
+        let db = self.read_db();
+        let mut stmt = db.prepare(
+            "SELECT DISTINCT session_id FROM messages WHERE instr(lower(entry), ?1) > 0 \
+             OR instr(entry, char(8490)) > 0 OR instr(entry, char(304)) > 0",
+        )?;
+        let ids = stmt.query_map(params![lowered], |r| r.get::<_, SessionId>(0))?;
+        Ok(Some(ids.collect::<rusqlite::Result<_>>()?))
+    }
+
     pub fn replied_messages(&self, session_id: SessionId, after: Id) -> Result<Vec<Message>> {
         let db = self.read_db();
         let mut stmt = db.prepare(

@@ -15,6 +15,9 @@ pub fn search(store: &Store, query: &str, project: Option<Id>) -> Result<SearchR
     let mut sessions: Vec<_> =
         store.sessions()?.into_iter().filter(|s| project.is_none_or(|p| s.project_id == p)).collect();
     sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+    if let Some(candidates) = store.sessions_maybe_containing(query)? {
+        sessions.retain(|s| candidates.contains(&s.id));
+    }
     let (mut load, mut fold, mut scan) = (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
     'sessions: for session in sessions {
         let t0 = Instant::now();
@@ -63,6 +66,30 @@ pub fn search(store: &Store, query: &str, project: Option<Id>) -> Result<SearchR
 mod tests {
     use super::*;
     use agentbench_core::Entry;
+
+    #[test]
+    fn a_search_reads_only_the_sessions_that_can_match() {
+        let store = Store::memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (_, tree) = crate::store::testing::project(&store, &dir.path().to_string_lossy());
+        for n in 0..5 {
+            let s = store.add_session(tree.id, "echo", &format!("s{n}"), None, None).unwrap();
+            for i in 0..10 {
+                store.add_message(s.id, &Entry::Assistant { text: format!("filler {n} {i}") }).unwrap();
+            }
+            if n == 3 {
+                store.add_message(s.id, &Entry::Assistant { text: "The Rare Quokka".into() }).unwrap();
+            }
+        }
+        let before = crate::store::rows_loaded_on_this_thread();
+        let miss = search(&store, "zzzznotthere", None).unwrap();
+        assert!(miss.hits.is_empty());
+        assert_eq!(crate::store::rows_loaded_on_this_thread() - before, 0);
+        let before = crate::store::rows_loaded_on_this_thread();
+        let hit = search(&store, "quokka", None).unwrap();
+        assert_eq!(hit.hits.len(), 1);
+        assert_eq!(crate::store::rows_loaded_on_this_thread() - before, 11);
+    }
 
     #[test]
     fn the_plain_scan_of_a_long_transcript_is_fast_enough_without_an_index() {
