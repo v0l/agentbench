@@ -297,8 +297,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_real_kernel_kill_in_a_test_slice_gives_the_killed_text() {
+        let _units = crate::jobs::scope::tracked_units();
+        let unit = format!("--unit={}", crate::jobs::scope::fresh_unit());
         let sh = |args: &[&str]| std::process::Command::new(args[0]).args(&args[1..]).output().ok();
-        let started = sh(&["systemd-run", "--user", "--slice=ab-test.slice", "-p", "MemoryMax=64M", "--scope", "--quiet", "true"]);
+        let started = sh(&["systemd-run", "--user", &unit, "--slice=ab-test.slice", "-p", "MemoryMax=64M", "--scope", "--quiet", "true"]);
         if !started.map(|o| o.status.success()).unwrap_or(false) {
             return;
         }
@@ -311,7 +313,7 @@ mod tests {
         }
         sh(&["systemctl", "--user", "set-property", "ab-test.slice", "MemoryMax=64M"]);
         let before = read_dir(&dir).unwrap().oom_kill;
-        let run = sh(&["systemd-run", "--user", "--slice=ab-test.slice", "-p", "MemoryMax=64M", "--scope", "--quiet", "tail", "/dev/zero"]).unwrap();
+        let run = sh(&["systemd-run", "--user", &unit, "--slice=ab-test.slice", "-p", "MemoryMax=64M", "--scope", "--quiet", "tail", "/dev/zero"]).unwrap();
         assert!(!run.status.success());
         let after = read_dir(&dir).unwrap();
         assert!(after.oom_kill > before, "{after:?} before {before}");

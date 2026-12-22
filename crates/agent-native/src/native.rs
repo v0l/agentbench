@@ -5233,6 +5233,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn bash_kills_a_command_that_goes_over_its_memory_limit() {
+        let _units = agent_core::jobs::scope::tracked_units();
         let dir = tempfile::tempdir().unwrap();
         let io = TestIo::new(Arc::new(FakeApi));
         let c = context();
@@ -6567,6 +6568,7 @@ for line in sys.stdin:
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn the_bash_tool_caps_background_jobs_by_memory_mb() {
+        let _units = agent_core::jobs::scope::tracked_units();
         let dir = tempfile::tempdir().unwrap();
         let io = TestIo::new(Arc::new(FakeApi));
         let native = Native::default();

@@ -43,6 +43,7 @@ async fn wait_active(slice: &str) {
 #[tokio::test]
 async fn a_slice_cap_follows_the_host_and_never_drops_under_use() {
     let _serial = SERIAL.lock().await;
+    let _units = scope::tracked_units();
     isolate();
     if !scope::available() {
         return;
@@ -82,6 +83,7 @@ async fn a_slice_cap_follows_the_host_and_never_drops_under_use() {
 #[tokio::test]
 async fn an_allocating_child_over_the_ceiling_is_killed_alone() {
     let _serial = SERIAL.lock().await;
+    let _units = scope::tracked_units();
     isolate();
     if !scope::available() {
         eprintln!("no systemd user scope here, skipped");

@@ -194,6 +194,7 @@ async fn a_call_on_the_primary_has_no_identity_env_added() {
 
 #[tokio::test]
 async fn the_memory_cap_message_is_the_local_one() {
+    let _units = agent_core::jobs::scope::tracked_units();
     let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (local, remote) = (LocalHost::default(), node());
     let eat = "python3 -c \"x = bytearray(300 * 1024 * 1024); import time; time.sleep(30)\"";

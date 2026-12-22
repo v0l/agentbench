@@ -2646,6 +2646,7 @@ done
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread")]
     async fn the_systemd_scope_kills_a_server_that_grows_past_its_cap() {
+        let _units = scope::tracked_units();
         if !scope::available() {
             eprintln!("no systemd user scope here; skipping");
             return;

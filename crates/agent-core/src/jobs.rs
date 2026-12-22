@@ -106,6 +106,41 @@ pub mod scope {
         false
     }
 
+    static TRACKING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static NEXT_UNIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static UNITS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    pub struct TrackedUnits;
+
+    pub fn tracked_units() -> TrackedUnits {
+        TRACKING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        TrackedUnits
+    }
+
+    pub fn fresh_unit() -> String {
+        let n = NEXT_UNIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let name = format!("abtest-p{}-n{n}", std::process::id());
+        UNITS.lock().unwrap_or_else(|e| e.into_inner()).push(name.clone());
+        name
+    }
+
+    impl Drop for TrackedUnits {
+        fn drop(&mut self) {
+            if TRACKING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) != 1 {
+                return;
+            }
+            let names = std::mem::take(&mut *UNITS.lock().unwrap_or_else(|e| e.into_inner()));
+            for name in names {
+                let _ = std::process::Command::new("systemctl")
+                    .args(["--user", "reset-failed", &format!("{name}.scope")])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+        }
+    }
+
     pub fn wrap(cmd: Command, mb: u64) -> Command {
         wrap_in(cmd, mb, None)
     }
@@ -152,6 +187,9 @@ pub mod scope {
                 w
             }
         };
+        if TRACKING.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            wrapped.arg(format!("--unit={}", fresh_unit()));
+        }
         wrapped
             .arg("-p")
             .arg(format!("MemoryMax={mb}M"))
@@ -704,6 +742,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_background_job_over_its_memory_cap_is_killed_and_says_so() {
+        let _units = scope::tracked_units();
         let jobs = Jobs::default();
         let dir = tempfile::tempdir().unwrap();
         let stop = CancellationToken::new();
