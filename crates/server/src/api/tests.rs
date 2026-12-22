@@ -2327,17 +2327,21 @@ async fn a_message_held_for_a_restart_can_be_discarded_and_is_then_not_sent_afte
     assert_eq!(s, StatusCode::ACCEPTED);
     let (s, queued) = call(&f.app, "GET", &format!("/api/sessions/{id}/queued-messages"), None, T).await;
     assert_eq!((s, queued[0]["client_id"].as_str()), (StatusCode::OK, Some("held-1")), "{queued}");
+    let cursor = f.api.runner.store().changes_since(0).unwrap().last().unwrap().0;
     let (s, body) = call(&f.app, "DELETE", &format!("{path}/held-1"), None, T).await;
     assert_eq!(s, StatusCode::OK, "{body}");
     assert_eq!(body, json!({"discarded": "held-1"}));
+    let changed = f.api.runner.store().changes_since(cursor).unwrap();
+    assert!(changed.iter().any(|c| c.1 == "session" && c.2 == id.to_string()), "windows are told the queue changed: {changed:?}");
     let (s, _) = call(&f.app, "DELETE", &format!("{path}/held-1"), None, T).await;
-    assert_eq!(s, StatusCode::NOT_FOUND, "a second discard finds nothing");
+    assert_eq!(s, StatusCode::OK, "a second discard is harmless");
     f.api.runner.resume(&[]);
     settle(&f.api, id).await;
     let (_, rows) = call(&f.app, "GET", &path, None, T).await;
     assert!(!rows.to_string().contains("held text"), "the discarded message never reaches the agent: {rows}");
-    let (s, _) = call(&f.app, "POST", &path, Some(json!({"text": "held text", "client_id": "held-1"})), T).await;
-    assert_eq!(s, StatusCode::ACCEPTED, "the id is free again");
+    let (s, ack) = call(&f.app, "POST", &path, Some(json!({"text": "held text", "client_id": "held-1"})), T).await;
+    assert_eq!((s, &ack["duplicate"]), (StatusCode::ACCEPTED, &json!(true)), "a stale window cannot send it again: {ack}");
+    assert!(ack["not_sent"].is_string(), "{ack}");
 }
 
 #[tokio::test]

@@ -1019,7 +1019,9 @@ impl Runner {
         };
         let found = from_inbox || from_held;
         if found {
-            let _ = self.store.release_client_send(session, client_id);
+            let notice = Entry::Notice { text: "a queued message was discarded".into() };
+            let _ = self.store.add_message_linked(session, &notice, &[client_id.to_string()]);
+            let _ = self.store.touch_session(session);
             tracing::info!(
                 "message {client_id} of session {session} discarded before the agent read it ({})",
                 if from_inbox { "queued in the running turn" } else { "held for the restart" }
