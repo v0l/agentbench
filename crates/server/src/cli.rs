@@ -840,11 +840,24 @@ pub enum SessionAction {
 }
 
 #[derive(Subcommand)]
+pub enum MessageAction {
+    /// List the ids of messages accepted for a session that the agent has not read yet.
+    Queued { session: String },
+    /// Remove a message the agent has not read yet (still queued or held). Refused once the turn consumed it.
+    Discard { session: String, id: String },
+}
+
+#[derive(Subcommand)]
 pub enum Command {
     Serve,
     Session {
         #[command(subcommand)]
         action: SessionAction,
+    },
+    /// Work with the messages of a session.
+    Message {
+        #[command(subcommand)]
+        action: MessageAction,
     },
     #[command(about = "Show the model each level resolves to, per project.")]
     Models {
@@ -1473,6 +1486,41 @@ pub async fn nodes_command(
     }
 }
 
+pub async fn message_command(
+    home: &std::path::Path,
+    url: Option<String>,
+    token: Option<String>,
+    action: MessageAction,
+) -> Result<String, String> {
+    use reqwest::Method;
+    let Target::Remote(server) = resolve_target(home, url, token)? else {
+        return Err("the agentbench server is not running, so there are no messages to discard".into());
+    };
+    let find = |wanted: String| {
+        let server = &server;
+        async move {
+            let all: Vec<agentbench_core::Session> =
+                serde_json::from_value(remote_call(server, Method::GET, "/api/sessions", None).await?).map_err(|e| e.to_string())?;
+            all.into_iter()
+                .find(|s| s.id.to_string().starts_with(&wanted))
+                .map(|s| s.id)
+                .ok_or_else(|| format!("no session {wanted}"))
+        }
+    };
+    match action {
+        MessageAction::Queued { session } => {
+            let id = find(session).await?;
+            let rows = remote_call(&server, Method::GET, &format!("/api/sessions/{id}/queued-messages"), None).await?;
+            serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())
+        }
+        MessageAction::Discard { session, id } => {
+            let found = find(session).await?;
+            remote_call(&server, Method::DELETE, &format!("/api/sessions/{found}/messages/{}", id.trim()), None).await?;
+            Ok(format!("message {} of session {found} is discarded", id.trim()))
+        }
+    }
+}
+
 pub async fn session_command(
     home: &std::path::Path,
     url: Option<String>,
@@ -1882,6 +1930,12 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
+    if let Some(Command::Message { .. }) = &cli.command {
+        let Some(Command::Message { action }) = cli.command else { unreachable!() };
+        let out = message_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), action).await?;
+        println!("{out}");
+        return Ok(());
+    }
     if let Some(Command::Restart { drain_secs }) = &cli.command {
         let out = restart_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), *drain_secs).await?;
         println!("{out}");
@@ -2042,6 +2096,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Restart { .. } => unreachable!("handled before the store opens"),
         Command::Device { .. } => unreachable!("handled before the store opens"),
         Command::Session { .. } => unreachable!("handled before the store opens"),
+        Command::Message { .. } => unreachable!("handled before the store opens"),
         Command::Nodes { .. } => unreachable!("handled before the store opens"),
         Command::Work { .. } => unreachable!("handled before the store opens"),
         Command::WorkersSlice => unreachable!("handled before the store opens"),

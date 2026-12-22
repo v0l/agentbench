@@ -18,7 +18,7 @@ pub use approval::{
     API_APPROVALS, Approval, ApprovalChoice, ApprovalDecision, ApprovalKind, ChoiceKind, Decide, Fact, FactList,
     OpenApproval, Risk,
 };
-pub use delivery::{API_SEND_STATE, Consumed, Outbox, Outgoing, SendAck, SendState, new_client_id};
+pub use delivery::{ALREADY_READ, API_SEND_STATE, Consumed, NOT_SENT, Outbox, Outgoing, SendAck, SendState, new_client_id};
 pub use areas::{API_PRESSURE_AREAS, AreaReading, Contributor, ContributorKind, PressureArea};
 pub use reply::{API_REPLY, MessageClosed, OpenMessage, Reply, ReplyStatus};
 pub use view::{API_SEARCH, ChatFilter, SearchHit, SearchResults};
@@ -3624,7 +3624,8 @@ pub struct TriagePatch {
 
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
 pub const ROW_TEXT_CHARS: usize = 160;
-pub const API_VERSION: u32 = 47;
+pub const API_VERSION: u32 = 48;
+pub const API_MESSAGE_DISCARD: u32 = 48;
 pub const API_CONDITIONAL_GET: u32 = 47;
 pub const API_OVERVIEW_LIST_ISSUES: u32 = 46;
 pub const API_CHANGE_FEED_GROUPED: u32 = 46;

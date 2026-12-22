@@ -2263,7 +2263,7 @@ async fn the_same_client_id_sent_twice_gives_one_message_and_the_row_carries_it(
     settle(&f.api, id).await;
     let (s, again) = call(&f.app, "POST", &path, Some(body), T).await;
     assert_eq!(s, StatusCode::ACCEPTED);
-    assert_eq!(again, json!({"duplicate": true}));
+    assert_eq!(again, json!({"duplicate": true, "delivered": true}));
     settle(&f.api, id).await;
     let (_, rows) = call(&f.app, "GET", &path, None, T).await;
     assert_eq!(count(&rows), 1, "{rows}");
@@ -2279,6 +2279,95 @@ async fn the_same_client_id_sent_twice_gives_one_message_and_the_row_carries_it(
     settle(&f.api, id).await;
     let (_, rows) = call(&f.app, "GET", &path, None, T).await;
     assert_eq!(count(&rows), 2, "a new client id is a new message");
+}
+
+#[tokio::test]
+async fn a_message_the_agent_already_read_cannot_be_discarded_and_an_unknown_one_is_not_found() {
+    let f = fixture();
+    let pid = project(&f).await;
+    let (_, session) = call(
+        &f.app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"project_id": pid, "agent": "echo", "place": {"kind": "main"}, "prompt": "hello"})),
+        T,
+    )
+    .await;
+    let id = sid(&session);
+    settle(&f.api, id).await;
+    let path = format!("/api/sessions/{id}/messages");
+    let (s, _) = call(&f.app, "POST", &path, Some(json!({"text": "read me", "client_id": "read-1"})), T).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    settle(&f.api, id).await;
+    let (s, body) = call(&f.app, "DELETE", &format!("{path}/read-1"), None, T).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{body}");
+    let (_, rows) = call(&f.app, "GET", &path, None, T).await;
+    assert!(rows.to_string().contains("read me"), "a refused discard keeps the row");
+    let (s, _) = call(&f.app, "DELETE", &format!("{path}/never-sent"), None, T).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_message_held_for_a_restart_can_be_discarded_and_is_then_not_sent_after_it() {
+    let f = fixture();
+    let pid = project(&f).await;
+    let (_, session) = call(
+        &f.app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"project_id": pid, "agent": "echo", "place": {"kind": "main"}, "prompt": "hello"})),
+        T,
+    )
+    .await;
+    let id = sid(&session);
+    settle(&f.api, id).await;
+    f.api.runner.drain(std::time::Duration::from_millis(10), None).await;
+    let path = format!("/api/sessions/{id}/messages");
+    let (s, _) = call(&f.app, "POST", &path, Some(json!({"text": "held text", "client_id": "held-1"})), T).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let (s, queued) = call(&f.app, "GET", &format!("/api/sessions/{id}/queued-messages"), None, T).await;
+    assert_eq!((s, queued[0]["client_id"].as_str()), (StatusCode::OK, Some("held-1")), "{queued}");
+    let cursor = f.api.runner.store().changes_since(0).unwrap().last().unwrap().0;
+    let (s, body) = call(&f.app, "DELETE", &format!("{path}/held-1"), None, T).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"discarded": "held-1"}));
+    let changed = f.api.runner.store().changes_since(cursor).unwrap();
+    assert!(changed.iter().any(|c| c.1 == "session" && c.2 == id.to_string()), "windows are told the queue changed: {changed:?}");
+    let (s, _) = call(&f.app, "DELETE", &format!("{path}/held-1"), None, T).await;
+    assert_eq!(s, StatusCode::OK, "a second discard is harmless");
+    f.api.runner.resume(&[]);
+    settle(&f.api, id).await;
+    let (_, rows) = call(&f.app, "GET", &path, None, T).await;
+    assert!(!rows.to_string().contains("held text"), "the discarded message never reaches the agent: {rows}");
+    let (s, ack) = call(&f.app, "POST", &path, Some(json!({"text": "held text", "client_id": "held-1"})), T).await;
+    assert_eq!((s, &ack["duplicate"]), (StatusCode::ACCEPTED, &json!(true)), "a stale window cannot send it again: {ack}");
+    assert!(ack["not_sent"].is_string(), "{ack}");
+}
+
+#[tokio::test]
+async fn a_message_accepted_and_lost_in_a_restart_is_reported_not_sent_and_can_be_discarded() {
+    let f = fixture();
+    let pid = project(&f).await;
+    let (_, session) = call(
+        &f.app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"project_id": pid, "agent": "echo", "place": {"kind": "main"}, "prompt": "hello"})),
+        T,
+    )
+    .await;
+    let id = sid(&session);
+    settle(&f.api, id).await;
+    assert!(f.api.runner.store().claim_client_send(id, "lost-1").unwrap());
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let after = crate::runner::Runner::new(f.api.runner.store().clone(), Vec::new());
+    after.resume(&[]);
+    let path = format!("/api/sessions/{id}/messages");
+    let (_, rows) = call(&f.app, "GET", &path, None, T).await;
+    let row = rows.as_array().unwrap().iter().find(|m| m["client_ids"] == json!(["lost-1"])).expect("a row names the lost message");
+    assert_eq!(row["entry"]["text"], "not sent, the server restarted before the agent read it");
+    let (s, body) = call(&f.app, "DELETE", &format!("{path}/lost-1"), None, T).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]

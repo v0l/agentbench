@@ -719,6 +719,23 @@ fn a_delivered_message_shows_two_ticks() {
 }
 
 #[test]
+fn every_unsettled_bubble_but_sending_offers_a_discard_that_acts_on_screen_at_phone_width() {
+    for width in [1280.0, 390.0] {
+        for (state, offered) in [(0, false), (1, true), (2, true), (3, true)] {
+            let mut h = outgoing_at(width, state, "the server said no");
+            assert_eq!(h.query_by_label("discard").is_some(), offered, "state {state} at {width}");
+            if offered {
+                let r = h.get_by_label("discard").rect();
+                assert!(r.min.x >= 0.0 && r.max.x <= width, "discard on screen at {width}: {r:?}");
+                h.get_by_label("discard").click();
+                h.run_steps(3);
+                assert_eq!(h.state().actions, vec![(0, Action::Discard)]);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_failed_bubble_is_red_with_the_error_and_a_retry_that_acts() {
     for width in [1280.0, 390.0] {
         let mut h = outgoing_at(width, 3, "the server said no");
