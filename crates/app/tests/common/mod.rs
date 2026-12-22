@@ -263,8 +263,7 @@ fn hold_gpu_lock() {
             .write(true)
             .open(path)
             .expect("open gpu lock");
-        file.lock().expect("take gpu lock");
-        file
+        lock_within(file, wait_ceiling()).unwrap_or_else(|e| panic!("{e}"))
     });
 }
 
@@ -311,9 +310,95 @@ fn shared_gpu_setup() -> eframe::egui_wgpu::WgpuSetup {
         .into()
 }
 
+pub fn lock_within(file: std::fs::File, ceiling: Duration) -> Result<std::fs::File, String> {
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(e)) => return Err(format!("the ui test lock failed: {e}")),
+        }
+        if start.elapsed() >= ceiling {
+            return Err(format!(
+                "timed out after {ceiling:?} waiting for the shared ui test lock held by another test binary"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub fn mutex_within<'a, T>(
+    mutex: &'a std::sync::Mutex<T>,
+    what: &str,
+    ceiling: Duration,
+) -> Result<std::sync::MutexGuard<'a, T>, String> {
+    let start = Instant::now();
+    loop {
+        match mutex.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        }
+        if start.elapsed() >= ceiling {
+            return Err(format!("timed out after {ceiling:?} waiting for {what}, held by another test"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 pub fn build_lock() -> std::sync::MutexGuard<'static, ()> {
     static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    BUILD.lock().unwrap_or_else(|e| e.into_inner())
+    mutex_within(&BUILD, "the harness build lock", wait_ceiling()).unwrap_or_else(|e| panic!("{e}"))
+}
+
+pub struct Watchdog {
+    progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    stop: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl Watchdog {
+    pub fn arm(what: &str, ceiling: Duration, on_expire: impl FnOnce(String) + Send + 'static) -> Self {
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = progress.clone();
+        let what = what.to_string();
+        let (stop, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut last = usize::MAX;
+            loop {
+                match rx.recv_timeout(ceiling) {
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        let now = seen.load(std::sync::atomic::Ordering::SeqCst);
+                        if now == last {
+                            on_expire(format!(
+                                "a frame step hung for {ceiling:?} waiting for {what} after {now} frames"
+                            ));
+                            return;
+                        }
+                        last = now;
+                    }
+                    _ => return,
+                }
+            }
+        });
+        Watchdog { progress, stop: Some(stop) }
+    }
+
+    pub fn frame(&self) {
+        self.progress.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.stop.take();
+    }
+}
+
+pub fn watch_steps(what: &str) -> Watchdog {
+    Watchdog::arm(what, wait_ceiling(), |msg| {
+        eprintln!("{msg}");
+        std::process::abort();
+    })
 }
 
 pub fn harness(url: String) -> Harness<'static, App> {
@@ -402,9 +487,11 @@ fn timed_out(h: &Harness<'_, App>, what: &str, frames: u32) -> String {
 pub fn until(h: &mut Harness<'_, App>, what: &str, ok: impl Fn(&Harness<'_, App>) -> bool) {
     let start = Instant::now();
     let mut frames = 0;
+    let watch = watch_steps(what);
     while !ok(h) {
         assert!(start.elapsed() < wait_ceiling(), "{}", timed_out(h, what, frames));
         h.step();
+        watch.frame();
         frames += 1;
         std::thread::sleep(Duration::from_millis(30));
     }
@@ -415,9 +502,11 @@ pub fn until_quiet(h: &mut Harness<'_, App>, what: &str, ok: impl Fn(&Harness<'_
     let start = Instant::now();
     let mut quiet = 0;
     let mut frames = 0;
+    let watch = watch_steps(what);
     while !ok(h) {
         assert!(start.elapsed() < wait_ceiling(), "{}", timed_out(h, what, frames));
         h.step();
+        watch.frame();
         frames += 1;
         if h.state().requests_outstanding() == 0 {
             quiet += 1;
@@ -439,11 +528,13 @@ pub fn until_refreshing(
 ) {
     let start = Instant::now();
     let mut frames = 0;
+    let watch = watch_steps(what);
     while !ok(h) {
         assert!(start.elapsed() < wait_ceiling(), "{}", timed_out(h, what, frames));
         frames += 1;
         h.state_mut().refresh_chat_for_test(session);
         h.step();
+        watch.frame();
         std::thread::sleep(Duration::from_millis(30));
     }
     h.run_steps(3);
@@ -666,10 +757,15 @@ pub fn slow_overview(upstream: &str) -> SlowOverview {
                     }
                     if buf[..n].starts_with(b"POST /api/sessions ") {
                         seen_count.fetch_add(1, Ordering::SeqCst);
+                        let waiting = Instant::now();
                         while permits
                             .try_update(Ordering::SeqCst, Ordering::SeqCst, |p| (p > 0).then(|| p - 1))
                             .is_err()
                         {
+                            if waiting.elapsed() >= wait_ceiling() {
+                                eprintln!("the slow overview proxy never got a start permit for POST /api/sessions");
+                                break;
+                            }
                             std::thread::yield_now();
                         }
                         std::thread::sleep(Duration::from_millis(
@@ -815,9 +911,11 @@ pub fn run_settled(h: &mut Harness<'_, App>, frames: usize) {
     h.run_steps(frames);
     let start = Instant::now();
     let mut quiet = 0;
+    let watch = watch_steps("the requests to settle");
     while quiet < 3 {
         assert!(start.elapsed() < wait_ceiling(), "the requests never settled");
         h.step();
+        watch.frame();
         if !h.state().timed_request_in_flight() {
             quiet += 1;
         } else {
