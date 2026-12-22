@@ -4310,6 +4310,37 @@ impl Store {
             .is_some())
     }
 
+    pub fn client_send_message(&self, session_id: SessionId, client_id: &str) -> Result<Option<Id>> {
+        Ok(self
+            .db()
+            .query_row(
+                "SELECT message_id FROM client_sends WHERE session_id = ?1 AND client_id = ?2",
+                params![session_id, client_id],
+                |r| r.get::<_, Option<Id>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    pub fn unread_client_sends(&self, session_id: SessionId) -> Result<Vec<(String, i64)>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT client_id, created_at FROM client_sends WHERE session_id = ?1 AND message_id IS NULL ORDER BY created_at",
+        )?;
+        let rows = stmt.query_map([session_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn unstored_client_sends(&self, before: i64) -> Result<Vec<(SessionId, String)>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT c.session_id, c.client_id FROM client_sends c JOIN sessions s ON s.id = c.session_id
+             WHERE c.message_id IS NULL AND c.created_at < ?1",
+        )?;
+        let rows = stmt.query_map([before], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn claim_client_send(&self, session_id: SessionId, client_id: &str) -> Result<bool> {
         let db = self.db();
         let n = db.execute(

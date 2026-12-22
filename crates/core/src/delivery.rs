@@ -7,11 +7,17 @@ pub const API_SEND_STATE: u32 = 38;
 pub const RETRY_FIRST_MS: i64 = 1_000;
 pub const RETRY_MAX_MS: i64 = 30_000;
 pub const KEEP_DELIVERED: usize = 20;
+pub const NOT_SENT: &str = "not sent";
+pub const ALREADY_READ: &str = "the agent already read this message";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendAck {
     #[serde(default)]
     pub duplicate: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delivered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_sent: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +38,14 @@ impl SendState {
             SendState::Delivered => "delivered",
             SendState::Failed(_) => "failed",
         }
+    }
+
+    pub fn refused_by_server(&self) -> bool {
+        matches!(self, SendState::Failed(why) if why.starts_with(NOT_SENT))
+    }
+
+    pub fn discardable(&self) -> bool {
+        !matches!(self, SendState::Delivered)
     }
 
     pub fn ticks(&self) -> &'static str {
@@ -162,6 +176,26 @@ impl Outbox {
         }
     }
 
+    pub fn acked(&mut self, client_id: &str, ack: &SendAck) {
+        self.accepted(client_id);
+        if let Some(why) = &ack.not_sent {
+            self.refuse(client_id, why);
+        } else if ack.delivered {
+            self.delivered(client_id);
+        }
+    }
+
+    fn refuse(&mut self, client_id: &str, why: &str) {
+        if let Some(o) = self.get_mut(client_id)
+            && o.state != SendState::Delivered
+            && !o.state.refused_by_server()
+        {
+            log::warn!("message {client_id} of session {} is stuck: {why}", o.session);
+            o.state = SendState::Failed(why.to_string());
+            o.retry_at = None;
+        }
+    }
+
     pub fn delivered(&mut self, client_id: &str) {
         if let Some(o) = self.get_mut(client_id) {
             o.state = SendState::Delivered;
@@ -184,10 +218,25 @@ impl Outbox {
         }
     }
 
+    pub fn discard(&mut self, client_id: &str) -> Option<Outgoing> {
+        let at = self.items.iter().position(|o| o.client_id == client_id && o.state.discardable())?;
+        let gone = self.items.remove(at);
+        log::info!(
+            "outbox entry {} of session {} discarded by the user while {}",
+            gone.client_id,
+            gone.session,
+            gone.state.label()
+        );
+        Some(gone)
+    }
+
     pub fn retry(&mut self, client_id: &str) -> Option<(SessionId, SendMessage)> {
         let o = self.get_mut(client_id)?;
         if !matches!(o.state, SendState::Failed(_) | SendState::Waiting) {
             return None;
+        }
+        if o.state.refused_by_server() {
+            o.client_id = new_client_id();
         }
         o.state = SendState::Sending;
         o.retry_at = None;
@@ -206,6 +255,9 @@ impl Outbox {
 
     pub fn retry_all(&mut self) {
         for o in self.items.iter_mut().filter(|o| matches!(o.state, SendState::Failed(_))) {
+            if o.state.refused_by_server() {
+                o.client_id = new_client_id();
+            }
             o.state = SendState::Waiting;
             o.retry_at = Some(0);
         }
@@ -235,10 +287,18 @@ impl Outbox {
     }
 
     pub fn seen(&mut self, rows: &[Message]) {
-        for row in rows.iter().filter(|r| matches!(r.entry, crate::Entry::Notice { .. })) {
-            self.items.retain(|o| {
-                o.state == SendState::Delivered || !row.client_ids.contains(&o.client_id)
-            });
+        for row in rows {
+            let crate::Entry::Notice { text } = &row.entry else { continue };
+            if !text.starts_with(NOT_SENT) {
+                self.items.retain(|o| {
+                    o.state == SendState::Delivered || !row.client_ids.contains(&o.client_id)
+                });
+                continue;
+            }
+            let why = text.split(':').next().unwrap_or(NOT_SENT);
+            for id in &row.client_ids {
+                self.refuse(id, why);
+            }
         }
         for row in rows.iter().filter(|r| !matches!(r.entry, crate::Entry::Notice { .. })) {
             for id in &row.client_ids {
@@ -272,7 +332,8 @@ impl Outbox {
     }
 
     pub fn unstored<'a>(&'a self, session: SessionId, rows: &'a [Message]) -> impl Iterator<Item = &'a Outgoing> {
-        self.pending(session).filter(move |o| !rows.iter().any(|r| r.client_ids.contains(&o.client_id)))
+        self.pending(session)
+            .filter(move |o| o.state.refused_by_server() || !rows.iter().any(|r| r.client_ids.contains(&o.client_id)))
     }
 
     pub fn echoed_texts(&self, session: SessionId, rows: &[Message]) -> Vec<String> {
@@ -320,6 +381,10 @@ impl Outbox {
                 voice: o.voice,
                 reply_to: o.reply_to,
                 created_at: o.created_at,
+                refused: match &o.state {
+                    SendState::Failed(why) if o.state.refused_by_server() => Some(why.clone()),
+                    _ => None,
+                },
             })
             .collect();
         serde_json::to_string(&kept).unwrap_or_default()
@@ -336,10 +401,10 @@ impl Outbox {
                 files: s.files,
                 voice: s.voice,
                 reply_to: s.reply_to,
-                state: SendState::Waiting,
+                retry_at: s.refused.is_none().then_some(0),
+                state: s.refused.map_or(SendState::Waiting, SendState::Failed),
                 tries: 0,
                 created_at: s.created_at,
-                retry_at: Some(0),
             })
             .collect();
         Outbox { items }
@@ -359,6 +424,8 @@ struct Stored {
     reply_to: Option<Id>,
     #[serde(default)]
     created_at: i64,
+    #[serde(default)]
+    refused: Option<String>,
 }
 
 #[cfg(test)]
@@ -505,6 +572,71 @@ mod tests {
         assert_eq!(o.pending(session()).count(), 1);
         assert_eq!(o.unstored(session(), &stored).count(), 0);
         assert_eq!(o.echoed_texts(session(), &stored), ["squash lumina"]);
+    }
+
+    fn every_state() -> Vec<SendState> {
+        vec![SendState::Sending, SendState::Waiting, SendState::Sent, SendState::Delivered, SendState::Failed("x".into())]
+    }
+
+    #[test]
+    fn every_send_state_has_a_stated_discard_rule() {
+        for state in every_state() {
+            let (mut o, id) = queued();
+            o.get_mut(&id).unwrap().state = state.clone();
+            let gone = o.discard(&id).is_some();
+            let want = match state {
+                SendState::Sending | SendState::Waiting | SendState::Sent | SendState::Failed(_) => true,
+                SendState::Delivered => false,
+            };
+            assert_eq!(gone, want, "{}", state.label());
+            assert_eq!(o.is_empty(), want, "{}", state.label());
+        }
+    }
+
+    #[test]
+    fn a_resend_the_server_already_settled_does_not_stay_sent() {
+        let (mut o, id) = queued();
+        o.acked(&id, &SendAck { duplicate: true, delivered: true, not_sent: None });
+        assert_eq!(o.state_of(&id), Some(&SendState::Delivered));
+        let (mut o, id) = queued();
+        o.acked(&id, &SendAck { duplicate: true, delivered: false, not_sent: Some("not sent, gone".into()) });
+        assert_eq!(o.state_of(&id), Some(&SendState::Failed("not sent, gone".into())));
+    }
+
+    fn not_sent_row(id: &str) -> Message {
+        let mut notice = row(Some(id));
+        notice.entry = Entry::Notice { text: "not sent, the turn ended first: squash lumina".into() };
+        notice
+    }
+
+    #[test]
+    fn a_sent_message_the_server_says_it_never_sent_turns_failed_and_survives_a_reload() {
+        let (mut o, id) = queued();
+        o.accepted(&id);
+        let rows = [not_sent_row(&id)];
+        o.seen(&rows);
+        let failed = SendState::Failed("not sent, the turn ended first".into());
+        assert_eq!(o.state_of(&id), Some(&failed));
+        assert_eq!(o.unstored(session(), &rows).count(), 1, "the failed bubble stays beside the notice");
+        let mut back = Outbox::load(&o.save());
+        assert_eq!(back.state_of(&id), Some(&failed));
+        assert!(back.due(i64::MAX).is_empty(), "it is not resent by itself");
+        assert!(back.discard(&id).is_some());
+        assert!(back.is_empty());
+    }
+
+    #[test]
+    fn retrying_a_refused_message_sends_it_under_a_new_client_id() {
+        let (mut o, id) = queued();
+        o.accepted(&id);
+        o.seen(&[not_sent_row(&id)]);
+        let (_, body) = o.retry(&id).unwrap();
+        assert_ne!(body.client_id.as_deref(), Some(id.as_str()));
+        o.acked(body.client_id.as_deref().unwrap(), &SendAck { not_sent: Some("not sent, again".into()), ..Default::default() });
+        o.retry_all();
+        let (_, again) = o.due(i64::MAX).pop().unwrap();
+        assert_ne!(again.client_id, body.client_id);
+        assert_eq!(o.state_of(again.client_id.as_deref().unwrap()), Some(&SendState::Sending));
     }
 
     #[test]

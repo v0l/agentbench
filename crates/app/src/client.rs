@@ -72,7 +72,7 @@ pub enum Reply {
     IssuePage(IssuePageKey, Vec<agentbench_core::Issue>),
     Messages(SessionId, Vec<Message>),
     Older(SessionId, Vec<Message>, usize),
-    Sent(SessionId, String),
+    Sent(SessionId, String, agentbench_core::SendAck),
     SendFailed(SessionId, String, String, bool),
     LoadFailed(SessionId, bool, String, bool),
     Interrupted(SessionId, Vec<String>, Vec<String>),
@@ -627,10 +627,20 @@ impl Client {
         let client_id = body.client_id.clone().unwrap_or_default();
         let req = self.request(Method::POST, &format!("/api/sessions/{session}/messages"), Self::json(body));
         self.dispatch(req, move |res| match res {
-            Ok(_) => Reply::Sent(session, client_id),
+            Ok(body) => Reply::Sent(session, client_id, serde_json::from_slice(&body).unwrap_or_default()),
             Err(Reply::Offline(e)) => Reply::SendFailed(session, client_id, e, true),
             Err(Reply::Failed(e)) => Reply::SendFailed(session, client_id, e, false),
             Err(other) => other,
+        });
+    }
+
+    pub fn discard_message(&mut self, session: SessionId, client_id: &str) {
+        let path = format!("/api/sessions/{session}/messages/{client_id}");
+        let req = self.request(Method::DELETE, &path, None);
+        self.dispatch(req, |res| match res {
+            Err(Reply::Failed(e)) if !e.contains(agentbench_core::ALREADY_READ) => Reply::Done("message discarded".into()),
+            Err(other) => other,
+            Ok(_) => Reply::Done("message discarded".into()),
         });
     }
 

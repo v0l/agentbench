@@ -78,9 +78,9 @@ impl App {
         }
     }
 
-    pub(super) fn sent_reply(&mut self, session: SessionId, client_id: &str) {
+    pub(super) fn sent_reply(&mut self, session: SessionId, client_id: &str, ack: &agentbench_core::SendAck) {
         let tracked = self.client.as_ref().is_none_or(|c| c.session_has(session, agentbench_core::API_SEND_STATE));
-        self.outbox.accepted(client_id);
+        self.outbox.acked(client_id, ack);
         if !tracked {
             self.outbox.delivered(client_id);
         }
@@ -256,11 +256,24 @@ impl App {
                 delivered: false,
             };
             let id = OUTGOING_ID + n as i64;
-            if shared::entry(ui, &mut show, id, &item) == Some(Action::Retry)
+            let action = shared::entry(ui, &mut show, id, &item);
+            if action == Some(Action::Retry)
                 && let Some((s, body)) = self.outbox.retry(&client_id)
             {
                 self.submit(s, &body);
             }
+            if action == Some(Action::Discard) {
+                self.discard_outgoing(session, &client_id);
+            }
+        }
+    }
+
+    pub(super) fn discard_outgoing(&mut self, session: SessionId, client_id: &str) {
+        if self.outbox.discard(client_id).is_some()
+            && let Some(c) = &mut self.client
+            && c.session_has(session, agentbench_core::API_MESSAGE_DISCARD)
+        {
+            c.discard_message(session, client_id);
         }
     }
 }

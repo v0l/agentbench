@@ -149,7 +149,7 @@ impl Loop {
         let client_id = body.client_id.clone().unwrap_or_default();
         tokio::spawn(async move {
             let reply = match net.submit(id, &body).await {
-                Ok(()) => Reply::Sent(client_id),
+                Ok(ack) => Reply::Sent(client_id, ack),
                 Err((e, offline)) => Reply::SendFailed(client_id, e, offline),
             };
             let _ = tx.send(reply);
@@ -190,6 +190,17 @@ impl Backend for Loop {
                 self.resend(app);
             }
             Cmd::Resend => self.resend(app),
+            Cmd::Discard => {
+                for (id, client_id) in app.discard_pending() {
+                    let net = net.clone();
+                    self.spawn(async move {
+                        match net.discard_message(id, &client_id).await {
+                            Err(e) if e.contains(agentbench_core::ALREADY_READ) => Err(e),
+                            _ => Ok(None),
+                        }
+                    });
+                }
+            }
             Cmd::SendReply(text, to) => {
                 if let Some(id) = app.session.as_ref().map(|s| s.id) {
                     let body = app.outbox.queue(id, &text, Vec::new(), false, Some(to), agentbench_core::now_ms());

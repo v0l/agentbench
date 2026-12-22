@@ -3642,7 +3642,7 @@ impl App {
                 t.rows = older;
                 t.messages = agentbench_core::shown(&t.rows);
             }
-            Reply::Sent(sid, client_id) => self.sent_reply(sid, &client_id),
+            Reply::Sent(sid, client_id, ack) => self.sent_reply(sid, &client_id, &ack),
             Reply::SendFailed(_, client_id, e, offline) => {
                 self.send_failed(&client_id, &e, offline);
                 if offline {

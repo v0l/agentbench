@@ -159,7 +159,8 @@ pub(super) async fn send(
         None => false,
     };
     if duplicate {
-        return Ok((StatusCode::ACCEPTED, Json(agentbench_core::SendAck { duplicate: true })));
+        let client_id = msg.client_id.as_deref().map(str::trim).unwrap_or_default();
+        return Ok((StatusCode::ACCEPTED, Json(settled(api.runner.store(), id, client_id)?)));
     }
     crate::autopilot::mark_human(api.runner.store(), &session);
     api.runner
@@ -167,6 +168,23 @@ pub(super) async fn send(
         .map_err(|e| if e.is_missing() { bad(e.0) } else { Failure(StatusCode::CONFLICT, e.0) })?;
     crate::process::correction(api.runner.store(), &session, &msg.text);
     Ok((StatusCode::ACCEPTED, Json(agentbench_core::SendAck::default())))
+}
+
+fn settled(store: &crate::store::Store, id: SessionId, client_id: &str) -> Result<agentbench_core::SendAck, Failure> {
+    let mut ack = agentbench_core::SendAck { duplicate: true, ..Default::default() };
+    let Some(row) = store.client_send_message(id, client_id)? else { return Ok(ack) };
+    match store.message_row(id, row).map(|m| m.entry) {
+        Ok(agentbench_core::Entry::Notice { text }) => {
+            let why = text.split(':').next().unwrap_or_default();
+            ack.not_sent = Some(if why.starts_with(agentbench_core::NOT_SENT) {
+                why.to_string()
+            } else {
+                format!("{}, {why}", agentbench_core::NOT_SENT)
+            });
+        }
+        _ => ack.delivered = true,
+    }
+    Ok(ack)
 }
 
 pub(super) async fn answer(
@@ -282,6 +300,47 @@ pub(super) async fn close_message(
     Ok(Json(json!({ "closed": mid })))
 }
 
+pub(super) async fn queued_messages(
+    State(api): State<Api>,
+    Path(id): Path<SessionId>,
+) -> Reply<serde_json::Value> {
+    let store = api.runner.store();
+    store.session(id).map_err(|e| Failure(StatusCode::NOT_FOUND, e.0))?;
+    let unread = store.unread_client_sends(id)?;
+    Ok(Json(unread.into_iter().map(|(client_id, created_at)| json!({ "client_id": client_id, "created_at": created_at })).collect()))
+}
+
+pub(super) async fn discard_message(
+    State(api): State<Api>,
+    Path((id, mid)): Path<(SessionId, String)>,
+) -> Reply<serde_json::Value> {
+    let store = api.runner.store();
+    store.session(id).map_err(|e| Failure(StatusCode::NOT_FOUND, e.0))?;
+    if let Ok(row_id) = mid.parse::<Id>()
+        && store.message_row(id, row_id).is_ok()
+    {
+        tracing::info!("discard of message {row_id} of session {id} refused: the turn already read it");
+        return Err(Failure(StatusCode::CONFLICT, agentbench_core::ALREADY_READ.into()));
+    }
+    if let Some(row) = store.client_send_message(id, &mid)? {
+        let unread = store
+            .message_row(id, row)
+            .is_ok_and(|m| matches!(m.entry, agentbench_core::Entry::Notice { .. }));
+        if unread {
+            tracing::info!("discard of message {mid} of session {id}: it was never sent");
+            return Ok(Json(json!({ "discarded": mid })));
+        }
+        tracing::info!("discard of message {mid} of session {id} refused: the turn already read it (row {row})");
+        return Err(Failure(StatusCode::CONFLICT, agentbench_core::ALREADY_READ.into()));
+    }
+    if api.runner.discard_queued(id, &mid) {
+        changed(&api);
+        return Ok(Json(json!({ "discarded": mid })));
+    }
+    tracing::info!("discard of message {mid} of session {id}: nothing queued under that id");
+    Err(Failure(StatusCode::NOT_FOUND, "no queued message with that id".into()))
+}
+
 pub(super) async fn rewind(
     State(api): State<Api>,
     Path(id): Path<SessionId>,
@@ -363,8 +422,10 @@ pub(super) fn routes() -> Router<Api> {
         .route("/api/sessions", get(sessions).post(add_session))
         .route("/api/sessions/{id}", get(session).patch(rename_session).delete(delete_session))
         .route("/api/sessions/{id}/messages", get(messages).post(send))
+        .route("/api/sessions/{id}/queued-messages", get(queued_messages))
         .route("/api/sessions/{id}/open-messages", get(open_messages))
         .route("/api/sessions/{id}/messages/{mid}/close", post(close_message))
+        .route("/api/sessions/{id}/messages/{mid}", axum::routing::delete(discard_message))
         .route("/api/search", get(search))
         .route("/api/sessions/{id}/interrupt", post(interrupt))
         .route("/api/sessions/{id}/rewind", post(rewind))

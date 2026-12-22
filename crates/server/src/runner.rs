@@ -175,6 +175,7 @@ pub struct Runner {
     claims: Arc<Mutex<()>>,
     draining: Arc<std::sync::atomic::AtomicBool>,
     held: Arc<Mutex<()>>,
+    started_at: i64,
     drained: Arc<tokio::sync::Mutex<Option<agentbench_core::Restarted>>>,
     parked: Arc<Mutex<Vec<SessionId>>>,
     node_parked: Arc<Mutex<Vec<SessionId>>>,
@@ -310,6 +311,7 @@ impl Runner {
             claims: Default::default(),
             draining: Default::default(),
             held: Default::default(),
+            started_at: crate::store::now(),
             drained: Default::default(),
             parked: Default::default(),
             node_parked: Default::default(),
@@ -971,6 +973,64 @@ impl Runner {
             .unwrap_or_default()
     }
 
+    fn fail_lost_sends(&self) {
+        let held: Vec<Held> = self
+            .store
+            .setting(HELD_SETTING)
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default();
+        let lost = self.store.unstored_client_sends(self.started_at).unwrap_or_default();
+        for (session, client_id) in lost {
+            if held.iter().any(|h| h.session == session && h.client_ids.contains(&client_id)) {
+                continue;
+            }
+            let why = "the server restarted before the agent read it";
+            tracing::warn!("message {client_id} of session {session} was not sent: {why}");
+            let notice = Entry::Notice { text: format!("{}, {why}", agentbench_core::NOT_SENT) };
+            let _ = self.store.add_message_linked(session, &notice, &[client_id]);
+        }
+    }
+
+    pub fn discard_queued(&self, session: SessionId, client_id: &str) -> bool {
+        let from_inbox = self.live().get(&session).is_some_and(|l| {
+            let mut inbox = l.inbox.lock().unwrap_or_else(|e| e.into_inner());
+            let before = inbox.len();
+            inbox.retain(|m| !m.client_ids.iter().any(|c| c == client_id));
+            inbox.len() != before
+        });
+        let from_held = {
+            let _lock = self.held.lock().unwrap_or_else(|e| e.into_inner());
+            let mut held: Vec<Held> = self
+                .store
+                .setting(HELD_SETTING)
+                .ok()
+                .flatten()
+                .and_then(|v| serde_json::from_str(&v).ok())
+                .unwrap_or_default();
+            let before = held.len();
+            held.retain(|h| !(h.session == session && h.client_ids.iter().any(|c| c == client_id)));
+            let found = held.len() != before;
+            if found {
+                let _ = self.store.set_setting(HELD_SETTING, &serde_json::to_string(&held).unwrap_or_default());
+            }
+            found
+        };
+        let found = from_inbox || from_held;
+        if found {
+            let notice = Entry::Notice { text: "a queued message was discarded".into() };
+            let _ = self.store.add_message_linked(session, &notice, &[client_id.to_string()]);
+            let _ = self.store.touch_session(session);
+            tracing::info!(
+                "message {client_id} of session {session} discarded before the agent read it ({})",
+                if from_inbox { "queued in the running turn" } else { "held for the restart" }
+            );
+            self.changed.notify_waiters();
+        }
+        found
+    }
+
     pub fn with_queued(&self, mut sessions: Vec<Session>) -> Vec<Session> {
         if sessions.is_empty() {
             return sessions;
@@ -1167,8 +1227,13 @@ impl Runner {
 
     fn not_sent(&self, session: SessionId, why: &str, dropped: Vec<Message>) {
         for m in dropped {
-            let text = format!("not sent, {why}: {}", m.text);
-            let _ = self.store.add_message(session, &Entry::Warning { text });
+            let text = format!("{}, {why}: {}", agentbench_core::NOT_SENT, m.text);
+            if m.client_ids.is_empty() {
+                let _ = self.store.add_message(session, &Entry::Warning { text });
+                continue;
+            }
+            tracing::warn!("message {} of session {session} was not sent: {why}", m.client_ids.join(", "));
+            let _ = self.store.add_message_linked(session, &Entry::Notice { text }, &m.client_ids);
         }
         let _ = self.store.touch_session(session);
         self.changed.notify_waiters();
@@ -1697,6 +1762,7 @@ impl Runner {
             return;
         }
         let _ = self.store.delete_setting(DRAINING_SETTING);
+        self.fail_lost_sends();
         let sessions = self.claim_resume(sessions.to_vec());
         let sessions = sessions.as_slice();
         let interrupted = self.take_setting::<SessionId>(INTERRUPTED_SETTING);
@@ -1743,8 +1809,9 @@ impl Runner {
         for h in held {
             let Ok(session) = self.store.session(h.session) else { continue };
             let msg = Message { text: h.text, attachments: h.attachments, from: h.from, voice: false, reply_to: None, client_ids: h.client_ids };
-            if let Err(e) = self.send_text(&session, msg, Mode::Chat) {
+            if let Err(e) = self.send_text(&session, msg.clone(), Mode::Chat) {
                 tracing::warn!("could not send the held message to {}: {}", h.session, e.0);
+                self.not_sent(h.session, "it could not be delivered after the restart", vec![msg]);
             }
         }
         let mut done: Vec<SessionId> = all.clone();
@@ -1885,6 +1952,9 @@ impl Runner {
         let mut all = self.live();
         if let Some(l) = all.get(&session.id) {
             let Some(msg) = make(true) else { return Ok(()) };
+            if !msg.client_ids.is_empty() {
+                tracing::info!("message {} of session {} queued behind the running turn", msg.client_ids.join(", "), session.id);
+            }
             l.inbox.lock().unwrap_or_else(|e| e.into_inner()).push(msg);
             drop(all);
             self.wake_paused_session(session.id);
@@ -3693,6 +3763,21 @@ mod tests {
         let linked = runner.store().client_ids_of(s.id, &rows.iter().map(|m| m.id).collect::<Vec<_>>()).unwrap();
         assert!(linked.values().any(|v| v == &vec!["c-1".to_string()]), "{linked:?}");
         wait_idle(&runner, s.id).await;
+    }
+
+    #[tokio::test]
+    async fn a_queued_message_the_turn_never_read_is_reported_not_sent_under_its_id() {
+        let (runner, s) = setup(script_agent("slow", r#"echo '{"text":"working"}'; sleep 30"#));
+        runner.send(&s, "go").unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        runner.send_reply(&s, "that pve node is hot", &[], false, None, Some("c-1")).unwrap();
+        assert!(runner.interrupt_by(s.id, StopBy::User));
+        wait_idle(&runner, s.id).await;
+        let rows = runner.store().messages(s.id, 0).unwrap();
+        let linked = runner.store().client_ids_of(s.id, &rows.iter().map(|m| m.id).collect::<Vec<_>>()).unwrap();
+        let row = rows.iter().find(|m| linked.get(&m.id).is_some_and(|ids| ids == &["c-1"]));
+        let row = row.unwrap_or_else(|| panic!("no row names the dropped message: {rows:?}"));
+        assert!(matches!(&row.entry, Entry::Notice { text } if text.starts_with("not sent, ")), "{:?}", row.entry);
     }
 
     struct Steerable;

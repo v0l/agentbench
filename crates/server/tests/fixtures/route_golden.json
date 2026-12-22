@@ -28,6 +28,13 @@
     },
     "status": 404
   },
+  "DELETE /api/sessions/{id}/messages/{mid}": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
+  },
   "DELETE /api/sessions/{id}/terminal": {
     "content_type": "application/json",
     "shape": {
@@ -1040,6 +1047,11 @@
     "status": 200
   },
   "GET /api/sessions/{id}/open-messages": {
+    "content_type": "application/json",
+    "shape": [],
+    "status": 200
+  },
+  "GET /api/sessions/{id}/queued-messages": {
     "content_type": "application/json",
     "shape": [],
     "status": 200
