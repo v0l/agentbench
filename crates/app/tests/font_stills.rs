@@ -7,7 +7,7 @@ fn header_pixels(img: &image::RgbaImage, rows: u32) -> Vec<u8> {
 
 fn first_and_settled(size: [f32; 2], name: &str) {
     let rig = rig();
-    agentbench::app::slow_font_scan_for_test(600);
+    agentbench::app::hold_font_scan_for_test();
     let mut h = harness_unsettled(vec![("url".into(), rig.url.clone())], Cfg { size, ..Cfg::default() });
     let begun = std::time::Instant::now();
     let mut held = 0u32;
@@ -16,7 +16,10 @@ fn first_and_settled(size: [f32; 2], name: &str) {
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+    h.run_steps(3);
     assert_eq!(h.state().header_bottoms()[0], 0.0, "the header painted before the fonts arrived");
+    assert!(!h.state().fonts_settled(), "the fonts arrived while held");
+    agentbench::app::release_font_scan_for_test();
     while h.state().header_bottoms()[0] == 0.0 {
         assert!(begun.elapsed() < wait_ceiling(), "no header");
         h.step();
