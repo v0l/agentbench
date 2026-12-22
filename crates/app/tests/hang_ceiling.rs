@@ -121,6 +121,48 @@ fn a_start_permit_granted_late_by_a_test_that_is_still_stepping_is_taken() {
 }
 
 #[test]
+fn a_state_wait_outlasts_the_ceiling_while_other_waits_keep_finishing() {
+    let mutex = std::sync::Mutex::new(());
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let got = std::thread::scope(|s| {
+        s.spawn(|| {
+            for _ in 0..30 {
+                drop(common::mutex_within(&mutex, "a free lock", Duration::from_secs(5)).unwrap());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        common::settled_within(Duration::from_millis(500), || {
+            std::thread::sleep(Duration::from_millis(5));
+            done.load(std::sync::atomic::Ordering::SeqCst).then_some(())
+        })
+    });
+    assert!(got.is_some());
+}
+
+#[test]
+fn a_state_wait_that_is_never_met_fails_even_while_frames_are_stepped() {
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let start = Instant::now();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let dog = common::Watchdog::arm("a busy test", Duration::from_secs(60), |_| {});
+            while !over.load(std::sync::atomic::Ordering::SeqCst) && start.elapsed() < Duration::from_secs(10) {
+                dog.frame();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let got = common::settled_within(Duration::from_millis(200), || {
+            std::thread::sleep(Duration::from_millis(5));
+            None::<()>
+        });
+        over.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(got.is_none());
+    });
+    assert!(start.elapsed() < Duration::from_secs(8));
+}
+
+#[test]
 fn a_frame_step_that_never_returns_trips_the_watchdog_with_the_state_waited_for() {
     let (tx, rx) = std::sync::mpsc::channel();
     let _dog = common::Watchdog::arm("the countdown to send", Duration::from_millis(100), move |m| {
