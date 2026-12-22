@@ -23,6 +23,17 @@ fn open_sockets() -> usize {
         .count()
 }
 
+fn socket_bound(baseline: usize) -> usize {
+    baseline + 2 * agentbench::client::REQUEST_KINDS_AT_ONCE
+}
+
+fn socket_bound_source(baseline: usize) -> String {
+    format!(
+        "baseline {baseline} sockets open before sampling + 2 ends x REQUEST_KINDS_AT_ONCE {} concurrent reads (client.rs, both ends live in this process)",
+        agentbench::client::REQUEST_KINDS_AT_ONCE
+    )
+}
+
 #[test]
 fn an_idle_app_keeps_few_sockets_and_asks_in_bounded_numbers() {
     let _one = one_at_a_time();
@@ -36,8 +47,12 @@ fn an_idle_app_keeps_few_sockets_and_asks_in_bounded_numbers() {
     eprintln!("overview");
     h.state_mut().open_session(s.id, s.project_id);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 20);
+    let baseline = open_sockets();
     let start = Instant::now();
     let mut peak = 0;
+    let leaked: Vec<std::net::TcpStream> = (0..std::env::var("FDLEAK_LEAK").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
+        .map(|_| std::net::TcpStream::connect(rig.url.trim_start_matches("http://")).unwrap())
+        .collect();
     while start.elapsed() < Duration::from_secs(15) {
         h.step();
         std::thread::sleep(Duration::from_millis(30));
@@ -47,8 +62,9 @@ fn an_idle_app_keeps_few_sockets_and_asks_in_bounded_numbers() {
         eprintln!("requests {n:>6} {path}");
     }
     eprintln!("sockets peak {peak} now {}", open_sockets());
-    let kinds = agentbench::client::request_counts().len();
-    assert!(peak <= 2 * kinds + 8, "{peak} sockets for {kinds} request kinds");
+    let bound = socket_bound(baseline);
+    drop(leaked);
+    assert!(peak <= bound, "{peak} sockets, bound {bound} = {}", socket_bound_source(baseline));
 }
 
 #[test]

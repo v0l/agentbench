@@ -629,6 +629,36 @@ fn tick() {
 }
 
 #[test]
+fn harness_rows_do_not_make_a_session_user_driven_and_a_user_row_does() {
+    let w = world();
+    let worker = w.store.session(w.worker.id).unwrap();
+    for (text, from) in [("The server restarted at 10:00 UTC; continue", "server"), ("say merge or leave", "judge")] {
+        tick();
+        w.store.add_message(worker.id, &crate::test_support::wire_user_row(text, &[from])).unwrap();
+    }
+    assert!(!crate::autopilot::user_driven(&w.store, &worker));
+    assert!(!crate::autopilot::human_wrote_after(&w.store, &worker, 0));
+    assert!(!crate::autopilot::human_ahead_of_supervisor(&w.store, &worker));
+    tick();
+    crate::test_support::wire_user(&w.store, worker.id, "do this instead");
+    crate::autopilot::mark_human(&w.store, &worker);
+    assert!(crate::autopilot::user_driven(&w.store, &worker));
+    assert!(crate::autopilot::human_wrote_after(&w.store, &worker, 0));
+}
+
+#[test]
+fn a_restart_note_after_the_user_typed_does_not_hand_the_session_back() {
+    let w = world();
+    let worker = w.store.session(w.worker.id).unwrap();
+    tick();
+    crate::test_support::wire_user(&w.store, worker.id, "do this instead");
+    crate::autopilot::mark_human(&w.store, &worker);
+    tick();
+    w.store.add_message(worker.id, &crate::test_support::wire_user_row("The server restarted at 10:00 UTC; continue", &["server"])).unwrap();
+    assert!(crate::autopilot::human_ahead_of_supervisor(&w.store, &worker));
+}
+
+#[test]
 fn a_question_from_a_session_of_the_supervisor_is_shown_and_closable() {
     let w = world();
     delivered(&w.store, w.boss.id, "question", Some(w.worker.id), "which database");
