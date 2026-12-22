@@ -346,6 +346,20 @@ pub fn mutex_within<'a, T>(
     }
 }
 
+pub fn take_permit_within(permits: &std::sync::atomic::AtomicI64, ceiling: Duration) -> bool {
+    let waiting = Instant::now();
+    while permits
+        .try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |p| (p > 0).then(|| p - 1))
+        .is_err()
+    {
+        if waiting.elapsed() >= ceiling {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
 pub fn build_lock() -> std::sync::MutexGuard<'static, ()> {
     static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
     mutex_within(&BUILD, "the harness build lock", wait_ceiling()).unwrap_or_else(|e| panic!("{e}"))
@@ -757,16 +771,8 @@ pub fn slow_overview(upstream: &str) -> SlowOverview {
                     }
                     if buf[..n].starts_with(b"POST /api/sessions ") {
                         seen_count.fetch_add(1, Ordering::SeqCst);
-                        let waiting = Instant::now();
-                        while permits
-                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |p| (p > 0).then(|| p - 1))
-                            .is_err()
-                        {
-                            if waiting.elapsed() >= wait_ceiling() {
-                                eprintln!("the slow overview proxy never got a start permit for POST /api/sessions");
-                                break;
-                            }
-                            std::thread::yield_now();
+                        if !take_permit_within(&permits, wait_ceiling()) {
+                            eprintln!("the slow overview proxy never got a start permit for POST /api/sessions");
                         }
                         std::thread::sleep(Duration::from_millis(
                             held_start.load(Ordering::SeqCst),

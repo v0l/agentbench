@@ -34,6 +34,16 @@ fn a_frame_step_that_never_returns_trips_the_watchdog_with_the_state_waited_for(
 }
 
 #[test]
+fn a_start_permit_that_never_comes_fails_fast_instead_of_spinning_forever() {
+    let permits = std::sync::atomic::AtomicI64::new(0);
+    let start = Instant::now();
+    assert!(!common::take_permit_within(&permits, Duration::from_millis(100)));
+    assert!(start.elapsed() < Duration::from_secs(5));
+    permits.store(1, std::sync::atomic::Ordering::SeqCst);
+    assert!(common::take_permit_within(&permits, Duration::from_millis(100)));
+}
+
+#[test]
 fn a_waiter_that_keeps_stepping_never_trips_the_watchdog() {
     let (tx, rx) = std::sync::mpsc::channel();
     let dog = common::Watchdog::arm("a busy wait", Duration::from_millis(100), move |m| {
