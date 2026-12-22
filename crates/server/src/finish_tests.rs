@@ -14,7 +14,26 @@ fn green() -> Run {
 }
 
 fn input<'a>(runs: &'a [Run], reply: &'a str) -> Input<'a> {
-    Input { gate: Some("cargo test"), bug_fix: false, runs, reply, duplicate_script: false, new_file_lines: 0 }
+    Input { gate: Some("cargo test"), waived: false, bug_fix: false, runs, reply, duplicate_script: false, new_file_lines: 0 }
+}
+
+#[test]
+fn a_waived_gate_accepts_targeted_tests_and_still_wants_clippy() {
+    let narrow = || run("cargo test -p x --lib one", "test result: ok. 1 passed; 0 failed", false);
+    let clippy = || run("cargo clippy -p x", "Finished dev profile", false);
+    let reply = "The full suite was not run, the parent said so.\nDONE #1";
+    let check = |runs: &[Run], waived| {
+        let mut i = input(runs, reply);
+        i.gate = Some("cargo test && cargo clippy");
+        i.waived = waived;
+        evaluate(&i).missing()
+    };
+    assert_eq!(check(&[clippy(), narrow()], false).len(), 2);
+    assert_eq!(check(&[clippy(), narrow()], true), Vec::<String>::new());
+    assert!(check(&[narrow()], true)[0].contains("clippy"));
+    assert!(check(&[clippy()], true)[0].contains("targeted"));
+    assert!(check(&[clippy(), run("cargo test -p x", "test result: FAILED. 0 passed; 1 failed", true)], true)[0].contains("failed"));
+    assert!(check(&[clippy(), narrow(), edit()], true)[0].contains("edited after"));
 }
 
 #[test]
@@ -59,7 +78,7 @@ const OK: &str = "test result: ok. 3 passed; 0 failed";
 const RED: &str = "test result: FAILED. 0 passed; 1 failed";
 
 fn summary(entries: Vec<Entry>) -> Check {
-    summary_check(Some("cargo test"), &runs_from(entries))
+    summary_check(Some("cargo test"), false, &runs_from(entries))
 }
 
 fn assert_passed(entries: Vec<Entry>) {
@@ -123,7 +142,7 @@ fn a_background_gate_with_clippy_passes_once_it_exits_cleanly() {
         background(gate, "job-1"),
         job_read("job-1", &format!("{OK}\n[job-1 exited 0]")),
     ]);
-    let check = summary_check(Some(gate), &runs);
+    let check = summary_check(Some(gate), false, &runs);
     assert!(matches!(check, Check::Passed(_)), "{check:?}");
 }
 
@@ -292,7 +311,7 @@ fn replay_recorded_issues() {
         let runs = runs_of(&store, s.id);
         let bug = store.issue(id).map(|i| is_bug_fix(&i)).unwrap_or(false);
         let gate = store.project(s.project_id).ok().and_then(|p| gate_command(&store, p.id, std::path::Path::new(&p.path)));
-        let f = evaluate(&Input { gate: gate.as_deref(), bug_fix: bug, runs: &runs, reply: &reply, duplicate_script: false, new_file_lines: 0 });
+        let f = evaluate(&Input { gate: gate.as_deref(), waived: false, bug_fix: bug, runs: &runs, reply: &reply, duplicate_script: false, new_file_lines: 0 });
         seen += 1;
         if !ends_with_done(&reply) {
             println!("REPLAY #{id} nodone runs={}", runs.len());

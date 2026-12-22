@@ -1673,6 +1673,10 @@ impl Api for StoreApi {
                     return Err(why);
                 }
                 runner.check_session_dir(&other).map_err(|e| e.0)?;
+                let waive = args.get("waive_gate").and_then(Value::as_bool);
+                if waive.is_some() && other.parent != Some(session) {
+                    return Err("only the parent of a session can set `waive_gate`".into());
+                }
                 if me.parent == Some(other.id) && body.trim_start().starts_with("DONE") {
                     crate::autopilot::keep_final_message(s, me.id, &body).map_err(|e| e.0)?;
                     return Ok(json!({ "sent": other.id, "delivered": "with your turn-end report", "note": "delivered: your parent gets this line with your reply, diff and test runs when your turn ends. Next time do not send DONE with send_message: make it the last line of your final reply. End your turn now." }));
@@ -1683,6 +1687,9 @@ impl Api for StoreApi {
                     format!("Message from session {session} ({}): {}", me.agent, body.trim());
                 let urgent = body.trim_start().starts_with("BLOCKED");
                 let origin = crate::runner::Origin::new("session", Some(session)).urgent(urgent);
+                if let Some(waived) = waive {
+                    crate::finish::waive_gate(s, other.id, waived).map_err(|e| e.0)?;
+                }
                 runner.tell(&other, &line, origin).map_err(|e| e.0)?;
                 if sup && other.parent.is_none() {
                     s.add_watch(other.id, session).map_err(|e| e.0)?;

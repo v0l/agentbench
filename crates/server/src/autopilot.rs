@@ -5530,6 +5530,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_gate_the_parent_waived_accepts_a_targeted_run() {
+        let (r, _a, sid) = finished_worker_with(DONE, true).await;
+        let send = |waive: bool, from: agentbench_core::SessionId| {
+            let args = serde_json::json!({"id": sid.to_string(), "text": "targeted tests only", "waive_gate": waive});
+            r.ap.runner.tools().call("send_message", &args, from)
+        };
+        let tree = r.store.session(sid).unwrap().worktree_id;
+        let peer = r.store.add_session(tree, "echo", "peer", None, None).unwrap().id;
+        assert!(send(true, peer).unwrap_err().contains("parent"));
+        assert!(!crate::finish::gate_waived(&r.store, sid));
+        r.store.set_parent(sid, r.boss).unwrap();
+        send(true, r.boss.unwrap()).unwrap();
+        assert!(crate::finish::gate_waived(&r.store, sid));
+        settle_session(&r, sid).await;
+        r.store
+            .add_message(sid, &Entry::Tool { call_id: "one".into(), name: "bash".into(), input: serde_json::json!({"command": "cargo test -p x --lib one"}), output: Some("test result: ok. 1 passed; 0 failed".into()), error: false })
+            .unwrap();
+        let session = r.store.session(sid).unwrap();
+        let finish = crate::finish::for_session(&r.store, &session, "DONE #1").unwrap();
+        assert!(finish.missing().is_empty() && finish.report().contains("waived by the parent"), "{}", finish.report());
+        send(false, r.boss.unwrap()).unwrap();
+        assert!(!crate::finish::gate_waived(&r.store, sid));
+    }
+
+    #[tokio::test]
     async fn a_done_with_the_gate_run_reaches_the_supervisor_with_the_gate_checked() {
         let (r, _a, sid) = finished_worker_with(DONE, true).await;
         gate_run(&r, sid);

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub const GATE_SETTING_PREFIX: &str = "finish_gate/";
+const WAIVED_SETTING_PREFIX: &str = "finish_gate_waived/";
 const NOT_RUN: [&str; 7] = ["did not run", "didn't run", "was not run", "were not run", "could not run", "not run:", "never ran"];
 const SIZE_MIN_SAMPLES: usize = 8;
 const NEAREST: usize = 8;
@@ -71,6 +72,7 @@ impl Finish {
 
 pub struct Input<'a> {
     pub gate: Option<&'a str>,
+    pub waived: bool,
     pub bug_fix: bool,
     pub runs: &'a [Run],
     pub reply: &'a str,
@@ -109,10 +111,26 @@ fn clippy_check(gate: &str, runs: &[Run]) -> Option<Check> {
     }
 }
 
-fn summary_check(gate: Option<&str>, runs: &[Run]) -> Check {
+fn waived_check(runs: &[Run]) -> Check {
+    let Some((last_at, last)) = runs.iter().enumerate().rfind(|(_, r)| is_test_run(r)) else {
+        return Check::Missing("the parent waived the whole project run, but no targeted test run with a summary line appears in your transcript; run one and quote its summary line".into());
+    };
+    if last.failed {
+        return Check::Missing("the last test run failed; fix it and run it again until it passes".into());
+    }
+    if runs.iter().rposition(|r| r.edit).is_some_and(|edit_at| edit_at > last_at) {
+        return Check::Missing("files were edited after the last test run; run the targeted tests again".into());
+    }
+    Check::Passed(format!("whole project run waived by the parent, `{}`: {}", last.command.chars().take(100).collect::<String>(), summary_of(last).unwrap_or_default()))
+}
+
+fn summary_check(gate: Option<&str>, waived: bool, runs: &[Run]) -> Check {
     let Some(gate) = gate else { return Check::NotRequired("the project defines no gate command".into()) };
     if let Some(missing) = clippy_check(gate, runs) {
         return missing;
+    }
+    if waived {
+        return waived_check(runs);
     }
     let mine: Vec<(usize, &Run)> = runs.iter().enumerate().filter(|(_, r)| weight(r) == Weight::Broad && !r.running && summary_of(r).is_some()).collect();
     let Some(&(last_at, last)) = mine.last() else {
@@ -224,10 +242,10 @@ fn duplicate_check(script: bool, new_file_lines: u64, runs: &[Run]) -> Check {
 
 pub fn evaluate(i: &Input) -> Finish {
     Finish {
-        summary: summary_check(i.gate, i.runs),
+        summary: summary_check(i.gate, i.waived, i.runs),
         red_then_green: red_then_green_check(i.bug_fix, i.runs),
         duplicates: duplicate_check(i.duplicate_script, i.new_file_lines, i.runs),
-        no_skipped_gate: skipped_check(i.gate, i.reply),
+        no_skipped_gate: if i.waived { Check::NotRequired("the parent waived the whole project run".into()) } else { skipped_check(i.gate, i.reply) },
     }
 }
 
@@ -236,6 +254,14 @@ pub fn gate_command(store: &Store, project: Id, root: &Path) -> Option<String> {
         return Some(c.trim().to_string());
     }
     root.join("Cargo.toml").exists().then(|| "cargo test".to_string())
+}
+
+pub fn gate_waived(store: &Store, session: agentbench_core::SessionId) -> bool {
+    store.setting(&format!("{WAIVED_SETTING_PREFIX}{session}")).ok().flatten().is_some_and(|v| v == "1")
+}
+
+pub fn waive_gate(store: &Store, session: agentbench_core::SessionId, waived: bool) -> crate::store::Result<()> {
+    store.set_setting(&format!("{WAIVED_SETTING_PREFIX}{session}"), if waived { "1" } else { "0" })
 }
 
 pub fn is_bug_fix(issue: &Issue) -> bool {
@@ -331,6 +357,7 @@ pub fn for_session(store: &Store, session: &Session, reply: &str) -> Option<Fini
     let (duplicate_script, new_file_lines) = new_file_facts(store, session, &project);
     Some(evaluate(&Input {
         gate: gate.as_deref(),
+        waived: gate_waived(store, session.id),
         bug_fix: issue.as_ref().is_some_and(is_bug_fix),
         runs: &runs,
         reply,

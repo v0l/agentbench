@@ -873,7 +873,11 @@ fn agentbench_specs() -> Vec<Spec> {
             "send_message",
             "Send a message to another session in this project, to steer it, answer it or give it more work. It is delivered as from you.",
             object(
-                json!({ "id": string("The session id, as list_sessions gives it"), "text": string("The message") }),
+                json!({
+                    "id": string("The session id, as list_sessions gives it"),
+                    "text": string("The message"),
+                    "waive_gate": json!({"type": "boolean", "description": "Parent only: true lets this session finish on targeted tests (and clippy) without the whole project run; say so when you tell it to stop rerunning everything. false restores the gate"}),
+                }),
                 &["id", "text"],
             ),
         ),
