@@ -114,8 +114,7 @@ pub struct Client {
     wake: Arc<dyn Fn() + Send + Sync>,
     watch_wait: u64,
     overview_state: Arc<Mutex<(bool, bool)>>,
-    overview_cache: Arc<Mutex<Option<Overview>>>,
-    etags: Arc<Mutex<BTreeMap<String, String>>>,
+    overview_cache: Arc<Mutex<Option<(Option<String>, Overview)>>>,
     waiting: Arc<Mutex<BTreeMap<u64, web_time::Instant>>>,
     started: u64,
     pub pending: usize,
@@ -302,7 +301,6 @@ impl Client {
             watch_wait: WATCH_WAIT,
             overview_state: Arc::default(),
             overview_cache: Arc::default(),
-            etags: Arc::default(),
             waiting: Arc::default(),
             started: 0,
             pending: 0,
@@ -351,9 +349,6 @@ impl Client {
         }
         if let Ok(mut c) = self.overview_cache.lock() {
             *c = None;
-        }
-        if let Ok(mut e) = self.etags.lock() {
-            e.clear();
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -410,12 +405,19 @@ impl Client {
         req: reqwest::RequestBuilder,
         finish: impl FnOnce(Result<Vec<u8>, Reply>) -> Reply + Send + 'static,
     ) {
+        self.dispatch_tagged(req, |res, _| finish(res));
+    }
+
+    fn dispatch_tagged(
+        &mut self,
+        req: reqwest::RequestBuilder,
+        finish: impl FnOnce(Result<Vec<u8>, Reply>, Option<String>) -> Reply + Send + 'static,
+    ) {
         let tx = self.tx.clone();
         let wake = self.wake.clone();
         let built = req.try_clone().and_then(|r| r.build().ok());
         let method = built.as_ref().map(|r| r.method().clone());
         let slow_after = Duration::from_secs(self.watch_wait);
-        let key = built.as_ref().map(|r| tag_key(r.url()));
         let what = built.map(|r| format!("{} {}", r.method(), r.url().path())).unwrap_or_default();
         let ordered =
             method.as_ref().is_some_and(|m| matches!(*m, Method::PUT | Method::PATCH | Method::DELETE));
@@ -427,7 +429,6 @@ impl Client {
         self.started += 1;
         let ticket = self.started;
         let waiting = self.waiting.clone();
-        let etags = self.etags.clone();
         if !long_poll && let Ok(mut w) = waiting.lock() {
             w.insert(ticket, web_time::Instant::now());
         }
@@ -439,6 +440,7 @@ impl Client {
                 None => None,
             };
             let started = web_time::Instant::now();
+            let mut tag = None;
             let res = match req.send().await {
                 Err(e) => {
                     let text = reason(&e);
@@ -453,13 +455,7 @@ impl Client {
                 Ok(r) if reading && r.status() == 304 => Ok(Vec::new()),
                 Ok(r) if !r.status().is_success() => Err(Reply::Failed(describe(r).await)),
                 Ok(r) => {
-                    let tag = r.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
-                    if reading && let Some(k) = &key && k.starts_with("/api/overview") && let Ok(mut e) = etags.lock() {
-                        match tag {
-                            Some(t) => e.insert(k.clone(), t),
-                            None => e.remove(k),
-                        };
-                    }
+                    tag = r.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
                     match read_body(r).await {
                         Ok(b) => Ok(b),
                         Err(text) => {
@@ -476,7 +472,7 @@ impl Client {
             if waited > slow_after && !long_poll {
                 log::info!("agentbench slow reply: {what} waited {}s, connection alive: {}", waited.as_secs(), res.is_ok());
             }
-            let _ = tx.send(finish(res));
+            let _ = tx.send(finish(res, tag));
             wake();
         };
         self.run(task, ordered, reading);
@@ -525,33 +521,32 @@ impl Client {
             .lock()
             .ok()
             .and_then(|c| c.clone())
-            .filter(|o| o.api_version >= agentbench_core::API_CONDITIONAL_GET);
-        if cached.is_some()
-            && let Some(tag) = self.etags.lock().ok().and_then(|e| e.get(&path).cloned())
-        {
+            .filter(|(_, o)| o.api_version >= agentbench_core::API_CONDITIONAL_GET);
+        if let Some((Some(tag), _)) = &cached {
             req = req.header("If-None-Match", tag);
         }
         let cache = self.overview_cache.clone();
-        self.dispatch(req, move |res| {
-            if let Ok(mut s) = state.lock() {
-                s.0 = false;
-            }
-            match res {
+        self.dispatch_tagged(req, move |res, tag| {
+            let reply = match res {
                 Err(r) => r,
                 Ok(bytes) if bytes.is_empty() => match cached {
-                    Some(o) => Reply::Overview(o),
+                    Some((_, o)) => Reply::Overview(o),
                     None => Reply::Failed("unexpected empty overview".into()),
                 },
                 Ok(bytes) => match serde_json::from_slice::<Overview>(&bytes) {
                     Ok(v) => {
                         if let Ok(mut c) = cache.lock() {
-                            *c = Some(v.clone());
+                            *c = Some((tag, v.clone()));
                         }
                         Reply::Overview(v)
                     }
                     Err(e) => Reply::Failed(format!("unexpected reply: {e}")),
                 },
+            };
+            if let Ok(mut s) = state.lock() {
+                s.0 = false;
             }
+            reply
         });
     }
 
@@ -1362,29 +1357,8 @@ impl Client {
     }
 }
 
-fn tag_key(url: &reqwest::Url) -> String {
-    match url.query() {
-        Some(q) => format!("{}?{q}", url.path()),
-        None => url.path().to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn two_overview_queries_get_two_tag_keys() {
-        let key = |p: &str| super::tag_key(&reqwest::Url::parse(&format!("http://x{p}")).unwrap());
-        let keys: std::collections::BTreeSet<String> = [
-            agentbench_core::overview_list_path().as_str(),
-            agentbench_core::OVERVIEW_PATH,
-            "/api/overview",
-            "/api/overview?bodies=1",
-        ]
-        .iter()
-        .map(|p| key(p))
-        .collect();
-        assert_eq!(keys.len(), 4);
-    }
     use super::*;
 
     fn reply_of(json: serde_json::Value) -> Reply {
@@ -1413,6 +1387,89 @@ mod tests {
         let full: Vec<serde_json::Value> =
             (0..CHANGES_PAGE).map(|i| serde_json::json!({"id": i, "kind": "message", "ref": sid})).collect();
         assert!(matches!(reply_of(serde_json::json!({"cursor": 9, "changes": full})), Reply::Changed(9)), "a full page may hide a gap");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    type Answering = (super::Client, std::sync::mpsc::Receiver<String>, std::sync::mpsc::Sender<()>);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn answering(replies: Vec<(u16, &'static str, String)>) -> Answering {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = listener.local_addr().unwrap().to_string();
+        let (seen, requests) = std::sync::mpsc::channel();
+        let (go, gate) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (status, tag, body) in replies {
+                let (mut to, _) = listener.accept().unwrap();
+                let head: Vec<String> = BufReader::new(to.try_clone().unwrap())
+                    .lines()
+                    .map(Result::unwrap)
+                    .take_while(|l| !l.is_empty())
+                    .collect();
+                seen.send(head.join("\n").to_lowercase()).unwrap();
+                gate.recv().unwrap();
+                let len = body.len();
+                write!(to, "HTTP/1.1 {status} X\r\netag: {tag}\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n{body}").unwrap();
+            }
+        });
+        (super::Client::new(super::Server::new(url, ""), || {}), requests, go)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn recorded_overview() -> String {
+        let mut o: serde_json::Value = serde_json::from_str(include_str!("../../core/tests/fixtures/api/v1/overview.json")).unwrap();
+        o["api_version"] = agentbench_core::API_VERSION.into();
+        o.to_string()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn replies(client: &mut super::Client) -> Vec<Reply> {
+        let start = std::time::Instant::now();
+        loop {
+            let got = client.poll();
+            if !got.is_empty() {
+                return got;
+            }
+            assert!(start.elapsed().as_secs() < 30, "no reply");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_next_overview_cannot_start_before_the_last_one_is_cached() {
+        let (mut client, _requests, go) = answering(vec![(200, "1", recorded_overview())]);
+        client.overview();
+        let cache = client.overview_cache.clone();
+        let held = cache.lock().unwrap();
+        go.send(()).unwrap();
+        let start = std::time::Instant::now();
+        while !client.waiting.lock().unwrap().is_empty() {
+            assert!(start.elapsed().as_secs() < 30, "the request never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(client.overview_state.lock().unwrap().0, "released with the body not yet cached");
+        drop(held);
+        assert!(matches!(replies(&mut client)[..], [Reply::Overview(_)]));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_overview_that_cannot_be_read_does_not_move_the_etag_off_the_cached_body() {
+        let (mut client, requests, go) = answering(vec![
+            (200, "old", recorded_overview()),
+            (200, "new", "not json".into()),
+            (304, "old", String::new()),
+        ]);
+        for _ in 0..3 {
+            go.send(()).unwrap();
+            client.overview();
+            replies(&mut client);
+        }
+        let sent: Vec<String> = requests.try_iter().collect();
+        assert!(sent[2].contains("if-none-match: old"), "{}", sent[2]);
     }
 
     #[test]
