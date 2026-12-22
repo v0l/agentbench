@@ -252,7 +252,10 @@ fn rig_model_full(
 
 static UI_LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
 
+static PROGRESS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn beat() {
+    PROGRESS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Some(file) = UI_LOCK.get() {
         let _ = file.set_modified(std::time::SystemTime::now());
     }
@@ -317,26 +320,54 @@ fn shared_gpu_setup() -> eframe::egui_wgpu::WgpuSetup {
         .into()
 }
 
-pub fn lock_within(file: std::fs::File, ceiling: Duration) -> Result<std::fs::File, String> {
+fn wait_while_working<T, M: PartialEq>(
+    ceiling: Duration,
+    pause: Duration,
+    mut mark: impl FnMut() -> M,
+    mut attempt: impl FnMut() -> Option<T>,
+) -> Option<T> {
     let mut start = Instant::now();
-    let mut beaten = None;
+    let mut seen = None;
     loop {
-        let now = file.metadata().and_then(|m| m.modified()).ok();
-        if now != beaten {
-            beaten = now;
+        let now = Some(mark());
+        if now != seen {
+            seen = now;
             start = Instant::now();
         }
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(e)) => return Err(format!("the ui test lock failed: {e}")),
+        if let Some(got) = attempt() {
+            return Some(got);
         }
         if start.elapsed() >= ceiling {
-            return Err(format!(
-                "timed out after {ceiling:?} waiting for the shared ui test lock held by another test binary that made no progress"
-            ));
+            return None;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(pause);
+    }
+}
+
+fn progress() -> usize {
+    PROGRESS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub fn lock_within(file: std::fs::File, ceiling: Duration) -> Result<std::fs::File, String> {
+    let mut beaten = None;
+    let holder_beat = || {
+        let now = file.metadata().and_then(|m| m.modified()).ok();
+        if beaten.is_some_and(|before| before != now) {
+            beat();
+        }
+        beaten = Some(now);
+        now
+    };
+    let taken = wait_while_working(ceiling, Duration::from_millis(50), holder_beat, || match file.try_lock() {
+        Ok(()) => Some(Ok(())),
+        Err(std::fs::TryLockError::WouldBlock) => None,
+        Err(std::fs::TryLockError::Error(e)) => Some(Err(format!("the ui test lock failed: {e}"))),
+    });
+    match taken {
+        Some(result) => result.map(|()| file),
+        None => Err(format!(
+            "timed out after {ceiling:?} waiting for the shared ui test lock held by another test binary that made no progress"
+        )),
     }
 }
 
@@ -345,32 +376,24 @@ pub fn mutex_within<'a, T>(
     what: &str,
     ceiling: Duration,
 ) -> Result<std::sync::MutexGuard<'a, T>, String> {
-    let start = Instant::now();
-    loop {
-        match mutex.try_lock() {
-            Ok(guard) => return Ok(guard),
-            Err(std::sync::TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => {}
-        }
-        if start.elapsed() >= ceiling {
-            return Err(format!("timed out after {ceiling:?} waiting for {what}, held by another test"));
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let guard = wait_while_working(ceiling, Duration::from_millis(20), progress, || match mutex.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    })
+    .ok_or_else(|| {
+        format!("timed out after {ceiling:?} waiting for {what}, held by another test that made no progress")
+    })?;
+    beat();
+    Ok(guard)
 }
 
 pub fn take_permit_within(permits: &std::sync::atomic::AtomicI64, ceiling: Duration) -> bool {
-    let waiting = Instant::now();
-    while permits
-        .try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |p| (p > 0).then(|| p - 1))
-        .is_err()
-    {
-        if waiting.elapsed() >= ceiling {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    true
+    use std::sync::atomic::Ordering::SeqCst;
+    wait_while_working(ceiling, Duration::from_millis(1), progress, || {
+        permits.try_update(SeqCst, SeqCst, |p| (p > 0).then(|| p - 1)).ok()
+    })
+    .is_some()
 }
 
 pub fn build_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -465,7 +488,6 @@ pub fn harness_cfg(storage: Vec<(String, String)>, cfg: Cfg) -> Harness<'static,
 
 pub fn harness_unsettled(storage: Vec<(String, String)>, cfg: Cfg) -> Harness<'static, App> {
     let _build = build_lock();
-    beat();
     let mut h = Harness::builder()
         .with_size(cfg.size)
         .with_pixels_per_point(cfg.ppp)

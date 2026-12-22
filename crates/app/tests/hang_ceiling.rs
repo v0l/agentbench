@@ -40,6 +40,86 @@ fn a_mutex_that_is_never_released_fails_fast_naming_what_it_waited_for() {
     assert!(err.contains("the harness build lock"), "{err}");
 }
 
+fn keep_stepping() {
+    let dog = common::Watchdog::arm("a slow holder", Duration::from_secs(60), |_| {});
+    for _ in 0..30 {
+        dog.frame();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_waiter_queues_past_the_ceiling_behind_a_mutex_holder_that_is_still_stepping() {
+    let mutex = std::sync::Mutex::new(());
+    let (held, holding) = std::sync::mpsc::channel();
+    let got = std::thread::scope(|s| {
+        s.spawn(|| {
+            let _held = mutex.lock().unwrap();
+            held.send(()).unwrap();
+            keep_stepping();
+        });
+        holding.recv().unwrap();
+        common::mutex_within(&mutex, "the harness build lock", Duration::from_millis(500)).map(drop)
+    });
+    assert!(got.is_ok(), "{got:?}");
+}
+
+#[test]
+fn a_waiter_queues_past_the_ceiling_while_the_mutex_keeps_changing_hands() {
+    let mutex = std::sync::Mutex::new(());
+    let failed: Vec<String> = std::thread::scope(|s| {
+        let queued: Vec<_> = (0..8)
+            .map(|_| {
+                s.spawn(|| {
+                    common::mutex_within(&mutex, "the harness build lock", Duration::from_millis(600))
+                        .map(|_held| std::thread::sleep(Duration::from_millis(200)))
+                })
+            })
+            .collect();
+        queued.into_iter().filter_map(|t| t.join().unwrap().err()).collect()
+    });
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[test]
+fn a_mutex_holder_queued_behind_a_working_binary_does_not_fail_its_own_waiters() {
+    let path = std::env::temp_dir().join(format!("agentbench-hang-nested-{}.lock", std::process::id()));
+    let open = || std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).unwrap();
+    let other_binary = common::lock_within(open(), Duration::from_secs(5)).unwrap();
+    let mutex = std::sync::Mutex::new(());
+    let (held, holding) = std::sync::mpsc::channel();
+    let got = std::thread::scope(|s| {
+        s.spawn(move || {
+            for _ in 0..30 {
+                other_binary.set_modified(std::time::SystemTime::now()).unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        s.spawn(|| {
+            let _held = mutex.lock().unwrap();
+            held.send(()).unwrap();
+            common::lock_within(open(), Duration::from_secs(5)).unwrap();
+        });
+        holding.recv().unwrap();
+        common::mutex_within(&mutex, "the harness build lock", Duration::from_millis(500)).map(drop)
+    });
+    std::fs::remove_file(&path).unwrap();
+    assert!(got.is_ok(), "{got:?}");
+}
+
+#[test]
+fn a_start_permit_granted_late_by_a_test_that_is_still_stepping_is_taken() {
+    let permits = std::sync::atomic::AtomicI64::new(0);
+    let got = std::thread::scope(|s| {
+        s.spawn(|| {
+            keep_stepping();
+            permits.store(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        common::take_permit_within(&permits, Duration::from_millis(500))
+    });
+    assert!(got);
+}
+
 #[test]
 fn a_frame_step_that_never_returns_trips_the_watchdog_with_the_state_waited_for() {
     let (tx, rx) = std::sync::mpsc::channel();
