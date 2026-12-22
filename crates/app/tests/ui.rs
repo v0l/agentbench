@@ -2277,6 +2277,7 @@ fn new_chat_stays_blank_while_other_agents_work() {
     h.key_press(egui::Key::Enter);
     until(&mut h, "my chat", |h| h.state().open().is_some());
     let mine = rig.store.session(h.state().open().unwrap()).unwrap();
+    until(&mut h, "my message stored", |_| !rig.store.messages(mine.id, 0).unwrap().is_empty());
     let first = rig.store.messages(mine.id, 0).unwrap();
     assert!(matches!(&first[0].entry, Entry::User { text, .. } if text == "mine"), "{first:?}");
 }
