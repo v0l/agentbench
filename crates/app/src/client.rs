@@ -114,7 +114,7 @@ pub struct Client {
     wake: Arc<dyn Fn() + Send + Sync>,
     watch_wait: u64,
     overview_state: Arc<Mutex<(bool, bool)>>,
-    overview_cache: Arc<Mutex<Option<(Option<String>, Overview)>>>,
+    overview_cache: Arc<Mutex<Option<Tagged>>>,
     waiting: Arc<Mutex<BTreeMap<u64, web_time::Instant>>>,
     started: u64,
     pub pending: usize,
@@ -137,6 +137,8 @@ fn request_counts_cell() -> &'static Mutex<BTreeMap<String, u64>> {
     static COUNTS: std::sync::OnceLock<Mutex<BTreeMap<String, u64>>> = std::sync::OnceLock::new();
     COUNTS.get_or_init(Default::default)
 }
+
+type Tagged = (Option<String>, Overview);
 
 fn count_request(what: &str) {
     let shape: String = what
