@@ -15,11 +15,14 @@ pub fn search(store: &Store, query: &str, project: Option<Id>) -> Result<SearchR
     let mut sessions: Vec<_> =
         store.sessions()?.into_iter().filter(|s| project.is_none_or(|p| s.project_id == p)).collect();
     sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
-    if let Some(candidates) = store.sessions_maybe_containing(query)? {
-        sessions.retain(|s| candidates.contains(&s.id));
-    }
+    let candidates = store.sessions_maybe_containing(query)?;
+    let counts = if candidates.is_some() { store.shown_counts()? } else { Default::default() };
     let (mut load, mut fold, mut scan) = (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
     'sessions: for session in sessions {
+        if candidates.as_ref().is_some_and(|c| !c.contains(&session.id)) {
+            out.scanned += counts.get(&session.id).copied().unwrap_or(0);
+            continue;
+        }
         let t0 = Instant::now();
         let rows = store.messages(session.id, 0)?;
         let t1 = Instant::now();
@@ -66,6 +69,71 @@ pub fn search(store: &Store, query: &str, project: Option<Id>) -> Result<SearchR
 mod tests {
     use super::*;
     use agentbench_core::Entry;
+
+    fn every_shown_entry(store: &Store) -> usize {
+        store
+            .sessions()
+            .unwrap()
+            .iter()
+            .map(|s| agentbench_core::shown(&store.messages(s.id, 0).unwrap()).len())
+            .sum()
+    }
+
+    fn wire(role: &str, content: serde_json::Value, said: agentbench_core::Said) -> agentbench_core::Sent {
+        agentbench_core::Sent { message: serde_json::json!({"role": role, "content": content}), said }
+    }
+
+    #[test]
+    fn the_scanned_count_and_hits_match_a_full_scan_of_every_session() {
+        use agentbench_core::Said;
+        let store = Store::memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (_, tree) = crate::store::testing::project(&store, &dir.path().to_string_lossy());
+        let typed = || Said::Typed { attachments: Vec::new(), from: Vec::new() };
+        for n in 0..6 {
+            let s = store.add_session(tree.id, "echo", &format!("s{n}"), None, None).unwrap();
+            store.add_message(s.id, &Entry::user(format!("plain {n}"))).unwrap();
+            let mut messages = vec![
+                wire("system", serde_json::json!("rules"), Said::Plain),
+                wire("user", serde_json::json!(format!("typed {n} Kelvin \u{212a} and \u{130}stanbul")), typed()),
+                wire("assistant", serde_json::json!([{"type": "text", "text": "  The Quokka answer  "}]), Said::Plain),
+                wire("assistant", serde_json::json!("   "), Said::Plain),
+                wire("user", serde_json::json!("kept word"), Said::Kept),
+                wire("user", serde_json::json!("diag"), Said::Diagnostics { broken: Vec::new() }),
+                wire("user", serde_json::json!("plain wire"), Said::Plain),
+            ];
+            messages[3].message["tool_calls"] = serde_json::json!([{"id": "c1", "function": {"name": "bash", "arguments": "{}"}}]);
+            messages.push(wire("tool", serde_json::json!("ok"), Said::Plain));
+            messages.last_mut().unwrap().message["tool_call_id"] = serde_json::json!("c1");
+            if n % 2 == 0 {
+                store.add_message(s.id, &Entry::Wire { messages }).unwrap();
+            }
+            let last = store.add_message(s.id, &Entry::Assistant { text: format!("tail {n}") }).unwrap();
+            if n == 2 {
+                store.add_message(s.id, &Entry::Assistant { text: "rewound quokka".into() }).unwrap();
+                store.rewind_after(s.id, last.id, "test").unwrap();
+            }
+        }
+        let total = every_shown_entry(&store);
+        for query in ["quokka", "QUOKKA", "zzzznotthere", "kelvin \u{212a}", "k", "\u{130}stanbul", "istanbul", "tail", "caf\u{e9}"] {
+            let got = search(&store, query, None).unwrap();
+            let mut hits = Vec::new();
+            let mut scanned = 0;
+            let mut sessions = store.sessions().unwrap();
+            sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+            for s in sessions {
+                let shown = agentbench_core::shown(&store.messages(s.id, 0).unwrap());
+                scanned += shown.len();
+                for id in view::find(&shown, ChatFilter::TextOnly, query.trim()).into_iter().rev() {
+                    hits.push((s.id, id));
+                }
+            }
+            let ours: Vec<_> = got.hits.iter().map(|h| (h.session_id, h.message_id)).collect();
+            assert_eq!(ours, hits, "hits for {query:?}");
+            assert_eq!(got.scanned, scanned, "scanned for {query:?}");
+            assert_eq!(got.scanned, total, "scanned is every shown entry of the store for {query:?}");
+        }
+    }
 
     #[test]
     fn a_search_reads_only_the_sessions_that_can_match() {

@@ -441,6 +441,9 @@ pub(crate) fn schema_steps() -> &'static [&'static str] {
     SCHEMA
 }
 
+static SHOWN_COUNTS: std::sync::LazyLock<Mutex<HashMap<SessionId, (i64, Id, usize)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
 const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "title_auto", "INTEGER NOT NULL DEFAULT 0"),
     ("projects", "home", "INTEGER NOT NULL DEFAULT 0"),
@@ -4519,6 +4522,7 @@ impl Store {
             "UPDATE messages SET entry = ?1 WHERE id = ?2",
             params![serde_json::to_string(entry).unwrap_or_default(), id],
         )?;
+        SHOWN_COUNTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&session_id);
         Store::changed(&db, "message", session_id)
     }
 
@@ -4575,12 +4579,67 @@ impl Store {
             return Ok(None);
         }
         let db = self.read_db();
-        let mut stmt = db.prepare(
-            "SELECT DISTINCT session_id FROM messages WHERE instr(lower(entry), ?1) > 0 \
-             OR instr(entry, char(8490)) > 0 OR instr(entry, char(304)) > 0",
-        )?;
+        let mut clauses = vec!["instr(lower(entry), ?1) > 0"];
+        if lowered.contains('k') {
+            clauses.push("instr(entry, char(8490)) > 0");
+        }
+        if lowered.contains('i') {
+            clauses.push("instr(entry, char(304)) > 0");
+        }
+        let mut stmt =
+            db.prepare(&format!("SELECT DISTINCT session_id FROM messages WHERE {}", clauses.join(" OR ")))?;
         let ids = stmt.query_map(params![lowered], |r| r.get::<_, SessionId>(0))?;
         Ok(Some(ids.collect::<rusqlite::Result<_>>()?))
+    }
+
+    pub fn shown_counts(&self) -> Result<HashMap<SessionId, usize>> {
+        let db = self.read_db();
+        let mut stmt = db.prepare("SELECT session_id, count(*), max(id) FROM messages GROUP BY session_id")?;
+        let keys: Vec<(SessionId, i64, Id)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut out = HashMap::new();
+        let mut stale = Vec::new();
+        {
+            let cache = SHOWN_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+            for (session, rows, last) in &keys {
+                match cache.get(session) {
+                    Some((r, l, shown)) if r == rows && l == last => {
+                        out.insert(*session, *shown);
+                    }
+                    _ => stale.push((*session, *rows, *last)),
+                }
+            }
+        }
+        for (session, rows, last) in stale {
+            let shown = Store::shown_count_of(&db, session)?;
+            SHOWN_COUNTS.lock().unwrap_or_else(|e| e.into_inner()).insert(session, (rows, last, shown));
+            out.insert(session, shown);
+        }
+        Ok(out)
+    }
+
+    fn shown_count_of(db: &Connection, session: SessionId) -> Result<usize> {
+        let blank = "' ' || char(9) || char(10) || char(11) || char(12) || char(13)";
+        let filled = format!(
+            "CASE json_type(v.value, '$.message.content') \
+             WHEN 'text' THEN trim(json_extract(v.value, '$.message.content'), {blank}) <> '' \
+             WHEN 'array' THEN EXISTS (SELECT 1 FROM json_each(v.value, '$.message.content') p \
+                 WHERE json_type(p.value, '$.text') = 'text' AND trim(json_extract(p.value, '$.text'), {blank}) <> '') \
+             ELSE 0 END"
+        );
+        let sql = format!(
+            "SELECT SUM(CASE WHEN m.entry LIKE '{{\"kind\":\"wire\"%' THEN (\
+                 SELECT COALESCE(SUM(CASE \
+                     WHEN json_extract(v.value, '$.said.as') = 'kept' THEN 0 \
+                     WHEN json_extract(v.value, '$.message.role') = 'system' THEN 1 \
+                     WHEN json_extract(v.value, '$.message.role') = 'assistant' THEN ({filled}) + COALESCE(json_array_length(v.value, '$.message.tool_calls'), 0) \
+                     WHEN json_extract(v.value, '$.message.role') = 'tool' THEN 0 \
+                     WHEN json_extract(v.value, '$.said.as') IN ('typed', 'diagnostics') THEN 1 \
+                     ELSE 0 END), 0) FROM json_each(m.entry, '$.messages') v) \
+                 ELSE 1 END) FROM messages m WHERE m.session_id = ?1"
+        );
+        Ok(db.query_row(&sql, [session], |r| r.get::<_, Option<i64>>(0))?.unwrap_or(0) as usize)
     }
 
     pub fn replied_messages(&self, session_id: SessionId, after: Id) -> Result<Vec<Message>> {
