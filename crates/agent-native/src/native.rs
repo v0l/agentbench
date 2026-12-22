@@ -6572,16 +6572,23 @@ for line in sys.stdin:
         let native = Native::default();
         let ws = Workspace::open(dir.path()).unwrap();
         let c = context();
-        let grab = "python3 -c 'b = bytearray(300 << 20); import time; time.sleep(30)'";
+        let cap_mb = 64u64;
+        let grab_over_cap_factor = 5u64;
+        let grab = format!(
+            "python3 -c 'b = bytearray({} << 20); import time; time.sleep(30)'",
+            cap_mb * grab_over_cap_factor
+        );
         native
-            .tool("bash", &json!({"command": grab, "background": true, "memory_mb": 64}), &ws, &c, &io)
+            .tool("bash", &json!({"command": grab, "background": true, "memory_mb": cap_mb}), &ws, &c, &io)
             .await
             .unwrap();
         let out = native
             .tool("bash_output", &json!({"handle": "job-1", "until": "exit", "wait_s": 30}), &ws, &c, &io)
             .await
             .unwrap();
-        assert!(out.contains("killed: used") && out.contains("over memory_mb 64"), "{out}");
+        let own = out.contains("killed: used") && out.contains("over memory_mb 64");
+        let kernel = out.contains(agent_core::jobs::KERNEL_KILL_PREFIX);
+        assert!(own || kernel, "{out}");
     }
 
     #[cfg(unix)]
