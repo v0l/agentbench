@@ -1067,6 +1067,10 @@ pub enum Command {
 }
 
 impl Cli {
+    pub fn long_running(&self) -> bool {
+        matches!(self.command, None | Some(Command::Serve) | Some(Command::Worker { .. }))
+    }
+
     pub fn interactive(&self) -> bool {
         matches!(self.command, Some(Command::Chat { .. }))
     }

@@ -263,7 +263,8 @@ fn device(s: &Server, session: &str, args: &[&str]) -> (i32, String) {
         .args(args)
         .output()
         .expect("the device command");
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let text =
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     (out.status.code().unwrap_or(-1), text)
 }
 
@@ -293,14 +294,24 @@ fn the_device_cli_leases_over_http_and_a_stopped_holder_goes_stale() {
     repo(&repo_dir);
     let project = post(&s, "/api/projects", json!({"path": repo_dir.display().to_string()}));
     let pid = project["id"].as_i64().unwrap();
-    patch(&s, &format!("/api/projects/{pid}"), json!({"devices": [{"name": "tv", "pattern": "webos-install\\.sh"}]}));
-    let issue = post(&s, "/api/issues", json!({"project_id": pid, "title": "tv work", "state": "todo"}));
+    patch(
+        &s,
+        &format!("/api/projects/{pid}"),
+        json!({"devices": [{"name": "tv", "pattern": "webos-install\\.sh"}]}),
+    );
+    let issue =
+        post(&s, "/api/issues", json!({"project_id": pid, "title": "tv work", "state": "todo"}));
     let new = |title: &str, issue: Option<i64>| {
-        post(&s, "/api/sessions", json!({"project_id": pid, "agent": "hold", "title": title, "issue_id": issue, "prompt": "go"}))
+        post(
+            &s,
+            "/api/sessions",
+            json!({"project_id": pid, "agent": "hold", "title": title, "issue_id": issue, "prompt": "go"}),
+        )
     };
     let a = new("first worker", issue["id"].as_i64());
     let b = new("second worker", None);
-    let (a_id, b_id) = (a["id"].as_str().unwrap().to_string(), b["id"].as_str().unwrap().to_string());
+    let (a_id, b_id) =
+        (a["id"].as_str().unwrap().to_string(), b["id"].as_str().unwrap().to_string());
 
     let (code, text) = device(&s, &a_id, &["acquire", "tv", "install", "build", "7"]);
     assert_eq!(code, 0, "{text}");
@@ -336,4 +347,119 @@ fn the_device_cli_leases_over_http_and_a_stopped_holder_goes_stale() {
     assert_eq!(code, 0, "{text}");
     let (code, text) = device(&s, &b_id, &["status", "tv"]);
     assert!(code == 0 && text.trim() == "free", "{text}");
+}
+
+const NOT_RUN: &[(&str, &str)] = &[
+    ("serve", "long running: logs on purpose"),
+    ("worker", "long running: logs on purpose"),
+    ("chat", "interactive terminal"),
+    ("stall-check", "starts a window on lavapipe"),
+    ("restart", "restarts the server"),
+    ("node-proxy", "hidden shim for agents"),
+    ("help", "clap help"),
+    ("api-timing", "needs a store copy and logs with --verbose"),
+    ("add", "needs a checkout and writes the store"),
+    ("compact-memory", "calls a model"),
+    ("github-sync", "needs GitHub"),
+    ("github", "needs GitHub"),
+    ("code", "starts language servers"),
+    ("projects", "every action needs a named project"),
+    ("ctx", "every action needs a stored session"),
+];
+
+const CLI_RUNS: &[(&str, &[&str])] = &[
+    ("session", &["list"]),
+    ("models", &[]),
+    ("device", &["status", "tv"]),
+    ("worker-link", &[]),
+    ("autopilot", &[]),
+    ("workers-slice", &[]),
+    ("fds", &[]),
+    ("disk", &[]),
+    ("approvals", &[]),
+    ("routes", &[]),
+    ("nodes", &[]),
+    ("issue", &["list"]),
+    ("work", &["summary"]),
+    ("token", &[]),
+    ("tls", &["fingerprint"]),
+    ("connect", &[]),
+    ("agents", &[]),
+    ("config", &["get"]),
+    ("supervisor", &["log"]),
+];
+
+fn with_soft_limit_below_hard(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        cmd.pre_exec(|| {
+            let mut now = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut now);
+            let soft = 1024.min(now.rlim_max.saturating_sub(1));
+            let lowered = libc::rlimit { rlim_cur: soft, rlim_max: now.rlim_max };
+            libc::setrlimit(libc::RLIMIT_NOFILE, &lowered);
+            Ok(())
+        });
+    }
+}
+
+fn log_line(stderr: &str) -> Option<&str> {
+    stderr.lines().find(|l| {
+        let mut plain = String::new();
+        let mut chars = l.chars();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                for e in chars.by_ref() {
+                    if e.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                plain.push(c);
+            }
+        }
+        [" INFO ", " WARN ", " ERROR ", " DEBUG "].iter().any(|p| plain.contains(p))
+    })
+}
+
+#[test]
+fn every_cli_command_keeps_log_lines_off_stderr() {
+    use clap::CommandFactory;
+    let s = start(&binary());
+    let names: Vec<String> = agentbench_server::cli::Cli::command()
+        .get_subcommands()
+        .map(|c| c.get_name().to_string())
+        .collect();
+    let uncovered: Vec<&String> = names
+        .iter()
+        .filter(|n| !NOT_RUN.iter().any(|(m, _)| m == n) && !CLI_RUNS.iter().any(|(m, _)| m == n))
+        .collect();
+    assert!(
+        uncovered.is_empty(),
+        "new subcommands need an entry in CLI_RUNS or NOT_RUN with a reason: {uncovered:?}"
+    );
+    let mut offenders = Vec::new();
+    for (name, args) in CLI_RUNS {
+        assert!(names.iter().any(|n| n == name), "{name} is not a subcommand any more");
+        let mut cmd = command(&binary(), s._dir.path());
+        cmd.env("AGENTBENCH_URL", &s.base)
+            .env("AGENTBENCH_TOKEN", &s.token)
+            .env("AGENTBENCH_SESSION", "none")
+            .arg("--home")
+            .arg(s._dir.path().join("home"))
+            .arg(name)
+            .args(*args)
+            .stdin(Stdio::null());
+        with_soft_limit_below_hard(&mut cmd);
+        let out = cmd.output().expect("the command runs");
+        let stderr = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if let Some(line) = log_line(&stderr) {
+            offenders.push(format!("{name} {args:?}: {line}"));
+        }
+    }
+    assert!(offenders.is_empty(), "log lines on stderr:\n{}", offenders.join("\n"));
 }

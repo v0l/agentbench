@@ -1589,7 +1589,7 @@ impl Store {
             let bytes = dir.map(|d| d.join("agentbench.db")).and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
             connection_settings(bytes, crate::host::mem_available())
         };
-        tracing::info!("store connection: {}", settings.reason);
+        tracing::debug!("store connection: {}", settings.reason);
         for (name, value, why) in pragmas(&settings) {
             tracing::debug!("pragma {name} = {value}: {why}");
             conn.pragma_update(None, &name, &value)?;

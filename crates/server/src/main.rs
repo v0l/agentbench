@@ -10,7 +10,11 @@ fn main() -> ExitCode {
         if !cli.interactive() {
             logging();
         }
-        agentbench_server::fdlimit::raise_and_log();
+        if cli.long_running() {
+            agentbench_server::fdlimit::raise_and_log();
+        } else {
+            agentbench_server::fdlimit::raise_quietly();
+        }
         exit(run(cli).await)
     })
 }

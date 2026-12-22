@@ -21,7 +21,11 @@ pub fn raise_soft_limit() -> Option<Raised> {
         return Some(Raised { soft_before: before, soft_after: before, hard });
     }
     let mut now = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    let after = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut now) } == 0 { now.rlim_cur } else { before };
+    let after = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut now) } == 0 {
+        now.rlim_cur
+    } else {
+        before
+    };
     Some(Raised { soft_before: before, soft_after: after, hard })
 }
 
@@ -31,9 +35,24 @@ pub fn raise_soft_limit() -> Option<Raised> {
 }
 
 pub fn raise_and_log() {
+    raise_logging(true);
+}
+
+pub fn raise_quietly() {
+    raise_logging(false);
+}
+
+fn raise_logging(announce_raise: bool) {
     match raise_soft_limit() {
         Some(r) if r.soft_after > r.soft_before => {
-            tracing::info!("open file soft limit raised from {} to {} (hard {})", r.soft_before, r.soft_after, r.hard)
+            if announce_raise {
+                tracing::info!(
+                    "open file soft limit raised from {} to {} (hard {})",
+                    r.soft_before,
+                    r.soft_after,
+                    r.hard
+                )
+            }
         }
         Some(r) if r.soft_after < r.hard => {
             tracing::warn!("open file soft limit stays at {} (hard {})", r.soft_after, r.hard)
@@ -94,7 +113,11 @@ mod tests {
         }
         let exe = std::env::current_exe().unwrap();
         let out = std::process::Command::new(exe)
-            .args(["--exact", "fdlimit::tests::soft_limit_is_raised_to_the_hard_limit", "--nocapture"])
+            .args([
+                "--exact",
+                "fdlimit::tests::soft_limit_is_raised_to_the_hard_limit",
+                "--nocapture",
+            ])
             .env(CHILD, "1")
             .output()
             .unwrap();
