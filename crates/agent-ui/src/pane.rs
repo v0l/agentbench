@@ -620,11 +620,7 @@ mod tests {
     }
 
     fn pane(a: Agent<()>) -> Harness<'static, Agent<()>> {
-        let mut setup = egui_kittest::wgpu::default_wgpu_setup();
-        if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut setup {
-            new.instance_descriptor.flags = egui_wgpu::wgpu::InstanceFlags::empty();
-        }
-        let mut h = Harness::builder().with_size([900.0, 1100.0]).wgpu_setup(setup).build_ui_state(
+        let mut h = Harness::builder().with_size([900.0, 1100.0]).wgpu_setup(crate::testing::shared_gpu_setup(|_| {})).build_ui_state(
             |ui, a: &mut Agent<()>| {
                 egui_bench::theme::install(ui.ctx());
                 show(ui, a);
@@ -692,11 +688,7 @@ mod tests {
             a.chat.turns.push(Turn::You { text: format!("Question {n}: how are credits applied to the balance when a user tops up twice in a row?"), files: vec![] });
             a.chat.turns.push(Turn::Said(format!("Answer {n}. Credits are added to the balance with no ledger row, which is why users cannot see them. This paragraph is long enough to wrap over a couple of lines on a narrow pane so the layout has some work to do.\n\n- first\n- second")));
         }
-        let mut setup = egui_kittest::wgpu::default_wgpu_setup();
-        if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut setup {
-            new.instance_descriptor.flags = egui_wgpu::wgpu::InstanceFlags::empty();
-        }
-        let mut h = Harness::builder().with_size([width, 800.0]).wgpu_setup(setup).build_ui_state(
+        let mut h = Harness::builder().with_size([width, 800.0]).wgpu_setup(crate::testing::shared_gpu_setup(|_| {})).build_ui_state(
             |ui, a: &mut Agent<()>| {
                 egui_bench::theme::install(ui.ctx());
                 show(ui, a);
@@ -789,11 +781,7 @@ mod tests {
         for width in [900.0, 390.0] {
             let mut a = agent();
             transcript(&mut a);
-            let mut setup = egui_kittest::wgpu::default_wgpu_setup();
-            if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut setup {
-                new.instance_descriptor.flags = egui_wgpu::wgpu::InstanceFlags::empty();
-            }
-            let mut h = Harness::builder().with_size([width, 500.0]).wgpu_setup(setup).build_ui_state(
+            let mut h = Harness::builder().with_size([width, 500.0]).wgpu_setup(crate::testing::shared_gpu_setup(|_| {})).build_ui_state(
                 |ui, a: &mut Agent<()>| {
                     egui_bench::theme::install(ui.ctx());
                     show(ui, a);
@@ -829,11 +817,7 @@ mod tests {
             let mut a = agent();
             a.chat.turns.push(Turn::Said("Here is the answer.".into()));
             a.chat.turns.push(Turn::Speed("prefill 850.5 tok/s (120 tok), decode 32.2 tok/s (40 tok)".into()));
-            let mut setup = egui_kittest::wgpu::default_wgpu_setup();
-            if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut setup {
-                new.instance_descriptor.flags = egui_wgpu::wgpu::InstanceFlags::empty();
-            }
-            let mut h = Harness::builder().with_size([width, 500.0]).wgpu_setup(setup).build_ui_state(
+            let mut h = Harness::builder().with_size([width, 500.0]).wgpu_setup(crate::testing::shared_gpu_setup(|_| {})).build_ui_state(
                 |ui, a: &mut Agent<()>| {
                     egui_bench::theme::install(ui.ctx());
                     show(ui, a);
