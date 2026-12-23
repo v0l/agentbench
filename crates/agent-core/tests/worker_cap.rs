@@ -26,6 +26,14 @@ fn systemctl(args: &[&str]) {
     let _ = std::process::Command::new("systemctl").arg("--user").args(args).status();
 }
 
+fn forget_drop_ins(root: &str) {
+    let control = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap()).join("systemd/user.control");
+    cap::sweep_old_caps(&control, root, Some(&Default::default())).unwrap();
+    for unit in [format!("{root}.slice"), format!("{root}-t3461nocontroller.slice"), format!("{root}-t3461hungry.slice")] {
+        let _ = std::fs::remove_dir_all(control.join(format!("{unit}.d")));
+    }
+}
+
 const SHOW_LIMITS: &str = "python3 -c 'b = bytearray(1536 << 20); b[::4096] = bytes(len(b[::4096])); print(\"held\", len(b) >> 20)'; \
     g=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); \
     echo scope $(cat $g/memory.max) $(cat $g/memory.swap.max); \
@@ -57,6 +65,7 @@ async fn an_asked_memory_cap_is_enforced_where_the_slice_has_no_memory_controlle
         .await
         .unwrap();
     systemctl(&["stop", &slice]);
+    forget_drop_ins(&root);
     assert!(out.contains("over memory_mb 64"), "{out}");
 }
 
@@ -86,6 +95,7 @@ async fn a_memory_hungry_job_finishes_and_neither_its_scope_nor_its_slice_is_lim
         .await
         .unwrap();
     systemctl(&["stop", &slices[0], &slices[1]]);
+    forget_drop_ins(&root);
     assert!(out.contains("held 1536") && out.contains("exited 0"), "{out}");
     assert!(out.contains("scope max max"), "{out}");
     assert!(out.contains("slice max max"), "{out}");
