@@ -223,6 +223,41 @@ mod tests {
         assert_eq!(r.store.pull_request(r.project, 9).unwrap().unwrap().state, "open");
     }
 
+    fn landed(r: &Rig) -> Vec<agentbench_core::OutboxItem> {
+        r.store.outbox(Some(r.project)).unwrap().into_iter().filter(|o| o.text.starts_with("This has landed.")).collect()
+    }
+
+    #[test]
+    fn a_pull_request_merged_by_agentbench_comments_once_on_its_issue_without_approval() {
+        for (path, level, want) in [("owner merge", agentbench_core::Automation::Ship, 1), ("automerge", agentbench_core::Automation::Ship, 1), ("below ship", agentbench_core::Automation::Autowork, 0)] {
+            let r = Rig::new(PostMode::Draft, "");
+            r.store
+                .update_project(r.project, &agentbench_core::ProjectPatch { automation: Some(Some(level)), automerge: Some(AutoMerge::Trusted), ..Default::default() })
+                .unwrap();
+            let issue = r.issue(4, Trust::Trusted, true);
+            r.pr(9, "agentbench", Trust::Trusted, &r.head);
+            r.store.set_pr_by_agentbench(r.project, 9).unwrap();
+            r.store.link_pr(r.project, 9, Some(4)).unwrap();
+            r.checks(9, &r.head, &["success"]);
+            let row = review_row(&r, 9, "approve", &r.head);
+            if path == "owner merge" {
+                super::super::outbox::approve(&r.store, row, None, OWNER).unwrap();
+                merge(&r.store, &r.gh, r.project, 9, OWNER).unwrap();
+            } else {
+                assert_eq!(automerge(&r.store, &r.gh).len(), 1, "{path}");
+            }
+            super::super::flow::pr_finished(&r.store, r.project, 9, Some(issue), true);
+            let rows = landed(&r);
+            assert_eq!(rows.len(), want, "{path}: {rows:?}");
+            let closes = r.store.outbox(Some(r.project)).unwrap().into_iter().filter(|o| o.kind == "issue_state" && o.status == "approved").count();
+            assert_eq!(closes, want, "{path}: a comment that says fixed closes the issue");
+            if let Some(row) = rows.first() {
+                assert_eq!(row.status, "approved", "{path}");
+                assert!(row.text.contains("Make add subtract") && row.text.contains(&r.head[..9]) && row.text.contains("Not released yet."), "{}", row.text);
+            }
+        }
+    }
+
     #[test]
     fn automerge_takes_only_a_green_approved_agentbench_pr_for_a_ready_issue() {
         let r = Rig::new(PostMode::Auto, "");

@@ -251,6 +251,13 @@
   "GET /api/disk": {
     "skipped": "sizes the host's build directories"
   },
+  "GET /api/github/issues": {
+    "content_type": "application/json",
+    "shape": {
+      "items": []
+    },
+    "status": 200
+  },
   "GET /api/global-notes": {
     "content_type": "application/json",
     "shape": [],
@@ -761,6 +768,7 @@
         "last_run": "null",
         "last_status": "string",
         "notes": [],
+        "outside": [],
         "proposals": [],
         "running": "bool"
       },
@@ -839,6 +847,7 @@
     "content_type": "application/json",
     "shape": {
       "authenticated": "bool",
+      "connection": [],
       "installed": "bool",
       "last_sync": "null",
       "paused": "bool",
@@ -1426,6 +1435,13 @@
   },
   "POST /api/disk/sweep": {
     "skipped": "deletes directories on the host"
+  },
+  "POST /api/github/issues/{id}": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 400
   },
   "POST /api/github/pause": {
     "content_type": "application/json",

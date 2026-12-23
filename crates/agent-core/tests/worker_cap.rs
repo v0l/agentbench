@@ -10,12 +10,19 @@ use tokio_util::sync::CancellationToken;
 
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn isolate() {
+const TEST_ROOT: &str = "agentbenchtest";
+
+fn isolate() -> String {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| unsafe { std::env::set_var(cap::ROOT_SLICE_ENV, "agentbenchtest") });
+    let root = format!("{TEST_ROOT}{}", std::process::id());
+    ONCE.call_once(|| unsafe { std::env::set_var(cap::ROOT_SLICE_ENV, &root) });
+    assert_eq!(cap::root_slice(), root, "the root slice was read before the test set its own");
+    root
 }
 
 fn systemctl(args: &[&str]) {
+    let slices: Vec<&&str> = args.iter().filter(|a| a.ends_with(".slice")).collect();
+    assert!(!slices.is_empty() && slices.iter().all(|s| s.starts_with(TEST_ROOT)), "not a test slice: {args:?}");
     let _ = std::process::Command::new("systemctl").arg("--user").args(args).status();
 }
 
@@ -28,14 +35,15 @@ const SHOW_LIMITS: &str = "python3 -c 'b = bytearray(1536 << 20); b[::4096] = by
 #[tokio::test]
 async fn an_asked_memory_cap_is_enforced_where_the_slice_has_no_memory_controller() {
     let _serial = SERIAL.lock().await;
-    isolate();
+    let root = isolate();
     let _units = scope::tracked_units();
     if !scope::available() {
         eprintln!("no systemd user scope here, skipped");
         return;
     }
     let session = "t-3461-nocontroller";
-    let slice = cap::slice_name(session);
+    let slice = format!("{root}-t3461nocontroller.slice");
+    assert_eq!(cap::slice_name(session), slice);
     systemctl(&["start", &slice]);
     systemctl(&["set-property", "--runtime", &slice, "DisableControllers=memory"]);
     let dir = tempfile::tempdir().unwrap();
@@ -48,14 +56,14 @@ async fn an_asked_memory_cap_is_enforced_where_the_slice_has_no_memory_controlle
         .output_until(session, &handle, Duration::from_secs(60), Some(&Until::Exit), &CancellationToken::new())
         .await
         .unwrap();
-    systemctl(&["revert", &slice]);
+    systemctl(&["stop", &slice]);
     assert!(out.contains("over memory_mb 64"), "{out}");
 }
 
 #[tokio::test]
 async fn a_memory_hungry_job_finishes_and_neither_its_scope_nor_its_slice_is_limited() {
     let _serial = SERIAL.lock().await;
-    isolate();
+    let root = isolate();
     let _units = scope::tracked_units();
     if !scope::available() {
         eprintln!("no systemd user scope here, skipped");
@@ -63,7 +71,8 @@ async fn a_memory_hungry_job_finishes_and_neither_its_scope_nor_its_slice_is_lim
     }
     let session = "t-3461-hungry";
     let dir = tempfile::tempdir().unwrap();
-    let slices = [cap::slice_name(session), format!("{}.slice", cap::root_slice())];
+    let slices = [format!("{root}-t3461hungry.slice"), format!("{root}.slice")];
+    assert_eq!(cap::slice_name(session), slices[0]);
     for slice in &slices {
         systemctl(&["set-property", "--runtime", slice, "MemoryMax=64M", "MemorySwapMax=0"]);
     }
@@ -76,7 +85,7 @@ async fn a_memory_hungry_job_finishes_and_neither_its_scope_nor_its_slice_is_lim
         .output_until(session, &handle, Duration::from_secs(60), Some(&Until::Exit), &CancellationToken::new())
         .await
         .unwrap();
-    let _ = std::process::Command::new("systemctl").args(["--user", "stop"]).args(&slices).status();
+    systemctl(&["stop", &slices[0], &slices[1]]);
     assert!(out.contains("held 1536") && out.contains("exited 0"), "{out}");
     assert!(out.contains("scope max max"), "{out}");
     assert!(out.contains("slice max max"), "{out}");

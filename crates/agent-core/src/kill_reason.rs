@@ -213,6 +213,27 @@ mod tests {
         assert!(text.contains("6144 of 63488 MB available, 53248 of 54272 MB swap used"), "{text}");
     }
 
+    #[test]
+    fn nothing_makes_the_user_systemd_manager_reload() {
+        fn scan(dir: &std::path::Path, bad: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    scan(&path, bad);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let reloads = "daemon-reload revert reenable".split(' ').map(|verb| format!("\"{verb}\""));
+                    if reloads.into_iter().any(|r| text.contains(&r)) {
+                        bad.push(path.display().to_string());
+                    }
+                }
+            }
+        }
+        let mut bad = Vec::new();
+        scan(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(), &mut bad);
+        assert!(bad.is_empty(), "a reload while a job is being killed loses the kill: {bad:?}");
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_job_under_its_cap_killed_by_an_outer_limit_is_not_blamed_on_its_cap() {
@@ -222,17 +243,19 @@ mod tests {
             return;
         }
         let slice = format!("abtest-outer{}.slice", std::process::id());
-        let user = |args: &[&str]| std::process::Command::new("systemctl").arg("--user").args(args).output().unwrap();
-        user(&["start", &slice]);
-        user(&["set-property", "--runtime", &slice, "MemoryMax=64M", "MemorySwapMax=0"]);
+        let user = |args: &[&str]| std::process::Command::new(args[0]).args(&args[1..]).output().unwrap();
+        let manager = ["org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager"];
+        let mut start = vec!["busctl", "--user", "call"];
+        start.extend(manager);
+        start.extend(["StartTransientUnit", "ssa(sv)a(sa(sv))", &slice, "fail", "2", "MemoryMax", "t", "67108864", "MemorySwapMax", "t", "0", "0"]);
+        assert!(user(&start).status.success());
         let mut inner = Command::new("python3");
-        inner.args(["-c", "b = bytearray(300 << 20)"]);
+        inner.args(["-c", "import ctypes; ctypes.CDLL(None).prctl(41, 1, 0, 0, 0); b = bytearray(300 << 20)"]);
         let mut wrapped = scope::wrap_in(inner, Some(512), Some(&slice));
         let unit = unit_of(&wrapped);
         let status = wrapped.output().await.unwrap().status;
         let found = find(&status, Job { unit: unit.as_deref(), cap_mb: Some(512), ..Job::default() }).await;
-        user(&["stop", &slice]);
-        user(&["revert", &slice]);
+        user(&["systemctl", "--user", "stop", &slice]);
         assert!(matches!(found, Some(Cause::Kernel { peak_mb: Some(p), cap_mb: Some(512) }) if p <= 64), "{found:?}");
     }
 

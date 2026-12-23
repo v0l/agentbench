@@ -29,6 +29,7 @@ fn command(dir: &Path, home: &Path, extra: &[(&str, &str)]) -> Command {
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("AGENTBENCH_HOME", dir.join("default-home"))
         .env("AGENTBENCH_MEMORY", dir.join("memory"))
+        .env("AGENTBENCH_WORKERS_SLICE", "agentbenchtest")
         .env("RUST_LOG", "info")
         .arg("--home")
         .arg(home);

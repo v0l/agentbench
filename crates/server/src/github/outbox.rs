@@ -40,6 +40,7 @@ pub fn refuse_unsafe(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone)]
 pub struct Ask {
     pub project: Id,
     pub kind: String,
@@ -272,7 +273,10 @@ fn send(gh: &str, repo: &str, item: &OutboxItem) -> Sent {
             let _ = std::fs::remove_file(file);
             out
         }
-        "label_add" => run(gh, &["issue", "edit", &n, "-R", repo, "--add-label", &text_of("label")]),
+        "label_add" => match add_labels(gh, repo, item.number, &text_of("label")) {
+            Ok(()) => Sent::Done(None),
+            Err(e) => Sent::Fail(e),
+        },
         "label_remove" => run(gh, &["issue", "edit", &n, "-R", repo, "--remove-label", &text_of("label")]),
         "assignee" => {
             let flag = if params.get("remove").and_then(Value::as_bool).unwrap_or(false) { "--remove-assignee" } else { "--add-assignee" };
@@ -341,6 +345,13 @@ fn send(gh: &str, repo: &str, item: &OutboxItem) -> Sent {
 }
 
 pub const HOURLY_CAP: i64 = 30;
+
+pub(crate) fn add_labels(gh: &str, repo: &str, number: i64, labels: &str) -> Result<(), String> {
+    match run(gh, &["issue", "edit", &number.to_string(), "-R", repo, "--add-label", labels]) {
+        Sent::Fail(e) => Err(e),
+        _ => Ok(()),
+    }
+}
 
 fn allowed_to_send(store: &Store, item: &OutboxItem, now: i64) -> Result<(), String> {
     if item.approved_by.is_empty() {

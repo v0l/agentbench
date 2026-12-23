@@ -632,7 +632,41 @@ impl App {
             });
         }
         if let (Some((id, accept)), Some(c)) = (decide, &mut self.client) {
-            c.triage_decide(id, accept);
+            c.card_decide(id, accept);
+        }
+    }
+
+    fn outside_issue_cards(&mut self, ui: &mut Ui, session: agentbench_core::SessionId) {
+        if self.supervisor_chat() != Some(session) {
+            return;
+        }
+        let here = self.client.as_ref().map_or(0, |c| c.session_slot(session));
+        let rows: Vec<_> = self.client.as_ref().map(|c| c.outside_issues()).unwrap_or_default().into_iter().filter(|(slot, _)| *slot == here).map(|(_, r)| r).collect();
+        let mut decide: Option<(agentbench_core::Id, bool)> = None;
+        for r in &rows {
+            ui.add_space(4.0);
+            section_panel(ui, |ui| {
+                let head = format!("outside issue: {} #{} by @{}", r.project_name, r.number, r.author);
+                ui.add(egui::Label::new(egui::RichText::new(head).size(11.5).color(READOUT)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(&r.title).size(11.0)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(&r.asks).size(10.5).color(LEGEND)).wrap());
+                ui.hyperlink_to(&r.url, &r.url);
+                ui.horizontal(|ui| {
+                    let work = ui.add(Key::new("work on it").outline(READOUT));
+                    work.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("work on issue {}", r.number)));
+                    if work.clicked() {
+                        decide = Some((r.issue, true));
+                    }
+                    let ignore = ui.add(Key::new("ignore").outline(FAULT));
+                    ignore.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("ignore issue {}", r.number)));
+                    if ignore.clicked() {
+                        decide = Some((r.issue, false));
+                    }
+                });
+            });
+        }
+        if let (Some((id, work)), Some(c)) = (decide, &mut self.client) {
+            c.github_decide(id, work);
         }
     }
 
@@ -685,7 +719,7 @@ impl App {
             });
         }
         if let (Some((id, accept)), Some(c)) = (decide, &mut self.client) {
-            c.triage_decide(id, accept);
+            c.card_decide(id, accept);
         }
     }
 
@@ -706,6 +740,7 @@ impl App {
         }
         self.add_project_cards(ui, s.id);
         self.global_note_cards(ui, s.id);
+        self.outside_issue_cards(ui, s.id);
         drop(panels);
         self.session_body(ui, s, tree);
     }

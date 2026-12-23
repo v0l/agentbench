@@ -648,10 +648,10 @@ impl App {
         if !self.server_has(id, API_GITHUB_FLOW) {
             return;
         }
-        if p.tracker.is_github() {
+        let resolved = agentbench_core::repo_from_remote(p.remote.as_deref(), None);
+        if p.tracker.is_github() || resolved.is_some() {
             self.github_fetch(id, true);
         }
-        let resolved = agentbench_core::repo_from_remote(p.remote.as_deref(), None);
         let phone = ui.available_width() < 560.0;
         let mut patch = ProjectPatch::default();
         let mut settings = GithubSettings::default();
@@ -666,8 +666,14 @@ impl App {
                     }
                 });
             });
+            let connection = self.github.get(&id).and_then(|v| v.status.as_ref()).map(|s| s.connection.clone()).unwrap_or_default();
+            for line in &connection {
+                hint(ui, line);
+            }
             if !p.tracker.is_github() {
-                if let Some(r) = &resolved {
+                if connection.is_empty()
+                    && let Some(r) = &resolved
+                {
                     hint(ui, &format!("the remote points at {r}"));
                 }
                 return;

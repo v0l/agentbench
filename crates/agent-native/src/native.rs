@@ -701,7 +701,7 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "judge_session",
-            "Supervisor chat only. Record your verdict on a finished worker you started. The autopilot acts only on this: nothing is moved to review, merged or closed without it, and a new commit on the branch voids it. \
+            "Record your verdict on a finished session you started (only its parent can). The autopilot acts only on this: nothing is moved to review, merged or closed without it, and a new commit on the branch voids it. \
              concluded_pass: finished, verified, nothing left. concluded_fail: finished but red or incomplete, not mergeable. needs_followup: it can do more itself; `followup` is sent to it and it carries on. waiting_on_user: a real user decision or secret. blocked: stuck. Both keep the issue open with no label and put your reason to the user as a question in this chat. \
              Decide from what it actually did, not its tone: idle after \"let me know if you want X\" is needs_followup unless X is a real user decision, and a claim of passing tests with no test output in its transcript is not a pass. \
              At ship level a concluded_pass merges and pushes the branch: give no_ship true when the work is done but shipping it is the user's decision. Review issues (labelled or titled review) are not shipped unless you give no_ship false.",
@@ -789,12 +789,12 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "stop_session",
-            "Stop a session's current turn (supervisor chat only). The chat and its worktree stay.",
+            "Stop the current turn of a session you started (the supervisor chat may stop any). The chat and its worktree stay.",
             object(json!({ "id": string("The session id, as list_sessions gives it") }), &["id"]),
         ),
         Spec::new(
             "close_session",
-            "Stop a session, delete its chat, and tidy up its worktree (supervisor chat only). When no other session is left in the worktree it is removed if it has no uncommitted changes (`force` removes it anyway), and its branch is deleted if merged; an unmerged branch or a dirty tree is kept and the result says why. The main worktree and your own are never removed. For a worktree with no session left, give `worktree` (id) or `branch` instead of `id`. Ask the user first unless they told you to.",
+            "Stop a session, delete its chat, and tidy up its worktree. A session you started, never one the user drives (the supervisor chat may close any). When no other session is left in the worktree it is removed if it has no uncommitted changes (`force` removes it anyway), and its branch is deleted if merged; an unmerged branch or a dirty tree is kept and the result says why. The main worktree and your own are never removed. For a worktree with no session left, give `worktree` (id) or `branch` instead of `id`. Ask the user first unless they told you to.",
             object(
                 json!({
                     "id": string("The session id, as list_sessions gives it"),
@@ -1045,7 +1045,7 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "merge_branch",
-            "Supervisor chat only, at ship or above. Merge a session's branch into its project's default branch in the main checkout, verify it, and push. Needs your concluded_pass verdict (judge_session) for the branch's current head. Refuses a dirty checkout. Below ship it becomes a proposal the user can approve.",
+            "At ship or above. Merge the branch of a session you started into its project's default branch in the main checkout, verify it, and push. Needs your concluded_pass verdict (judge_session) for the branch's current head. Refuses a dirty checkout. Below ship it becomes a proposal the user can approve.",
             object(json!({ "id": string("The session whose branch to merge, as list_sessions gives it") }), &["id"]),
         ),
         Spec::new(

@@ -55,6 +55,7 @@ fn command(bin: &Path, dir: &Path) -> Command {
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("AGENTBENCH_HOME", dir.join("home"))
         .env("AGENTBENCH_MEMORY", dir.join("memory"))
+        .env("AGENTBENCH_WORKERS_SLICE", "agentbenchtest")
         .env("RUST_LOG", "info");
     cmd
 }
