@@ -576,7 +576,7 @@ fn s_supervisor_working(r: &Rich, cfg: Cfg) -> Built {
 fn s_supervisor_cards(r: &Rich, cfg: Cfg) -> Built {
     let mut h = supervisor(r, cfg);
     until(&mut h, "the card", |h| {
-        h.state().overview().and_then(|o| o.triage.as_ref()).is_some_and(|t| !t.proposals.is_empty())
+        h.state().overview().and_then(|o| o.cards.as_ref()).is_some_and(|t| !t.proposals.is_empty())
     });
     h.run_steps(4);
     built(h)

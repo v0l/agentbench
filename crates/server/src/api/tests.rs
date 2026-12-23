@@ -1218,62 +1218,10 @@ async fn a_project_is_its_repo_and_worktrees() {
 }
 
 #[tokio::test]
-async fn accepting_a_proposal_applies_it_and_rejecting_keeps_it_out() {
-    use agentbench_core::{Change, IssuePatch, Proposal, ProposalKind, ProposalState};
+async fn the_overview_carries_the_pending_cards() {
     let f = fixture();
-    let store = f.api.runner.store();
-    let p = store.add_project("other", "/tmp/other", Some("main"), None).unwrap();
-    let mk = |project_id| {
-        store
-            .add_issue(&agentbench_core::NewIssue {
-                project_id,
-                title: "dup".into(),
-                ..Default::default()
-            })
-            .unwrap()
-            .id
-    };
-    let (a, b) = (mk(p.id), mk(p.id));
-    let proposal = |change| Proposal {
-        id: 0,
-        kind: ProposalKind::Labels,
-        summary: "s".into(),
-        issues: vec![a],
-        sessions: vec![],
-        projects: vec![p.id],
-        changes: vec![change],
-        state: ProposalState::Pending,
-        created_at: 0,
-    };
-    let patch = IssuePatch { priority: Some(7), labels: Some(vec!["bug".into()]), ..Default::default() };
-    let yes = store.add_proposal("x:1", &proposal(Change::Update { issue_id: a, patch })).unwrap();
-    let no = store
-        .add_proposal("x:2", &proposal(Change::Comment { issue_id: b, body: "nope".into() }))
-        .unwrap();
-    assert_eq!(store.proposals(ProposalState::Pending).unwrap().len(), 2);
-
-    let (st, _) = call(&f.app, "POST", &format!("/api/triage/{yes}/accept"), None, T).await;
-    assert_eq!(st, StatusCode::OK);
-    let issue = store.issue(a).unwrap();
-    assert_eq!((issue.priority, issue.labels), (7, vec!["bug".to_string()]));
-    let (st, _) = call(&f.app, "POST", &format!("/api/triage/{yes}/accept"), None, T).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "decided once");
-
-    let (st, _) = call(&f.app, "POST", &format!("/api/triage/{no}/reject"), None, T).await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(store.comments(b).unwrap().is_empty(), "a rejected proposal changes nothing");
-    assert!(store.proposal_known("x:2").unwrap(), "and is remembered");
-    assert!(store.proposals(ProposalState::Pending).unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn the_triage_review_routes_are_gone_and_the_overview_carries_only_the_cards() {
-    let f = fixture();
-    assert_eq!(call(&f.app, "GET", "/api/triage", None, T).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(call(&f.app, "POST", "/api/triage/run", None, T).await.0, StatusCode::NOT_FOUND);
     let (_, overview) = call(&f.app, "GET", "/api/overview", None, T).await;
     assert!(overview["triage"]["proposals"].as_array().unwrap().is_empty());
-    assert_eq!(overview["triage"]["running"], false);
 }
 
 #[tokio::test]

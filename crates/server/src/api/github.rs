@@ -76,6 +76,7 @@ pub(super) async fn github_webhook(State(api): State<Api>, Path(id): Path<Id>, h
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
     let (event, delivery, signature) = (header("x-github-event"), header("x-github-delivery"), header("x-hub-signature-256"));
     let store = api.runner.store().clone();
+    let (again, name, bytes) = (api.clone(), event.clone().unwrap_or_default(), body.clone());
     let got = tokio::task::spawn_blocking(move || {
         let d = Delivery { event: event.as_deref(), id: delivery.as_deref(), signature: signature.as_deref(), body: &body };
         receive(&store, &crate::github::gh_program(), id, &d, crate::store::now())
@@ -85,6 +86,19 @@ pub(super) async fn github_webhook(State(api): State<Api>, Path(id): Path<Id>, h
         Ok(Received::Unauthorized) => StatusCode::UNAUTHORIZED,
         Ok(Received::Refetched) => {
             changed(&api);
+            if let Some(target) = api.runner.titles().and_then(|t| t.target()) {
+                tokio::spawn(async move {
+                    let store = again.runner.store().clone();
+                    let gh = crate::github::gh_program();
+                    match crate::github::webhook::label_new_issue(&store, &gh, &target, id, &name, &bytes, crate::store::now()).await {
+                        Ok(true) => changed(&again),
+                        Ok(false) => {}
+                        Err(e) => tracing::warn!("tags and priority for a delivery to project {id} failed: {e}"),
+                    }
+                });
+            } else {
+                tracing::warn!("no model is set, so a delivery to project {id} gets no tags or priority");
+            }
             StatusCode::NO_CONTENT
         }
         Ok(Received::Ignored(_)) => StatusCode::ACCEPTED,

@@ -123,7 +123,7 @@ fn merge(links: &[Link], focus: Option<u32>, supervisor: u32) -> Option<Overview
     out.visions.clear();
     out.host = None;
     out.cursor = links.iter().filter_map(|l| l.cursor).sum();
-    if let Some(t) = &mut out.triage {
+    if let Some(t) = &mut out.cards {
         t.proposals.iter_mut().for_each(|p| tag_proposal(p, bs));
         t.outside.iter_mut().for_each(|r| tag_outside(r, bs));
         t.notes.iter_mut().for_each(|(id, _)| *id = tag(bs, *id));
@@ -303,7 +303,7 @@ impl Hub {
         };
         let running = o.sessions.iter().filter(|s| s.status == agentbench_core::SessionStatus::Running).count();
         let waiting = o.sessions.iter().filter(|s| s.status == agentbench_core::SessionStatus::Waiting).count();
-        let pending = o.triage.as_ref().map_or(0, |t| t.proposals.len() + t.outside.len());
+        let pending = o.cards.as_ref().map_or(0, |t| t.proposals.len() + t.outside.len());
         (running, waiting, pending)
     }
 
@@ -327,7 +327,7 @@ impl Hub {
     pub fn proposals(&self) -> Vec<(u32, agentbench_core::Proposal)> {
         let mut out = Vec::new();
         for l in &self.links {
-            let Some(t) = l.overview.as_ref().and_then(|o| o.triage.as_ref()) else {
+            let Some(t) = l.overview.as_ref().and_then(|o| o.cards.as_ref()) else {
                 continue;
             };
             for p in &t.proposals {
@@ -342,7 +342,7 @@ impl Hub {
     pub fn outside_issues(&self) -> Vec<(u32, agentbench_core::GithubIssueRow)> {
         let mut out = Vec::new();
         for l in &self.links {
-            let Some(t) = l.overview.as_ref().and_then(|o| o.triage.as_ref()) else {
+            let Some(t) = l.overview.as_ref().and_then(|o| o.cards.as_ref()) else {
                 continue;
             };
             for r in &t.outside {
@@ -663,9 +663,9 @@ impl Hub {
         self.server_has(self.supervisor_slot(), agentbench_core::API_SUPERVISOR_LOG)
     }
 
-    pub fn triage_decide(&mut self, id: Id, accept: bool) {
+    pub fn card_decide(&mut self, id: Id, accept: bool) {
         let (c, id) = self.by_id(id);
-        c.triage_decide(id, accept);
+        c.card_decide(id, accept);
     }
 
     pub fn open_supervisor(&mut self, agent: &str) {

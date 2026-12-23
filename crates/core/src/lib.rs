@@ -2864,7 +2864,8 @@ pub struct Overview {
     #[serde(default)]
     pub autopilot: Option<AutopilotState>,
     #[serde(default)]
-    pub triage: Option<TriageState>,
+    #[serde(rename = "triage")]
+    pub cards: Option<CardState>,
     #[serde(default)]
     pub visions: Vec<Vision>,
     #[serde(default)]
@@ -3645,7 +3646,7 @@ pub struct Proposal {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct TriageState {
+pub struct CardState {
     pub proposals: Vec<Proposal>,
     pub running: bool,
     pub budget_tokens: u64,
@@ -3658,18 +3659,6 @@ pub struct TriageState {
     pub notes: Vec<(Id, String)>,
     #[serde(default)]
     pub outside: Vec<GithubIssueRow>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct TriagePatch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub every_hours: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note_project: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
 }
 
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
