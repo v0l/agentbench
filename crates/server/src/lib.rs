@@ -79,6 +79,7 @@ pub mod runner;
 pub mod seed;
 pub mod store;
 pub mod supervisor_log;
+pub mod swarm;
 pub mod disk;
 pub mod target_dirs;
 pub mod terminal;

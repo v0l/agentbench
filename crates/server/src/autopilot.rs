@@ -3312,7 +3312,7 @@ pub fn spawn(runner: Runner) {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn the_worker_brief_carries_the_api_rule() {
         let i = Issue { id: 7, ..issue(7, 1, 0, 0, IssueState::Todo) };
@@ -3527,7 +3527,7 @@ mod tests {
         assert!(p.skipped.contains(&(5, WAITING_ON_USER)));
     }
 
-    fn set_level(s: &Store, id: Id, level: Option<Automation>) {
+    pub(crate) fn set_level(s: &Store, id: Id, level: Option<Automation>) {
         set_project(s, id, &ProjectPatch { automation: Some(level), ..Default::default() }).unwrap();
     }
 
@@ -3756,7 +3756,7 @@ mod tests {
         named_agent("echo", script)
     }
 
-    fn named_agent(name: &str, script: &str) -> Box<dyn crate::agent::Agent> {
+    pub(crate) fn named_agent(name: &str, script: &str) -> Box<dyn crate::agent::Agent> {
         Box::new(JsonCommand {
             name: name.into(),
             label: None,

@@ -25,7 +25,7 @@ impl Handle {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
-    fn get(&self) -> Result<Runner, String> {
+    pub(crate) fn get(&self) -> Result<Runner, String> {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -37,7 +37,7 @@ impl Handle {
 pub struct StoreApi {
     store: Store,
     changed: Option<std::sync::Arc<tokio::sync::Notify>>,
-    runner: Handle,
+    pub(crate) runner: Handle,
     /// Sessions the user allowed to start one session in a project, the once.
     once: Mutex<std::collections::HashSet<(SessionId, Id)>>,
     approved: Mutex<std::collections::HashSet<(SessionId, Id, String)>>,
@@ -341,7 +341,7 @@ impl StoreApi {
         Ok(other)
     }
 
-    fn linked_node(&self, name: &str) -> Result<agentbench_core::nodes::Node, String> {
+    pub(crate) fn linked_node(&self, name: &str) -> Result<agentbench_core::nodes::Node, String> {
         let runner = self.runner.get()?;
         let name = name.trim();
         let node = crate::placing::node_list(&runner)
@@ -440,6 +440,7 @@ impl StoreApi {
             }
             "send_message" | "stop_session" | "close_session" | "rename_session" | "set_model"
             | "merge_branch" => s.session(session_id(args).ok()?).ok()?.project_id,
+            "start_children" => project,
             "start_session" => match args.get("project").filter(|v| !v.is_null()) {
                 Some(v) => self.find_project(v).ok()?.id,
                 None => project,
@@ -815,6 +816,7 @@ fn describe(tool: &str, args: &Value) -> String {
         "compact_memory" => "compact the notes",
         "rename_session" => "rename a session",
         "start_session" => "start a session",
+        "start_children" => "start child sessions",
         "send_message" => "send a message to a session",
         "stop_session" => "stop a session",
         "close_session" => "close a session",
@@ -1472,6 +1474,7 @@ impl Api for StoreApi {
                 }
                 json!({ "granted": p.id })
             }
+            "start_children" => crate::swarm::start(self, &me, args)?,
             "start_session" => {
                 let runner = self.runner.get()?;
                 let (project, other_project) = match args.get("project") {

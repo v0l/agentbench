@@ -36,6 +36,7 @@ fn waits_for_the_user(tool: &str) -> bool {
             | "merge_branch"
             | "set_automation"
             | "start_session"
+            | "start_children"
             | "set_vision"
             | "main_checkout"
             | "remember"
@@ -446,7 +447,8 @@ impl Native {
 }
 
 /// The tools the tracker answers, through `Api`.
-pub const AGENTBENCH_TOOLS: [&str; 52] = [
+pub const AGENTBENCH_TOOLS: [&str; 53] = [
+    "start_children",
     "result_search",
     "result_get",
     "reply_to",
@@ -870,6 +872,27 @@ fn agentbench_specs() -> Vec<Spec> {
                     "node": string("Run it on this linked worker node, by name from list_nodes (an empty string is the primary). Fails when the node is offline, drained or revoked; nothing starts elsewhere. Left out with an issue, the host is chosen by load, spread round-robin over the primary and the nodes that meet the issue's needs; a prompt only session stays on the primary"),
                 }),
                 &[],
+            ),
+        ),
+        Spec::new(
+            "start_children",
+            "Start several child sessions in one call, each with its own brief and its own new worktree branched from your last commit. Use it to split work into parts that touch different files. They run on the low model unless told otherwise, within the worker cap and host pressure; ones with no room are listed in not_started.",
+            object(
+                json!({
+                    "children": json!({"type": "array", "description": "One entry per child", "items": {"type": "object", "properties": {
+                        "prompt": {"type": "string", "description": "The child's whole brief"},
+                        "title": {"type": "string"},
+                        "branch": {"type": "string", "description": "A new branch name; made up when left out"},
+                        "model": {"type": "string", "description": "A model or level, default low"},
+                        "node": {"type": "string", "description": "A linked node from list_nodes; this machine when left out"},
+                        "agent": {"type": "string"},
+                        "issue": {"type": "integer"}
+                    }}}),
+                    "model": string("Model or level for every child that names none, default low"),
+                    "node": string("Node for every child that names none"),
+                    "report": string("all (default): one report when every child has finished; next: one as each finishes"),
+                }),
+                &["children"],
             ),
         ),
         Spec::new(

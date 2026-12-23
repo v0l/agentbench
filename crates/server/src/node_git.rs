@@ -192,6 +192,26 @@ pub fn refresh_default(host: &RemoteHost, dest: &Path, project: &Project) -> Res
     Ok(Some(Refreshed { default, head: primary }))
 }
 
+pub fn send_branch(host: &Arc<RemoteHost>, project: &Project, branch: &str) -> Result<(), String> {
+    let (dest, _) = onboard(host, project)?;
+    refresh_default(host, &dest, project)?;
+    let default = default_of(project)?;
+    if branch == default {
+        return Ok(());
+    }
+    let main = Path::new(&project.path);
+    let source = tip_ref(main, branch);
+    let range = format!("refs/heads/{default}..{source}");
+    if String::from_utf8_lossy(&local(main, &["rev-list", "--count", &range])?).trim() == "0" {
+        return Ok(());
+    }
+    let exclude = format!("^refs/heads/{default}");
+    let bundle = local(main, &["bundle", "create", "-", &source, &exclude])?;
+    let spec = format!("+{source}:{}", node_ref(branch));
+    let args = ["fetch", "-q", "@TAIL", spec.as_str()].iter().map(|s| s.to_string()).collect();
+    run(host, &dest, args, bundle, false).map(|_| ())
+}
+
 pub fn refresh_tree(store: &Store, tree: &Worktree) -> Result<Option<Refreshed>, String> {
     let Some(host) = remote(Path::new(&tree.path)) else { return Ok(None) };
     let project = store.project(tree.project_id).map_err(|e| e.0)?;
