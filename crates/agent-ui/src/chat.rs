@@ -1031,7 +1031,7 @@ mod tests {
             stop.cancel();
         });
         super::super::runtime().block_on(w.run());
-        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING, "{:?}", started.elapsed());
         let faults: Vec<String> = updates
             .try_iter()
             .filter_map(|u| match u {

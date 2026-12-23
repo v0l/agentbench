@@ -88,11 +88,11 @@ fn switching_the_chat_filter_keeps_the_reader_on_the_same_message() {
 fn the_text_only_view_shows_a_hidden_run_line_that_expands() {
     let (_rig, s, mut h) = opened([1280.0, 800.0], 3);
     h.state_mut().set_chat_filter(s.id, ChatFilter::TextOnly);
-    h.run_steps(8);
+    run_settled(&mut h, 8);
     assert!(h.query_all_by_label_contains("tool calls hidden").next().is_some());
     assert!(h.query_by_label_contains("cargo test").is_none());
     h.query_all_by_label_contains("tool calls hidden").last().unwrap().click();
-    h.run_steps(8);
+    run_settled(&mut h, 8);
     assert!(h.query_all_by_label_contains("hide 2 tool calls").next().is_some());
 }
 

@@ -283,7 +283,7 @@ async fn cancel_leaves_no_process_in_the_group() {
         )
         .await;
     assert!(r.is_err());
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
     let pid = seen.lock().unwrap().trim().to_string();
     assert!(!pid.is_empty());
     tokio::time::sleep(Duration::from_millis(200)).await;

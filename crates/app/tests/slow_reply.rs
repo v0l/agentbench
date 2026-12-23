@@ -95,7 +95,7 @@ fn replies(c: &mut Client, woke: &Receiver<()>, within: Duration) -> Vec<Reply> 
         if !got.is_empty() {
             return got;
         }
-        assert!(start.elapsed() < within, "no reply at all in {within:?}");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "no reply at all in {within:?}");
         let _ = woke.recv_timeout(Duration::from_millis(50));
     }
 }

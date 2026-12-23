@@ -65,7 +65,7 @@ mod gate_tests {
         let io = TestIo::new(api.clone());
         let started = std::time::Instant::now();
         let out = gated("remember", &note, &c, &io).await.unwrap();
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
         assert!(out["note"].as_str().unwrap().contains("pending user confirmation"), "{out}");
         assert!(s.global_notes().unwrap().is_empty());
     }

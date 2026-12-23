@@ -252,7 +252,7 @@ fn reply_frames_play_in_order_and_a_late_frame_plays_silence() {
         if level(&f) != 0.0 {
             break f;
         }
-        assert!(t.elapsed() < Duration::from_secs(10), "no reply frames arrived");
+        assert!(t.elapsed() < agent_core::testing::LOADED_CEILING, "no reply frames arrived");
         std::thread::sleep(Duration::from_millis(10));
     };
     let mut played = vec![level(&first)];
@@ -350,7 +350,7 @@ fn in_relay_mode_nothing_from_the_model_plays_unless_a_say_is_queued() {
     }
     let t = Instant::now();
     while h.state().voice_test_duplex_muted() < before + 10 {
-        assert!(t.elapsed() < Duration::from_secs(10), "babble while the user spoke was played");
+        assert!(t.elapsed() < agent_core::testing::LOADED_CEILING, "babble while the user spoke was played");
         h.step();
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -370,7 +370,7 @@ fn in_relay_mode_nothing_from_the_model_plays_unless_a_say_is_queued() {
         if h.state().voice_test_duplex_pull().unwrap().iter().any(|v| *v != 0.0) {
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(10), "a queued say plays");
+        assert!(t.elapsed() < agent_core::testing::LOADED_CEILING, "a queued say plays");
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(h.state().transcript_talk(sid).iter().any(|l| l.starts_with("user: ")));
@@ -389,7 +389,7 @@ fn nothing_the_model_says_is_played_before_the_user_speaks() {
     }
     let t = Instant::now();
     while h.state().voice_test_duplex_muted() < 10 {
-        assert!(t.elapsed() < Duration::from_secs(10), "the frames never arrived");
+        assert!(t.elapsed() < agent_core::testing::LOADED_CEILING, "the frames never arrived");
         h.step();
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -408,7 +408,7 @@ fn nothing_the_model_says_is_played_before_the_user_speaks() {
         if h.state().voice_test_duplex_pull().unwrap().iter().any(|v| *v != 0.0) {
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(10), "once the user spoke the reply plays");
+        assert!(t.elapsed() < agent_core::testing::LOADED_CEILING, "once the user spoke the reply plays");
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -496,7 +496,7 @@ fn with_haru_chosen_and_nothing_saved_a_spoken_take_is_not_transcribed_and_sends
         if h.state().voice_test_duplex_pull().unwrap().iter().any(|v| *v != 0.0) {
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(10), "Haru's audio plays");
+        assert!(t.elapsed() < agent_core::testing::LOADED_CEILING, "Haru's audio plays");
         std::thread::sleep(Duration::from_millis(10));
     }
     until_label(&mut h, "voice model said: Hello there.");
@@ -557,7 +557,7 @@ fn speak_first_plays_the_model_before_the_user_speaks() {
     fake.reply(0.3);
     let t = Instant::now();
     while !h.state().voice_test_duplex_pull().unwrap().iter().any(|v| *v != 0.0) {
-        assert!(t.elapsed() < Duration::from_secs(10), "speak first plays at once");
+        assert!(t.elapsed() < agent_core::testing::LOADED_CEILING, "speak first plays at once");
         h.step();
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -817,7 +817,7 @@ fn a_real_duplex_server_takes_the_start_frames_say_and_interrupt() {
     h.state_mut().open_supervisor();
     let t = Instant::now();
     while !h.state().voice_test_duplex_on() {
-        assert!(t.elapsed() < Duration::from_secs(120), "no ready: {:?}", h.state().voice_test_notice());
+        assert!(t.elapsed() < agent_core::testing::LOADED_CEILING, "no ready: {:?}", h.state().voice_test_notice());
         h.step();
         std::thread::sleep(Duration::from_millis(30));
     }

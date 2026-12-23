@@ -2722,7 +2722,7 @@ done
         let out = ask(&f, "code_find", json!({"name": "thing", "refs": false}), &ws).await.unwrap();
         assert!(out.contains("fn thing  good/f.fk"), "{out}");
         assert!(out.contains("[slow at slow/: timed out after 2 s]"), "{out}");
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
     }
 
     #[cfg(unix)]

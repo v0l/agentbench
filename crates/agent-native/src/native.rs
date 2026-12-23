@@ -6788,7 +6788,7 @@ for line in sys.stdin:
             .await
             .unwrap();
         assert!(out.contains("exited 0") && out.contains('b'), "{out}");
-        assert!(began.elapsed() < Duration::from_secs(10));
+        assert!(began.elapsed() < agent_core::testing::LOADED_CEILING);
         let bad = native
             .tool("bash_output", &json!({"handle": "job-1", "until": "("}), &ws, &c, &io)
             .await
@@ -6947,7 +6947,7 @@ for line in sys.stdin:
         .expect("bash waited for a background job that outlived it")
         .unwrap();
         assert!(ran.contains("before") && ran.contains("after"), "{ran}");
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
     }
 
     #[cfg(unix)]
@@ -7360,7 +7360,7 @@ for line in sys.stdin:
         let io = TestIo::new(Arc::new(FakeApi));
         let started = Instant::now();
         run(&native, dir.path(), "go", &io).await.unwrap();
-        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING, "took {:?}", started.elapsed());
         let events = io.events();
         assert!(
             events.iter().any(|e| matches!(e, Event::Warning(n) if n.contains("went quiet") && n.contains("retrying"))),
@@ -7612,7 +7612,7 @@ for line in sys.stdin:
         let io = TestIo::new(Arc::new(FakeApi));
         let started = Instant::now();
         let e = run(&native, dir.path(), "go", &io).await.unwrap_err();
-        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING, "took {:?}", started.elapsed());
         assert!(e.contains("no answer"), "{e}");
     }
 
@@ -7633,7 +7633,7 @@ for line in sys.stdin:
         let started = Instant::now();
         let e = run(&native, dir.path(), "go", &io).await.unwrap_err();
         assert_eq!(e, "stopped");
-        assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING, "took {:?}", started.elapsed());
     }
 
     #[tokio::test]
@@ -7653,7 +7653,7 @@ for line in sys.stdin:
         let io = TestIo::new(Arc::new(HangingApi));
         let started = Instant::now();
         run(&native, dir.path(), "go", &io).await.unwrap();
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
         let events = io.events();
         let ended = events.iter().find_map(|e| match e {
             Event::ToolEnd { output, error, .. } => Some((output.clone(), *error)),

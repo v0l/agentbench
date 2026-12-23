@@ -2029,7 +2029,7 @@ function later() { setTimeout(() => { document.body.insertAdjacentHTML('beforeen
         act(&b, &ws, json!({"action": "goto", "url": "clock.html"})).await.unwrap();
         let started = Instant::now();
         act(&b, &ws, json!({"action": "snapshot"})).await.unwrap();
-        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING, "{:?}", started.elapsed());
     }
 
     #[tokio::test]

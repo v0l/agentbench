@@ -216,6 +216,7 @@ dependencies = [
 name = "agentbench"
 version = "0.16.0"
 dependencies = [
+ "agent-core",
  "agent-ui",
  "agent-voice",
  "agentbench-core",

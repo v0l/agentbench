@@ -22,7 +22,7 @@ fn the_session_header_names_the_base_a_worktree_was_made_from() {
         });
         h.state_mut().open_session(without.id, without.project_id);
         until(&mut h, "the session without a base", |h| h.state().open() == Some(without.id));
-        h.run_steps(6);
+        run_settled(&mut h, 6);
         assert!(h.query_by_label(CHIP).is_none(), "{size:?}: nothing for a worktree with no recorded base");
 
         h.state_mut().open_session(with.id, with.project_id);

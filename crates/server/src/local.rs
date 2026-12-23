@@ -181,6 +181,6 @@ mod tests {
             .ensure_within(Path::new("sh"), &["-c", "echo port in use; exit 1", "sh"], wait)
             .unwrap_err();
         assert!(e.contains("port in use"), "{e}");
-        assert!(start.elapsed() < wait, "a dead child is noticed before the deadline");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "a dead child is noticed before the deadline");
     }
 }

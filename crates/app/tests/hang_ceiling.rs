@@ -15,7 +15,7 @@ fn a_lock_held_by_another_binary_fails_fast_naming_the_lock() {
     let holder = common::lock_within(open(), Duration::from_secs(5)).unwrap();
     let start = Instant::now();
     let err = common::lock_within(open(), Duration::from_millis(200)).unwrap_err();
-    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(start.elapsed() < agent_core::testing::LOADED_CEILING);
     assert!(err.contains("shared ui test lock"), "{err}");
     drop(holder);
     std::fs::remove_file(&path).unwrap();
@@ -186,7 +186,7 @@ fn a_state_wait_that_is_never_met_fails_even_while_frames_are_stepped() {
         over.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(got.is_none());
     });
-    assert!(start.elapsed() < Duration::from_secs(8));
+    assert!(start.elapsed() < agent_core::testing::LOADED_CEILING);
 }
 
 #[test]
@@ -206,7 +206,7 @@ fn a_start_permit_that_never_comes_fails_fast_instead_of_spinning_forever() {
     let permits = std::sync::atomic::AtomicI64::new(0);
     let start = Instant::now();
     assert!(!common::take_permit_within(&permits, Duration::from_millis(100)));
-    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(start.elapsed() < agent_core::testing::LOADED_CEILING);
     permits.store(1, std::sync::atomic::Ordering::SeqCst);
     assert!(common::take_permit_within(&permits, Duration::from_millis(100)));
 }

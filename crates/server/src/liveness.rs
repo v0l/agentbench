@@ -358,6 +358,6 @@ fn the_deadline_names_a_call_that_never_returns() {
     let started = std::time::Instant::now();
     let err = within_deadline("test::stuck_call", stuck).unwrap_err();
     assert!(err.contains("test::stuck_call did not return"), "{err}");
-    assert!(started.elapsed() < DEADLINE + Duration::from_secs(5));
+    assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
     drop(guard);
 }

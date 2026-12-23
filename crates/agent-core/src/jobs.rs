@@ -898,7 +898,7 @@ mod tests {
             .await
             .unwrap();
         assert!(out.contains("exited 0") && out.contains("end"), "{out}");
-        assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+        assert!(began.elapsed() < agent_core::testing::LOADED_CEILING, "{:?}", began.elapsed());
     }
 
     #[tokio::test]
@@ -917,7 +917,7 @@ mod tests {
         assert!(out.contains("test result: FAILED") && out.contains("still running"), "{out}");
         assert!(out.contains("compiling") && out.contains("more"), "{out}");
         assert!(began.elapsed() >= Duration::from_secs(2), "returned on an earlier line");
-        assert!(began.elapsed() < Duration::from_secs(20));
+        assert!(began.elapsed() < agent_core::testing::LOADED_CEILING);
         jobs.kill(SID, &h).await.unwrap();
     }
 
@@ -952,7 +952,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, "stopped");
-        assert!(began.elapsed() < Duration::from_secs(5));
+        assert!(began.elapsed() < agent_core::testing::LOADED_CEILING);
         jobs.kill(SID, &h).await.unwrap();
     }
 

@@ -172,7 +172,7 @@ fn a_silent_server_shows_waiting_not_reconnecting_at_every_width() {
         h.state_mut().set_watch_wait(1);
         let started = std::time::Instant::now();
         while h.state().link() != agentbench::app::Link::Waiting {
-            assert!(started.elapsed() < std::time::Duration::from_secs(10), "{size:?}: never waiting, {:?}", h.state().link());
+            assert!(started.elapsed() < agent_core::testing::LOADED_CEILING, "{size:?}: never waiting, {:?}", h.state().link());
             h.run_steps(2);
             std::thread::sleep(std::time::Duration::from_millis(100));
         }

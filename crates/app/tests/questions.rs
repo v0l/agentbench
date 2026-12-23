@@ -162,7 +162,7 @@ fn a_reply_shows_as_a_quote_that_jumps_and_the_original_shows_its_status() {
     let quote = h.get_by_label_contains("jump to quoted message");
     quote.click();
     until(&mut h, "the jump", |h| h.state().last_seek_target(s.boss).is_some());
-    h.run_steps(5);
+    run_settled(&mut h, 5);
     assert!(h.query_by_label_contains("It is in review").is_some());
 }
 
@@ -179,7 +179,7 @@ fn a_long_press_on_a_message_under_touch_starts_a_reply() {
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase: egui::TouchPhase::Start, pos: at, force: None });
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.state().reply_target(s.boss).is_none(), "a short press is not a reply");
     for _ in 0..40 {
         h.step();

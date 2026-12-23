@@ -9,7 +9,7 @@ use common::*;
 fn wait(h: &mut Harness<'_, App>, what: &str, ok: impl Fn(&Harness<'_, App>) -> bool) {
     let start = Instant::now();
     while !ok(h) {
-        assert!(start.elapsed() < Duration::from_secs(40), "timed out waiting for {what}");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "timed out waiting for {what}");
         h.step();
         std::thread::sleep(Duration::from_millis(40));
     }

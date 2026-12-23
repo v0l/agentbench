@@ -161,13 +161,13 @@ fn clicking_a_bar_lists_the_top_contributors_and_opens_the_session() {
     let mut h = open([1280.0, 800.0], o, sid.clone());
     assert!(h.query_by_label("open session").is_none());
     h.get_by_label_contains("memory pressure").click();
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     shot(&mut h, "pressure-bars-expanded");
     h.get_by_label_contains("34%");
     h.get_by_label_contains("glm-server");
     assert!(h.query_by_label_contains("not ours").is_some());
     h.get_by_label_contains("memory pressure").click();
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     assert!(h.query_by_label_contains("glm-server").is_none(), "a second click closes the list");
     h.get_by_label_contains("memory pressure").click();
     h.run_steps(4);
@@ -187,7 +187,7 @@ fn clicking_a_bar_at_phone_width_lists_the_contributors() {
         let (o, sid) = overview("pressure", false);
         let mut h = open([width, 844.0], o, sid);
         h.get_by_label_contains("memory pressure").click();
-        h.run_steps(4);
+        run_settled(&mut h, 4);
         shot(&mut h, &format!("pressure-bars-expanded-{}", width as u32));
         h.get_by_label_contains("glm-server");
         h.get_by_label_contains("open session");

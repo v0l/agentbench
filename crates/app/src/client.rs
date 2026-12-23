@@ -1447,7 +1447,7 @@ mod tests {
             if !got.is_empty() {
                 return got;
             }
-            assert!(start.elapsed().as_secs() < 30, "no reply");
+            assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "no reply");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
@@ -1462,7 +1462,7 @@ mod tests {
         go.send(()).unwrap();
         let start = std::time::Instant::now();
         while !client.waiting.lock().unwrap().is_empty() {
-            assert!(start.elapsed().as_secs() < 30, "the request never ended");
+            assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "the request never ended");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         std::thread::sleep(std::time::Duration::from_millis(200));

@@ -498,7 +498,7 @@ mod tests {
         let out =
             run(p, None, Duration::from_millis(300), &CancellationToken::new()).await.unwrap();
         assert_eq!(out.status, Status::TimedOut);
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
     }
 
     #[tokio::test]

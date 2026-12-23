@@ -23,7 +23,7 @@ fn frame_stats_are_off_by_default_and_draw_a_line_when_turned_on() {
     shot(&mut h, "frame-stats-phone");
 
     h.state_mut().set_frame_stats(false);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label_contains("measuring frames").is_none());
     assert!(h.query_by_label_contains("fps").is_none());
 }

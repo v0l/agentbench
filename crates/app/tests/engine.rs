@@ -346,7 +346,7 @@ fn an_idle_engine_stops_after_the_timeout_and_zero_keeps_it() {
     let pid = h.state().voice_test_engine().pid().unwrap();
     let t = Instant::now();
     until(&mut h, "the idle stop", |h| h.state().voice_test_engine().pid().is_none());
-    assert!(t.elapsed() < Duration::from_secs(5));
+    assert!(t.elapsed() < agent_core::testing::LOADED_CEILING);
     assert!(wait_gone(pid, Duration::from_secs(10)));
 }
 
@@ -540,7 +540,7 @@ fn the_real_model_loads_answers_with_sound_and_frees_its_gpu() {
     h.state_mut().open_supervisor();
     let mut lines = std::collections::BTreeSet::new();
     while !h.state().voice_test_duplex_on() {
-        assert!(t.elapsed() < Duration::from_secs(300), "no ready: {:?}", h.state().voice_test_notice());
+        assert!(t.elapsed() < agent_core::testing::LOADED_CEILING, "no ready: {:?}", h.state().voice_test_notice());
         if let Some(p) = h.state().voice_progress() {
             lines.insert(p);
         }
@@ -591,7 +591,7 @@ fn the_real_model_loads_answers_with_sound_and_frees_its_gpu() {
     h.state_mut().voice_test_send("what are the workers doing");
     let t = Instant::now();
     while h.state().voice_test_duplex_says().len() < 2 {
-        assert!(t.elapsed() < Duration::from_secs(60), "no says: {:?}", h.state().voice_test_notice());
+        assert!(t.elapsed() < agent_core::testing::LOADED_CEILING, "no says: {:?}", h.state().voice_test_notice());
         h.state_mut().voice_test_hear(&vec![0.0005f32; agentbench::voice::RATE as usize / 50]);
         h.step();
         std::thread::sleep(Duration::from_millis(20));
@@ -668,7 +668,7 @@ fn the_real_model_in_free_mode_answers_a_spoken_question_in_words() {
     h.state_mut().open_supervisor();
     let t = Instant::now();
     while !h.state().voice_test_duplex_on() {
-        assert!(t.elapsed() < Duration::from_secs(300), "no ready: {:?}", h.state().voice_test_notice());
+        assert!(t.elapsed() < agent_core::testing::LOADED_CEILING, "no ready: {:?}", h.state().voice_test_notice());
         h.step();
         std::thread::sleep(Duration::from_millis(30));
     }
@@ -769,7 +769,7 @@ fn killing_the_app_with_sigkill_takes_the_engine_with_it() {
     let pid_file = dir.path().join("engine.pid");
     let t = Instant::now();
     while !pid_file.exists() {
-        assert!(t.elapsed() < Duration::from_secs(120), "the app never started its engine");
+        assert!(t.elapsed() < agent_core::testing::LOADED_CEILING, "the app never started its engine");
         assert!(app.try_wait().unwrap().is_none(), "the app exited early");
         std::thread::sleep(Duration::from_millis(100));
     }

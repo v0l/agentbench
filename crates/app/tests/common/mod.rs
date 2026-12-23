@@ -592,10 +592,8 @@ impl eframe::Storage for Mem {
     fn flush(&mut self) {}
 }
 
-pub const SLOWEST_LOADED_SUITE_RUN_SECS: u64 = 189;
-
 pub fn wait_ceiling() -> Duration {
-    Duration::from_secs(SLOWEST_LOADED_SUITE_RUN_SECS)
+    agent_core::testing::LOADED_CEILING
 }
 
 fn timed_out(h: &Harness<'_, App>, what: &str, frames: u32) -> String {

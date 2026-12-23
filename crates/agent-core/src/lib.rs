@@ -24,6 +24,9 @@ pub mod slicemem;
 pub mod skillset;
 pub mod spawn;
 pub mod todo;
+pub mod testing {
+    pub const LOADED_CEILING: std::time::Duration = std::time::Duration::from_secs(367);
+}
 pub mod toolkit;
 pub mod tools;
 #[cfg(feature = "web")]

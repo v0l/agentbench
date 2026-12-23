@@ -255,12 +255,10 @@ mod tests {
         Rig { runner, store, node, tree, issue, _dir: dir }
     }
 
-    const SLOWEST_LOADED_LIB_SUITE_RUN_SECS: u64 = 367;
-
     async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
         let began = std::time::Instant::now();
         while !done() {
-            assert!(began.elapsed() < Duration::from_secs(SLOWEST_LOADED_LIB_SUITE_RUN_SECS), "never reached: {what}");
+            assert!(began.elapsed() < agent_core::testing::LOADED_CEILING, "never reached: {what}");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
@@ -510,8 +508,7 @@ mod tests {
         let r = rig();
         let session = r.store.add_session(r.tree.id, "slow", "a", None, None).unwrap();
         r.runner.send(&session, "go").unwrap();
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(!r.runner.is_running(session.id));
+        wait_for("the parked turn", || !r.runner.is_running(session.id)).await;
         started(&r, &session).await;
     }
 

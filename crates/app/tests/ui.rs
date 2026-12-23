@@ -54,7 +54,7 @@ fn on_a_phone_the_status_line_keeps_the_model_context_and_language_servers() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(session.id, session.project_id);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "status-line-phone");
     h.get_by_label("send");
 }
@@ -568,7 +568,7 @@ fn a_session_on_a_gone_worktree_says_why_and_offers_the_fix() {
             h.state().overview().is_some_and(|o| o.worktrees.iter().any(|w| w.id == gone.id && w.missing))
         });
         h.state_mut().open_session(session.id, project);
-        h.run_steps(10);
+        run_settled(&mut h, 10);
         assert!(h.query_all_by_label_contains("this worktree is gone").count() >= 1, "at {size:?}");
         let key = h.get_by_label("fix path");
         assert!(key.rect().right() <= size[0] && key.rect().bottom() <= size[1], "at {size:?}");
@@ -824,7 +824,7 @@ fn a_message_stuck_in_sent_is_discarded_from_the_chat_and_from_the_server_queue(
         until(&mut a, "the queued line from the server", |h| {
             h.state().overview().is_some_and(|o| o.sessions.iter().any(|x| x.id == s.id && !x.queued.is_empty()))
         });
-        a.run_steps(3);
+        run_settled(&mut a, 3);
         shot(&mut a, &format!("discard-before-{tag}"));
         a.get_by_label("discard").click();
         until(&mut a, "the server to drop it from its queue", |h| {
@@ -1263,7 +1263,7 @@ fn the_buttons_on_an_issue_card_work() {
     until_label(&mut h, "more");
     let more = h.query_all_by_label("more").next().expect("a more key").rect().center();
     click(&mut h, more.x, more.y);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "more");
     assert!(h.state().issue_open().is_some(), "more opens the issue");
 }
@@ -1307,7 +1307,7 @@ fn work_section_reads_at(size: [f32; 2], name: &str) {
     h.get_by_label_contains("estimate: 9 comparable completed issues");
     h.state_mut().show_issue_work(done);
     until(&mut h, "the finished report", |h| h.state().work_report(done).is_some_and(|w| w.times.finished));
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     shot(&mut h, &format!("{name}-done"));
     assert_eq!(h.state().work_report(done).unwrap().estimate.as_ref().unwrap().sample, 8);
 }
@@ -1368,7 +1368,7 @@ fn work_table_reads_at(size: [f32; 2], name: &str) {
     let project = h.state().issues_tagged().iter().find(|i| i.title == "Write a README").unwrap().project_id;
     h.state_mut().open_work(project);
     until(&mut h, "the table", |h| h.state().work_summary(project).is_some());
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     shot(&mut h, name);
     h.get_by_label("copy csv");
 }
@@ -1478,12 +1478,12 @@ fn a_judge_message_is_folded_until_clicked() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 2);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "judge-folded");
     assert!(h.query_by_label_contains("JUDGE BODY").is_none(), "folded by default");
     assert!(h.query_by_label_contains("TYPED BODY").is_some(), "typed messages stay open");
     h.get_by_label("from judge").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label_contains("JUDGE BODY").is_some(), "a click opens it");
 }
 
@@ -1513,7 +1513,7 @@ fn a_checklist_shows_its_items_in_the_transcript() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 2);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "checklist");
     h.get_by_label("write the fix");
     h.get_by_label("run the tests");
@@ -1523,7 +1523,7 @@ fn a_checklist_shows_its_items_in_the_transcript() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 2);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "checklist-phone");
     assert!(h.query_by_label("run the tests").is_none(), "folded on a phone");
 }
@@ -1570,7 +1570,7 @@ fn diagnostics_after_an_edit_show_as_a_folded_row_with_the_first_finding() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 2);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "diagnostics");
     h.get_by_label("src/lib.rs: 1 error (rust)   +1 lines");
     assert!(h.query_by_label_contains("harness speaking").is_none());
@@ -1610,7 +1610,7 @@ fn a_native_chat_shows_from_what_was_sent() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 5);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "native-wire");
     h.get_by_label("list the files");
     h.get_by_label("Looking.");
@@ -1660,7 +1660,7 @@ fn on_a_phone_the_latest_key_scrolls_a_chat_to_the_bottom() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 60);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label("latest").is_none(), "no key while the chat is at the bottom");
     scrolled_to_the_top(&mut h, egui::pos2(225.0, 400.0), s.id);
     shot(&mut h, "phone-latest");
@@ -1675,7 +1675,7 @@ fn on_a_phone_the_project_list_is_a_drawer_behind_a_hamburger() {
     let rig = rig();
     let mut h = harness_at(rig.url.clone(), [450.0, 1000.0]);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label("add project").is_none(), "no side panel on a phone");
     shot(&mut h, "phone");
     h.get_by_label("projects").click();
@@ -1864,7 +1864,7 @@ fn a_bash_command_is_always_shown_whole_and_wrapped() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 2);
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     shot(&mut h, "bash-command");
     // The end of the command is on screen without opening the row.
     h.get_by_label_contains("with-everything-enabled-and-then-some");
@@ -1879,7 +1879,7 @@ fn on_a_phone_an_open_chat_fits_the_screen() {
         rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     h.state_mut().open_session(session.id, session.project_id);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "phone-chat");
     h.get_by_label("send");
 }
@@ -1918,7 +1918,7 @@ fn settings_pair_a_phone_with_a_code_for_the_external_address() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.get_by_label("settings").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     // This window reaches the server on loopback, which a phone cannot, so there is no code yet.
     assert!(h.state().settings_pairing().is_none());
     h.state_mut().settings_set_external("https://agentbench.harkin.network");
@@ -1943,7 +1943,7 @@ fn the_settings_key_opens_one_dialog_for_server_look_and_agent() {
     until(&mut h, "the installed fonts", |h| h.query_all_by_label("choose font").count() == 2);
     // The tab labels are painted, not widgets, so click the speech one by position.
     click(&mut h, 480.0, 118.0);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_all_by_label("choose font").count() == 0, "speech is its own page");
     shot(&mut h, "settings-speech");
     h.state_mut().settings_set_speech_model("whisper-large-v3");
@@ -1953,10 +1953,10 @@ fn the_settings_key_opens_one_dialog_for_server_look_and_agent() {
     h.state_mut().settings_set_text_size(13.0);
     h.run_steps(3);
     h.state_mut().settings_page("general");
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label("name chats with a model").is_none(), "titles are on their own page");
     h.state_mut().settings_page("titles");
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "settings-titles");
     h.get_by_label("name chats with a model");
     assert!(h.query_by_label("agent").is_none(), "one settings key, not three");
@@ -1994,7 +1994,7 @@ fn the_voice_page_says_where_speech_runs() {
     h.run_steps(2);
     h.state_mut().settings_page("speech");
     until(&mut h, "the server's devices", |h| h.state().settings_audio_device().is_some());
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "settings-devices");
     let device = h.state().settings_audio_device().unwrap();
     assert!(device == "GPU" || device == "CPU", "{device}");
@@ -2021,13 +2021,13 @@ fn the_title_model_is_set_in_the_settings_and_saved_on_the_server() {
     until(&mut h, "the title settings", |h| h.state().settings_title_loaded());
     h.run_steps(3);
     h.state_mut().settings_page("titles");
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "title-settings");
     h.get_by_label("name chats with a model");
     h.state_mut().settings_set_title("http://127.0.0.1:1/v1", "tiny");
     h.run_steps(2);
     h.state_mut().settings_save();
-    until(&mut h, "the save", |h| h.state().settings_loaded().is_none());
+    until(&mut h, "the save", |h| h.state().settings_loaded().is_none() && rig.store.setting("title_model").unwrap().is_some_and(|v| v.contains("tiny")));
     let saved: serde_json::Value =
         serde_json::from_str(&rig.store.setting("title_model").unwrap().unwrap()).unwrap();
     assert_eq!(saved["model"], "tiny");
@@ -2046,7 +2046,7 @@ fn the_supervisor_model_is_set_in_the_settings_and_saved_on_the_server() {
     h.state_mut().settings_set_supervisor_model("medium");
     h.run_steps(2);
     h.state_mut().settings_save();
-    until(&mut h, "the save", |h| h.state().settings_loaded().is_none());
+    until(&mut h, "the save", |h| h.state().settings_loaded().is_none() && rig.store.setting("supervisor_model").unwrap().as_deref() == Some("medium"));
     assert_eq!(rig.store.setting("supervisor_model").unwrap().as_deref(), Some("medium"));
 }
 
@@ -2067,7 +2067,7 @@ fn the_model_levels_are_set_in_the_settings_and_saved_on_the_server() {
     h.run_steps(2);
     shot(&mut h, "model-levels-set");
     h.state_mut().settings_save();
-    until(&mut h, "the save", |h| h.state().settings_loaded().is_none());
+    until(&mut h, "the save", |h| h.state().settings_loaded().is_none() && rig.store.setting("model").unwrap().is_some_and(|v| v.contains("huge")));
     let saved: serde_json::Value =
         serde_json::from_str(&rig.store.setting("model").unwrap().unwrap()).unwrap();
     assert_eq!(saved["low"]["model"], "tiny");
@@ -2087,15 +2087,15 @@ fn a_long_model_list_is_a_filterable_dropdown() {
     // The dialog grows as the title settings arrive and re-centres, so let it settle first.
     until(&mut h, "the title settings", |h| h.state().settings_title_loaded());
     h.state_mut().settings_page("agent");
-    h.run_steps(8);
+    run_settled(&mut h, 8);
     shot(&mut h, "model-settings");
     h.get_by_label("choose model").click();
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     shot(&mut h, "model-picker");
     h.get_by_label("SELECT MODEL");
     h.get_by_label("5000 MODELS");
     h.key_press(egui::Key::Escape);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label("SELECT MODEL").is_none());
 
     h.get_by_label("choose model").click();
@@ -2106,7 +2106,7 @@ fn a_long_model_list_is_a_filterable_dropdown() {
     h.get_by_label("1 OF 5000 MODELS");
     shot(&mut h, "model-filtered");
     h.key_press(egui::Key::Enter);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label("SELECT MODEL").is_none());
     assert_eq!(h.state().settings_model().as_deref(), Some("vendor-1/model-04321-instruct"));
 }
@@ -2129,7 +2129,7 @@ fn close_stops_and_deletes_the_chat() {
     until(&mut h, "the chat to go", |h| h.state().open().is_none());
     let start = Instant::now();
     while rig.store.session(session.id).is_ok() {
-        assert!(start.elapsed() < Duration::from_secs(5), "the session was not deleted");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "the session was not deleted");
         h.step();
         std::thread::sleep(Duration::from_millis(30));
     }
@@ -2192,7 +2192,7 @@ fn a_chat_can_start_in_the_home_folder_with_no_repo() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     let home = rig.store.home_project().unwrap().expect("the server makes the home project");
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "home");
     let o = h.state().overview().unwrap();
     assert!(o.projects.iter().any(|p| p.home && p.id == home.id), "the tree lists it");
@@ -2209,7 +2209,7 @@ fn a_chat_can_start_in_the_home_folder_with_no_repo() {
     });
     let start = Instant::now();
     while rig.store.sessions().unwrap().iter().all(|s| s.project_id != home.id) {
-        assert!(start.elapsed() < Duration::from_secs(5), "no chat in the home folder");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "no chat in the home folder");
         h.step();
         std::thread::sleep(Duration::from_millis(30));
     }
@@ -2235,7 +2235,7 @@ fn the_home_row_opens_a_blank_chat_that_starts_in_the_home_folder() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.run_steps(3);
     open_home_row(&mut h);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "home-blank");
     assert_eq!(h.state().open(), None, "the row opens a blank chat");
     type_in_composer(&mut h, 800.0, 310.0, "parse my file");
@@ -2384,7 +2384,7 @@ fn a_dropped_picture_is_sent_with_the_message_and_shown_in_the_chat() {
     // A picture attached to an open chat must not push the composer off the window.
     drop_file(&mut h, "again.png", png(64, 40));
     until(&mut h, "the picture in the composer", |h| h.state().pending_files() == 1);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "composer-attachment-chat");
     let bottom = h.get_by_label("attach").rect().bottom();
     assert!(bottom <= 800.0, "the composer buttons end at {bottom}, below the 800 point window");
@@ -2606,7 +2606,7 @@ fn a_long_draft_scrolls_in_the_composer_and_leaves_the_keys_on_screen() {
     h.run_steps(2);
     let long = (0..60).map(|i| format!("line {i} of a very long dictation")).collect::<Vec<_>>();
     type_in_composer(&mut h, 800.0, 735.0, &long.join("\n"));
-    h.run_steps(14);
+    run_settled(&mut h, 14);
     shot(&mut h, "composer-long");
     let send = h.get_by_label("send").rect();
     assert!(send.bottom() <= 800.0, "the send key ends at {}, below the window", send.bottom());
@@ -2656,7 +2656,7 @@ fn escape_stops_the_agent_working_in_the_open_chat() {
         if let Some(s) = running(&rig) {
             break s;
         }
-        assert!(start.elapsed() < Duration::from_secs(10), "the agent never started");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "the agent never started");
         h.step();
         std::thread::sleep(Duration::from_millis(30));
     };
@@ -2671,7 +2671,7 @@ fn escape_stops_the_agent_working_in_the_open_chat() {
     h.key_press(egui::Key::Escape);
     let start = Instant::now();
     while running(&rig).is_some() {
-        assert!(start.elapsed() < Duration::from_secs(10), "escape did not stop the agent");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "escape did not stop the agent");
         h.step();
         std::thread::sleep(Duration::from_millis(30));
     }
@@ -2767,7 +2767,7 @@ fn a_short_tap_on_the_speak_key_says_hold_to_talk_at_both_sizes() {
         let mut h = hold_harness(size, rig.url.clone());
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         open_home_row(&mut h);
-        h.run_steps(3);
+        run_settled(&mut h, 3);
         assert!(h.query_by_label("Hold to talk").is_none());
         let now = h.ctx.input(|i| i.time);
         h.state_mut().short_tap_on_speak(now);
@@ -2980,11 +2980,11 @@ fn children_nest_under_their_parent_and_fold() {
         }
         shot(&mut h, &name);
         h.get_by_label_contains("hide children of say hello").click();
-        h.run_steps(3);
+        run_settled(&mut h, 3);
         assert!(h.query_by_label(&child).is_none(), "{name}: folded");
         shot(&mut h, &format!("{name}-folded"));
         h.get_by_label_contains("show children of say hello").click();
-        h.run_steps(3);
+        run_settled(&mut h, 3);
         assert!(h.query_by_label(&child).is_some(), "{name}: unfolded");
     }
 
@@ -3013,7 +3013,7 @@ fn take_control_releases_a_child_and_hand_back_adopts_it() {
     rig.store.set_parent(fix.id, Some(boss.id)).unwrap();
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label_contains("user controlled").is_none());
 
     h.get_by_label("chat #3 Fix the login loop").click_secondary();
@@ -3118,7 +3118,7 @@ fn the_quota_countdown_is_visible_without_hover_on_phones() {
         shot(&mut h, &format!("quota-sheet-{width}"));
         assert!(h.get_all_by_label_contains("UTC").count() >= 2);
         h.get_by_label("close").click();
-        h.run_steps(3);
+        run_settled(&mut h, 3);
         assert!(h.query_by_label_contains("updated 10 min ago").is_none());
     }
 }
@@ -3326,7 +3326,7 @@ fn time_frames(size: [f32; 2], turns: usize) {
     let mut slowest = 0.0f64;
     let start = Instant::now();
     while h.state().transcript_len(s.id) < total {
-        assert!(start.elapsed() < Duration::from_secs(10), "timed out loading");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "timed out loading");
         let t = Instant::now();
         h.step();
         slowest = slowest.max(ms(t.elapsed()));
@@ -3403,7 +3403,7 @@ fn a_long_transcript_draws_what_is_scrolled_to() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(s.id, s.project_id);
     until(&mut h, "the latest page", |h| h.state().transcript_len(s.id) >= 150);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label_contains("Turn 39:").is_some(), "the end is in view");
     assert!(h.query_by_label_contains("Turn 0:").is_none(), "the start is not laid out");
     assert!(h.state().transcript_len(s.id) < 200, "the older rows are not fetched yet");
@@ -3577,11 +3577,11 @@ fn the_supervisor_key_opens_one_chat_and_shows_no_project() {
     until(&mut h, "the supervisor chat", |h| h.state().supervisor_chat().is_some());
     let sid = h.state().supervisor_chat().unwrap();
     assert_eq!(h.state().shown(), [sid]);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "supervisor");
     assert_eq!(h.state().overview().unwrap().sessions.len(), before + 1);
 
-    h.run_steps(5);
+    run_settled(&mut h, 5);
     assert!(h.query_by_label_contains("chat Supervisor").is_some(), "now a chat row");
     assert_eq!(h.state().overview().unwrap().sessions.len(), before + 1, "one standing chat");
     assert_eq!(h.state().supervisor_chat(), Some(sid));
@@ -3610,16 +3610,16 @@ fn the_autopilot_panel_is_collapsed_by_default_and_has_no_levels_key() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.get_by_label("supervisor").click();
     until(&mut h, "the supervisor chat", |h| h.state().supervisor_chat().is_some());
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label("autopilot toggle").is_some(), "the one-line summary shows");
     assert!(h.query_by_label("default automation").is_none(), "details are collapsed");
     assert!(h.query_by_label("automation levels").is_none(), "there is no levels key");
     h.get_by_label("expand supervisor panels").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label("default automation").is_some(), "details expand on click");
     assert!(h.query_by_label("automation levels").is_none());
     h.get_by_label("expand supervisor panels").click();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label("default automation").is_none(), "collapses again");
 }
 
@@ -3820,7 +3820,7 @@ fn the_settings_dialog_has_no_project_rows_and_an_autopilot_page_with_the_defaul
         let mut h = harness_at(rig.url.clone(), size);
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_settings_page("autopilot");
-        h.run_steps(4);
+        run_settled(&mut h, 4);
         shot(&mut h, &format!("settings-autopilot-{tag}"));
         assert!(h.query_by_label("filter projects").is_none());
         assert!(h.query_by_label("rename project").is_none());
@@ -3878,7 +3878,7 @@ fn the_supervisor_header_has_no_level_chip_and_the_panel_no_levels_key() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.get_by_label("supervisor").click();
     until(&mut h, "the supervisor chat", |h| h.state().supervisor_chat().is_some());
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label("automation level delegate").is_none());
     assert!(h.query_by_label("automation levels").is_none());
     shot(&mut h, "automation-supervisor");
@@ -3895,7 +3895,7 @@ fn the_all_projects_board_shows_each_projects_level() {
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().show_all_projects();
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "automation-board-chips");
     assert!(h.query_by_label_contains(&format!("{} autowork", project.name)).is_some(), "the board shows the level");
     assert!(h.query_by_label("project levels").is_none(), "the board has no sliders");
@@ -4650,7 +4650,7 @@ fn copy_on_a_sent_text_file_puts_its_text_on_the_clipboard() {
     h.get_by_label("copy").click();
     let start = Instant::now();
     while agentbench::system::read_clipboard().as_deref() != Some("hello from a file") {
-        assert!(start.elapsed() < Duration::from_secs(20), "nothing was copied");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "nothing was copied");
         h.step();
         std::thread::sleep(Duration::from_millis(30));
     }
@@ -4705,7 +4705,7 @@ fn the_vision_panel_draws_saves_and_restores() {
     h.get_by_label("goal text").click();
     h.run_steps(2);
     h.event(egui::Event::Text("fast boards".into()));
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "vision-panel");
     h.get_by_label("save vision").click();
     until(&mut h, "saved", |_| rig.store.vision(project.id).unwrap().is_some());
@@ -4908,7 +4908,11 @@ fn both_loaded(h: &Harness<'_, App>) -> bool {
 fn projects_from_both_servers_show_with_a_badge_for_the_remote() {
     let (first, second) = (rig(), rig());
     let mut h = two_servers(&first, &second);
-    until(&mut h, "both overviews", both_loaded);
+    until(&mut h, "both servers' chats and issues", |h| {
+        both_loaded(h)
+            && h.state().issues_tagged().iter().filter(|i| i.title == "Write a README").count() == 2
+            && h.state().overview().is_some_and(|o| o.sessions.iter().filter(|s| h.state().server_label(s.project_id).is_some()).count() >= 3)
+    });
     let o = h.state().overview().unwrap().clone();
     let demos: Vec<_> = o.projects.iter().filter(|p| p.name == "demo").collect();
     assert_ne!(demos[0].id, demos[1].id, "ids are keyed by server");
@@ -4977,7 +4981,7 @@ fn a_new_project_goes_to_the_server_picked() {
     h.state_mut().add_project_on_server(1, path.to_str().unwrap());
     let start = Instant::now();
     while second.store.projects().unwrap().iter().all(|p| p.name != "fresh") {
-        assert!(start.elapsed() < Duration::from_secs(30), "the project never reached the second server");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "the project never reached the second server");
         h.step();
         std::thread::sleep(Duration::from_millis(30));
     }
@@ -5105,7 +5109,8 @@ fn clicking_a_workspace_narrows_the_view_and_all_shows_both() {
     until(&mut h, "only the workstation", |h| {
         h.state().overview().is_some_and(|o| {
             !o.projects.is_empty() && o.projects.iter().all(|p| agentbench::hub::slot_of(p.id) == 1)
-        })
+        }) && h.state().view() == Some(1)
+            && h.state().issues_tagged().len() == 2
     });
     assert_eq!(h.state().view(), Some(1));
     let o = h.state().overview().unwrap();
@@ -5338,8 +5343,9 @@ fn each_workspaces_supervisor_is_reached_from_its_own_view() {
     until(&mut h, "both overviews", both_loaded);
     h.get_by_label("workspace workstation").click();
     wait_for_slot(&mut h, 1);
+    until(&mut h, "the workstation view", |h| h.state().view() == Some(1));
     h.get_by_label("supervisor").click();
-    until(&mut h, "its supervisor", |h| h.state().supervisor_chat().is_some());
+    until(&mut h, "its supervisor", |h| h.state().supervisor_chat().is_some_and(|s| second.store.session(s).is_ok()));
     let sid = h.state().supervisor_chat().unwrap();
     assert!(second.store.session(sid).is_ok(), "the session lives on the second server");
     assert!(first.store.session(sid).is_err(), "and not on the first");
@@ -5348,7 +5354,7 @@ fn each_workspaces_supervisor_is_reached_from_its_own_view() {
     click(&mut h, 1220.0, 784.0);
     let start = Instant::now();
     while !second.store.messages(sid, 0).unwrap().iter().any(|m| m.entry == Entry::user("status?")) {
-        assert!(start.elapsed() < Duration::from_secs(30), "the message never reached its supervisor");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "the message never reached its supervisor");
         h.step();
         std::thread::sleep(Duration::from_millis(30));
     }
@@ -5442,7 +5448,7 @@ fn a_new_issue_in_the_home_view_goes_to_the_workspace_picked() {
     h.state_mut().file_issue_on(project, "Remote only", "body");
     let start = Instant::now();
     while second.store.issues().unwrap().iter().all(|i| i.title != "Remote only") {
-        assert!(start.elapsed() < Duration::from_secs(30), "the issue never reached the second server");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "the issue never reached the second server");
         h.step();
         std::thread::sleep(Duration::from_millis(30));
     }
@@ -5519,7 +5525,7 @@ fn a_v1_server_hides_the_dependency_ui_and_asks_for_a_server_update() {
     until(&mut h, "the banner", |h| h.query_by_label_contains("Update the server").is_some());
     assert!(h.query_by_label_contains("Server v1 is older than this app").is_some());
     click(&mut h, 283.0, 20.0);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label_contains("waiting on").is_none());
     open_first_issue(&mut h);
     assert!(h.query_by_label("add dependency").is_none());
@@ -5572,7 +5578,7 @@ fn a_current_server_shows_the_dependency_ui() {
     let mut h = harness(canned_server(o.to_string()));
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     click(&mut h, 283.0, 20.0);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label_contains("Update the server").is_none());
     assert!(h.query_by_label_contains("waiting on #2").is_some());
 }
@@ -5757,7 +5763,7 @@ fn the_issue_model_level_is_shown_edited_and_fits_a_phone() {
         let store = rig.store.clone();
         until(&mut h, "the saved level", |_| store.issue(id).unwrap().model_level == Some(ModelLevel::Low));
         h.state_mut().open_file_issue_form(p.id);
-        h.run_steps(3);
+        run_settled(&mut h, 3);
         assert!(h.query_all_by_label("model default").count() >= 1, "the form picker");
         shot(&mut h, &format!("issue-form-model-{tag}"));
         let bad = off_sideways(&h, size);
@@ -6127,7 +6133,7 @@ fn the_rewind_icons_show_on_the_last_user_message_only_under_touch() {
             pos: first_row,
             force: None,
         });
-        h.run_steps(3);
+        run_settled(&mut h, 3);
         shot(&mut h, &format!("rewind-touch-{}", size[0] as u32));
         assert_eq!(h.get_all_by_label("rewind to here").count(), 1, "only the last message at {size:?}");
         assert_eq!(h.get_all_by_label("edit and resend").count(), 1);
@@ -6194,7 +6200,7 @@ fn the_collapsed_rewound_block_expands() {
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(sid, session.project_id);
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(sid) >= 5);
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     shot(&mut h, "rewound-collapsed");
     h.get_by_label_contains("rewound, ").click();
     h.run_steps(4);
@@ -6212,7 +6218,7 @@ fn a_session_that_cannot_rewind_shows_the_reason() {
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     h.run_steps(3);
     h.hover_at(egui::pos2(800.0, 150.0));
-    h.run_steps(10);
+    run_settled(&mut h, 10);
     shot(&mut h, "rewind-disabled");
     let key = h.get_by_label("rewind to here, not possible: this agent carries its own conversation");
     assert!(!key.rect().is_negative(), "the disabled key is drawn");

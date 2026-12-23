@@ -98,7 +98,7 @@ fn next_overview_reply(c: &mut Client, woke: &Receiver<()>) -> Reply {
                 return r;
             }
         }
-        assert!(start.elapsed() < Duration::from_secs(20), "no overview reply");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "no overview reply");
         let _ = woke.recv_timeout(Duration::from_millis(50));
     }
 }

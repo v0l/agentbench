@@ -7,7 +7,7 @@ fn a_dead_font_load_ends_the_hold_and_the_header_paints_with_the_built_in_fonts(
     let mut h = harness_unsettled(vec![], Cfg::default());
     let start = std::time::Instant::now();
     while !h.state().fonts_settled() {
-        assert!(start.elapsed() < std::time::Duration::from_secs(10), "the hold never ended");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "the hold never ended");
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }

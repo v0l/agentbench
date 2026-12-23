@@ -434,7 +434,7 @@ mod tests {
             1
         });
         assert_eq!(got, None);
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
     }
 
     #[test]

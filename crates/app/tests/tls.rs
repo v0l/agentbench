@@ -200,7 +200,7 @@ fn a_changed_certificate_is_refused_and_trusting_the_new_one_needs_the_token_aga
     h.get_by_label("token again").click();
     h.run_steps(2);
     h.event(egui::Event::Paste("wrong".into()));
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     shot(&mut h, "retrust-clicked");
     h.get_by_label("trust new certificate").click();
     run_settled(&mut h, 3);

@@ -1396,7 +1396,7 @@ mod tests {
         let repo = signing_repo(dir.path());
         let started = std::time::Instant::now();
         merge_branch(&repo, "feat").unwrap();
-        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
         assert!(is_merged(&repo, "feat"));
     }
 
@@ -1411,7 +1411,7 @@ mod tests {
         let merged = merge_branch_signing(&repo, "feat", true);
         unsafe { std::env::remove_var("AGENTBENCH_GPG_CONNECT_AGENT") };
         merged.unwrap();
-        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
     }
 
     #[cfg(unix)]

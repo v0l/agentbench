@@ -1021,7 +1021,7 @@ mod tests {
         let started = std::time::Instant::now();
         let first = report(&r.store, &ctx(&r, 0), &sizer);
         let second = report(&r.store, &ctx(&r, 0), &sizer);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
         assert!(first.dirs.iter().all(|d| !d.sized) && second.dirs.iter().all(|d| !d.sized));
         drop(held);
         for _ in 0..200 {

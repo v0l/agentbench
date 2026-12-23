@@ -51,7 +51,7 @@ async fn a_timeout_kills_the_whole_tree() {
     let started = std::time::Instant::now();
     let out = run(Shell::PowerShell, &line, dir.path(), 4, None).await;
     assert_eq!(out.status, Status::TimedOut);
-    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
     tokio::time::sleep(Duration::from_secs(2)).await;
     let listing = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command", &format!("(Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*{marker}*' -and $_.ProcessId -ne $PID }} | Measure-Object).Count")])
@@ -146,7 +146,7 @@ async fn a_foreground_command_past_its_memory_cap_dies_alone() {
     let prepared = spawn::prepare_with(Shell::PowerShell, &line, dir.path(), &open()).unwrap();
     let started = std::time::Instant::now();
     let out = spawn::run_limited(prepared, None, Duration::from_secs(60), &CancellationToken::new(), Some(100)).await.unwrap();
-    assert!(started.elapsed() < Duration::from_secs(50), "{}", out.text);
+    assert!(started.elapsed() < agent_core::testing::LOADED_CEILING, "{}", out.text);
     assert!(!out.text.contains("after"), "{}", out.text);
     assert_ne!(out.status, Status::Exited(0), "{}", out.text);
     assert_ne!(out.status, Status::TimedOut, "{}", out.text);

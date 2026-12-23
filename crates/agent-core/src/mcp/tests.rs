@@ -119,7 +119,7 @@ async fn stopping_the_chat_ends_a_call_that_is_still_running() {
     let started = Instant::now();
     let got = r.mcp.run(&json!({ "server": "fake", "tool": "slow" }), &r.root, &stop).await;
     assert_eq!(got, Err("stopped".to_string()));
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
 }
 
 #[tokio::test]

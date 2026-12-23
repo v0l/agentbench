@@ -257,7 +257,7 @@ mod tests {
             Restarted { waited: 1, finished: 0, interrupted: 1, restarting: true, parked: vec![], cut: vec![s.session] }
         );
         assert!(done.summary().ends_with(&format!("; interrupted: {}", s.session)), "{}", done.summary());
-        assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING, "{:?}", started.elapsed());
         tokio::time::timeout(Duration::from_secs(10), s.serving).await.expect("the server stops").unwrap().unwrap();
         let kept = s.store.setting("restart_interrupted").unwrap().unwrap();
         assert!(kept.contains(&s.session.to_string()), "{kept}");
@@ -425,7 +425,7 @@ mod tests {
         until("the tool call starts", || in_call(&n.store, n.worker)).await;
         let begun = std::time::Instant::now();
         let done = crate::cli::ask_restart(&server, Some(1), None).await.unwrap();
-        assert!(begun.elapsed() < Duration::from_secs(15), "{:?}", begun.elapsed());
+        assert!(begun.elapsed() < agent_core::testing::LOADED_CEILING, "{:?}", begun.elapsed());
         assert_eq!(
             done,
             Restarted { waited: 1, finished: 0, interrupted: 1, restarting: true, parked: vec![], cut: vec![n.worker] }

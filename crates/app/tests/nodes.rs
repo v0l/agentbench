@@ -339,7 +339,7 @@ fn forget_and_its_confirmation_work_on_cards_that_carry_caps_and_caps_missing() 
 fn a_server_below_the_forget_capability_shows_no_forget_button() {
     let f = fake(27, true);
     let mut h = open([1280.0, 800.0], &f);
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert!(h.query_by_label("forget laptop").is_none());
 }
 
@@ -348,7 +348,7 @@ fn a_server_below_the_capability_hides_the_view() {
     let f = fake(25, true);
     let mut h = harness(f.addr.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     assert!(h.query_by_label("NODES").is_none());
     assert_eq!(f.nodes_asked.load(Ordering::SeqCst), 0);
 }
@@ -359,7 +359,7 @@ fn a_missing_nodes_endpoint_is_not_an_error() {
     let mut h = harness(f.addr.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_nodes();
-    h.run_steps(6);
+    run_settled(&mut h, 6);
     assert_eq!(h.state().nodes_shown(), 0);
     assert!(h.query_by_label_contains("unexpected reply").is_none());
 }

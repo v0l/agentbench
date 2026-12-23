@@ -18,7 +18,7 @@ fn first_and_settled(size: [f32; 2], name: &str) {
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    h.run_steps(3);
+    run_settled(&mut h, 3);
     assert_eq!(h.state().header_bottoms()[0], 0.0, "the header painted before the fonts arrived");
     assert!(!h.state().fonts_settled(), "the fonts arrived while held");
     agentbench::app::release_font_scan_for_test();

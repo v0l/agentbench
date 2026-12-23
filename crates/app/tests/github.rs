@@ -261,7 +261,7 @@ fn the_outbox_shows_what_will_be_posted_and_approve_posts_the_edited_text() {
     for size in SIZES {
         let mut h = harness_at(g.rig.url.clone(), size);
         open_github(&mut h, g.project, GhTab::Outbox);
-        h.run_steps(4);
+        run_settled(&mut h, 4);
         shot(&mut h, &format!("github-outbox-{}", size[0]));
         h.get_by_label("outbox comment on #41");
         h.get_by_label("outbox add label needs-info to #42");
@@ -319,7 +319,7 @@ fn the_pull_requests_tab_shows_checks_verdict_and_summary_and_merge_confirms() {
     for size in SIZES {
         let mut h = harness_at(g.rig.url.clone(), size);
         open_github(&mut h, g.project, GhTab::Pulls);
-        h.run_steps(4);
+        run_settled(&mut h, 4);
         shot(&mut h, &format!("github-pulls-{}", size[0]));
         h.get_by_label("pull request #44");
         h.get_by_label("checks failed");
@@ -335,7 +335,7 @@ fn the_pull_requests_tab_shows_checks_verdict_and_summary_and_merge_confirms() {
     let pid = g.project;
     until(&mut h, "the review is asked", |_| store.pull_request(pid, 44).unwrap().unwrap().review_asked > 0);
     h.get_by_label("merge pull request #44").click();
-    h.run_steps(4);
+    run_settled(&mut h, 4);
     shot(&mut h, "github-merge-confirm");
     h.get_by_label("merge").click();
     until(&mut h, "the refusal", |h| h.state().notice().is_some_and(|(ok, t)| !ok && t.contains("#44")));
@@ -368,7 +368,7 @@ fn the_project_page_holds_the_github_settings_and_sync_status() {
         h.state_mut().open_project_view(g.project);
         let pid = g.project;
         until(&mut h, "the github status", |h| h.state().github_view(pid).is_some_and(|v| v.status.is_some() && v.settings.is_some()));
-        h.run_steps(4);
+        run_settled(&mut h, 4);
         shot(&mut h, &format!("github-settings-{}", size[0]));
         h.get_by_label("github repo");
         h.get_by_label("poll seconds");

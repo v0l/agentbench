@@ -27,7 +27,7 @@ fn the_phone_status_line_expands_to_the_panels() {
     open_from_drawer(&mut h);
     assert!(h.query_by_label("autopilot toggle").is_none());
     h.get_by_label("status").click();
-    h.run_steps(5);
+    run_settled(&mut h, 5);
     assert!(h.query_by_label("autopilot toggle").is_some(), "the autopilot keys are one tap away");
 }
 
@@ -67,7 +67,7 @@ fn the_status_line_shows_what_was_kept_out_of_context_and_fits_at_desktop_and_ph
         assert!(send.min.x >= 0.0 && send.max.x <= size[0] && send.max.y <= size[1], "{send:?}");
         if size[0] < 600.0 {
             h.get_by_label("full status").click();
-            h.run_steps(4);
+            run_settled(&mut h, 4);
             shot(&mut h, "status-kept-out-popup-390");
             h.get_by_label_contains("kept out of context: 400000 bytes stored, 300000 saved");
         }
@@ -83,10 +83,10 @@ fn the_phone_composer_row_fits_and_keeps_every_key() {
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_session(session.id, session.project_id);
         until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
-        h.run_steps(4);
+        run_settled(&mut h, 4);
         shot(&mut h, &format!("phone-composer-{}", size[0] as u32));
         h.get_by_label("full status").click();
-        h.run_steps(4);
+        run_settled(&mut h, 4);
         shot(&mut h, &format!("phone-composer-popup-{}", size[0] as u32));
         h.get_by_label_contains("model");
         let send = h.get_by_label("send").rect();
