@@ -3,6 +3,7 @@ pub mod commands;
 pub mod areas;
 pub mod delivery;
 pub mod disk;
+pub mod nest;
 pub mod nodes;
 pub mod notice;
 pub mod pairing;

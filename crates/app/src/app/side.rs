@@ -1,16 +1,19 @@
 //! The project list: projects, their worktrees and chats, with the rows' menus.
 
 use super::*;
+use agentbench_core::nest::{Tally, nest};
 
 const ICON: f32 = 24.0;
 
-fn needs_you_row(ui: &mut Ui, label: &str) -> egui::Response {
+const NEST_INDENT: f32 = 14.0;
+
+fn text_row(ui: &mut Ui, salt: impl egui::AsIdSalt, text: &str, tint: egui::Color32, indent: f32) -> egui::Response {
     let tall = if agent_ui::key::phone(ui.ctx()) { agent_ui::key::TAP } else { 0.0 };
-    let galley = ui.painter().layout(label.to_string(), egui::FontId::proportional(11.0), VALUE, ui.available_width());
+    let galley = ui.painter().layout(text.to_string(), egui::FontId::proportional(11.0), tint, ui.available_width() - indent);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), galley.size().y.max(tall)), Sense::hover());
-    let resp = ui.interact(rect, ui.scope_id().with(("needs-you", label)), Sense::click());
+    let resp = ui.interact(rect, ui.scope_id().with(salt), Sense::click());
     let y = rect.center().y - galley.size().y / 2.0;
-    ui.painter().galley(egui::pos2(rect.left(), y), galley, VALUE);
+    ui.painter().galley(egui::pos2(rect.left() + indent, y), galley, tint);
     resp
 }
 
@@ -37,7 +40,7 @@ impl App {
         };
         let existing = o.supervisor.and_then(|id| o.sessions.iter().find(|s| s.id == id).cloned());
         match existing {
-            Some(s) => self.session_row(ui, &s, "supervisor", ""),
+            Some(s) => self.session_row(ui, &s, "supervisor", "", 0, false),
             None => {
                 let key =
                     ui.add(Key::new("supervisor").outline(VALUE).min_width(ui.available_width()));
@@ -131,7 +134,7 @@ impl App {
             Line::new().legend("needs you").size(10.0).tint(READOUT).elided(ui);
             for ((slot, name, id, title, sup), question) in rows.iter().zip(&questions) {
                 let label = format!("[{name}] {}", if *sup { format!("supervisor: {title}") } else { title.clone() });
-                let r = needs_you_row(ui, &label);
+                let r = text_row(ui, ("needs-you", &label), &label, VALUE, 0.0);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("needs you {label}")));
                 if r.clicked() {
                     open = Some((*slot, *id, *sup));
@@ -145,7 +148,7 @@ impl App {
             }
             for (slot, name, summary) in &cards {
                 let label = format!("[{name}] proposal: {summary}");
-                let r = needs_you_row(ui, &label);
+                let r = text_row(ui, ("needs-you", &label), &label, VALUE, 0.0);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("needs you {label}")));
                 if r.clicked() {
                     review = Some(*slot);
@@ -187,8 +190,16 @@ impl App {
             hint(ui, if needle.is_empty() { "no chats yet" } else { "no chats match" });
             return;
         }
-        for (s, project, branch) in &chats {
-            self.session_row(ui, s, project, branch);
+        let supervisor = o.supervisor;
+        let none = HashSet::new();
+        let folded = if needle.is_empty() { &self.folded_families } else { &none };
+        for row in nest(chats, |c| &c.0, supervisor, folded) {
+            let (s, project, branch) = &row.item;
+            let tallied = row.kids.total() > 0;
+            self.session_row(ui, s, project, branch, row.depth, tallied);
+            if tallied {
+                self.fold_row(ui, s, row.kids, row.open, row.depth);
+            }
         }
     }
 
@@ -211,7 +222,20 @@ impl App {
         );
     }
 
-    pub(super) fn session_row(&mut self, ui: &mut Ui, s: &Session, project: &str, branch: &str) {
+    fn fold_row(&mut self, ui: &mut Ui, s: &Session, kids: Tally, open: bool, depth: usize) {
+        let (mark, verb) = if open { ("▾", "hide") } else { ("▸", "show") };
+        let text = format!("{mark} {}", kids.label());
+        let tint = if kids.waiting > 0 { READOUT } else { LEGEND };
+        let indent = 6.0 + depth as f32 * NEST_INDENT;
+        let r = text_row(ui, ("fold", s.id), &text, tint, indent);
+        let label = format!("{verb} children of {}: {}", s.title, kids.label());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        if r.clicked() && !self.folded_families.remove(&s.id) {
+            self.folded_families.insert(s.id);
+        }
+    }
+
+    pub(super) fn session_row(&mut self, ui: &mut Ui, s: &Session, project: &str, branch: &str, depth: usize, tallied: bool) {
         let on = self.session == Some(s.id);
         let node_note = match self.node_word(&s.node) {
             w if w.is_empty() => w,
@@ -221,8 +245,14 @@ impl App {
         let (tint, word) = status_look(s.status);
         let tint = if down { LEGEND } else { tint };
         let tint = if s.node_lost || self.node_lost(&s.node) { FAULT } else { tint };
-        let (row, resp) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::click());
+        let (mut row, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::hover());
+        if depth > 0 {
+            row.min.x += depth as f32 * NEST_INDENT;
+            let guide = row.left() - NEST_INDENT / 2.0;
+            ui.painter().vline(guide, row.y_range(), Stroke::new(1.0, LEGEND.gamma_multiply(0.5)));
+        }
+        let resp = ui.interact(row, ui.scope_id().with(("chat-row", s.id)), Sense::click());
         let released = if s.released { ", user controlled" } else { "" };
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, format!("chat {}{released}{}{}", s.title, self.server_note(s.project_id), node_note))
@@ -296,6 +326,8 @@ impl App {
             m => format!("  {m}"),
         };
         let (parent, children) = self.family_of(s);
+        let parent = parent.filter(|_| depth == 0);
+        let children = if tallied { 0 } else { children };
         let kin = match (parent, children) {
             _ if s.released => "  user controlled".to_string(),
             (Some((_, title, _)), 0) => format!("  child of {title}"),

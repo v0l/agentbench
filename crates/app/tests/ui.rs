@@ -2950,6 +2950,53 @@ fn a_child_session_shows_a_parent_chip_that_opens_the_parent() {
 }
 
 #[test]
+fn children_nest_under_their_parent_and_fold() {
+    let rig = rig();
+    let all = rig.store.sessions().unwrap();
+    let parent = all.iter().find(|s| s.title == "say hello").unwrap().clone();
+    let fix = all.iter().find(|s| s.title == "#3 Fix the login loop").unwrap().clone();
+    rig.store.set_parent(fix.id, Some(parent.id)).unwrap();
+    let child = format!("chat {}", fix.title);
+    let above = format!("chat {}", parent.title);
+    for size in [[1280.0, 800.0], [390.0, 844.0], [412.0, 900.0]] {
+        let name = format!("nested-{}", size[0]);
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.run_steps(8);
+        if size[0] < 500.0 {
+            h.get_by_label("projects").click();
+            h.run_steps(3);
+        }
+        until_label(&mut h, &child);
+        let top = h.get_by_label(&above).rect();
+        let under = h.get_by_label(&child).rect();
+        assert!(under.top() >= top.bottom(), "{name}: the child is below its parent");
+        assert!(under.left() > top.left(), "{name}: the child is indented");
+        assert!(under.right() <= size[0], "{name}: the child row is cut off");
+        let fold = h.get_by_label_contains("hide children of say hello").rect();
+        assert!(fold.right() <= size[0], "{name}: the fold row is cut off");
+        if size[0] < 500.0 {
+            assert!(fold.height() >= 40.0, "{name}: the fold row is too small to tap: {fold:?}");
+        }
+        shot(&mut h, &name);
+        h.get_by_label_contains("hide children of say hello").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(&child).is_none(), "{name}: folded");
+        shot(&mut h, &format!("{name}-folded"));
+        h.get_by_label_contains("show children of say hello").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(&child).is_some(), "{name}: unfolded");
+    }
+
+    rig.store.delete_session(parent.id).unwrap();
+    let mut h = harness(rig.url.clone());
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    h.run_steps(3);
+    until_label(&mut h, &child);
+    assert!(h.query_by_label_contains("children of").is_none(), "the orphan is a top row");
+}
+
+#[test]
 fn take_control_releases_a_child_and_hand_back_adopts_it() {
     let rig = rig();
     let dir = tempfile::tempdir().unwrap();
