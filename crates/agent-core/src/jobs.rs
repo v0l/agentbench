@@ -354,6 +354,11 @@ impl Jobs {
                     child.wait().await.ok()
                 }
             };
+            if let Some(pid) = pid
+                && status.as_ref().and_then(crate::kill_reason::signal_of).is_some()
+            {
+                spawn::kill_now(pid);
+            }
             spawn::untrack(pid);
             for r in readers {
                 let _ = tokio::time::timeout(Duration::from_secs(2), r).await;
@@ -763,6 +768,41 @@ mod tests {
             .await
             .unwrap();
         assert!(out.contains("killed by signal 15 (SIGTERM)") && out.contains("exited 143"), "{out}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_job_whose_shell_is_killed_leaves_no_process_behind() {
+        let _units = scope::tracked_units();
+        let jobs = Jobs::default();
+        let dir = tempfile::tempdir().unwrap();
+        let stop = CancellationToken::new();
+        let cmd = "sleep 30 >/dev/null 2>&1 & echo pid=$!; kill -TERM $$";
+        let h = jobs.start(SID, dir.path(), cmd, &open()).unwrap();
+        let out = jobs
+            .output_until(SID, &h, Duration::from_secs(30), Some(&Until::Exit), &stop)
+            .await
+            .unwrap();
+        let pid: i32 = out.lines().find_map(|l| l.strip_prefix("pid=")).unwrap().parse().unwrap();
+        let alive = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map(|s| !s.rsplit_once(')').is_some_and(|r| r.1.trim_start().starts_with('Z')))
+                .unwrap_or_else(|_| !cfg!(target_os = "linux") && unsafe { libc::kill(pid, 0) } == 0)
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!alive(), "pid {pid} outlived the job: {out}");
+
+        let shell = spawn::prepare_with(Shell::current(), cmd, dir.path(), &open()).unwrap();
+        let ran = spawn::run(shell, None, Duration::from_secs(30), &stop).await.unwrap();
+        let pid: i32 = ran.text.lines().find_map(|l| l.strip_prefix("pid=")).unwrap().parse().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(unsafe { libc::kill(pid, 0) } != 0, "pid {pid} outlived the foreground command");
     }
 
     #[tokio::test]

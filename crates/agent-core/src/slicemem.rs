@@ -149,15 +149,16 @@ pub fn empty_slices(root: &Path) -> Vec<String> {
         .collect()
 }
 
-pub fn clean_empty_slices(root: &Path, stop: impl Fn(&str)) -> usize {
-    let empty = empty_slices(root);
-    for slice in &empty {
-        stop(slice);
+pub fn clean_empty_slices(root: &Path) -> usize {
+    remove_slices(root, &empty_slices(root))
+}
+
+pub fn remove_slices(root: &Path, slices: &[String]) -> usize {
+    let removed = slices.iter().filter(|s| std::fs::remove_dir(root.join(s)).is_ok()).count();
+    if removed > 0 {
+        tracing::info!(count = removed, "removed empty worker slices");
     }
-    if !empty.is_empty() {
-        tracing::info!(count = empty.len(), "stopped empty worker slices");
-    }
-    empty.len()
+    removed
 }
 
 pub fn killed_note_since(oom_before: Option<u64>, job_cap_mb: u64) -> Option<String> {
@@ -228,10 +229,51 @@ mod tests {
         fake_slice(d.path(), "w-scoped.slice", "", true);
         fake_slice(d.path(), "w-busy.slice", "123\n", false);
         std::fs::create_dir_all(d.path().join("not-a-unit")).unwrap();
-        let stopped = std::sync::Mutex::new(Vec::new());
-        let n = clean_empty_slices(d.path(), |s| stopped.lock().unwrap().push(s.to_string()));
-        assert_eq!(n, 1);
-        assert_eq!(*stopped.lock().unwrap(), vec!["w-empty.slice".to_string()]);
+        assert_eq!(empty_slices(d.path()), vec!["w-empty.slice".to_string()]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_slice_that_got_a_job_after_it_was_listed_is_left_running() {
+        if !crate::jobs::scope::available() {
+            return;
+        }
+        let root = format!("abt{}sweep", std::process::id());
+        let (idle, busy) = (format!("{root}-idle.slice"), format!("{root}-busy.slice"));
+        let run = |slice: &str, program: &[&str]| {
+            let mut c = std::process::Command::new("systemd-run");
+            c.args(["--user", "--scope", "--quiet", &format!("--slice={slice}"), "--"]).args(program);
+            c
+        };
+        let systemctl = |args: &[&str]| {
+            let out = std::process::Command::new("systemctl").arg("--user").args(args).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        for slice in [&idle, &busy] {
+            assert!(run(slice, &["true"]).status().unwrap().success());
+        }
+        let group = systemctl(&["show", &format!("{root}.slice"), "-p", "ControlGroup", "--value"]);
+        let dir = PathBuf::from(format!("/sys/fs/cgroup{group}"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while empty_slices(&dir).len() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let listed = empty_slices(&dir);
+        let mut job = run(&busy, &["sleep", "30"]).spawn().unwrap();
+        while empty_slices(&dir).contains(&busy) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let removed = remove_slices(&dir, &listed);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let ended = job.try_wait().unwrap();
+        let idle_left = dir.join(&idle).exists();
+        let _ = job.kill();
+        let _ = job.wait();
+        systemctl(&["stop", &format!("{root}.slice")]);
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(ended.is_none(), "the running job was killed: {ended:?}");
+        assert!(!idle_left, "the idle slice is still there");
+        assert_eq!(removed, 1);
     }
 
     #[test]
