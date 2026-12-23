@@ -58,23 +58,28 @@ jobs:
             libasound2-dev
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: cargo-nextest
       - name: Build the server tests
-        run: cargo test --locked -p agentbench-server --no-run
+        run: cargo nextest run --locked -p agentbench-server --no-run
       - name: Liveness of every GUI read
         timeout-minutes: 10
-        run: cargo test --locked -p agentbench-server --lib liveness
+        run: cargo nextest run --locked -p agentbench-server --lib liveness
       - name: Pressure lock order
         timeout-minutes: 5
-        run: cargo test --locked -p agentbench-server --lib lock_order
+        run: cargo nextest run --locked -p agentbench-server --lib lock_order
       - name: Real server smoke test
         timeout-minutes: 10
-        run: cargo test --locked -p agentbench-server --test server_smoke
+        run: cargo nextest run --locked -p agentbench-server --test server_smoke
       - name: All server tests
         timeout-minutes: 30
         env:
           GIT_CONFIG_GLOBAL: /dev/null
           GIT_CONFIG_SYSTEM: /dev/null
-        run: cargo test --locked -p agentbench-server
+        run: |
+          cargo nextest run --locked -p agentbench-server
+          cargo test --locked -p agentbench-server --doc
       - name: App UI tests on a software renderer
         timeout-minutes: 15
         env:
@@ -82,8 +87,7 @@ jobs:
           __EGL_VENDOR_LIBRARY_FILENAMES: /nonexistent
         run: |
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
-          cargo test --locked -p agentbench --test ui
-          cargo test --locked -p agentbench --test sweep
+          cargo nextest run --locked -p agentbench --test ui --test sweep
 
   windows:
     name: windows agent tests
