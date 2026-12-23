@@ -18,6 +18,8 @@ case "$1 $2" in
   "api rate_limit") echo 4321; exit 0 ;;
   "api repos/o/r") echo true; exit 0 ;;
   "api --method") echo '{"id": 99}'; exit 0 ;;
+  "api user") echo '{"login": "me"}'; exit 0 ;;
+  "api --paginate") echo '[]'; exit 0 ;;
   "pr merge") exit 0 ;;
 esac
 echo "gh: Service Unavailable (HTTP 503)" >&2
