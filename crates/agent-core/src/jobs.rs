@@ -83,7 +83,6 @@ pub struct Snapshot {
 pub struct Jobs(Arc<Mutex<HashMap<(Owner, String), Job>>>);
 
 pub mod scope {
-    use std::process::ExitStatus;
     use tokio::process::Command;
 
     #[cfg(target_os = "linux")]
@@ -216,17 +215,6 @@ pub mod scope {
         #[cfg(unix)]
         wrapped.process_group(0);
         wrapped
-    }
-
-    #[cfg(unix)]
-    pub fn killed_by_signal(status: &Option<ExitStatus>) -> Option<i32> {
-        use std::os::unix::process::ExitStatusExt;
-        status.as_ref().and_then(|s| s.signal()).filter(|s| *s == 9)
-    }
-
-    #[cfg(not(unix))]
-    pub fn killed_by_signal(_status: &Option<ExitStatus>) -> Option<i32> {
-        None
     }
 }
 
