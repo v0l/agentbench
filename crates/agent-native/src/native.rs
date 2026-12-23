@@ -37,6 +37,7 @@ fn waits_for_the_user(tool: &str) -> bool {
             | "set_automation"
             | "start_session"
             | "start_children"
+            | "merge_child"
             | "set_vision"
             | "main_checkout"
             | "remember"
@@ -447,7 +448,8 @@ impl Native {
 }
 
 /// The tools the tracker answers, through `Api`.
-pub const AGENTBENCH_TOOLS: [&str; 53] = [
+pub const AGENTBENCH_TOOLS: [&str; 54] = [
+    "merge_child",
     "start_children",
     "result_search",
     "result_get",
@@ -917,6 +919,11 @@ fn agentbench_specs() -> Vec<Spec> {
                 }),
                 &["id"],
             ),
+        ),
+        Spec::new(
+            "merge_child",
+            "Merge a finished child's branch into your branch, then close the child and delete its worktree and branch. Conflicts are listed and nothing is changed.",
+            object(json!({ "id": string("The child session id") }), &["id"]),
         ),
         Spec::new(
             "wait_for_children",

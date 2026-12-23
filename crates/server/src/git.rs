@@ -407,6 +407,10 @@ pub fn delete_branch(main: &Path, branch: &str) -> Result<(), String> {
     git(main, &["branch", "-d", branch]).map(|_| ())
 }
 
+pub fn drop_branch(main: &Path, branch: &str) -> Result<(), String> {
+    git(main, &["branch", "-D", branch]).map(|_| ())
+}
+
 type AncestorCache =
     std::collections::HashMap<(PathBuf, String, String), ((Option<String>, Option<String>), bool)>;
 

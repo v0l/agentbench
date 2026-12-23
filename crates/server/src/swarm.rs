@@ -94,6 +94,9 @@ struct Parent {
 
 fn parent_of(store: &Store, me: &Session) -> Result<Parent, String> {
     let project = store.project(me.project_id).map_err(|e| e.0)?;
+    if project.supervisor {
+        return Err("the supervisor edits no code; use start_session".into());
+    }
     if !project.has_worktrees() {
         return Err("this project is not a git repo, so children cannot get worktrees".into());
     }
@@ -255,6 +258,100 @@ fn mark_of(store: &Store, s: &Session) -> u64 {
     h.finish().max(1)
 }
 
+fn forget(store: &Store, id: SessionId) {
+    let _ = store.delete_setting(&key(id));
+}
+
+fn mine(store: &Store, me: &Session, args: &Value) -> Result<Session, String> {
+    let id: SessionId = args
+        .get("id")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .ok_or("give the child's session `id`")?;
+    let child = store.session(id).map_err(|e| e.0)?;
+    if child.parent != Some(me.id) {
+        return Err(format!("session {id} is not a child of this session"));
+    }
+    Ok(child)
+}
+
+fn merge_into(runner: &Runner, project: &Project, into: &Worktree, from: &Worktree, branch: &str) -> Result<Option<Vec<String>>, String> {
+    let store = runner.store();
+    let main = Path::new(&project.path);
+    let at = Path::new(&into.path);
+    if from.node != 0 {
+        crate::node_git::fetch_back(store, from)?;
+    }
+    if into.node == 0 {
+        let source = crate::node_git::tip_ref(main, branch);
+        if let Some(files) = crate::git::conflicts_with(at, &source) {
+            return Ok(Some(files.split(", ").map(str::to_string).collect()));
+        }
+        crate::git::merge_branch_signing(at, &source, project.sign_commits)?;
+        return Ok(None);
+    }
+    let host = runner.links.remote(into.node).ok_or_else(|| format!("node {} is offline", into.node_name))?;
+    let source = if from.node == into.node {
+        format!("refs/heads/{branch}")
+    } else {
+        crate::node_git::send_branch(&host, project, branch)?;
+        crate::node_git::node_ref(branch)
+    };
+    let Err(why) = crate::node_git::run_text(&host, at, &["merge", "--no-edit", &source]) else { return Ok(None) };
+    let files: Vec<String> = crate::node_git::run_text(&host, at, &["diff", "--name-only", "--diff-filter=U"])
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let _ = crate::node_git::run_text(&host, at, &["merge", "--abort"]);
+    if files.is_empty() { Err(why) } else { Ok(Some(files)) }
+}
+
+pub(crate) fn merge(api: &StoreApi, me: &Session, args: &Value) -> Result<Value, String> {
+    let runner = api.runner.get()?;
+    let store = runner.store();
+    let child = mine(store, me, args)?;
+    if busy(&runner, &child) {
+        return Err(format!("session {} is still busy; wait_for_children first", child.id));
+    }
+    if store.sessions().map_err(|e| e.0)?.iter().any(|s| s.parent == Some(child.id)) {
+        return Err(format!("session {} still has children of its own", child.id));
+    }
+    let project = store.project(child.project_id).map_err(|e| e.0)?;
+    let into = store.worktree(me.worktree_id).map_err(|e| e.0)?;
+    let from = store.worktree(child.worktree_id).map_err(|e| e.0)?;
+    if from.id == into.id || from.main {
+        return Err("that child works in this checkout or the main one, so there is no branch to merge".into());
+    }
+    let at = Path::new(&from.path);
+    if crate::git::is_dirty(at)? {
+        return Err(format!("session {} has uncommitted changes in {}; send_message it to commit them first", child.id, from.path));
+    }
+    let branch = crate::git::current_branch(at).ok_or_else(|| format!("{} has no branch checked out", from.path))?;
+    if let Some(files) = merge_into(&runner, &project, &into, &from, &branch)? {
+        return Ok(json!({
+            "merged": false,
+            "conflicts": files,
+            "note": "nothing changed and the child is kept; send_message it to merge your branch and resolve these, then call merge_child again",
+        }));
+    }
+    runner.end(child.id);
+    store.delete_session(child.id).map_err(|e| e.0)?;
+    forget(store, child.id);
+    let tidied = crate::projects::tidy_worktree(store, from.id, false, Some(me.worktree_id)).map_err(|e| e.0)?;
+    let mut branch_deleted = tidied.branch_deleted;
+    if tidied.removed.is_some() && !branch_deleted {
+        branch_deleted = crate::git::drop_branch(Path::new(&project.path), &branch).is_ok();
+    }
+    Ok(json!({
+        "merged": true,
+        "branch": branch,
+        "closed": child.id,
+        "worktree_removed": tidied.removed,
+        "worktree_kept": tidied.kept,
+        "branch_deleted": branch_deleted,
+    }))
+}
+
 fn row(store: &Store, s: &Session, c: &Child) -> Value {
     let tree = store.worktree(s.worktree_id).ok();
     let at = tree.as_ref().map(|t| Path::new(t.path.as_str()));
@@ -414,6 +511,7 @@ mod tests {
         crate::git::testing::repo(&repo);
         sh(&repo, &["config", "user.name", "t"]);
         sh(&repo, &["config", "user.email", "t@t"]);
+        sh(&repo, &["config", "commit.gpgsign", "false"]);
         let store = Store::memory().unwrap();
         let project = crate::projects::add(&store, &repo, None, false).unwrap();
         let runner = Runner::new(store.clone(), vec![crate::autopilot::tests::named_agent("echo", script)]);
@@ -534,6 +632,44 @@ mod tests {
         r.settled().await;
         let all = poll("all");
         assert_eq!(all["children"].as_array().unwrap().len(), 3, "{all}");
+    }
+
+    const WRITES: &str = r#"p=$(cat); case "$p" in one*|two*|three*) f=${p%%[!a-z]*}; echo "$f" > "$f.txt"; git add "$f.txt"; git commit -qm "$f";; esac; echo '{"text":"done"}'"#;
+
+    #[tokio::test]
+    async fn a_parent_splits_into_three_merges_them_and_leaves_no_session_behind() {
+        let r = rig(WRITES);
+        let out = r.call("start_children", three()).unwrap();
+        r.settled().await;
+        let main = r.tree(r.parent.id);
+        let repo = r._dir.path().join("demo");
+        for (id, name) in ids(&out).into_iter().zip(["one", "two", "three"]) {
+            let tree = r.tree(id);
+            let got = r.call("merge_child", json!({"id": id.to_string()})).unwrap();
+            assert_eq!((got["merged"].clone(), got["branch_deleted"].clone()), (json!(true), json!(true)), "{got}");
+            assert!(Path::new(&main.path).join(format!("{name}.txt")).is_file());
+            assert!(!Path::new(&tree.path).exists(), "{}", tree.path);
+            assert!(!crate::git::branch_exists(&repo, tree.branch.as_deref().unwrap()));
+            assert!(r.store.session(id).is_err());
+        }
+        assert_eq!(r.store.sessions().unwrap().len(), 1);
+        assert_eq!(r.store.worktrees(Some(r.parent.project_id)).unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_conflicting_child_is_reported_and_kept() {
+        let r = rig(r#"p=$(cat); case "$p" in clash*) echo theirs > parent.txt; git commit -qam theirs;; esac; echo '{"text":"done"}'"#);
+        let out = r.call("start_children", json!({"children": [{"prompt": "clash"}]})).unwrap();
+        r.settled().await;
+        let parent = r.tree(r.parent.id);
+        commit(Path::new(&parent.path), "parent.txt", "ours\n");
+        r.settled().await;
+        let id = ids(&out)[0];
+        let got = r.call("merge_child", json!({"id": id.to_string()})).unwrap();
+        assert_eq!(got["merged"], false, "{got}");
+        assert_eq!(got["conflicts"], json!(["parent.txt"]), "{got}");
+        assert!(r.store.session(id).is_ok());
+        assert!(!crate::git::is_dirty(Path::new(&parent.path)).unwrap());
     }
 
     #[tokio::test]

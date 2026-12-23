@@ -440,7 +440,7 @@ impl StoreApi {
             }
             "send_message" | "stop_session" | "close_session" | "rename_session" | "set_model"
             | "merge_branch" => s.session(session_id(args).ok()?).ok()?.project_id,
-            "start_children" => project,
+            "start_children" | "merge_child" => project,
             "start_session" => match args.get("project").filter(|v| !v.is_null()) {
                 Some(v) => self.find_project(v).ok()?.id,
                 None => project,
@@ -817,6 +817,7 @@ fn describe(tool: &str, args: &Value) -> String {
         "rename_session" => "rename a session",
         "start_session" => "start a session",
         "start_children" => "start child sessions",
+        "merge_child" => "merge a child's branch and close it",
         "send_message" => "send a message to a session",
         "stop_session" => "stop a session",
         "close_session" => "close a session",
@@ -1475,6 +1476,7 @@ impl Api for StoreApi {
                 json!({ "granted": p.id })
             }
             "start_children" => crate::swarm::start(self, &me, args)?,
+            "merge_child" => crate::swarm::merge(self, &me, args)?,
             "wait_for_children" => crate::swarm::wait(self, &me, args)?,
             "start_session" => {
                 let runner = self.runner.get()?;
