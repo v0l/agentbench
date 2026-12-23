@@ -36,6 +36,8 @@ fn waits_for_the_user(tool: &str) -> bool {
             | "merge_branch"
             | "set_automation"
             | "start_session"
+            | "start_children"
+            | "merge_child"
             | "set_vision"
             | "main_checkout"
             | "remember"
@@ -318,7 +320,7 @@ impl Scope {
 
     pub fn allows(&self, name: &str) -> bool {
         if !self.tracked
-            && (AGENTBENCH_TOOLS.contains(&name) || matches!(name, "wait_for_session" | "switch_model"))
+            && (AGENTBENCH_TOOLS.contains(&name) || matches!(name, "wait_for_session" | "wait_for_children" | "switch_model"))
         {
             return false;
         }
@@ -446,7 +448,9 @@ impl Native {
 }
 
 /// The tools the tracker answers, through `Api`.
-pub const AGENTBENCH_TOOLS: [&str; 52] = [
+pub const AGENTBENCH_TOOLS: [&str; 54] = [
+    "merge_child",
+    "start_children",
     "result_search",
     "result_get",
     "reply_to",
@@ -873,6 +877,27 @@ fn agentbench_specs() -> Vec<Spec> {
             ),
         ),
         Spec::new(
+            "start_children",
+            "Start several child sessions in one call, each with its own brief and its own new worktree branched from your last commit. Use it to split work into parts that touch different files. They run on the low model unless told otherwise, within the worker cap and host pressure; ones with no room are listed in not_started.",
+            object(
+                json!({
+                    "children": json!({"type": "array", "description": "One entry per child", "items": {"type": "object", "properties": {
+                        "prompt": {"type": "string", "description": "The child's whole brief"},
+                        "title": {"type": "string"},
+                        "branch": {"type": "string", "description": "A new branch name; made up when left out"},
+                        "model": {"type": "string", "description": "A model or level, default low"},
+                        "node": {"type": "string", "description": "A linked node from list_nodes; this machine when left out"},
+                        "agent": {"type": "string"},
+                        "issue": {"type": "integer"}
+                    }}}),
+                    "model": string("Model or level for every child that names none, default low"),
+                    "node": string("Node for every child that names none"),
+                    "report": string("all (default): one report when every child has finished; next: one as each finishes"),
+                }),
+                &["children"],
+            ),
+        ),
+        Spec::new(
             "send_message",
             "Send a message to another session in this project, to steer it, answer it or give it more work. It is delivered as from you.",
             object(
@@ -893,6 +918,22 @@ fn agentbench_specs() -> Vec<Spec> {
                     "timeout_s": id("Seconds to wait, default 300, at most 540; call it again to keep waiting"),
                 }),
                 &["id"],
+            ),
+        ),
+        Spec::new(
+            "merge_child",
+            "Merge a finished child's branch into your branch, then close the child and delete its worktree and branch. Conflicts are listed and nothing is changed.",
+            object(json!({ "id": string("The child session id") }), &["id"]),
+        ),
+        Spec::new(
+            "wait_for_children",
+            "Wait for the sessions you started with start_children, then answer with each one's state, last reply and diff stat. until=all (default) waits for every child, until=next for the next one to finish. If you do not wait, the same report arrives as a message.",
+            object(
+                json!({
+                    "until": string("all (default) or next"),
+                    "timeout_s": id("Seconds to wait, default 300, at most 540; call it again to keep waiting"),
+                }),
+                &[],
             ),
         ),
         Spec::new(
@@ -1766,7 +1807,7 @@ fn result_hash(text: &str) -> u64 {
 
 fn waits_for_change(name: &str, input: &Value) -> bool {
     match name {
-        "wait_for_session" => true,
+        "wait_for_session" | "wait_for_children" => true,
         "bash_output" => input.get("until").is_some() || input.get("wait_s").is_some(),
         _ => false,
     }
@@ -3812,6 +3853,10 @@ impl Native {
                 let wait = number(&["timeout_s", "timeout"]).map_or(WAIT_DEFAULT, |n| n as u64);
                 wait_for_session(args, Duration::from_secs(wait.clamp(1, WAIT_MAX)), cx, io).await
             }
+            "wait_for_children" => {
+                let wait = number(&["timeout_s", "timeout"]).map_or(WAIT_DEFAULT, |n| n as u64);
+                wait_for_children(args, Duration::from_secs(wait.clamp(1, WAIT_MAX)), cx, io).await
+            }
             "todo_write" => agent_core::todo::write(args),
             "bash" => {
                 let command = files::text(args, &["command", "cmd"]).ok_or("missing `command`")?;
@@ -4097,6 +4142,28 @@ pub async fn confirm_project(args: &Value, cx: &Context, io: &dyn Io) -> Result<
     };
     api.call("grant_project", &json!({ "project": target, "scope": scope }), cx.session)?;
     Ok(())
+}
+
+async fn wait_for_children(
+    args: &Value,
+    limit: Duration,
+    cx: &Context,
+    io: &dyn Io,
+) -> Result<String, String> {
+    let started = Instant::now();
+    let poll = if cfg!(any(test, feature = "testing")) { Duration::from_millis(20) } else { Duration::from_secs(2) };
+    loop {
+        let last = started.elapsed() >= limit || io.stop().is_cancelled();
+        let call = json!({ "until": args.get("until"), "last": last });
+        let out = io.api().call("wait_for_children", &call, cx.session)?;
+        if last || out["ready"] == true {
+            return Ok(serde_json::to_string_pretty(&out).unwrap_or_default());
+        }
+        tokio::select! {
+            _ = io.stop().cancelled() => {}
+            _ = tokio::time::sleep(poll) => {}
+        }
+    }
 }
 
 /// Wait for a session of this project to stop being busy.
@@ -5480,6 +5547,26 @@ mod tests {
             wait_for_session(&json!({"id": "x"}), Duration::ZERO, &context(), &io).await.unwrap();
         assert!(out.contains("still busy"), "{out}");
         assert!(wait_for_session(&json!({}), Duration::ZERO, &context(), &io).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn waiting_for_children_polls_until_ready_and_says_when_time_is_up() {
+        struct Kids(std::sync::Mutex<Vec<bool>>);
+        impl Api for Kids {
+            fn call(&self, tool: &str, args: &Value, _: agentbench_core::SessionId) -> Result<Value, String> {
+                assert_eq!(tool, "wait_for_children");
+                let mut lasts = self.0.lock().unwrap();
+                lasts.push(args["last"] == true);
+                Ok(json!({"ready": lasts.len() > 2, "children": []}))
+            }
+        }
+        let io = TestIo::new(Arc::new(Kids(Default::default())));
+        let out = wait_for_children(&json!({}), Duration::from_secs(30), &context(), &io).await.unwrap();
+        assert!(out.contains("\"ready\": true"), "{out}");
+
+        let io = TestIo::new(Arc::new(Kids(Default::default())));
+        let out = wait_for_children(&json!({}), Duration::ZERO, &context(), &io).await.unwrap();
+        assert!(out.contains("\"ready\": false"), "{out}");
     }
 
     #[tokio::test]
@@ -7895,7 +7982,7 @@ for line in sys.stdin:
     #[test]
     fn every_api_call_names_a_known_tool_and_self_targeting_ones_carry_an_id() {
         let needs_id = ["set_model"];
-        let session_scoped = ["ctx_store", "ctx_shown", "check_guard"];
+        let session_scoped = ["ctx_store", "ctx_shown", "check_guard", "wait_for_children"];
         let other_session = ["session_status"];
         let source = include_str!("native.rs");
         let production = source.split("#[cfg(test)]\nmod tests").next().unwrap();

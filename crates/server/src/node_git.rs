@@ -192,6 +192,26 @@ pub fn refresh_default(host: &RemoteHost, dest: &Path, project: &Project) -> Res
     Ok(Some(Refreshed { default, head: primary }))
 }
 
+pub fn send_branch(host: &Arc<RemoteHost>, project: &Project, branch: &str) -> Result<(), String> {
+    let (dest, _) = onboard(host, project)?;
+    refresh_default(host, &dest, project)?;
+    let default = default_of(project)?;
+    if branch == default {
+        return Ok(());
+    }
+    let main = Path::new(&project.path);
+    let source = tip_ref(main, branch);
+    let range = format!("refs/heads/{default}..{source}");
+    if String::from_utf8_lossy(&local(main, &["rev-list", "--count", &range])?).trim() == "0" {
+        return Ok(());
+    }
+    let exclude = format!("^refs/heads/{default}");
+    let bundle = local(main, &["bundle", "create", "-", &source, &exclude])?;
+    let spec = format!("+{source}:{}", node_ref(branch));
+    let args = ["fetch", "-q", "@TAIL", spec.as_str()].iter().map(|s| s.to_string()).collect();
+    run(host, &dest, args, bundle, false).map(|_| ())
+}
+
 pub fn refresh_tree(store: &Store, tree: &Worktree) -> Result<Option<Refreshed>, String> {
     let Some(host) = remote(Path::new(&tree.path)) else { return Ok(None) };
     let project = store.project(tree.project_id).map_err(|e| e.0)?;
@@ -355,6 +375,26 @@ mod tests {
             crate::nodes::Pair::Paired { id, .. } => id,
             _ => panic!("not paired"),
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_child_starts_from_the_parents_commit_and_its_work_comes_back() {
+        let r = rig().await;
+        let node = node_id(&r);
+        sh(&r.main, &["checkout", "-q", "-b", "parent"]);
+        std::fs::write(r.main.join("p.txt"), "parent\n").unwrap();
+        sh(&r.main, &["add", "p.txt"]);
+        sh(&r.main, &["commit", "-q", "-m", "p"]);
+        let head = crate::git::head(&r.main).unwrap();
+        send_branch(&r.host, &r.project, "parent").unwrap();
+        let wt = add_worktree(&r.store, &r.host, node, &r.project, "child", Some(&head)).unwrap();
+        let at = Path::new(&wt.path);
+        assert!(at.join("p.txt").is_file());
+        let new = node_commit(&r, at, "c.txt");
+        fetch_back(&r.store, &wt).unwrap();
+        assert_eq!(crate::git::branch_tip(&r.main, "child").unwrap(), new);
+        crate::git::merge_branch(&r.main, &tip_ref(&r.main, "child")).unwrap();
+        assert!(r.main.join("c.txt").is_file());
     }
 
     #[tokio::test(flavor = "multi_thread")]
