@@ -14,7 +14,7 @@ pub(super) async fn usage(State(api): State<Api>) -> Reply<agentbench_core::Usag
     Ok(Json(usage_report(&api)?))
 }
 
-pub(super) fn pending_cards(store: &crate::store::Store) -> agentbench_core::TriageState {
+pub(super) fn pending_cards(store: &crate::store::Store) -> agentbench_core::CardState {
     let proposals = store
         .proposals(agentbench_core::ProposalState::Pending)
         .unwrap_or_default()
@@ -26,7 +26,7 @@ pub(super) fn pending_cards(store: &crate::store::Store) -> agentbench_core::Tri
             )
         })
         .collect();
-    agentbench_core::TriageState { proposals, ..Default::default() }
+    agentbench_core::CardState { proposals, ..Default::default() }
 }
 
 #[derive(Deserialize, Default)]
@@ -169,7 +169,7 @@ pub(super) fn build_overview(api: &Api, store: &crate::store::Store, key: &Overv
         sessions: api.runner.with_queued(store.sessions()?),
         supervisor: api.runner.supervisor_session().map(|s| s.id),
         autopilot: Some(crate::autopilot::state_for(&api.runner)),
-        triage: Some(pending_cards(store)),
+        cards: Some(pending_cards(store)),
         visions: store.visions()?,
         usage: Some(usage_report(api)?),
         host: Some(crate::host::sample()).map(|mut h| {

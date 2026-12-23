@@ -434,6 +434,14 @@ CREATE TRIGGER issue_waits_stale_todo_at AFTER UPDATE OF todo_at ON issues BEGIN
     UPDATE issue_waits SET stale = 1 WHERE issue_id = NEW.id;
 END;
 "#,
+    r#"
+ALTER TABLE triage_proposals RENAME TO cards;
+DROP INDEX triage_fingerprint;
+CREATE INDEX cards_fingerprint ON cards(fingerprint);
+DELETE FROM cards WHERE json_extract(body, '$.kind') NOT IN ('add_project', 'global_note');
+DELETE FROM settings WHERE key LIKE '%triage%';
+INSERT INTO settings (key, value) VALUES ('purge_model_drafts', '1');
+"#,
 ];
 
 #[cfg(test)]
@@ -528,6 +536,19 @@ const LATE_COLUMNS: &[(&str, &str, &str)] = &[
     ("open_items", "log_id", "INTEGER"),
     ("messages", "reply", "TEXT"),
 ];
+
+const PURGE_MODEL_DRAFTS: &str = r#"
+DELETE FROM outbox WHERE status = 'proposed' AND asked_by = 'agentbench'
+    AND EXISTS (SELECT 1 FROM settings WHERE key = 'purge_model_drafts')
+    AND ((kind = 'comment' AND (text LIKE 'This looks like a duplicate of #%'
+            OR text LIKE 'Thanks for the report. Could you add the detail%'
+            OR text LIKE 'This does not look actionable yet.%'))
+        OR (kind = 'label_add' AND NOT EXISTS (
+            SELECT 1 FROM issues i, json_each(i.labels) l
+            WHERE i.project_id = outbox.project_id AND i.external_number = outbox.number
+              AND lower(l.value) = lower(json_extract(outbox.payload, '$.label')))));
+DELETE FROM settings WHERE key = 'purge_model_drafts';
+"#;
 
 const AFTER_COLUMNS: &str = r#"
 CREATE UNIQUE INDEX IF NOT EXISTS issues_external ON issues(project_id, external_number) WHERE source = 'github';
@@ -1657,6 +1678,7 @@ impl Store {
         if !pr_trust {
             conn.execute_batch("ALTER TABLE pull_requests ADD COLUMN trust TEXT NOT NULL DEFAULT 'trusted';")?;
         }
+        conn.execute_batch(PURGE_MODEL_DRAFTS)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let readers = match (dir, conn.path()) {
             (Some(_), Some(file)) if !file.is_empty() => Readers::new(Path::new(file), &settings),
@@ -2867,14 +2889,27 @@ impl Store {
             && old.external_url.as_deref() == Some(m.url.as_str())
             && old.external_author.as_deref() == Some(m.author.as_str())
             && old.trust == m.trust;
+        let ranked_by_label = old.labels.iter().any(|l| l.to_ascii_lowercase().starts_with("priority:"));
+        let priority = if m.priority == 0 && !ranked_by_label { old.priority } else { m.priority };
         if !same {
             db.execute(
                 "UPDATE issues SET title = ?1, body = ?2, state = ?3, priority = ?4, labels = ?5, external_url = ?6, external_author = ?7, external_updated_at = ?8, updated_at = ?9, trust = ?11 WHERE id = ?10",
-                params![m.title, m.body, m.state.as_str(), m.priority, labels, m.url, m.author, m.updated_at, now(), old.id, m.trust.as_str()],
+                params![m.title, m.body, m.state.as_str(), priority, labels, m.url, m.author, m.updated_at, now(), old.id, m.trust.as_str()],
             )?;
             Store::changed(&db, "issue", old.id)?;
         }
         Ok(old.id)
+    }
+
+    pub fn set_tags(&self, id: Id, priority: i64, labels: &[String]) -> Result<()> {
+        let db = self.db();
+        let labels = serde_json::to_string(labels).unwrap_or_else(|_| "[]".into());
+        db.execute(
+            "UPDATE issues SET priority = ?2, labels = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, priority, labels, now()],
+        )?;
+        Store::changed(&db, "issue", id)?;
+        Ok(())
     }
 
     pub fn ready_row(&self, id: Id) -> Result<ReadyRow> {
@@ -4078,7 +4113,7 @@ impl Store {
     pub fn proposals(&self, state: agentbench_core::ProposalState) -> Result<Vec<agentbench_core::Proposal>> {
         let db = self.read_db();
         let mut stmt = db.prepare(
-            "SELECT id, body, state, created_at FROM triage_proposals WHERE state = ?1 ORDER BY id",
+            "SELECT id, body, state, created_at FROM cards WHERE state = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map([state.as_str()], proposal_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().flatten().collect())
@@ -4087,7 +4122,7 @@ impl Store {
     pub fn proposal(&self, id: Id) -> Result<agentbench_core::Proposal> {
         self.db()
             .query_row(
-                "SELECT id, body, state, created_at FROM triage_proposals WHERE id = ?1",
+                "SELECT id, body, state, created_at FROM cards WHERE id = ?1",
                 [id],
                 proposal_row,
             )
@@ -4100,7 +4135,7 @@ impl Store {
         Ok(self
             .db()
             .query_row(
-                "SELECT 1 FROM triage_proposals WHERE fingerprint = ?1
+                "SELECT 1 FROM cards WHERE fingerprint = ?1
                  AND state IN ('pending', 'rejected')",
                 [fingerprint],
                 |_| Ok(()),
@@ -4116,7 +4151,7 @@ impl Store {
     ) -> Result<Id> {
         let db = self.db();
         db.execute(
-            "INSERT INTO triage_proposals (fingerprint, body, state, created_at)
+            "INSERT INTO cards (fingerprint, body, state, created_at)
              VALUES (?1, ?2, 'pending', ?3)",
             params![fingerprint, serde_json::to_string(proposal).unwrap_or_default(), now()],
         )?;
@@ -4128,7 +4163,7 @@ impl Store {
     #[cfg(test)]
     pub fn backdate_proposal(&self, id: Id, by_ms: i64) -> Result<()> {
         self.db().execute(
-            "UPDATE triage_proposals SET created_at = created_at - ?1 WHERE id = ?2",
+            "UPDATE cards SET created_at = created_at - ?1 WHERE id = ?2",
             params![by_ms, id],
         )?;
         Ok(())
@@ -4142,7 +4177,7 @@ impl Store {
         {
             let db = self.db();
             let n = db.execute(
-                "UPDATE triage_proposals SET state = ?1, decided_at = ?2
+                "UPDATE cards SET state = ?1, decided_at = ?2
                  WHERE id = ?3 AND state = 'pending'",
                 params![state.as_str(), now(), id],
             )?;
@@ -4820,6 +4855,37 @@ mod tests {
         let diff = feed.feed(first.cursor, Some(first.epoch));
         let flips: Vec<_> = diff.changes.iter().map(|c| c["managed"].clone()).collect();
         assert_eq!(flips, vec![serde_json::json!(false), serde_json::json!(false)]);
+    }
+
+    #[test]
+    fn the_upgrade_drops_model_drafts_and_keeps_the_owners_rows_and_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agentbench.db");
+        let memory = dir.path().join("memory");
+        drop(Store::open_with_memory(&path, memory.clone()).unwrap());
+        let last = SCHEMA.iter().position(|s| s.contains("RENAME TO cards")).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "ALTER TABLE cards RENAME TO triage_proposals;
+                 DROP INDEX cards_fingerprint;
+                 CREATE INDEX triage_fingerprint ON triage_proposals(fingerprint);
+                 INSERT INTO triage_proposals (fingerprint, body, created_at) VALUES ('a', '{{\"kind\":\"labels\"}}', 0), ('b', '{{\"kind\":\"global_note\"}}', 0);
+                 INSERT INTO settings (key, value) VALUES ('gh_triage_1', 'x'), ('github_triage_new_labels', '1');
+                 INSERT INTO projects (id, name, path, created_at) VALUES (1, 'Alpha', '/a', 0);
+                 INSERT INTO outbox (project_id, kind, payload, status, created_at, asked_by, number, text) VALUES
+                   (1, 'label_add', '{{\"label\":\"bug\"}}', 'proposed', 0, 'agentbench', 7, ''),
+                   (1, 'comment', '{{}}', 'proposed', 0, 'agentbench', 7, 'This looks like a duplicate of #2.'),
+                   (1, 'comment', '{{}}', 'proposed', 0, 'agentbench', 7, 'Working on this.'),
+                   (1, 'label_add', '{{\"label\":\"bug\"}}', 'done', 0, 'agentbench', 8, '');
+                 PRAGMA user_version = {last};"
+            ))
+            .unwrap();
+        let s = Store::open_with_memory(&path, memory).unwrap();
+        let count = |sql: &str| s.db().query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT COUNT(*) FROM cards"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM settings WHERE key LIKE '%triage%' OR key = 'purge_model_drafts'"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM outbox"), 2);
     }
 
     #[test]

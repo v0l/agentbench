@@ -110,9 +110,9 @@ fn gh_rig() -> Gh {
     )
     .unwrap();
     rig.store.set_pr_review(p.id, 44, "abc123", "request_changes", review, 0).unwrap();
-    let (comment_row, _) = propose(&rig.store, ask(p.id, "comment", 41, "Thanks for the report. Can you share the config file?", json!({}), "triage")).unwrap();
-    propose(&rig.store, ask(p.id, "label_add", 42, "", json!({"label": "needs-info"}), "triage")).unwrap();
-    propose(&rig.store, ask(p.id, "issue_state", 42, "", json!({"state": "closed", "reason": "not_planned"}), "triage")).unwrap();
+    let (comment_row, _) = propose(&rig.store, ask(p.id, "comment", 41, "Thanks for the report. Can you share the config file?", json!({}), "agentbench")).unwrap();
+    propose(&rig.store, ask(p.id, "label_add", 42, "", json!({"label": "needs-info"}), "agentbench")).unwrap();
+    propose(&rig.store, ask(p.id, "issue_state", 42, "", json!({"state": "closed", "reason": "not_planned"}), "agentbench")).unwrap();
     let _ = linked;
     Gh { rig, project: p.id, comment_row }
 }

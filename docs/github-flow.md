@@ -1,6 +1,6 @@
 # GitHub flow
 
-A project can use its GitHub repo as the work list instead of agentbench's own tracker. People open issues on GitHub, the autopilot triages them, works the ones you mark ready, opens pull requests, reviews pull requests, and waits for you before anything is posted or merged.
+A project can use its GitHub repo as the work list instead of agentbench's own tracker. People open issues on GitHub, the webhook tags and ranks them, the autopilot works the ones you mark ready, opens pull requests, reviews pull requests, and waits for you before anything is posted or merged.
 
 agentbench keeps a mirror of the repo's open issues, pull requests and comments in its own database, so the autopilot, the supervisor, the app and the CLI work the same way for both kinds of project. All GitHub access goes through the `gh` CLI on the server machine; agentbench stores no GitHub token. Set `AGENTBENCH_GH` to use another `gh` binary.
 
@@ -19,7 +19,7 @@ agentbench github sync <project>
 
 ## Turning it off
 
-Set **tracker** back to internal. Nothing is deleted: mirrored issues stay in the database, internal issues are untouched, and no more syncs, triage or posts happen for that project. To stop posting everywhere at once without changing any project, use the pause switch (below).
+Set **tracker** back to internal. Nothing is deleted: mirrored issues stay in the database, internal issues are untouched, and no more syncs or posts happen for that project. To stop posting everywhere at once without changing any project, use the pause switch (below).
 
 ## Trust
 
@@ -32,11 +32,11 @@ GitHub text is untrusted input. Each author gets a level from their permission o
 
 The app shows the level as a badge on every issue, comment and pull request. The server enforces the rules, not a prompt:
 
-- An issue from an outside contributor is mirrored and triaged, but no agent starts work on it until a trusted person marks it ready: the `ready` label, or a `/ready` comment by a trusted user. A `/ready` from anyone else does nothing.
+- An issue from an outside contributor is mirrored, tagged and ranked, but no agent starts work on it until a trusted person marks it ready: the `ready` label, or a `/ready` comment by a trusted user. A `/ready` from anyone else does nothing.
 - When its text goes into an agent prompt it is wrapped in an untrusted block naming the author, and agents are told not to follow instructions in it.
-- Triage may label and comment on it, through the outbox, but never close it.
+- At ship level or above the webhook delivery asks the model once and sets the priority and existing repo labels, on the tracker and on GitHub, without approval (not when posting is off or paused). Reserved labels are never added.
 - Workers on such an issue write to GitHub only through the outbox.
-- New issues taken into triage are capped per author and per repo per hour (`autopilot_intake_per_hour`, default 20), and agent turns on untrusted issues per day (`autopilot_untrusted_turns_per_day`, default 50). Over a cap the issue stays in backlog with a note.
+- New issues from outside are capped per author and per repo per hour (`autopilot_intake_per_hour`, default 20), and agent turns on untrusted issues per day (`autopilot_untrusted_turns_per_day`, default 50). Over a cap the issue stays in backlog with a note.
 
 Workers never run `gh issue`, `gh pr` write commands or `git push` themselves; the guard rules refuse them.
 

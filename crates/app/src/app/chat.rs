@@ -632,7 +632,7 @@ impl App {
             });
         }
         if let (Some((id, accept)), Some(c)) = (decide, &mut self.client) {
-            c.triage_decide(id, accept);
+            c.card_decide(id, accept);
         }
     }
 
@@ -685,7 +685,7 @@ impl App {
             });
         }
         if let (Some((id, accept)), Some(c)) = (decide, &mut self.client) {
-            c.triage_decide(id, accept);
+            c.card_decide(id, accept);
         }
     }
 

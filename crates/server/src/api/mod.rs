@@ -43,7 +43,6 @@ pub use admin::watch_worktrees;
 pub use issues::has_label;
 
 use github::*;
-use issues::*;
 use layers::*;
 use nodes::*;
 use overview::*;
