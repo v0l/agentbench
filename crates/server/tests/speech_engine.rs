@@ -13,6 +13,8 @@ use std::time::Duration;
 
 const FAKE_ENV: &str = "AGENTBENCH_FAKE_SPEECH_ENGINE";
 const FRAME: usize = 1920;
+const SLOW: &str = "Take your time.";
+const RELEASE: &str = "release";
 
 fn config_value(text: &str, key: &str) -> Vec<String> {
     text.lines()
@@ -89,7 +91,18 @@ async fn speech(State(f): State<Fake>, h: HeaderMap, Json(body): Json<Value>) ->
     note(&f, json!({"route": "speech", "body": body, "encoding": h.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok())}));
     let frames: Vec<Vec<u8>> = (0..3).map(|i| agent_voice::voice::audio::to_pcm16(&vec![0.1 * (i + 1) as f32; FRAME])).collect();
     if body["response_format"] == "pcm" {
-        let stream = futures_util::stream::iter(frames.into_iter().map(Ok::<_, std::io::Error>));
+        let release = (body["input"] == SLOW).then(|| f.seen.with_file_name(RELEASE));
+        let stream = futures_util::stream::unfold((frames.into_iter().enumerate(), release), |(mut frames, release)| async move {
+            let (i, frame) = frames.next()?;
+            if i == 1
+                && let Some(release) = &release
+            {
+                while !release.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+            Some((Ok::<_, std::io::Error>(frame), (frames, release)))
+        });
         return (
             [(header::CONTENT_TYPE, "audio/L16"), (header::HeaderName::from_static("x-sample-rate"), "24000"), (header::CACHE_CONTROL, "no-store")],
             axum::body::Body::from_stream(stream),
@@ -304,6 +317,45 @@ fn speech_streams_the_engine_frames_with_the_headers_the_reader_needs() {
     let s = r.seen().into_iter().find(|s| s["route"] == "speech").unwrap();
     assert_eq!(s["body"], json!({"model": "phonon-31m-en", "input": "Hello there.", "voice": "zoey", "response_format": "pcm"}));
     assert_eq!(s["encoding"], "identity");
+}
+
+#[test]
+fn the_first_speech_frame_reaches_the_client_while_the_engine_is_still_speaking() {
+    use std::io::Read;
+    let r = rig();
+    let mut res = r
+        .agent()
+        .post(format!("{}/v1/audio/speech", r.url))
+        .header("authorization", &format!("Bearer {}", r.token))
+        .header("accept-encoding", "gzip")
+        .config()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .send_json(json!({"input": SLOW, "response_format": "pcm"}))
+        .expect("the headers arrive before the engine finishes");
+    let mut body = res.body_mut().as_reader();
+    let mut first = vec![0; FRAME * 2];
+    body.read_exact(&mut first).expect("the first frame arrives before the engine finishes");
+    assert_eq!(first, agent_voice::voice::audio::to_pcm16(&vec![0.1; FRAME]));
+    std::fs::write(r.seen.with_file_name(RELEASE), "").unwrap();
+    let mut rest = Vec::new();
+    body.read_to_end(&mut rest).unwrap();
+    assert_eq!(rest.len(), 2 * FRAME * 2);
+}
+
+#[test]
+fn the_speak_command_prints_device_model_first_audio_and_total() {
+    let r = rig();
+    let speak = |json| r._rt.block_on(agentbench_server::cli::speak_command(Path::new("unused"), Some(r.url.clone()), Some(r.token.clone()), "Hello there.", None, json));
+    let v: Value = serde_json::from_str(&speak(true).unwrap()).unwrap();
+    assert_eq!((v["device"].as_str(), v["model"].as_str()), (Some("CPU"), Some("phonon-31m-en")), "{v}");
+    assert_eq!(v["audio_secs"].as_f64(), Some(3.0 * FRAME as f64 / 24_000.0));
+    let (first, total) = (v["first_audio_secs"].as_f64().unwrap(), v["total_secs"].as_f64().unwrap());
+    assert!(first > 0.0 && first <= total, "{v}");
+    let text = speak(false).unwrap();
+    for line in ["device: CPU\n", "model: phonon-31m-en\n", "first audio: ", "total: "] {
+        assert!(text.contains(line), "{text}");
+    }
 }
 
 #[test]
