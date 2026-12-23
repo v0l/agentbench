@@ -331,14 +331,30 @@ impl StoreApi {
         me: &agentbench_core::Session,
         args: &Value,
     ) -> Result<agentbench_core::Session, String> {
-        if !self.supervises(me) {
-            return Err("only the supervisor chat can stop or close other sessions".into());
-        }
         let other = self.store.session(session_id(args)?).map_err(|e| e.0)?;
         if other.id == me.id {
             return Err("that is this session".into());
         }
+        if !self.supervises(me)
+            && let Err(why) = self.own_child(me, &other)
+        {
+            crate::ledger::refused(&self.store, me.id, other.id, &why);
+            return Err(why);
+        }
         Ok(other)
+    }
+
+    fn own_child(&self, me: &agentbench_core::Session, other: &agentbench_core::Session) -> Result<(), String> {
+        if other.parent != Some(me.id) {
+            return Err("that session is not one of yours; only its parent or the supervisor chat can judge, merge, stop or close it".into());
+        }
+        if crate::autopilot::human_ahead_of_supervisor(&self.store, other) {
+            return Err(format!(
+                "the user wrote to session {} after your last involvement, so they are driving it; it is theirs to judge and close",
+                other.id
+            ));
+        }
+        Ok(())
     }
 
     fn linked_node(&self, name: &str) -> Result<agentbench_core::nodes::Node, String> {
@@ -869,7 +885,7 @@ impl StoreApi {
         };
         match tool {
             "update_issue" if touches_stranger(args) && marks_ready(args) => Some("only a trusted maintainer marks an issue ready, by label or a /ready comment on GitHub".into()),
-            "update_issue" | "file_issue" | "start_session" | "send_message" | "merge_branch" | "main_checkout" | "close_session" if worker_on_stranger => {
+            "update_issue" | "file_issue" | "start_session" | "send_message" | "judge_session" | "merge_branch" | "main_checkout" | "close_session" if worker_on_stranger => {
                 Some(format!("a worker on an issue written by an untrusted author may not use {tool}; report in your reply and use comment_on_issue for the outbox"))
             }
             _ => None,
@@ -923,6 +939,9 @@ impl StoreApi {
     ) -> Result<Value, String> {
         let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
         if args.get("id").is_none() {
+            if !self.supervises(me) {
+                return Err("only the supervisor chat can tidy a worktree with no session; give your child's `id`".into());
+            }
             let tree = self.orphan_worktree(args, scope)?;
             let mut out = self.tidy_json(tree.id, force, Some(me.worktree_id))?;
             out["worktree"] = json!(tree.id);
@@ -968,7 +987,10 @@ impl Api for StoreApi {
             }
             Ok(i)
         };
-        if sup {
+        if !sup && matches!(tool, "judge_session" | "merge_branch" | "stop_session" | "close_session") && args.get("id").is_some() {
+            self.managed(&me, args)?;
+        }
+        if sup || tool == "merge_branch" {
             self.gate(tool, args, project, session)?;
         }
         if let Some(why) = self.untrusted_refusal(&me, sup, tool, args) {
@@ -1115,7 +1137,7 @@ impl Api for StoreApi {
                     .map_err(|e| e.0)?;
                 let write_ms = write_started.elapsed().as_millis() as u64;
                 crate::work::note_estimate_later(s, &i);
-                if s.project(target).is_ok_and(|p| p.tracker.is_github()) {
+                if s.project(target).is_ok_and(|p| p.tracker.is_github()) && !crate::github::connect::auto(s, target) {
                     let label_ok = i.labels.clone();
                     let params = json!({"title": i.title, "issue_id": i.id, "labels": label_ok});
                     let ask = crate::github::outbox::Ask {
@@ -1660,8 +1682,7 @@ impl Api for StoreApi {
                 }
                 let body = text(args, "text").filter(|t| !t.trim().is_empty());
                 let body = body.ok_or("missing `text`")?;
-                if sup
-                    && other.parent == Some(session)
+                if other.parent == Some(session)
                     && !body.to_lowercase().contains("answering")
                     && crate::autopilot::human_ahead_of_supervisor(s, &other)
                 {
@@ -1691,6 +1712,7 @@ impl Api for StoreApi {
                     crate::finish::waive_gate(s, other.id, waived).map_err(|e| e.0)?;
                 }
                 runner.tell(&other, &line, origin).map_err(|e| e.0)?;
+                crate::ledger::child_handled(s, session, other.id);
                 if sup && other.parent.is_none() {
                     s.add_watch(other.id, session).map_err(|e| e.0)?;
                 }
@@ -1770,9 +1792,7 @@ impl Api for StoreApi {
                 }
             }
             "judge_session" => {
-                if !sup {
-                    return Err("only the supervisor chat can use judge_session".into());
-                }
+                let judge = if sup { "supervisor" } else { "parent" };
                 let worker = s.session(session_id(args)?).map_err(|e| e.0)?;
                 if worker.parent != Some(session) {
                     crate::ledger::refused(s, session, worker.id, NOT_YOURS);
@@ -1812,11 +1832,11 @@ impl Api for StoreApi {
                     .map_err(|e| e.0)?;
                 let short = head.as_deref().map(|h| &h[..h.len().min(10)]).unwrap_or("no commit");
                 let held = if no_ship { ", branch held" } else { "" };
-                let line = format!("supervisor {session} judged {}{held} at {short}: {}", verdict.as_str(), reason.trim());
+                let line = format!("{judge} {session} judged {}{held} at {short}: {}", verdict.as_str(), reason.trim());
                 if let Some(i) = worker.issue_id {
                     let quoted: String = reply.trim().lines().map(|l| format!("> {l}\n")).collect();
                     let body = format!("verdict on session {}: {line}\n\nReply judged:\n{quoted}", worker.id);
-                    let _ = s.add_comment(i, &NewComment { author: Some("supervisor".into()), body });
+                    let _ = s.add_comment(i, &NewComment { author: Some(judge.into()), body });
                 }
                 let _ = s.log_autopilot(Some(worker.project_id), worker.issue_id, &format!("session {}: {line}", worker.id));
                 let tracked = s.workers().map_err(|e| e.0)?.iter().any(|w| w.session == worker.id);
@@ -1826,6 +1846,10 @@ impl Api for StoreApi {
                 {
                     r.send(&worker, f.trim()).map_err(|e| e.0)?;
                     let _ = s.settle_verdicts(worker.id);
+                    crate::ledger::child_handled(s, session, worker.id);
+                }
+                if !tracked && verdict == crate::autopilot::Verdict::ConcludedFail {
+                    crate::ledger::child_stopped(s, session, worker.id, &format!("you judged \"{}\" concluded_fail", worker.title));
                 }
                 if !tracked
                     && let Some(i) = worker.issue_id
@@ -2101,7 +2125,7 @@ impl Api for StoreApi {
                 }
                 compact_autopilot(state, flag("full").unwrap_or(false))
             }
-            "merge_branch" | "set_automation" | "risky_action" | "restart_server" | "approve_action" | "set_vision" | "main_checkout" if !sup => {
+            "set_automation" | "risky_action" | "restart_server" | "approve_action" | "set_vision" | "main_checkout" if !sup => {
                 return Err(format!("only the supervisor chat can use {tool}"));
             }
             "main_checkout" => {
@@ -2110,7 +2134,10 @@ impl Api for StoreApi {
                 crate::maindirty::act(s, runner.as_ref(), &target, args, crate::store::now())?
             }
             "merge_branch" => {
-                let other = s.session(session_id(args)?).map_err(|e| e.0)?;
+                let other = self.managed(&me, args)?;
+                if !sup && other.worktree_id == me.worktree_id {
+                    return Err("that session works in your own worktree; its commits are already on your branch".into());
+                }
                 if !crate::autopilot::current_verdict(s, &other)
                     .is_some_and(|v| v.verdict == crate::autopilot::Verdict::ConcludedPass.as_str())
                 {
@@ -3055,6 +3082,59 @@ mod tests {
             assert_eq!(asks[0].question, why);
             assert!(b.s.open_items(b.boss).unwrap().iter().any(|i| i.kind == "user_ask" && i.text.contains(&why)), "{verdict}");
         }
+    }
+
+    #[test]
+    fn a_plain_worker_judges_merges_stops_and_closes_its_own_children_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("r");
+        crate::git::testing::repo(&main);
+        let s = Store::memory().unwrap();
+        let p = crate::projects::add(&s, &main, None, false).unwrap();
+        crate::autopilot::migrate(&s).unwrap();
+        let root = s.main_worktree(p.id).unwrap().id;
+        let parent = s.add_session(root, "native", "parent", None, None).unwrap();
+        let tree = crate::projects::add_worktree(&s, p.id, "feat", None).unwrap();
+        std::fs::write(std::path::Path::new(&tree.path).join("f.txt"), "x").unwrap();
+        for args in [vec!["add", "."], vec!["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "w"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&tree.path).args(&args).status().unwrap().success());
+        }
+        let child = |tree: Id, title: &str| {
+            let c = s.add_session(tree, "native", title, None, None).unwrap();
+            s.set_parent(c.id, Some(parent.id)).unwrap();
+            c.id
+        };
+        let shipper = child(tree.id, "shipper");
+        let idler = child(root, "idler");
+        let driven = child(root, "driven");
+        crate::autopilot::mark_human(&s, &s.session(driven).unwrap());
+        let users = s.add_session(root, "native", "the user's chat", None, None).unwrap().id;
+        let api = StoreApi::new(s.clone());
+        let on = |id: SessionId| json!({"id": id.to_string()});
+        let pass = |id: SessionId| json!({"id": id.to_string(), "verdict": "concluded_pass", "reason": "verified"});
+        for (who, id) in [("the user's chat", users), ("a driven child", driven), ("itself", parent.id)] {
+            for tool in ["judge_session", "merge_branch", "stop_session", "close_session"] {
+                let args = if tool == "judge_session" { pass(id) } else { on(id) };
+                let why = api.call(tool, &args, parent.id).unwrap_err();
+                assert!(
+                    ["not one of yours", "only its parent", "they are driving it", "this session"].iter().any(|w| why.contains(w)),
+                    "{tool} on {who}: {why}"
+                );
+            }
+        }
+        assert!(api.call("close_session", &json!({"branch": "feat"}), parent.id).is_err(), "a bare worktree is the supervisor's");
+        api.call("judge_session", &pass(shipper), parent.id).unwrap();
+        assert!(proposed(&api.call("merge_branch", &on(shipper), parent.id)), "the project level still holds");
+        assert!(!main.join("f.txt").exists());
+        s.update_project(p.id, &ProjectPatch { automation: Some(Some(Automation::Ship)), ..Default::default() }).unwrap();
+        api.call("merge_branch", &on(shipper), parent.id).unwrap();
+        assert!(main.join("f.txt").exists());
+        assert!(s.session(shipper).is_err(), "merged and closed");
+        let why = api.call("stop_session", &on(idler), parent.id).unwrap_err();
+        assert!(!why.contains("only its parent"), "{why}");
+        api.call("close_session", &on(idler), parent.id).unwrap();
+        assert!(s.session(idler).is_err());
+        assert!(s.session(users).is_ok() && s.session(driven).is_ok());
     }
 
     #[test]

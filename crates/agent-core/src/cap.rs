@@ -3,6 +3,7 @@ use std::sync::{Mutex, RwLock};
 
 const DEFAULT_ROOT_SLICE: &str = "agentbench-workers";
 pub const ROOT_SLICE_ENV: &str = "AGENTBENCH_WORKERS_SLICE";
+pub const TEST_ROOT_PREFIX: &str = "abtest";
 
 pub fn root_slice_from(env: Option<&str>) -> String {
     let clean: String =
@@ -12,7 +13,33 @@ pub fn root_slice_from(env: Option<&str>) -> String {
 
 pub fn root_slice() -> &'static str {
     static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ROOT.get_or_init(|| root_slice_from(std::env::var(ROOT_SLICE_ENV).ok().as_deref()))
+    ROOT.get_or_init(|| {
+        let env = std::env::var(ROOT_SLICE_ENV).ok();
+        #[cfg(any(test, feature = "testing"))]
+        if env.is_none() {
+            #[cfg(target_os = "linux")]
+            unsafe {
+                libc::atexit(stop_test_root)
+            };
+            return test_root();
+        }
+        root_slice_from(env.as_deref())
+    })
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn test_root() -> String {
+    format!("{TEST_ROOT_PREFIX}{}", std::process::id())
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "testing")))]
+extern "C" fn stop_test_root() {
+    let _ = std::process::Command::new("systemctl")
+        .args(["--user", "stop", &format!("{}.slice", test_root())])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 pub const NOISE_MB: u64 = 256;
 const MB: u64 = 1 << 20;

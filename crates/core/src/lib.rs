@@ -257,9 +257,10 @@ impl rusqlite::types::FromSql for SessionId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IssueState {
+    #[default]
     Backlog,
     Todo,
     Doing,
@@ -705,6 +706,42 @@ pub struct GithubStatus {
     pub webhook_last: Option<i64>,
     #[serde(default)]
     pub paused: bool,
+    #[serde(default)]
+    pub connection: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GithubIssueRow {
+    #[serde(default)]
+    pub issue: Id,
+    #[serde(default)]
+    pub project: Id,
+    #[serde(default)]
+    pub project_name: String,
+    #[serde(default)]
+    pub number: i64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub outside: bool,
+    #[serde(default)]
+    pub state: IssueState,
+    #[serde(default)]
+    pub here: String,
+    #[serde(default)]
+    pub asks: String,
+    #[serde(default)]
+    pub waiting: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GithubIssueList {
+    #[serde(default)]
+    pub items: Vec<GithubIssueRow>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2827,7 +2864,8 @@ pub struct Overview {
     #[serde(default)]
     pub autopilot: Option<AutopilotState>,
     #[serde(default)]
-    pub triage: Option<TriageState>,
+    #[serde(rename = "triage")]
+    pub cards: Option<CardState>,
     #[serde(default)]
     pub visions: Vec<Vision>,
     #[serde(default)]
@@ -2870,6 +2908,7 @@ pub const CHANGE_KINDS: &[(&str, ChangeReaction)] = &[
     ("triage", ChangeReaction::RefetchOverview),
     ("pull_request", ChangeReaction::RefetchOverview),
     ("usage", ChangeReaction::RefetchOverview),
+    ("outbox", ChangeReaction::RefetchOverview),
 ];
 
 pub fn change_reaction(kind: &str) -> ChangeReaction {
@@ -3607,7 +3646,7 @@ pub struct Proposal {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct TriageState {
+pub struct CardState {
     pub proposals: Vec<Proposal>,
     pub running: bool,
     pub budget_tokens: u64,
@@ -3618,23 +3657,14 @@ pub struct TriageState {
     pub last_status: String,
     #[serde(default)]
     pub notes: Vec<(Id, String)>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct TriagePatch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub every_hours: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note_project: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(default)]
+    pub outside: Vec<GithubIssueRow>,
 }
 
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
 pub const ROW_TEXT_CHARS: usize = 160;
-pub const API_VERSION: u32 = 48;
+pub const API_VERSION: u32 = 49;
+pub const API_GITHUB_ISSUES: u32 = 49;
 pub const API_MESSAGE_DISCARD: u32 = 48;
 pub const API_CONDITIONAL_GET: u32 = 47;
 pub const API_OVERVIEW_LIST_ISSUES: u32 = 46;

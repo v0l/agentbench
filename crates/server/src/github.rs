@@ -3,10 +3,13 @@ use std::process::{Command, Stdio};
 
 pub mod caps;
 pub mod ci;
+pub mod connect;
 pub mod flow;
+pub mod landed;
 pub mod map;
 pub mod merge;
 pub mod outbox;
+pub mod outside;
 pub mod ready;
 pub mod review;
 pub mod ship;
@@ -59,6 +62,7 @@ pub fn spawn(runner: crate::runner::Runner) {
             let result = tokio::task::spawn_blocking(move || crate::jobs::timed("github sync", move || {
                 let gh = gh_program();
                 let now = crate::store::now();
+                connect::run(&store, &gh, now);
                 outbox::drain(&store, &gh, now);
                 let synced = sync_due(&store, &gh, now);
                 let tell = |s: &agentbench_core::Session, text: &str| {
@@ -69,9 +73,6 @@ pub fn spawn(runner: crate::runner::Runner) {
                 synced
             }))
             .await;
-            if let Some(target) = runner.titles().and_then(|t| t.target()) {
-                flow::triage_issues(runner.store(), &target, crate::store::now()).await;
-            }
             match result {
                 Ok(done) if done.iter().any(|(_, o)| *o == Outcome::Synced) => {
                     let _ = runner.store().set_setting("github_poll_changed", &crate::store::now().to_string());
@@ -112,15 +113,21 @@ pub fn status(store: &crate::store::Store, gh: &str, project: &Project, last_syn
         paused: outbox::is_paused(store),
         ..Default::default()
     };
+    probe(&mut s, gh);
+    s.connection = connect::describe(store, project, s.problem.as_deref(), poll_secs(store), crate::store::now());
+    s
+}
+
+fn probe(s: &mut GithubStatus, gh: &str) {
     match run(gh, &["auth", "status"]) {
         Err(_) => {
             s.problem = Some("gh missing".into());
-            return s;
+            return;
         }
         Ok((false, _)) => {
             s.installed = true;
             s.problem = Some("not authenticated".into());
-            return s;
+            return;
         }
         Ok((true, _)) => {
             s.installed = true;
@@ -129,7 +136,7 @@ pub fn status(store: &crate::store::Store, gh: &str, project: &Project, last_syn
     }
     let Some(repo) = s.repo.clone() else {
         s.problem = Some("no GitHub repo for this project".into());
-        return s;
+        return;
     };
     if let Ok((true, out)) = run(gh, &["api", &format!("repos/{repo}"), "--jq", ".permissions.push"]) {
         s.write_access = Some(out == "true");
@@ -137,7 +144,6 @@ pub fn status(store: &crate::store::Store, gh: &str, project: &Project, last_syn
     if let Ok((true, out)) = run(gh, &["api", "rate_limit", "--jq", ".rate.remaining"]) {
         s.rate_limit_remaining = out.parse().ok();
     }
-    s
 }
 
 #[cfg(test)]

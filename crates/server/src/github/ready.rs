@@ -73,6 +73,17 @@ pub fn admit(store: &Store, project: Id, author: &str, now: i64) -> bool {
     true
 }
 
+pub fn approve(store: &Store, issue: Id, by: &str) -> crate::store::Result<()> {
+    let i = store.issue(issue)?;
+    let comments = store.comments(issue)?;
+    let after = store.ready_row(issue)?.after;
+    store.set_ready(issue, Some("approved"), Some(by), Some(&marker(&i, &comments)), after)?;
+    if i.state == IssueState::Backlog {
+        store.set_mirror_state(issue, IssueState::Todo)?;
+    }
+    Ok(())
+}
+
 fn note(store: &Store, issue: Id, text: &str) {
     let _ = store.add_comment_local(issue, &NewComment { author: Some("agentbench".into()), body: text.into() });
 }

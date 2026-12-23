@@ -736,6 +736,47 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    async fn a_job_started_by_a_test_runs_under_that_processs_own_root_slice() {
+        let _units = scope::tracked_units();
+        if !scope::available() {
+            return;
+        }
+        let jobs = Jobs::default();
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits { memory_mb: Some(64) };
+        let h = jobs.start_limited(SID, dir.path(), "cat /proc/self/cgroup", &open(), limits).unwrap();
+        let out = jobs.output_until(SID, &h, Duration::from_secs(30), Some(&Until::Exit), &CancellationToken::new()).await.unwrap();
+        assert!(out.contains(&format!("/abtest{}.slice/", std::process::id())), "{out}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_test_process_leaves_no_slice_behind() {
+        const CHILD: &str = "AB_TEST_LEAVES_A_SLICE";
+        if !scope::available() {
+            return;
+        }
+        if std::env::var_os(CHILD).is_some() {
+            let slice = crate::cap::slice_for(SID).unwrap();
+            let run = std::process::Command::new("systemd-run").args(["--user", "--scope", "--quiet", &format!("--slice={slice}"), "true"]).status();
+            assert!(run.unwrap().success());
+            return;
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "jobs::tests::a_test_process_leaves_no_slice_behind"])
+            .env(CHILD, "1")
+            .env_remove(crate::cap::ROOT_SLICE_ENV)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let slice = format!("{}{}.slice", crate::cap::TEST_ROOT_PREFIX, child.id());
+        assert!(child.wait().unwrap().success());
+        let shown = std::process::Command::new("systemctl").args(["--user", "show", &slice, "-p", "ActiveState", "--value"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&shown.stdout).trim(), "inactive", "{slice}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     async fn a_background_build_stopped_after_an_oom_kill_says_why() {
         let _units = scope::tracked_units();
         if !scope::available() {
