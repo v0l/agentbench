@@ -1161,7 +1161,7 @@ pub fn github(store: &Store, gh: &str, action: GithubAction) -> Result<serde_jso
             outbox::reject(store, id)?;
             json!({"rejected": id})
         }
-        GithubAction::Pulls { project } => json!(store.pull_requests(project_named(store, &project)?.id).map_err(|e| e.0)?),
+        GithubAction::Pulls { project } => json!(crate::github::ship::listed(store, project_named(store, &project)?.id).map_err(|e| e.0)?),
         GithubAction::Review { pr, project } => {
             let p = project_named(store, &project)?;
             store.pull_request(p.id, pr).map_err(|e| e.0)?.ok_or_else(|| format!("no mirrored pull request #{pr}"))?;

@@ -201,6 +201,16 @@ pub(super) async fn answer(
         return Err(bad("an answer is needed"));
     }
     crate::autopilot::mark_human(api.runner.store(), &session);
+    if a.question.starts_with(crate::github::ship::ASK_PREFIX) {
+        let store = api.runner.store().clone();
+        let (question, choice) = (a.question.clone(), answers[0].clone());
+        tokio::task::spawn_blocking(move || crate::github::ship::answer(&store, &crate::github::gh_program(), id, &question, &choice))
+            .await
+            .map_err(|e| bad(e.to_string()))?
+            .map_err(|e| Failure(StatusCode::CONFLICT, e))?;
+        api.runner.changed.notify_waiters();
+        return Ok(StatusCode::ACCEPTED);
+    }
     api.runner.answer(id, &a.question, answers).map_err(|e| Failure(StatusCode::CONFLICT, e.0))?;
     Ok(StatusCode::ACCEPTED)
 }
