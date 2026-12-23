@@ -20,6 +20,88 @@ fn finished(store: &Store, merge: &Merge, command: &str) -> Gate {
     }
 }
 
+fn branch_to_merge(dir: &Path) -> (Store, Project, PathBuf, String) {
+    let repo = dir.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["config", "user.email", "t@t"]);
+    std::fs::write(repo.join("a"), "a").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "a"]);
+    git(&repo, &["checkout", "-qb", "work"]);
+    std::fs::write(repo.join("b"), dir.to_string_lossy().as_bytes()).unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "b"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    let store = Store::open(&dir.join("db")).unwrap();
+    store.set_setting(crate::target_dirs::ROOT_SETTING, &dir.to_string_lossy()).unwrap();
+    let project = store.add_project("demo", &repo.to_string_lossy(), Some("main"), None).unwrap();
+    let tip = crate::git::log_one(&repo, &["rev-parse", "work"]).unwrap();
+    (store, project, repo, tip)
+}
+
+fn gate_of(command: &str) -> (Gate, Store, Project) {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, project, repo, tip) = branch_to_merge(dir.path());
+    let merge = Merge { project: &project, main: &repo, main_name: "main", branch: "work", source: "refs/heads/work", tip: &tip };
+    let gate = finished(&store, &merge, command);
+    (gate, store, project)
+}
+
+fn fake_cargo(full: &str, alone: &str) -> String {
+    format!("cargo() {{ case \"$*\" in *--exact*|*' -E '*) {alone};; *) {full}; false;; esac; }}; ")
+}
+
+#[test]
+fn a_test_that_passes_alone_is_load_flaky_and_does_not_send_the_branch_back() {
+    let cargo = fake_cargo("echo 'test a::slow ... FAILED'", "echo 'test a::slow ... ok'");
+    let (gate, store, _) = gate_of(&format!("{cargo}cargo test"));
+    assert_eq!(gate, Gate::Green);
+    let feed = store.autopilot_log(10).unwrap();
+    assert!(feed.iter().any(|l| l.text.contains("load flaky") && l.text.contains("a::slow")), "{feed:?}");
+}
+
+#[test]
+fn a_nextest_timeout_that_passes_alone_is_load_flaky() {
+    let cargo = fake_cargo(
+        "echo '     TIMEOUT [ 300.007s] ( 7/12) demo::it a::stuck'",
+        "case \"$*\" in *'binary_id(=demo::it) & test(=a::stuck)'*) echo ' PASS [ 0.1s] demo::it a::stuck';; *) false;; esac",
+    );
+    let (gate, ..) = gate_of(&format!("{cargo}cargo nextest run --workspace"));
+    assert_eq!(gate, Gate::Green);
+}
+
+#[test]
+fn a_red_gate_names_the_real_failure_and_the_load_flaky_one() {
+    let cargo = fake_cargo(
+        "echo 'test a::broken ... FAILED'; echo 'test a::slow ... FAILED'",
+        "case \"$*\" in *a::slow*) echo 'test a::slow ... ok';; *) echo 'test a::broken ... FAILED'; false;; esac",
+    );
+    let (gate, ..) = gate_of(&format!("{cargo}cargo test"));
+    let Gate::Red(why) = gate else { panic!("{gate:?}") };
+    assert!(why.contains("real, failed alone too: a::broken"), "{why}");
+    assert!(why.contains("load flaky, passed alone: a::slow"), "{why}");
+}
+
+#[test]
+fn a_crash_without_a_test_name_stays_red() {
+    let cargo = fake_cargo(
+        "echo 'test a::slow ... FAILED'; echo \"  process didn't exit successfully (signal: 11)\"",
+        "echo 'test a::slow ... ok'",
+    );
+    let (gate, ..) = gate_of(&format!("{cargo}cargo test"));
+    assert!(matches!(gate, Gate::Red(_)), "{gate:?}");
+}
+
+#[test]
+fn a_step_after_a_load_flaky_one_still_runs_and_can_fail() {
+    let cargo = fake_cargo("echo 'test a::slow ... FAILED'", "echo 'test a::slow ... ok'");
+    let (gate, ..) = gate_of(&format!("{cargo}cargo test && echo 'error[E0001]: later'; false"));
+    let Gate::Red(why) = gate else { panic!("{gate:?}") };
+    assert!(why.contains("E0001"), "{why}");
+}
+
 #[test]
 fn the_gate_tests_only_the_crates_the_branch_changed() {
     let dir = tempfile::tempdir().unwrap();
@@ -53,7 +135,7 @@ fn the_gate_tests_only_the_crates_the_branch_changed() {
     let command = format!("cargo() {{ echo \"$*\" >> {}; }}; true && cargo test --workspace", ran.display());
 
     assert_eq!(finished(&store, &merge, &command), Gate::Green);
-    assert_eq!(std::fs::read_to_string(&ran).unwrap(), "test -p low\n");
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), "test --no-fail-fast -p low\n");
 }
 
 #[test]

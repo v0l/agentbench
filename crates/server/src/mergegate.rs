@@ -79,12 +79,22 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
     let main = merge.main.to_path_buf();
     let command = narrowed(&tree.path, &base, command);
     let record = Record { tip: merge.tip.to_string(), base, red: None };
+    let (project, branch) = (merge.project.id, merge.branch.to_string());
     std::thread::Builder::new()
         .name("merge-gate".into())
         .spawn(move || {
             let began = Instant::now();
             tracing::info!("merge gate: `{command}` started for {}, log {}", record.tip, log.display());
-            let red = run(&tree.path, &command, &target, &log, Duration::from_secs(minutes * 60)).err();
+            let limit = Duration::from_secs(minutes * 60);
+            let ran = Run { dir: &tree.path, target: &target, log: &log, limit, deadline: began + limit }.gate(&command);
+            if !ran.flaky.is_empty() {
+                let text = format!("merge gate: load flaky on {branch}, passed alone: {}", ran.flaky.join(", "));
+                tracing::warn!("{text}");
+                if let Err(e) = store.log_autopilot(Some(project), None, &text) {
+                    tracing::error!("merge gate: the load flaky tests could not be noted: {e}");
+                }
+            }
+            let red = ran.red;
             match &red {
                 Some(why) => tracing::warn!("merge gate: red for {} after {:?}: {why}", record.tip, began.elapsed()),
                 None => tracing::info!("merge gate: green for {} after {:?}", record.tip, began.elapsed()),
@@ -113,36 +123,182 @@ fn narrowed(tree: &Path, base: &str, command: &str) -> String {
     }
 }
 
-fn run(dir: &Path, command: &str, target: &Path, log: &Path, limit: Duration) -> Result<(), String> {
-    let out = std::fs::File::create(log).map_err(|e| format!("could not write {}: {e}", log.display()))?;
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let status = runtime.block_on(async {
-        let mut cmd = tokio::process::Command::new("sh");
-        cmd.arg("-c")
-            .arg(format!("exec 2>&1; unset AGENTBENCH_SESSION AGENTBENCH_TOKEN AGENTBENCH_URL AGENTBENCH_PROJECT; {command}"))
-            .current_dir(dir)
-            .env("CARGO_TARGET_DIR", target);
-        if agent_core::jobs::scope::available() {
-            cmd = agent_core::jobs::scope::wrap_in(cmd, None, agent_core::cap::slice_for(agent_core::cap::MERGE_GATE_SLICE).as_deref());
+const STEP_PASSED: &str = "agentbench-gate-step-passed";
+const TEST_HEADS: [&str; 2] = ["cargo nextest run", "cargo test"];
+const NEXTEST_BAD: [&str; 6] = ["FAIL [", "TIMEOUT [", "SIGSEGV [", "SIGABRT [", "ABORT [", "LEAK-FAIL ["];
+
+#[derive(Default)]
+struct Ran {
+    red: Option<String>,
+    flaky: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Failed {
+    binary: Option<String>,
+    name: String,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match &self.binary {
+            Some(b) => write!(f, "{b} {}", self.name),
+            None => f.write_str(&self.name),
         }
-        let errors = out.try_clone().map_err(|e| e.to_string())?;
-        cmd.stdin(Stdio::null()).stdout(out).stderr(errors).kill_on_drop(true);
-        #[cfg(unix)]
-        cmd.process_group(0);
-        let mut child = cmd.spawn().map_err(|e| format!("could not run {command}: {e}"))?;
-        match tokio::time::timeout(limit, child.wait()).await {
-            Ok(done) => done.map_err(|e| e.to_string()),
-            Err(_) => {
-                agent_core::spawn::kill_tree(&mut child).await;
-                Err(format!("`{command}` ran past {} minutes and was stopped", limit.as_secs() / 60))
-            }
-        }
-    })?;
-    if status.success() {
-        return Ok(());
     }
-    let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
-    Err(format!("`{command}` exited with {status}; full log {}:\n{}", log.display(), failures(&text)))
+}
+
+fn test_head(part: &str) -> Option<(usize, &'static str)> {
+    let at = part.rfind(';').map_or(0, |i| i + 1);
+    let last = &part[at..];
+    let start = at + last.len() - last.trim_start().len();
+    let plain = !last.contains(['|', '>', '<']);
+    TEST_HEADS.into_iter().find(|h| plain && part[start..].starts_with(h)).map(|h| (start, h))
+}
+
+fn keep_going(part: &str) -> String {
+    match test_head(part) {
+        Some((at, head)) if !part.contains("--no-fail-fast") => {
+            let end = at + head.len();
+            format!("{} --no-fail-fast{}", &part[..end], &part[end..])
+        }
+        _ => part.to_string(),
+    }
+}
+
+fn failed_tests(text: &str) -> Vec<Failed> {
+    let mut found: Vec<Failed> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        let failed = if let Some(rest) = line.strip_prefix("test ").and_then(|l| l.strip_suffix(" ... FAILED")) {
+            Some(Failed { binary: None, name: rest.trim_end_matches(" - should panic").to_string() })
+        } else if NEXTEST_BAD.iter().any(|s| line.starts_with(s)) {
+            line.split_once(']').and_then(|(_, rest)| {
+                let rest = rest.trim_start();
+                let rest = match rest.strip_prefix('(') {
+                    Some(counted) => counted.split_once(')')?.1.trim_start(),
+                    None => rest,
+                };
+                let (binary, name) = rest.split_once(' ')?;
+                Some(Failed { binary: Some(binary.to_string()), name: name.trim().to_string() })
+            })
+        } else {
+            None
+        };
+        if let Some(failed) = failed.filter(|f| !found.contains(f)) {
+            found.push(failed);
+        }
+    }
+    found
+}
+
+fn broke_outside_a_test(text: &str) -> bool {
+    text.lines().map(str::trim_start).any(|l| l.starts_with("error[") || l.starts_with("error: could not compile") || l.contains("process didn't exit successfully"))
+}
+
+fn alone(part: &str, head: &str, test: &Failed) -> String {
+    let quoted = |s: &str| s.replace('\'', r"'\''");
+    match &test.binary {
+        Some(binary) if head.contains("nextest") => {
+            format!("{part} -E 'binary_id(={}) & test(={})'", quoted(binary), quoted(&test.name))
+        }
+        _ => {
+            let dashes = if part.split_whitespace().any(|w| w == "--") { "" } else { " --" };
+            format!("{part}{dashes} '{}' --exact", quoted(&test.name))
+        }
+    }
+}
+
+fn passed(text: &str, test: &Failed) -> bool {
+    text.lines().map(str::trim).any(|l| l.contains(&test.name) && (l.starts_with("PASS [") || l.ends_with("... ok")))
+}
+
+struct Run<'a> {
+    dir: &'a Path,
+    target: &'a Path,
+    log: &'a Path,
+    limit: Duration,
+    deadline: Instant,
+}
+
+impl Run<'_> {
+    fn gate(&self, command: &str) -> Ran {
+        let mut ran = Ran::default();
+        let mut parts: Vec<String> = command.split("&&").map(|p| keep_going(p.trim())).collect();
+        let mut log = self.log.to_path_buf();
+        loop {
+            let script = parts.join(&format!(" && echo {STEP_PASSED} && "));
+            let (status, text) = match self.shell(&script, &log) {
+                Ok(done) => done,
+                Err(e) => {
+                    ran.red = Some(e);
+                    return ran;
+                }
+            };
+            if status.success() {
+                return ran;
+            }
+            let at = text.lines().filter(|l| l.trim() == STEP_PASSED).count().min(parts.len() - 1);
+            let red = format!("`{command}` exited with {status}; full log {}:\n{}", log.display(), failures(&text));
+            let setup: Vec<String> = parts[..at].iter().filter(|p| test_head(p).is_none()).cloned().collect();
+            let tests = failed_tests(&text);
+            let Some((_, head)) = test_head(&parts[at]).filter(|_| !tests.is_empty() && !broke_outside_a_test(&text)) else {
+                ran.red = Some(red);
+                return ran;
+            };
+            let mut real = Vec::new();
+            let mut flaky = Vec::new();
+            for test in tests {
+                let script = setup.iter().cloned().chain([alone(&parts[at], head, &test)]).collect::<Vec<_>>().join(" && ");
+                match self.shell(&script, &self.log.with_extension("alone.log")) {
+                    Ok((status, text)) if status.success() && passed(&text, &test) => flaky.push(test.to_string()),
+                    _ => real.push(test.to_string()),
+                }
+            }
+            ran.flaky.extend(flaky);
+            if !real.is_empty() {
+                let mut why = format!("real, failed alone too: {}", real.join(", "));
+                if !ran.flaky.is_empty() {
+                    why += &format!("\nload flaky, passed alone: {}", ran.flaky.join(", "));
+                }
+                ran.red = Some(format!("{why}\n{red}"));
+                return ran;
+            }
+            if at + 1 == parts.len() {
+                return ran;
+            }
+            parts = setup.into_iter().chain(parts.split_off(at + 1)).collect();
+            log = self.log.with_extension(format!("rest-{}.log", parts.len()));
+        }
+    }
+
+    fn shell(&self, command: &str, log: &Path) -> Result<(std::process::ExitStatus, String), String> {
+        let Run { dir, target, limit, deadline, .. } = *self;
+        let out = std::fs::File::create(log).map_err(|e| format!("could not write {}: {e}", log.display()))?;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+        let status = runtime.block_on(async {
+            let mut cmd = tokio::process::Command::new("sh");
+            cmd.arg("-c")
+                .arg(format!("exec 2>&1; unset AGENTBENCH_SESSION AGENTBENCH_TOKEN AGENTBENCH_URL AGENTBENCH_PROJECT; {command}"))
+                .current_dir(dir)
+                .env("CARGO_TARGET_DIR", target);
+            if agent_core::jobs::scope::available() {
+                cmd = agent_core::jobs::scope::wrap_in(cmd, None, agent_core::cap::slice_for(agent_core::cap::MERGE_GATE_SLICE).as_deref());
+            }
+            let errors = out.try_clone().map_err(|e| e.to_string())?;
+            cmd.stdin(Stdio::null()).stdout(out).stderr(errors).kill_on_drop(true);
+            #[cfg(unix)]
+            cmd.process_group(0);
+            let mut child = cmd.spawn().map_err(|e| format!("could not run {command}: {e}"))?;
+            match tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), child.wait()).await {
+                Ok(done) => done.map_err(|e| e.to_string()),
+                Err(_) => {
+                    agent_core::spawn::kill_tree(&mut child).await;
+                    Err(format!("`{command}` ran past {} minutes and was stopped", limit.as_secs() / 60))
+                }
+            }
+        })?;
+        Ok((status, String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned()))
+    }
 }
 
 fn failures(text: &str) -> String {
