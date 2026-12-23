@@ -358,6 +358,15 @@ pub fn detaches(command: &str) -> bool {
         || command.replace("&&", "").replace(">&", "").replace("&>", "").contains('&')
 }
 
+pub fn test_segments(command: &str) -> Vec<String> {
+    segments(command)
+        .iter()
+        .map(|s| clean(s))
+        .filter(|words| weight_of(words) >= Weight::Narrow)
+        .map(|words| words.iter().skip_while(|w| is_assignment(w)).copied().collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
 pub fn classify(command: &str) -> Weight {
     segments(command)
         .iter()
