@@ -703,13 +703,15 @@ fn agentbench_specs() -> Vec<Spec> {
             "judge_session",
             "Supervisor chat only. Record your verdict on a finished worker you started. The autopilot acts only on this: nothing is moved to review, merged or closed without it, and a new commit on the branch voids it. \
              concluded_pass: finished, verified, nothing left. concluded_fail: finished but red or incomplete, not mergeable. needs_followup: it can do more itself; `followup` is sent to it and it carries on. waiting_on_user: a real user decision or secret. blocked: stuck. Both keep the issue open with no label and put your reason to the user as a question in this chat. \
-             Decide from what it actually did, not its tone: idle after \"let me know if you want X\" is needs_followup unless X is a real user decision, and a claim of passing tests with no test output in its transcript is not a pass.",
+             Decide from what it actually did, not its tone: idle after \"let me know if you want X\" is needs_followup unless X is a real user decision, and a claim of passing tests with no test output in its transcript is not a pass. \
+             At ship level a concluded_pass merges and pushes the branch: give no_ship true when the work is done but shipping it is the user's decision. Review issues (labelled or titled review) are not shipped unless you give no_ship false.",
             object(
                 json!({
                     "id": string("The worker session id"),
                     "verdict": json!({ "type": "string", "enum": ["concluded_pass", "concluded_fail", "needs_followup", "waiting_on_user", "blocked"] }),
                     "reason": string("Why, in a sentence; shown on the issue and in the autopilot feed"),
                     "followup": string("For needs_followup: the message the worker gets"),
+                    "no_ship": boolean("True records the verdict without merging or pushing the branch. Default: true for a review issue, else false"),
                 }),
                 &["id", "verdict", "reason"],
             ),

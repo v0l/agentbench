@@ -499,6 +499,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("projects", "open_pull_requests", "TEXT NOT NULL DEFAULT 'protected_only'"),
     ("projects", "devices", "TEXT NOT NULL DEFAULT '[]'"),
     ("sessions", "stopped_by", "TEXT"),
+    ("verdicts", "no_ship", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 const LATE_COLUMNS: &[(&str, &str, &str)] = &[
@@ -783,6 +784,7 @@ pub struct Judged {
     pub judge: SessionId,
     pub acted: bool,
     pub created_at: i64,
+    pub no_ship: bool,
 }
 
 fn judged_row(r: &Row) -> rusqlite::Result<Judged> {
@@ -798,6 +800,7 @@ fn judged_row(r: &Row) -> rusqlite::Result<Judged> {
         judge: r.get("judge")?,
         acted: r.get::<_, i64>("acted")? != 0,
         created_at: r.get("created_at")?,
+        no_ship: r.get::<_, i64>("no_ship")? != 0,
     })
 }
 
@@ -3623,11 +3626,27 @@ impl Store {
         reply: &str,
         judge: SessionId,
     ) -> Result<Judged> {
+        self.add_verdict_shipping(session, issue, head, verdict, reason, followup, reply, judge, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_verdict_shipping(
+        &self,
+        session: SessionId,
+        issue: Option<Id>,
+        head: Option<&str>,
+        verdict: &str,
+        reason: &str,
+        followup: Option<&str>,
+        reply: &str,
+        judge: SessionId,
+        no_ship: bool,
+    ) -> Result<Judged> {
         let db = self.db();
         db.execute(
-            "INSERT INTO verdicts (session, issue, head, verdict, reason, followup, reply, judge, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![session, issue, head, verdict, reason, followup, reply, judge, now()],
+            "INSERT INTO verdicts (session, issue, head, verdict, reason, followup, reply, judge, created_at, no_ship)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![session, issue, head, verdict, reason, followup, reply, judge, now(), no_ship as i64],
         )?;
         let id = db.last_insert_rowid();
         Store::changed(&db, "autopilot", 0)?;
