@@ -1115,7 +1115,7 @@ impl Api for StoreApi {
                     .map_err(|e| e.0)?;
                 let write_ms = write_started.elapsed().as_millis() as u64;
                 crate::work::note_estimate_later(s, &i);
-                if s.project(target).is_ok_and(|p| p.tracker.is_github()) {
+                if s.project(target).is_ok_and(|p| p.tracker.is_github()) && !crate::github::connect::auto(s, target) {
                     let label_ok = i.labels.clone();
                     let params = json!({"title": i.title, "issue_id": i.id, "labels": label_ok});
                     let ask = crate::github::outbox::Ask {

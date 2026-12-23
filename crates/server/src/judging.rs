@@ -45,7 +45,11 @@ pub fn unset(i: &Issue) -> bool {
     matches!(i.state, IssueState::Backlog | IssueState::Todo)
         && i.goal.is_none()
         && !i.off_vision
-        && (i.source != IssueSource::Github || i.trust.is_untrusted())
+}
+
+fn judged_here(store: &Store, i: &Issue) -> bool {
+    i.source != IssueSource::Github
+        || i.ready_by.is_none() && i.held.is_none() && i.trust.is_untrusted() != crate::github::landed::ships(store, i.project_id)
 }
 
 pub fn wants_judging(i: &Issue) -> bool {
@@ -165,7 +169,7 @@ impl Autopilot {
         }
         let Some(sup) = self.runner.supervisor_session() else { return };
         let mut by_project: HashMap<Id, Vec<&Issue>> = HashMap::new();
-        for i in issues.iter().filter(|i| on.contains_key(&i.project_id) && wants_judging(i)) {
+        for i in issues.iter().filter(|i| on.contains_key(&i.project_id) && wants_judging(i) && judged_here(store, i)) {
             let mark = marks.get(&i.id).cloned().unwrap_or_default();
             match mark.0.as_str() {
                 JUDGED => continue,
@@ -288,11 +292,14 @@ pub fn judge(store: &Store, j: &Judgement) -> Result<Issue, String> {
     if labels != issue.labels {
         patch.labels = Some(labels);
     }
-    let after = store.update_issue(issue.id, &patch).map_err(|e| e.0)?;
+    let mut after = store.update_issue(issue.id, &patch).map_err(|e| e.0)?;
+    if j.verdict == "serves_goal" && issue.source == IssueSource::Github && crate::github::landed::ships(store, issue.project_id) {
+        crate::github::ready::approve(store, issue.id, "vision").map_err(|e| e.0)?;
+        after = store.issue(issue.id).map_err(|e| e.0)?;
+    }
     store.set_judge_mark(issue.id, JUDGED, crate::store::now()).map_err(|e| e.0)?;
-    store
-        .add_comment(issue.id, &NewComment { author: Some("supervisor".into()), body: format!("judged against the vision: {comment}") })
-        .map_err(|e| e.0)?;
+    let note = NewComment { author: Some("supervisor".into()), body: format!("judged against the vision: {comment}") };
+    if issue.source == IssueSource::Github { store.add_comment_local(issue.id, &note) } else { store.add_comment(issue.id, &note) }.map_err(|e| e.0)?;
     let _ = store.log_autopilot(Some(issue.project_id), Some(issue.id), &format!("judged #{}: {}", issue.id, clip(&comment, 200)));
     Ok(after)
 }
@@ -300,4 +307,33 @@ pub fn judge(store: &Store, j: &Judgement) -> Result<Issue, String> {
 pub fn all_answered(store: &Store) -> bool {
     let marks = store.judge_marks().unwrap_or_default();
     !marks.iter().any(|(id, (s, _))| s == SENT && store.issue(*id).is_ok_and(|i| wants_judging(&i)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trusted_github_issue_is_judged_only_at_ship_level_and_serving_a_goal_queues_it() {
+        use agentbench_core::{Automation, ProjectPatch, Trust};
+        let store = Store::memory().unwrap();
+        let (p, _) = crate::store::testing::project(&store, "/tmp/gh-judged");
+        let goals = vec![agentbench_core::Goal { id: "g1".into(), text: "ship".into(), status: Default::default() }];
+        store.set_vision(p.id, agentbench_core::VisionBody { summary: "s".into(), goals, non_goals: vec![] }, "user").unwrap();
+        let mirror = |number: i64, trust: Trust| {
+            let m = crate::store::MirrorIssue { number, title: "t".into(), body: "b".into(), state: IssueState::Backlog, priority: 0, labels: Vec::new(), url: String::new(), author: "a".into(), updated_at: 1, trust };
+            store.mirror_issue(p.id, &m).unwrap()
+        };
+        let (ours, theirs) = (mirror(1, Trust::Trusted), mirror(2, Trust::Untrusted));
+        let judged = |id| {
+            let i = store.issue(id).unwrap();
+            wants_judging(&i) && judged_here(&store, &i)
+        };
+        assert_eq!((judged(ours), judged(theirs)), (false, true), "below ship");
+        store.update_project(p.id, &ProjectPatch { automation: Some(Some(Automation::Ship)), ..Default::default() }).unwrap();
+        assert_eq!((judged(ours), judged(theirs)), (true, false), "at ship the user is asked about outside issues");
+        let after = judge(&store, &Judgement { issue: ours, verdict: "serves_goal", goal: Some("g1"), duplicate_of: None, reason: "r" }).unwrap();
+        assert_eq!(after.state, IssueState::Todo);
+        assert!(store.outbox(Some(p.id)).unwrap().is_empty(), "the judgement is not posted to GitHub");
+    }
 }

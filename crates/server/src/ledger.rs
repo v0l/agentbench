@@ -284,7 +284,7 @@ pub fn closing_for(tool: &str, args: &Value, out: &Value) -> Closing {
 
 const ASK: &str = "user_ask";
 
-fn supervisor_of(store: &Store) -> Option<SessionId> {
+pub(crate) fn supervisor_of(store: &Store) -> Option<SessionId> {
     let p = store.supervisor_project().ok().flatten()?;
     store.sessions().ok()?.into_iter().filter(|s| s.project_id == p.id).min_by_key(|s| s.created_at).map(|s| s.id)
 }

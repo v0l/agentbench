@@ -257,9 +257,10 @@ impl rusqlite::types::FromSql for SessionId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IssueState {
+    #[default]
     Backlog,
     Todo,
     Doing,
@@ -705,6 +706,42 @@ pub struct GithubStatus {
     pub webhook_last: Option<i64>,
     #[serde(default)]
     pub paused: bool,
+    #[serde(default)]
+    pub connection: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GithubIssueRow {
+    #[serde(default)]
+    pub issue: Id,
+    #[serde(default)]
+    pub project: Id,
+    #[serde(default)]
+    pub project_name: String,
+    #[serde(default)]
+    pub number: i64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub outside: bool,
+    #[serde(default)]
+    pub state: IssueState,
+    #[serde(default)]
+    pub here: String,
+    #[serde(default)]
+    pub asks: String,
+    #[serde(default)]
+    pub waiting: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GithubIssueList {
+    #[serde(default)]
+    pub items: Vec<GithubIssueRow>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -3618,6 +3655,8 @@ pub struct TriageState {
     pub last_status: String,
     #[serde(default)]
     pub notes: Vec<(Id, String)>,
+    #[serde(default)]
+    pub outside: Vec<GithubIssueRow>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -3634,7 +3673,8 @@ pub struct TriagePatch {
 
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
 pub const ROW_TEXT_CHARS: usize = 160;
-pub const API_VERSION: u32 = 48;
+pub const API_VERSION: u32 = 49;
+pub const API_GITHUB_ISSUES: u32 = 49;
 pub const API_MESSAGE_DISCARD: u32 = 48;
 pub const API_CONDITIONAL_GET: u32 = 47;
 pub const API_OVERVIEW_LIST_ISSUES: u32 = 46;

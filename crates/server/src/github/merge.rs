@@ -249,6 +249,8 @@ mod tests {
             super::super::flow::pr_finished(&r.store, r.project, 9, Some(issue), true);
             let rows = landed(&r);
             assert_eq!(rows.len(), want, "{path}: {rows:?}");
+            let closes = r.store.outbox(Some(r.project)).unwrap().into_iter().filter(|o| o.kind == "issue_state" && o.status == "approved").count();
+            assert_eq!(closes, want, "{path}: a comment that says fixed closes the issue");
             if let Some(row) = rows.first() {
                 assert_eq!(row.status, "approved", "{path}");
                 assert!(row.text.contains("Make add subtract") && row.text.contains(&r.head[..9]) && row.text.contains("Not released yet."), "{}", row.text);

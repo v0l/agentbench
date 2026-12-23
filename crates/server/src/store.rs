@@ -2869,7 +2869,7 @@ impl Store {
             && old.trust == m.trust;
         if !same {
             db.execute(
-                "UPDATE issues SET title = ?1, body = ?2, state = ?3, priority = ?4, labels = ?5, external_url = ?6, external_author = ?7, external_updated_at = ?8, updated_at = ?9, trust = ?11 WHERE id = ?10",
+                "UPDATE issues SET title = ?1, body = ?2, state = CASE WHEN ready_status = 'landed' AND state = 'done' THEN state WHEN ?3 = 'backlog' AND ready_status = 'approved' AND state IN ('todo', 'doing', 'review') THEN state ELSE ?3 END, ready_status = CASE WHEN ?3 = 'done' AND ready_status = 'landed' THEN NULL ELSE ready_status END, priority = ?4, labels = ?5, external_url = ?6, external_author = ?7, external_updated_at = ?8, updated_at = ?9, trust = ?11 WHERE id = ?10",
                 params![m.title, m.body, m.state.as_str(), m.priority, labels, m.url, m.author, m.updated_at, now(), old.id, m.trust.as_str()],
             )?;
             Store::changed(&db, "issue", old.id)?;
@@ -2892,6 +2892,15 @@ impl Store {
             params![status, by, hash, after, id],
         )?;
         Store::changed(&db, "issue", id)
+    }
+
+    pub fn mark_landed(&self, id: Id) -> Result<()> {
+        self.db().execute("UPDATE issues SET ready_status = 'landed' WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn is_landed(&self, id: Id) -> bool {
+        self.ready_row(id).is_ok_and(|r| r.status.as_deref() == Some("landed"))
     }
 
     pub fn set_held(&self, id: Id, held: Option<&str>) -> Result<()> {

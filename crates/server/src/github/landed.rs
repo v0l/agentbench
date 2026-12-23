@@ -77,6 +77,7 @@ pub fn comment(store: &Store, issue: Id, landing: &Landing) {
     if !ships(store, i.project_id) {
         return;
     }
+    let _ = store.mark_landed(issue);
     let key = format!("gh_landed_{issue}_{}", landing.key);
     if store.setting(&key).ok().flatten().is_some() {
         return;
@@ -90,17 +91,28 @@ pub fn comment(store: &Store, issue: Id, landing: &Landing) {
         asked_by: super::flow::BOT_AUTHOR.into(),
         trusted: super::flow::trusted_target(store, &i),
     };
-    match outbox::propose(store, ask) {
-        Ok((row, status)) => {
+    let close = Ask {
+        kind: "issue_state".into(),
+        text: String::new(),
+        params: serde_json::json!({"state": "closed", "reason": "completed", "issue_id": issue}),
+        ..ask.clone()
+    };
+    match post(store, ask).and_then(|row| post(store, close).map(|_| row)) {
+        Ok(row) => {
             let _ = store.set_setting(&key, &row.to_string());
-            if status == "proposed" {
-                let _ = outbox::approve(store, row, None, APPROVER);
-            } else if status == "approved" {
-                let _ = store.outbox_set_approver(row, APPROVER);
-            }
         }
         Err(e) => {
             let _ = store.log_autopilot(Some(i.project_id), Some(issue), &format!("the comment for GitHub #{number} could not be queued: {e}"));
         }
     }
+}
+
+fn post(store: &Store, ask: Ask) -> Result<Id, String> {
+    let (row, status) = outbox::propose(store, ask)?;
+    if status == "proposed" {
+        outbox::approve(store, row, None, APPROVER)?;
+    } else if status == "approved" {
+        store.outbox_set_approver(row, APPROVER).map_err(|e| e.0)?;
+    }
+    Ok(row)
 }

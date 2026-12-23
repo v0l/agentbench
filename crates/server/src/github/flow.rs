@@ -31,7 +31,7 @@ pub fn mirror_update(store: &Store, before: &Issue, after: &Issue) {
     for removed in before.labels.iter().filter(|l| !after.labels.contains(l)) {
         queue(store, after.project_id, "label_remove", number, "", json!({"label": removed}), trusted);
     }
-    if after.state == IssueState::Done && before.state != IssueState::Done {
+    if after.state == IssueState::Done && before.state != IssueState::Done && !store.is_landed(after.id) {
         queue(store, after.project_id, "issue_state", number, "", json!({"state": "closed", "reason": "completed"}), trusted);
     }
 }
