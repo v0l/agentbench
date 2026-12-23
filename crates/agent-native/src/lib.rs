@@ -183,6 +183,9 @@ pub trait Io: Send + Sync {
         let answer = self.ask(question).await?;
         Ok(approval.from_answer(&answer, "user", agentbench_core::now_ms()))
     }
+    async fn approve_then(&self, approval: Approval, _tool: &str, _args: Value) -> Result<ApprovalDecision, String> {
+        self.approve(approval).await
+    }
     fn api(&self) -> &dyn Api;
 }
 

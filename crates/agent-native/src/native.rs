@@ -2879,6 +2879,9 @@ impl Io for Silent<'_> {
     async fn approve(&self, approval: agentbench_core::Approval) -> Result<agentbench_core::ApprovalDecision, String> {
         self.0.approve(approval).await
     }
+    async fn approve_then(&self, approval: agentbench_core::Approval, tool: &str, args: Value) -> Result<agentbench_core::ApprovalDecision, String> {
+        self.0.approve_then(approval, tool, args).await
+    }
     async fn ask_many(&self, questions: Vec<Question>) -> Result<Vec<String>, String> {
         self.0.ask_many(questions).await
     }
@@ -3989,8 +3992,10 @@ pub async fn gated(tool: &str, args: &Value, cx: &Context, io: &dyn Io) -> Resul
     if let Ok(approval) = serde_json::from_value::<agentbench_core::Approval>(detail["approval"].clone())
         && !approval.choices.is_empty()
     {
-        let decision = match io.approve(approval).await {
+        let grant = json!({ "tool": key, "project": project });
+        let decision = match io.approve_then(approval, "approve_action", grant).await {
             Ok(d) => d,
+            Err(why) if why.starts_with(crate::gate::STILL_OPEN) => return Err(why),
             Err(_) => return Err(e),
         };
         if !decision.choice.kind.allows() {
@@ -4046,7 +4051,7 @@ pub async fn confirm_project(args: &Value, cx: &Context, io: &dyn Io) -> Result<
     if let Ok(approval) = serde_json::from_value::<agentbench_core::Approval>(found["approval"].clone())
         && !approval.choices.is_empty()
     {
-        let decision = io.approve(approval).await?;
+        let decision = io.approve_then(approval, "grant_project", json!({ "project": target })).await?;
         if !decision.choice.kind.allows() {
             return Err(format!("the user did not allow starting a session in {name}"));
         }

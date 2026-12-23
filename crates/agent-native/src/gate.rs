@@ -1,6 +1,7 @@
 use agentbench_core::Automation;
 
 pub const PROPOSAL: &str = "proposal:";
+pub const STILL_OPEN: &str = "still open:";
 
 pub fn required(tool: &str) -> Option<Automation> {
     Some(match tool {
