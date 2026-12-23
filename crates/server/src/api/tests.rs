@@ -3017,3 +3017,16 @@ async fn edit_and_resend_replaces_the_message_text_and_the_next_request_keeps_th
     let at = messages.iter().position(|m| m == user).unwrap();
     assert_eq!(messages[..at].iter().filter(|m| m["role"] == "system").count(), 1, "the prefix up to the point is the system prompt only");
 }
+
+#[tokio::test]
+async fn a_merge_question_is_answered_while_its_chat_is_idle() {
+    let f = fixture();
+    let store = f.api.runner.store();
+    let (project, tree) = crate::store::testing::project(store, "/gh");
+    let chat = store.add_session(tree.id, "echo", "supervisor", None, None).unwrap().id;
+    let question = format!("{}{}-9-abc", crate::github::ship::ASK_PREFIX, project.id);
+    let body = serde_json::json!({"question": question, "answer": crate::github::ship::LEAVE});
+    let (status, said) = call(&f.app, "POST", &format!("/api/sessions/{chat}/answer"), Some(body), T).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{said}");
+    assert!(said.to_string().contains("no longer waiting"), "{said}");
+}
