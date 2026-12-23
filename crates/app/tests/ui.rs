@@ -4885,19 +4885,15 @@ fn two_servers(first: &Rig, second: &Rig) -> Harness<'static, App> {
 }
 
 fn two_servers_at(first: &Rig, second: &Rig, size: [f32; 2]) -> Harness<'static, App> {
-    let _build = build_lock();
-    let (a, b) = (first.url.clone(), second.url.clone());
-    Harness::builder().with_size(size).wgpu_setup(gpu_setup()).build_eframe(move |cc| {
-        let mut storage = Mem::default();
-        storage.0.insert("url".into(), a);
-        storage.0.insert("token".into(), TOKEN.into());
-        storage.0.insert("server_name".into(), "desktop".into());
-        let servers = serde_json::json!([
-            {"slot": 1, "name": "workstation", "url": b, "token": TOKEN}
-        ]);
-        storage.0.insert("servers".into(), servers.to_string());
-        App::new(&cc.egui_ctx, Some(&storage), None)
-    })
+    let servers = serde_json::json!([
+        {"slot": 1, "name": "workstation", "url": second.url, "token": TOKEN}
+    ]);
+    let storage = vec![
+        ("url".into(), first.url.clone()),
+        ("server_name".into(), "desktop".into()),
+        ("servers".into(), servers.to_string()),
+    ];
+    harness_cfg(storage, Cfg { size, ..Cfg::default() })
 }
 
 fn both_loaded(h: &Harness<'_, App>) -> bool {
