@@ -26,6 +26,11 @@ pub mod spawn;
 pub mod todo;
 pub mod testing {
     pub const LOADED_CEILING: std::time::Duration = std::time::Duration::from_secs(367);
+
+    pub fn polls() -> impl Iterator<Item = ()> {
+        let began = std::time::Instant::now();
+        std::iter::from_fn(move || (began.elapsed() < LOADED_CEILING).then_some(()))
+    }
 }
 pub mod toolkit;
 pub mod tools;

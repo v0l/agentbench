@@ -135,7 +135,7 @@ mod tests {
     }
 
     fn wait_for(t: &Terminals, text: &str) -> Screen {
-        for _ in 0..100 {
+        for _ in agent_core::testing::polls() {
             if let Some(s) = t.screen(id())
                 && s.rows.iter().any(|r| r.contains(text))
             {
@@ -161,7 +161,7 @@ mod tests {
         let s = t.screen(id()).unwrap();
         assert_eq!((s.height, s.width), (12, 50));
         t.write(id(), b"exit\n").unwrap();
-        for _ in 0..100 {
+        for _ in agent_core::testing::polls() {
             if !t.screen(id()).unwrap().alive {
                 break;
             }

@@ -670,10 +670,11 @@ pub fn until_label(h: &mut Harness<'_, App>, label: &str) {
 }
 
 pub fn click_until(h: &mut Harness<'_, App>, label: &str, what: &str, ok: impl Fn() -> bool) {
-    for _ in 0..8 {
+    for _ in agent_core::testing::polls() {
         until_label(h, label);
         h.get_by_label(label).click();
-        for _ in 0..20 {
+        let clicked = std::time::Instant::now();
+        while clicked.elapsed() < Duration::from_millis(600) {
             h.step();
             if ok() {
                 h.run_steps(3);

@@ -223,7 +223,7 @@ mod tests {
             .await
             .unwrap();
         assert!(r.status().is_success(), "{}", r.status());
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if store.session(session).unwrap().status == SessionStatus::Running {
                 break;
             }
@@ -346,7 +346,7 @@ mod tests {
     }
 
     async fn until(what: &str, mut done: impl FnMut() -> bool) {
-        for _ in 0..600 {
+        for _ in agent_core::testing::polls() {
             if done() {
                 return;
             }

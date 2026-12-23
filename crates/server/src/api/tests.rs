@@ -523,7 +523,7 @@ fn sid(v: &serde_json::Value) -> SessionId {
 }
 
 async fn settle(api: &Api, sid: SessionId) {
-    for _ in 0..200 {
+    for _ in agent_core::testing::polls() {
         if !api.runner.is_running(sid) {
             return;
         }
@@ -1728,7 +1728,7 @@ async fn a_chat_has_a_terminal_that_takes_input_and_shows_a_screen() {
         call(&f.app, "POST", &uri, Some(json!({"data": "echo $((20+22))ok\r"})), T).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     let mut seen = false;
-    for _ in 0..60 {
+    for _ in agent_core::testing::polls() {
         let (_, screen) = call(&f.app, "GET", &uri, None, T).await;
         if screen["rows"].to_string().contains("42ok") {
             seen = true;
@@ -1773,7 +1773,7 @@ async fn a_chats_background_commands_can_be_read_and_stopped() {
     )
     .unwrap();
     let mut text = String::new();
-    for _ in 0..50 {
+    for _ in agent_core::testing::polls() {
         let (_, list) = call(&app, "GET", &format!("/api/sessions/{id}/jobs"), None, T).await;
         text = list[0]["text"].as_str().unwrap_or_default().to_string();
         if text.contains("serving") {
@@ -2928,7 +2928,7 @@ async fn edit_and_resend_replaces_the_message_text_and_the_next_request_keeps_th
     let rows = store.messages(s.id, 0).unwrap();
     assert_eq!(rows[0].entry.text(), "changed-ask");
     assert_eq!(rows[0].rewound.as_deref(), Some(agentbench_core::REWOUND_HEAD));
-    for _ in 0..200 {
+    for _ in agent_core::testing::polls() {
         if !runner.is_running(s.id) {
             break;
         }

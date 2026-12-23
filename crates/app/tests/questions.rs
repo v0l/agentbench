@@ -413,13 +413,14 @@ fn allow_on_a_card_whose_approval_is_gone_removes_it_and_says_so_once() {
     }
     let notice = "that approval was already decided or closed";
     let mut shown = false;
-    for _ in 0..8 {
+    for _ in agent_core::testing::polls() {
         h.state_mut().inject_reply(agentbench::client::Reply::Approvals(stale.clone()));
         h.step();
         if let Some(card) = h.query_all_by_label("Allow once").next() {
             card.click();
         }
-        for _ in 0..20 {
+        let clicked = std::time::Instant::now();
+        while clicked.elapsed() < std::time::Duration::from_millis(600) {
             h.step();
             if h.state().notice().is_some_and(|(_, n)| n == notice) {
                 shown = true;

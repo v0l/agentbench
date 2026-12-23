@@ -3608,7 +3608,7 @@ mod tests {
     }
 
     async fn wait_idle(runner: &Runner, id: SessionId) -> Session {
-        for _ in 0..300 {
+        for _ in agent_core::testing::polls() {
             if !runner.is_running(id) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 return runner.store().session(id).unwrap();
@@ -3933,7 +3933,7 @@ mod tests {
             format!(r#"echo '{{"text":"working"}}'; (sleep 30; touch {marker}) & sleep 30"#);
         let (runner, s) = setup(script_agent("slow", &script));
         runner.send(&s, "x").unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(until(|| !runner.store().messages(s.id, 0).unwrap().iter().all(|m| matches!(m.entry, Entry::User { .. }))).await);
         assert!(runner.interrupt_by(s.id, StopBy::User));
         let done = wait_idle(&runner, s.id).await;
         assert_eq!(done.status, SessionStatus::Stopped);
@@ -4028,7 +4028,7 @@ mod tests {
             true
         }
         async fn run(&self, _turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
-            for _ in 0..200 {
+            for _ in agent_core::testing::polls() {
                 if let Some(steer) = io.steer() {
                     io.emit(Event::Steered { text: steer.text });
                     io.emit(Event::Done);
@@ -4070,7 +4070,7 @@ mod tests {
                 message: serde_json::json!({"role": "user", "content": turn.prompt}),
                 said: agentbench_core::Said::Typed { attachments: Vec::new(), from: Vec::new() },
             }]));
-            for _ in 0..200 {
+            for _ in agent_core::testing::polls() {
                 if let Some(steer) = io.steer() {
                     io.emit(Event::Steered { text: steer.text.clone() });
                     io.emit(Event::Sent(vec![agentbench_core::Sent {
@@ -4339,7 +4339,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(Steer { text: turn.prompt.into(), files: turn.files.to_vec() });
-            for _ in 0..200 {
+            for _ in agent_core::testing::polls() {
                 if let Some(steer) = io.steer() {
                     self.0.lock().unwrap().push(steer);
                     return Ok(());
@@ -4442,7 +4442,7 @@ mod tests {
         let (runner, s) = setup(Box::new(Asker));
         runner.send(&s, "pick").unwrap();
         let mut qid = None;
-        for _ in 0..100 {
+        for _ in agent_core::testing::polls() {
             tokio::time::sleep(Duration::from_millis(20)).await;
             if let Some(Entry::Question { id, .. }) = runner
                 .store()
@@ -4505,7 +4505,7 @@ mod tests {
         let (runner, s) = setup(Box::new(SecretAsker));
         runner.send(&s, "go").unwrap();
         let mut qid = None;
-        for _ in 0..100 {
+        for _ in agent_core::testing::polls() {
             tokio::time::sleep(Duration::from_millis(20)).await;
             qid =
                 runner.store().messages(s.id, 0).unwrap().into_iter().find_map(|m| match m.entry {
@@ -4564,7 +4564,7 @@ mod tests {
         let (runner, s) = setup(Box::new(Pair));
         runner.send(&s, "go").unwrap();
         let mut qid = None;
-        for _ in 0..100 {
+        for _ in agent_core::testing::polls() {
             tokio::time::sleep(Duration::from_millis(20)).await;
             if let Some(Entry::Questions { id, .. }) = runner
                 .store()
@@ -4738,7 +4738,7 @@ mod tests {
             let compacting = turn.prompt.starts_with("Summarise");
             if compacting {
                 io.emit(Event::Text { delta: "A summary.".into() });
-                for _ in 0..30 {
+                for _ in agent_core::testing::polls() {
                     if let Some(steer) = io.steer() {
                         self.0.lock().unwrap().push(format!("stolen: {}", steer.text));
                         return Ok(());
@@ -4790,7 +4790,7 @@ mod tests {
         }
         let (runner, s) = setup(Box::new(Shared(seen.clone())));
         runner.send(&s, "hello").unwrap();
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             let started =
                 runner.store().messages(s.id, 0).unwrap().iter().any(
                     |m| matches!(&m.entry, Entry::Notice { text } if text.contains("compacted")),
@@ -4993,7 +4993,6 @@ mod tests {
         let agent = Foldy::new(600, 0, &[100]);
         let (runner, s) = setup(Box::new(agent.clone()));
         runner.send(&s, "slow").unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(runner.fold_idle(i64::MAX / 2), 0);
         wait_idle(&runner, s.id).await;
         assert_eq!(agent.log(), ["turn: slow"]);
@@ -5006,7 +5005,7 @@ mod tests {
         let (runner, s) = idle_chat(&agent).await;
         assert_eq!(runner.fold_idle(s.updated_at + 240_000), 1);
         runner.send(&s, "later").unwrap();
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if agent.log().len() == 3 && !runner.is_running(s.id) {
                 break;
             }
@@ -5490,7 +5489,7 @@ mod tests {
         let gate = Arc::new(tokio::sync::Notify::new());
         let (runner, s) = setup(Box::new(Pacer(gate.clone())));
         runner.send(&s, "go").unwrap();
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if crate::quota::paused_until(runner.store(), s.id).is_some() {
                 break;
             }
@@ -5548,7 +5547,7 @@ mod tests {
     async fn paused_sleeper() -> (Runner, Session) {
         let (runner, s) = setup(Box::new(Sleeper(Default::default())));
         runner.send(&s, "go").unwrap();
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if crate::quota::paused_until(runner.store(), s.id).is_some() {
                 break;
             }
@@ -5612,7 +5611,7 @@ mod tests {
         let model = Model { url, model: "m".into(), ..Model::default() };
         let (runner, s) = setup(Box::new(Native::new(model.clone())));
         runner.send(&s, "go").unwrap();
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if crate::quota::paused_until(runner.store(), s.id).is_some() {
                 break;
             }
@@ -5963,7 +5962,7 @@ mod tests {
     }
 
     async fn title_becomes(runner: &Runner, id: SessionId, want: &str) -> bool {
-        for _ in 0..100 {
+        for _ in agent_core::testing::polls() {
             if runner.store().session(id).unwrap().title == want {
                 return true;
             }
@@ -6142,7 +6141,7 @@ mod tests {
 
         runner.send(&watched, "do it").unwrap();
         wait_idle(&runner, watched.id).await;
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if runner.store().messages(watcher.id, 0).unwrap().iter().any(
                 |m| matches!(&m.entry, Entry::User { text, .. } if text.contains("changed state to idle")),
             ) {
@@ -6195,7 +6194,7 @@ mod tests {
     }
 
     async fn until(mut f: impl FnMut() -> bool) -> bool {
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if f() {
                 return true;
             }
@@ -6686,7 +6685,7 @@ mod tests {
             .unwrap();
         let child: SessionId = out["session"].as_str().unwrap().parse().unwrap();
         wait_idle(&runner, child).await;
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if !store.messages(boss.id, 0).unwrap().is_empty() {
                 break;
             }
@@ -6909,7 +6908,7 @@ mod deferred_tests {
     }
 
     async fn idle(runner: &Runner, id: SessionId) {
-        for _ in 0..400 {
+        for _ in agent_core::testing::polls() {
             if !runner.is_running(id) {
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 if !runner.is_running(id) {
@@ -6922,7 +6921,7 @@ mod deferred_tests {
     }
 
     async fn started(r: &Rig, log: &Arc<Mutex<Vec<String>>>) {
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if !log.lock().unwrap().is_empty() {
                 return;
             }
@@ -7724,7 +7723,7 @@ mod deferred_tests {
             started(&r, &r.boss_log).await;
             let runner = r.runner.clone();
             let draining = tokio::spawn(async move { runner.drain(Duration::from_secs(5), None).await });
-            for _ in 0..100 {
+            for _ in agent_core::testing::polls() {
                 if r.runner.draining() {
                     break;
                 }
@@ -7754,7 +7753,7 @@ mod deferred_tests {
             started(&r, &r.boss_log).await;
             let runner = r.runner.clone();
             let draining = tokio::spawn(async move { runner.drain(Duration::from_secs(5), None).await });
-            for _ in 0..100 {
+            for _ in agent_core::testing::polls() {
                 if r.runner.draining() {
                     break;
                 }

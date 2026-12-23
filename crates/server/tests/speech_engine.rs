@@ -200,7 +200,7 @@ fn rig() -> Rig {
         let _ = agentbench_server::serve_agents_with(store, Vec::new(), None, listener, m, settings, engine_dir, std::future::pending()).await;
     });
     let r = Rig { url, token, seen, _dir: dir, _rt: rt };
-    for _ in 0..100 {
+    for _ in agent_core::testing::polls() {
         if std::net::TcpStream::connect(r.url.trim_start_matches("http://")).is_ok() {
             break;
         }

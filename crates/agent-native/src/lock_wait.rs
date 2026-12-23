@@ -120,7 +120,7 @@ pub(crate) mod tests {
 
     #[cfg(target_os = "linux")]
     pub(crate) async fn until(mut ok: impl FnMut() -> bool) -> bool {
-        for _ in 0..400 {
+        for _ in agent_core::testing::polls() {
             if ok() {
                 return true;
             }

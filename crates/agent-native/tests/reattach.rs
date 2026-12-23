@@ -14,7 +14,7 @@ fn place(root: &std::path::Path) -> Place {
 }
 
 async fn until(mut f: impl FnMut() -> bool) -> bool {
-    for _ in 0..200 {
+    for _ in agent_core::testing::polls() {
         if f() {
             return true;
         }
@@ -69,7 +69,7 @@ async fn a_build_cut_off_by_a_dead_link_is_reattached_with_its_output() {
     host.attach(mine);
     assert!(until(|| host.unreattached().is_empty()).await, "the call was not reattached");
     let mut recovered = Vec::new();
-    for _ in 0..200 {
+    for _ in agent_core::testing::polls() {
         recovered.extend(host.take_recovered());
         if !recovered.is_empty() {
             break;
@@ -110,7 +110,7 @@ async fn output_read_while_the_link_was_down_is_replayed_after_reattach() {
     });
     host.attach(mine);
     let mut recovered = Vec::new();
-    for _ in 0..200 {
+    for _ in agent_core::testing::polls() {
         recovered.extend(host.take_recovered());
         if !recovered.is_empty() {
             break;

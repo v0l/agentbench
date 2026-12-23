@@ -3920,7 +3920,7 @@ pub(crate) mod tests {
     }
 
     async fn idle(r: &Rig, sid: agentbench_core::SessionId) {
-        for _ in 0..400 {
+        for _ in agent_core::testing::polls() {
             if !r.ap.runner.is_running(sid) {
                 tokio::time::sleep(Duration::from_millis(60)).await;
                 return;
@@ -5238,7 +5238,7 @@ pub(crate) mod tests {
         passed(&r, sid).await;
         set_level(&r.store, r.project, Some(Automation::Ship));
         r.ap.tick();
-        for _ in 0..10 {
+        for _ in agent_core::testing::polls() {
             r.ap.tick();
             if std::fs::read_to_string(&log).unwrap_or_default().contains("pr create") {
                 break;
@@ -5300,7 +5300,7 @@ pub(crate) mod tests {
         let tree = r.store.worktree(r.store.session(sid).unwrap().worktree_id).unwrap();
         commit_in(&tree.path, "feature.txt");
         passed(&r, sid).await;
-        for _ in 0..10 {
+        for _ in agent_core::testing::polls() {
             r.ap.tick();
             if std::fs::read_to_string(&log).unwrap_or_default().contains("pr create") {
                 break;
@@ -5353,7 +5353,7 @@ pub(crate) mod tests {
         r.store.set_setting(&format!("{}{}", crate::finish::GATE_SETTING_PREFIX, r.project), "false && cargo test").unwrap();
         set_level(&r.store, r.project, Some(Automation::Ship));
         let told = || r.store.messages(sid, 0).unwrap().iter().any(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("The whole test run before the merge failed")));
-        for _ in 0..500 {
+        for _ in agent_core::testing::polls() {
             r.ap.tick();
             if told() {
                 break;
@@ -5405,7 +5405,7 @@ pub(crate) mod tests {
     }
 
     async fn settle(r: &Rig) {
-        for _ in 0..400 {
+        for _ in agent_core::testing::polls() {
             if r.store.workers().unwrap().iter().all(|w| !r.ap.runner.is_running(w.session)) {
                 tokio::time::sleep(Duration::from_millis(60)).await;
                 return;
@@ -5504,7 +5504,7 @@ pub(crate) mod tests {
     }
 
     async fn settle_session(r: &Rig, id: agentbench_core::SessionId) {
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if !r.ap.runner.is_running(id) {
                 break;
             }
@@ -6148,7 +6148,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         settle(&r).await;
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if !r.ap.runner.is_running(mine.id) {
                 break;
             }
@@ -6175,7 +6175,7 @@ pub(crate) mod tests {
         r.ap.tick();
         let session = r.store.session(sid).unwrap();
         r.ap.runner.send(&session, "hold on").unwrap();
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if r.ap.runner.is_running(sid) {
                 break;
             }
@@ -6620,7 +6620,7 @@ pub(crate) mod tests {
     }
 
     async fn until_s(mut f: impl FnMut() -> bool) -> bool {
-        for _ in 0..400 {
+        for _ in agent_core::testing::polls() {
             if f() {
                 return true;
             }
@@ -6638,7 +6638,7 @@ pub(crate) mod tests {
         let sid = r.store.workers().unwrap()[0].session;
         assert!(until_s(|| r.store.session(sid).unwrap().status == SessionStatus::Running).await);
         assert!(r.ap.runner.interrupt_by(sid, crate::runner::StopBy::User));
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if !r.ap.runner.is_running(sid) {
                 break;
             }
@@ -6680,7 +6680,7 @@ pub(crate) mod tests {
         assert!(r.store.workers().unwrap().is_empty(), "given up on");
         assert_eq!(r.store.issue(a).unwrap().state, IssueState::Todo);
         assert!(r.store.comments(a).unwrap().iter().any(|c| c.body.contains("stopped after 2 nudges")));
-        for _ in 0..100 {
+        for _ in agent_core::testing::polls() {
             if !r.ap.runner.is_running(sid) {
                 break;
             }
@@ -7057,7 +7057,12 @@ pub(crate) mod tests {
         r.ap.tick_at(t + 14 * 60_000);
         assert_eq!(dirty_reports(&r).await.len(), 1);
         r.ap.tick_at(t + 16 * 60_000);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        for _ in agent_core::testing::polls() {
+            if dirty_reports(&r).await.len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert_eq!(dirty_reports(&r).await.len(), 2, "{:?} {:?}", feed(&r), said_to_boss(&r));
     }
 
@@ -8001,7 +8006,7 @@ pub(crate) mod tests {
         r.ap.tick();
         let w = r.store.workers().unwrap().remove(0);
         let tree = r.store.worktree(r.store.session(w.session).unwrap().worktree_id).unwrap();
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if agentbench_core::shown(&r.store.messages(w.session, 0).unwrap()).iter().any(|m| matches!(m.entry, Entry::User { .. })) {
                 break;
             }

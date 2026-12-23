@@ -2155,7 +2155,7 @@ fn slash_lists_prompt_templates_with_their_description() {
     until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     type_in_composer(&mut h, 800.0, 730.0, "/zzb");
     let mut seen = false;
-    for _ in 0..100 {
+    for _ in agent_core::testing::polls() {
         h.run_steps(2);
         std::thread::sleep(std::time::Duration::from_millis(50));
         if h.state().prompt_names(session.project_id).contains(&"zzbrief".to_string()) {
@@ -4796,7 +4796,7 @@ fn the_issue_detail_lists_dependencies_and_edits_them() {
     h.state_mut().open_issue(mid);
     h.state_mut().open_issue_pane(mid);
     h.run_steps(3);
-    for _ in 0..80 {
+    for _ in agent_core::testing::polls() {
         h.run_steps(1);
         if h.query_all_by_label_contains(&format!("#{base} (doing)")).count() >= 1 {
             break;
@@ -5959,7 +5959,7 @@ fn a_listed_board_reads_at_phone_width_and_an_issue_opens_with_its_body() {
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().show_board();
         let tag = format!("{:?}", size);
-        for _ in 0..80 {
+        for _ in agent_core::testing::polls() {
             h.run_steps(1);
             if h.query_all_by_label_contains("backlog 100").count() >= 1 {
                 break;
@@ -5968,7 +5968,7 @@ fn a_listed_board_reads_at_phone_width_and_an_issue_opens_with_its_body() {
         }
         assert!(h.query_all_by_label_contains("backlog 100").count() >= 1, "no tally at {tag}");
         h.query_all_by_label_contains("backlog 100").next().unwrap().click();
-        for _ in 0..80 {
+        for _ in agent_core::testing::polls() {
             h.run_steps(1);
             if h.query_all_by_label_contains("Card 1").count() >= 1 {
                 break;

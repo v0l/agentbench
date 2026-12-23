@@ -16,7 +16,23 @@ const NOTHING_HAPPENS_OR_TIMED: &[(&str, &str, &str)] = &[
         "assert_eq!(h.state().header_bottoms()[0], 0.0, \"the header painted before the fonts arrived\");",
         "asserts that nothing paints while the font scan is held by the test: no state can end the wait",
     ),
+    (
+        "client.rs",
+        "assert!(client.overview_state.lock().unwrap().0, \"released with the body not yet cached\");",
+        STAYS,
+    ),
+    ("runner.rs", "assert!(runner.is_running(s.id));", STAYS),
+    ("runner.rs", "assert!(runner.is_running(s.id), \"the model is still blocked\");", STAYS),
+    ("runner.rs", "assert!(runner.is_running(worker.id));", STAYS),
+    ("runner.rs", "assert_eq!(runner.store().session(s.id).unwrap().title, \"t\");", STAYS),
+    ("runner.rs", "assert_eq!(r.store.session(r.worker.id).unwrap().status, SessionStatus::Stopped);", STAYS),
+    ("runner.rs", "assert_eq!(r.store.session(r.worker.id).unwrap().stopped_by.as_deref(), Some(\"supervisor\"));", STAYS),
+    ("runner.rs", "assert_eq!(r.store.session(r.worker.id).unwrap().stopped_by.as_deref(), Some(expected));", STAYS),
+    ("runner.rs", "assert_eq!(r.store.session(r.worker.id).unwrap().stopped_by.as_deref(), Some(\"user\"));", STAYS),
+    ("git.rs", "for _ in 0..3 {", "retries a git command that must succeed; it is not a wait for state"),
 ];
+
+const STAYS: &str = "asserts that a state already reached did not change: a slower host cannot make it false";
 
 fn allowed(file: &str, source_line: &str) -> bool {
     NOTHING_HAPPENS_OR_TIMED.iter().any(|(f, text, _)| *f == file && source_line.trim() == *text)
@@ -101,6 +117,23 @@ fn fixed_sleep_then_expect(source: &str) -> Vec<usize> {
         .collect()
 }
 
+fn loop_body<'a>(lines: &[&'a str], i: usize) -> Vec<&'a str> {
+    let indent = lines[i].len() - lines[i].trim_start().len();
+    lines[i + 1..].iter().take_while(|l| l.trim().is_empty() || l.len() - l.trim_start().len() > indent).copied().collect()
+}
+
+fn leaves(body: &[&str]) -> bool {
+    body.iter().any(|l| l.contains("break") || l.contains("return"))
+}
+
+fn polls_that_never_leave(source: &str) -> Vec<usize> {
+    let lines: Vec<&str> = source.lines().collect();
+    (0..lines.len())
+        .filter(|&i| lines[i].trim_start().starts_with("for _ in agent_core::testing::polls()") && !leaves(&loop_body(&lines, i)))
+        .map(|i| i + 1)
+        .collect()
+}
+
 fn counted_polls(source: &str) -> Vec<usize> {
     let lines: Vec<&str> = source.lines().collect();
     (0..lines.len())
@@ -109,12 +142,25 @@ fn counted_polls(source: &str) -> Vec<usize> {
             if !head.starts_with("for _ in 0..") || !head.ends_with('{') {
                 return false;
             }
-            let indent = lines[i].len() - head.len();
-            let body: Vec<&str> = lines[i + 1..].iter().take_while(|l| l.trim().is_empty() || l.len() - l.trim_start().len() > indent).copied().collect();
-            body.iter().any(|l| l.contains("sleep(")) && body.iter().any(|l| l.contains("break") || l.contains("return"))
+            let body = loop_body(&lines, i);
+            body.iter().any(|l| l.contains("sleep(")) && leaves(&body)
         })
         .map(|i| i + 1)
         .collect()
+}
+
+fn test_code(path: &Path, source: &str) -> String {
+    let name = path.file_name().unwrap().to_string_lossy();
+    let whole = path.components().any(|c| c.as_os_str() == "tests") || name.ends_with("tests.rs");
+    let mut inside = whole;
+    source
+        .lines()
+        .map(|l| {
+            inside |= l.starts_with("mod tests") || l.starts_with("#[cfg(test)]") || l.starts_with("#[cfg(all(test");
+            if inside { l } else { "" }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
@@ -147,7 +193,7 @@ fn offenders(files: &[PathBuf], scan: fn(&str) -> Vec<usize>) -> Vec<String> {
         let name = file.file_name().unwrap().to_string_lossy().to_string();
         let source = std::fs::read_to_string(file).unwrap();
         let lines: Vec<&str> = source.lines().collect();
-        for line in scan(&source) {
+        for line in scan(&test_code(file, &source)) {
             if !allowed(&name, lines[line - 1]) {
                 bad.push(format!("{}:{line}", file.display()));
             }
@@ -180,8 +226,14 @@ fn no_test_expects_something_to_have_happened_after_a_fixed_sleep() {
 
 #[test]
 fn no_test_gives_up_after_a_counted_number_of_sleeps() {
-    let bad = offenders(&crate_files(&["tests"]), counted_polls);
+    let bad = offenders(&crate_files(&["src", "tests"]), counted_polls);
     assert!(bad.is_empty(), "poll up to LOADED_CEILING instead of a counted loop:\n{}", bad.join("\n"));
+}
+
+#[test]
+fn no_poll_runs_to_the_ceiling_without_a_way_out() {
+    let bad = offenders(&crate_files(&["src", "tests"]), polls_that_never_leave);
+    assert!(bad.is_empty(), "a polls() loop must break or return:\n{}", bad.join("\n"));
 }
 
 #[test]

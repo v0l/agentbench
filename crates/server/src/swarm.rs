@@ -623,7 +623,7 @@ mod tests {
         }
 
         pub(super) async fn settled(&self) {
-            for _ in 0..500 {
+            for _ in agent_core::testing::polls() {
                 if self.store.sessions().unwrap().iter().all(|s| !s.status.busy() && !self.runner.is_running(s.id)) {
                     return;
                 }
@@ -769,7 +769,7 @@ mod tests {
         let r = rig(r#"p=$(cat); case "$p" in one*|two*) echo "$p" > shared.txt; sleep 3;; esac; echo '{"text":"done"}'"#);
         let out = r.call("start_children", json!({"children": [{"prompt": "one"}, {"prompt": "two"}]})).unwrap();
         let ids = ids(&out);
-        for _ in 0..500 {
+        for _ in agent_core::testing::polls() {
             if ids.iter().all(|id| Path::new(&r.tree(*id).path).join("shared.txt").is_file()) {
                 break;
             }

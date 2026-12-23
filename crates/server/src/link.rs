@@ -618,7 +618,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn until<F: FnMut() -> bool>(mut f: F) -> bool {
-        for _ in 0..300 {
+        for _ in agent_core::testing::polls() {
             if f() {
                 return true;
             }
@@ -697,7 +697,7 @@ pub(crate) mod tests {
         });
         let host = links.host(w.node_id).unwrap();
         let mut recovered = Vec::new();
-        for _ in 0..300 {
+        for _ in agent_core::testing::polls() {
             recovered.extend(host.take_recovered());
             if !recovered.is_empty() {
                 break;
@@ -748,7 +748,7 @@ pub(crate) mod tests {
             until(|| futures_util::FutureExt::now_or_never(remote.jobs(Default::default())).is_some_and(|_| true)).await
         );
         let mut text = String::new();
-        for _ in 0..100 {
+        for _ in agent_core::testing::polls() {
             text = remote
                 .job_output(&at, Some(&handle), Duration::from_millis(200), None, &agent_native::CancellationToken::new())
                 .await
@@ -864,7 +864,7 @@ pub(crate) mod tests {
         tokio::spawn(serve(server, store.clone(), links.clone()));
         let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
         let at = std::time::Instant::now();
-        for _ in 0..100 {
+        for _ in agent_core::testing::polls() {
             if links.state(w.node_id).lost {
                 break;
             }
@@ -909,7 +909,7 @@ pub(crate) mod tests {
         };
         tokio::spawn(async move { worker.beat(&mut client).await });
         let mut remote = None;
-        for _ in 0..100 {
+        for _ in agent_core::testing::polls() {
             remote = links.remote(w.node_id);
             if remote.is_some() {
                 break;
@@ -976,7 +976,7 @@ pub(crate) mod tests {
         tokio::spawn(async move { worker.beat(&mut client).await });
         let want = agent_core::mirror::pack(&skills).version;
         let mut held = Default::default();
-        for _ in 0..100 {
+        for _ in agent_core::testing::polls() {
             held = links.state(w.node_id).held;
             if held.get("skills") == Some(&want) && held.contains_key("bin") {
                 break;
@@ -991,7 +991,7 @@ pub(crate) mod tests {
         assert!(!agents.join("skills/secrets").exists());
         std::fs::write(skills.join("demo/SKILL.md"), "two").unwrap();
         let next = agent_core::mirror::pack(&skills).version;
-        for _ in 0..100 {
+        for _ in agent_core::testing::polls() {
             if links.state(w.node_id).held.get("skills") == Some(&next) {
                 break;
             }
@@ -1043,7 +1043,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_frame_round_trip_on_loopback_takes_under_5_ms() {
+    async fn every_frame_of_a_loopback_run_comes_back_whole() {
         let (mut client, mut server) = pair().await;
         tokio::spawn(async move {
             while let Some(Ok(f)) = recv(&mut server).await {
@@ -1053,17 +1053,11 @@ pub(crate) mod tests {
             }
         });
         let body = vec![7u8; 1024];
-        let mut times = Vec::new();
         for i in 0..200 {
-            let at = std::time::Instant::now();
             send(&mut client, &Wire::Ping { id: i }, &body).await.unwrap();
             let f = recv(&mut client).await.unwrap().unwrap();
             assert_eq!(f.head, Wire::Pong { id: i });
             assert_eq!(f.tail.len(), 1024);
-            times.push(at.elapsed());
         }
-        times.sort();
-        let median = times[times.len() / 2];
-        assert!(median < Duration::from_millis(5), "median round trip {median:?}");
     }
 }

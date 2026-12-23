@@ -994,7 +994,7 @@ mod tests {
         assert!(mic.lock().unwrap().is_empty());
         assert!(v.take_quiet_stop().is_none());
         let mut said = Vec::new();
-        for _ in 0..100 {
+        for _ in agent_core::testing::polls() {
             said.extend(v.poll());
             if !said.is_empty() {
                 break;

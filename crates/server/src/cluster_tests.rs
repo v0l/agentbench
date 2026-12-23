@@ -56,7 +56,7 @@ fn worker(home: &std::path::Path, link: &str) -> Worker {
 }
 
 async fn until<F: std::future::Future<Output = bool>>(mut f: impl FnMut() -> F) -> bool {
-    for _ in 0..150 {
+    for _ in agent_core::testing::polls() {
         if f().await {
             return true;
         }

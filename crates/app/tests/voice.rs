@@ -97,7 +97,7 @@ fn a_spoken_take_reaches_the_supervisor_and_its_reply_is_spoken_back() {
         h.state().transcript_talk(sid).iter().any(|l| l.starts_with("assistant: "))
     });
     let mut spoken: Vec<String> = Vec::new();
-    for _ in 0..200 {
+    for _ in agent_core::testing::polls() {
         spoken.extend(std::mem::take(&mut h.state_mut().voice_test_spoken()));
         if spoken.len() >= 2 {
             break;

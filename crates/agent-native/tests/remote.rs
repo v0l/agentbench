@@ -370,7 +370,7 @@ async fn a_background_job_runs_reads_until_a_pattern_is_killed_and_is_listed() {
     let out = remote.job_output(&place, Some(&handle), Duration::from_secs(10), Some("serving"), &stop).await.unwrap();
     assert!(out.contains("serving") && out.contains("still running"), "{out}");
     let mut listed = Vec::new();
-    for _ in 0..50 {
+    for _ in agent_core::testing::polls() {
         listed = remote.jobs(session()).await;
         if listed.iter().any(|j| j.text.contains("serving")) {
             break;
@@ -384,7 +384,7 @@ async fn a_background_job_runs_reads_until_a_pattern_is_killed_and_is_listed() {
     let killed = remote.job_kill(&place, &handle).await.unwrap();
     assert!(!killed.is_empty());
     let mut after = Vec::new();
-    for _ in 0..50 {
+    for _ in agent_core::testing::polls() {
         after = remote.jobs(session()).await;
         if after.iter().all(|j| !j.running) {
             break;

@@ -39,7 +39,7 @@ fn alive(pid: u32) -> bool {
 }
 
 fn gone(pid: u32) -> bool {
-    for _ in 0..100 {
+    for _ in agent_core::testing::polls() {
         if !alive(pid) {
             return true;
         }
@@ -65,7 +65,7 @@ fn mine() -> Vec<Proc> {
 }
 
 fn wait_for(root: &str, session: &str) -> u32 {
-    for _ in 0..100 {
+    for _ in agent_core::testing::polls() {
         let procs = mine();
         let slice = slice_name_in(root, session);
         if procs.iter().any(|p| p.cgroup.contains(&slice)) {

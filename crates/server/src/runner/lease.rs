@@ -140,7 +140,7 @@ mod tests {
     }
 
     async fn finished(r: &Rig) {
-        for _ in 0..400 {
+        for _ in agent_core::testing::polls() {
             if !r.runner.is_running(r.session.id) {
                 tokio::time::sleep(Duration::from_millis(40)).await;
                 if !r.runner.is_running(r.session.id) {
@@ -153,7 +153,7 @@ mod tests {
     }
 
     async fn started(r: &Rig) {
-        for _ in 0..400 {
+        for _ in agent_core::testing::polls() {
             if r.runner.is_running(r.session.id) && !r.seen.runs.lock().unwrap().is_empty() {
                 return;
             }

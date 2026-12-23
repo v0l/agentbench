@@ -1024,7 +1024,7 @@ mod tests {
         assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
         assert!(first.dirs.iter().all(|d| !d.sized) && second.dirs.iter().all(|d| !d.sized));
         drop(held);
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if sizer.idle() {
                 break;
             }
@@ -1046,7 +1046,7 @@ mod tests {
         build(&r.root, "zz-a", 1);
         build(&r.root, "zz-b", 1);
         report(&r.store, &ctx(&r, 0), &sizer);
-        for _ in 0..200 {
+        for _ in agent_core::testing::polls() {
             if sizer.idle() {
                 break;
             }
