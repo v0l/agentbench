@@ -15,7 +15,7 @@ static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn isolate() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| unsafe { std::env::set_var(cap::ROOT_SLICE_ENV, "agentbenchtest") });
+    ONCE.call_once(|| unsafe { std::env::set_var(cap::ROOT_SLICE_ENV, format!("agentbenchtest{}", std::process::id())) });
 }
 
 fn show(slice: &str, prop: &str) -> u64 {

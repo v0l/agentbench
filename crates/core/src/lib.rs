@@ -2870,6 +2870,7 @@ pub const CHANGE_KINDS: &[(&str, ChangeReaction)] = &[
     ("triage", ChangeReaction::RefetchOverview),
     ("pull_request", ChangeReaction::RefetchOverview),
     ("usage", ChangeReaction::RefetchOverview),
+    ("outbox", ChangeReaction::RefetchOverview),
 ];
 
 pub fn change_reaction(kind: &str) -> ChangeReaction {

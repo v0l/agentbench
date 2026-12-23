@@ -9,6 +9,9 @@ license.workspace = true
 [lib]
 name = "agentbench_server"
 
+[features]
+testing = []
+
 [dependencies]
 agentbench-core = { workspace = true, features = ["rusqlite", "pin"] }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }

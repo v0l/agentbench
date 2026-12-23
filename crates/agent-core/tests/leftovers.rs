@@ -4,10 +4,11 @@ use agent_core::jobs::scope;
 use agent_core::leftovers::{self, Proc, Tracker, slice_name_in};
 use std::collections::HashSet;
 use std::process::{Child, Command, Stdio};
+use std::sync::LazyLock;
 use std::time::Duration;
 
-const ROOT: &str = "ableftA";
-const OTHER: &str = "ableftB";
+static ROOT: LazyLock<String> = LazyLock::new(|| format!("ableftA{}", std::process::id()));
+static OTHER: LazyLock<String> = LazyLock::new(|| format!("ableftB{}", std::process::id()));
 
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -44,7 +45,7 @@ fn under_slice(root: &str, session: &str, marker: &str) -> Child {
 fn mine() -> Vec<Proc> {
     leftovers::read_procs()
         .into_iter()
-        .filter(|p| [ROOT, OTHER].iter().any(|r| p.cgroup.contains(&format!("/{r}.slice/")) || p.cgroup.contains(&format!("/{r}-"))))
+        .filter(|p| [&*ROOT, &*OTHER].iter().any(|r| p.cgroup.contains(&format!("/{r}.slice/")) || p.cgroup.contains(&format!("/{r}-"))))
         .collect()
 }
 
@@ -74,37 +75,37 @@ fn stop_all(sessions: &[(&str, &str)]) {
 #[test]
 fn closing_a_session_stops_only_its_own_slice_and_not_a_prefix_sibling() {
     let Some(_g) = guard() else { return };
-    let mut closed = under_slice(ROOT, "ab12", "7001.1");
-    let mut prefixed = under_slice(ROOT, "ab123", "7002.1");
-    let mut other_root = under_slice(OTHER, "ab12", "7003.1");
-    let (c, p, o) = (wait_for(ROOT, "ab12"), wait_for(ROOT, "ab123"), wait_for(OTHER, "ab12"));
-    leftovers::stop_session_in(&mine(), "ab12", ROOT);
+    let mut closed = under_slice(&ROOT, "ab12", "7001.1");
+    let mut prefixed = under_slice(&ROOT, "ab123", "7002.1");
+    let mut other_root = under_slice(&OTHER, "ab12", "7003.1");
+    let (c, p, o) = (wait_for(&ROOT, "ab12"), wait_for(&ROOT, "ab123"), wait_for(&OTHER, "ab12"));
+    leftovers::stop_session_in(&mine(), "ab12", &ROOT);
     assert!(gone(c), "the closed session's process is stopped");
     assert!(alive(p), "a session whose id extends this one is untouched");
     assert!(alive(o), "the same id under another root is untouched");
-    stop_all(&[(ROOT, "ab123"), (OTHER, "ab12")]);
+    stop_all(&[(&ROOT, "ab123"), (&OTHER, "ab12")]);
     let _ = (closed.wait(), prefixed.wait(), other_root.wait());
 }
 
 #[test]
 fn the_sweep_waits_for_two_sightings_and_only_stops_closed_slices() {
     let Some(_g) = guard() else { return };
-    let mut closed = under_slice(ROOT, "gone1", "7011.1");
-    let mut live = under_slice(ROOT, "live1", "7012.1");
-    let mut other = under_slice(OTHER, "gone1", "7013.1");
-    let (c, l, o) = (wait_for(ROOT, "gone1"), wait_for(ROOT, "live1"), wait_for(OTHER, "gone1"));
-    let known: HashSet<String> = [slice_name_in(ROOT, "live1")].into();
+    let mut closed = under_slice(&ROOT, "gone1", "7011.1");
+    let mut live = under_slice(&ROOT, "live1", "7012.1");
+    let mut other = under_slice(&OTHER, "gone1", "7013.1");
+    let (c, l, o) = (wait_for(&ROOT, "gone1"), wait_for(&ROOT, "live1"), wait_for(&OTHER, "gone1"));
+    let known: HashSet<String> = [slice_name_in(&ROOT, "live1")].into();
     let tracker = Tracker::default();
-    let first = leftovers::sweep_with(&mine(), ROOT, &known, &[], &[], &tracker);
+    let first = leftovers::sweep_with(&mine(), &ROOT, &known, &[], &[], &tracker);
     assert!(first.is_empty(), "one sighting kills nothing: {first:?}");
     assert!(alive(c));
-    let lines = leftovers::sweep_with(&mine(), ROOT, &known, &[], &[], &tracker);
+    let lines = leftovers::sweep_with(&mine(), &ROOT, &known, &[], &[], &tracker);
     assert!(gone(c));
     assert!(alive(l), "a known session is never touched");
     assert!(alive(o), "a slice under another root is never touched");
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("stopped 1 leftover process of closed session gone1"), "{lines:?}");
-    stop_all(&[(ROOT, "live1"), (OTHER, "gone1")]);
+    stop_all(&[(&ROOT, "live1"), (&OTHER, "gone1")]);
     let _ = (closed.wait(), live.wait(), other.wait());
 }
 

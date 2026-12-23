@@ -1615,6 +1615,9 @@ impl Store {
             tracing::debug!("pragma {name} = {value}: {why}");
             conn.pragma_update(None, &name, &value)?;
         }
+        if cfg!(any(test, feature = "testing")) {
+            conn.pragma_update(None, "synchronous", "OFF")?;
+        }
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if (version.max(0) as usize) < SCHEMA.len() {
             Store::archive_legacy_notes(&conn, dir)?;
@@ -2787,7 +2790,9 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?5)",
             params![new.project_id, new.kind, new.payload, new.status, t, new.asked_by, new.trusted, new.number, new.text],
         )?;
-        Ok(db.last_insert_rowid())
+        let id = db.last_insert_rowid();
+        Store::changed(&db, "outbox", id)?;
+        Ok(id)
     }
 
     pub fn outbox_transition(&self, id: Id, from: &[&str], to: &str, text: Option<&str>) -> Result<bool> {
@@ -2802,6 +2807,7 @@ impl Store {
             "UPDATE outbox SET status = ?2, text = COALESCE(?3, text), updated_at = ?4 WHERE id = ?1 AND status = ?5",
             params![id, to, text, now(), current],
         )?;
+        Store::changed(&db, "outbox", id)?;
         Ok(true)
     }
 
@@ -2814,11 +2820,12 @@ impl Store {
         attempts: i64,
         next_at: i64,
     ) -> Result<()> {
-        self.db().execute(
+        let db = self.db();
+        db.execute(
             "UPDATE outbox SET status = ?2, external_id = COALESCE(?3, external_id), error = ?4, attempts = ?5, next_at = ?6, updated_at = ?7 WHERE id = ?1",
             params![id, status, external_id, error, attempts, next_at, now()],
         )?;
-        Ok(())
+        Store::changed(&db, "outbox", id)
     }
 
     pub fn outbox_set_approver(&self, id: Id, by: &str) -> Result<()> {
@@ -5615,6 +5622,35 @@ mod tests {
         s.prune_changes(day).unwrap();
         assert_eq!(s.cursor().unwrap(), cursor, "the newest row stays so the next id is never reused");
         assert_eq!(s.changes_since(0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn every_outbox_write_the_window_shows_moves_the_change_cursor() {
+        let s = Store::memory().unwrap();
+        let (p, _) = project(&s, "/r");
+        let mut seen = s.cursor().unwrap();
+        let mut moved = |what: &str| {
+            let now = s.cursor().unwrap();
+            assert!(now > seen, "{what} left the cursor at {seen}");
+            seen = now;
+        };
+        let id = s
+            .outbox_insert(&NewOutbox {
+                project_id: p.id,
+                kind: "comment".into(),
+                payload: "{}".into(),
+                status: "pending".into(),
+                asked_by: "user".into(),
+                trusted: true,
+                number: 1,
+                text: "hi".into(),
+            })
+            .unwrap();
+        moved("a new row");
+        assert!(s.outbox_transition(id, &["pending"], "approved", None).unwrap());
+        moved("a transition");
+        s.outbox_result(id, "done", None, None, 1, 0).unwrap();
+        moved("a send result");
     }
 
     #[test]

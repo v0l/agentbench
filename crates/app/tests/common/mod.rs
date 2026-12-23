@@ -332,8 +332,12 @@ fn beat() {
     }
 }
 
+fn on_hardware() -> bool {
+    std::env::var_os("AGENTBENCH_UI_TESTS_HARDWARE").is_some()
+}
+
 fn hold_gpu_lock() {
-    if std::env::var_os("AGENTBENCH_UI_LOCK_INHERITED").is_some() {
+    if !on_hardware() || std::env::var_os("AGENTBENCH_UI_LOCK_INHERITED").is_some() {
         return;
     }
     UI_LOCK.get_or_init(|| {
@@ -358,7 +362,7 @@ fn shared_gpu_setup() -> eframe::egui_wgpu::WgpuSetup {
     hold_gpu_lock();
     agent_ui::testing::shared_gpu_setup(|new| {
         new.instance_descriptor.backends = eframe::egui_wgpu::wgpu::Backends::VULKAN;
-        if std::env::var_os("AGENTBENCH_UI_TESTS_HARDWARE").is_none() {
+        if !on_hardware() {
             new.native_adapter_selector = Some(std::sync::Arc::new(|adapters, _| {
                 adapters
                     .iter()

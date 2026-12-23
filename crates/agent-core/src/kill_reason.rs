@@ -222,7 +222,7 @@ mod tests {
         user(&["start", &slice]);
         user(&["set-property", "--runtime", &slice, "MemoryMax=64M", "MemorySwapMax=0"]);
         let mut inner = Command::new("python3");
-        inner.args(["-c", "b = bytearray(300 << 20)"]);
+        inner.args(["-c", "import ctypes; ctypes.CDLL(None).prctl(41, 1, 0, 0, 0); b = bytearray(300 << 20)"]);
         let mut wrapped = scope::wrap_in(inner, 512, Some(&slice));
         let unit = unit_of(&wrapped);
         let status = wrapped.output().await.unwrap().status;
