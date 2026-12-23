@@ -13,7 +13,7 @@ fn alive(pid: i32) -> bool {
 }
 
 async fn gone(pid: i32) -> bool {
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + agent_core::testing::LOADED_CEILING;
     while alive(pid) {
         if Instant::now() > until {
             return false;
@@ -34,20 +34,20 @@ async fn grandchild(command: &str, limit: Duration, dropped_after: Duration) -> 
 
 #[tokio::test]
 async fn a_dropped_command_takes_what_it_started_with_it() {
-    let pid = grandchild("sleep 30 & echo $! > pid; wait", Duration::from_secs(60), Duration::from_millis(500)).await;
+    let pid = grandchild("sleep 600 & echo $! > pid; wait", Duration::from_secs(60), Duration::from_millis(500)).await;
     assert!(gone(pid).await, "sleep {pid} outlived the dropped command");
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_dropped_command_takes_a_child_with_its_own_group() {
-    let pid = grandchild("setsid sleep 30 & echo $! > pid; wait", Duration::from_secs(60), Duration::from_millis(500)).await;
+    let pid = grandchild("setsid sleep 600 & echo $! > pid; wait", Duration::from_secs(60), Duration::from_millis(500)).await;
     assert!(gone(pid).await, "sleep {pid} outlived the dropped command");
 }
 
 #[tokio::test]
 async fn a_timed_out_command_leaves_nothing_that_ignores_term() {
-    let command = "(trap '' TERM; exec sleep 30) >/dev/null 2>&1 & echo $! > pid; wait";
+    let command = "(trap '' TERM; exec sleep 600) >/dev/null 2>&1 & echo $! > pid; wait";
     let pid = grandchild(command, Duration::from_millis(500), Duration::from_secs(30)).await;
     assert!(gone(pid).await, "sleep {pid} outlived the timeout");
 }

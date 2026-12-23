@@ -6414,7 +6414,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_user_stop_of_a_session_tells_no_watchers_and_records_who_stopped_it() {
-        let script = r#"read p; sleep 5; echo '{"text":"late"}'"#;
+        let script = r#"read p; sleep 600; echo '{"text":"late"}'"#;
         let r = rig(script_agent("echo", script), true);
         r.store.add_watch(r.worker.id, r.boss.id).unwrap();
         r.runner.send(&r.worker, "go").unwrap();
@@ -6429,7 +6429,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_stop_by_the_supervisor_of_a_child_sends_the_supervisor_no_notice() {
-        let script = r#"read p; sleep 5; echo '{"text":"late"}'"#;
+        let script = r#"read p; sleep 600; echo '{"text":"late"}'"#;
         let r = rig(script_agent("echo", script), true);
         r.store.add_watch(r.worker.id, r.boss.id).unwrap();
         r.runner.send(&r.worker, "go").unwrap();
@@ -6451,7 +6451,7 @@ mod tests {
             (StopBy::NodeLost, "node_lost"),
         ];
         for (by, expected) in cases {
-            let r = rig(script_agent("echo", r#"read p; sleep 5; echo '{"text":"late"}'"#), true);
+            let r = rig(script_agent("echo", r#"read p; sleep 600; echo '{"text":"late"}'"#), true);
             r.store.add_watch(r.worker.id, r.boss.id).unwrap();
             r.runner.send(&r.worker, "go").unwrap();
             assert!(until(|| r.store.session(r.worker.id).unwrap().status == SessionStatus::Running).await, "{expected}");
@@ -6610,7 +6610,7 @@ mod tests {
         let sup_tree = store.main_worktree(sup.id).unwrap();
         let boss = store.add_session(sup_tree.id, "echo", "boss", None, None).unwrap();
         let worker = store.add_session(tree.id, "echo", "worker", None, None).unwrap();
-        let script = r#"read p; sleep 5; echo "{\"text\":\"late\"}""#;
+        let script = r#"read p; sleep 600; echo "{\"text\":\"late\"}""#;
         let runner = Runner::new(store.clone(), vec![script_agent("echo", script)]);
         runner.send(&worker, "slow").unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;

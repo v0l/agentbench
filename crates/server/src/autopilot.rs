@@ -6631,7 +6631,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_user_stop_of_a_worker_session_tells_nobody_and_starts_no_replacement() {
-        let r = rig(r#"read p; sleep 5; echo '{"text":"late"}'"#);
+        let r = rig(r#"read p; sleep 600; echo '{"text":"late"}'"#);
         let a = todo(&r, "a", 0, &[]);
         on(&r);
         r.ap.tick();
