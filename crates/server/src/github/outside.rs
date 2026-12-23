@@ -1,10 +1,11 @@
-use super::{ship::ships, ready};
+use super::{ship::{ships, since}, ready};
 use crate::store::Store;
 use agentbench_core::{Entry, GithubIssueRow, Id, Issue, IssueSource, IssueState, NewComment};
 
 const ASKED: &str = "asked";
 const WORK: &str = "work";
 const IGNORED: &str = "ignored";
+const OLD: &str = "old";
 const LINE_CHARS: usize = 160;
 
 fn key(issue: Id) -> String {
@@ -41,13 +42,17 @@ fn waiting(store: &Store, i: &Issue) -> bool {
         && answer(store, i.id).as_deref() == Some(ASKED)
 }
 
-pub fn raise(store: &Store, project: Id) {
-    if !ships(store, project) {
-        return;
+pub fn opened(store: &Store, project: Id, issue: Id, at: i64) {
+    if since(store, project).is_some_and(|since| at > 0 && at < since) {
+        let _ = store.set_setting(&key(issue), OLD);
     }
+}
+
+pub fn raise(store: &Store, project: Id) {
+    let Some(since) = since(store, project) else { return };
     let chat = crate::ledger::supervisor_of(store);
     for i in store.mirrored_issues(project).unwrap_or_default() {
-        if !i.trust.is_untrusted() || !open(i.state) || i.ready_by.is_some() || i.held.is_some() || answer(store, i.id).is_some() {
+        if !i.trust.is_untrusted() || !open(i.state) || i.ready_by.is_some() || i.held.is_some() || answer(store, i.id).is_some() || i.created_at < since {
             continue;
         }
         let _ = store.set_setting(&key(i.id), ASKED);
@@ -150,6 +155,7 @@ mod tests {
         let (p, _) = crate::store::testing::project(&store, "/tmp/gh-outside");
         let patch = ProjectPatch { tracker: Some(Tracker::Github { repo: "o/r".into() }), automation: Some(Some(Automation::Ship)), ..Default::default() };
         store.update_project(p.id, &patch).unwrap();
+        since(&store, p.id);
         (store, p.id)
     }
 
@@ -208,15 +214,19 @@ mod tests {
     #[test]
     fn ignore_keeps_it_out_and_below_ship_nothing_is_asked() {
         let (store, p) = setup();
-        let a = mirror(&store, p, 1, Trust::Untrusted, 1);
+        mirror(&store, p, 1, Trust::Untrusted, 1);
         store.update_project(p, &ProjectPatch { automation: Some(Some(Automation::Autowork)), ..Default::default() }).unwrap();
         raise(&store, p);
         assert!(!rows(&store, Some(p)).unwrap()[0].waiting);
         store.update_project(p, &ProjectPatch { automation: Some(Some(Automation::Ship)), ..Default::default() }).unwrap();
         raise(&store, p);
+        assert!(!rows(&store, Some(p)).unwrap()[0].waiting, "an issue from before ship level is not asked about");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let a = mirror(&store, p, 2, Trust::Untrusted, 1);
+        raise(&store, p);
         decide(&store, a, false).unwrap();
         raise(&store, p);
-        let row = rows(&store, Some(p)).unwrap().remove(0);
+        let row = rows(&store, Some(p)).unwrap().into_iter().find(|r| r.issue == a).unwrap();
         assert_eq!((row.waiting, row.here.as_str(), row.state), (false, "ignored by you", IssueState::Backlog));
     }
 }

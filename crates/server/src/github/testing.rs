@@ -40,7 +40,9 @@ case "$1 $2" in
   api*)
     case "$last" in
       */check-runs*) cat "$D/checks.json" ;;
-      */reviews) echo '{"id": 77}' ;;
+      user) echo '{"login": "me"}' ;;
+      */reviews) cat "$D/reviews.json" 2>/dev/null || echo '[]' ;;
+      */comments) cat "$D/comments.json" 2>/dev/null || echo '[]' ;;
       */pulls/*) cat "$D/pull.json" ;;
       *) echo '{"id": 1}' ;;
     esac ;;
@@ -172,6 +174,11 @@ impl Rig {
             self.store.set_ready(id, Some("approved"), Some("label"), None, 0).unwrap();
         }
         id
+    }
+
+    pub fn posts(&self) -> Vec<String> {
+        let calls = std::fs::read_to_string(self.dir.path().join("calls")).unwrap_or_default();
+        calls.lines().filter(|c| c.contains("--method POST") || c.starts_with("issue ")).map(str::to_string).collect()
     }
 
     pub fn reviews(&self) -> Vec<crate::store::OutboxItem> {
