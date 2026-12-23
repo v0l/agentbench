@@ -360,6 +360,9 @@ mod tests {
         let after = read_dir(&dir).unwrap();
         assert!(after.oom_kill > before, "{after:?} before {before}");
         let text = killed_note_in(&dir, Some(before), 200).expect("kill text");
+        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let _ = std::fs::remove_dir_all(PathBuf::from(runtime).join("systemd/user.control/ab-test.slice.d"));
+        }
         eprintln!("{text}");
         assert!(text.starts_with("killed by the kernel: the workers slice is out of memory"), "{text}");
     }

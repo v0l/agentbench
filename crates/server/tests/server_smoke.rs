@@ -14,6 +14,7 @@ struct Server {
     child: Child,
     base: String,
     token: String,
+    lines: mpsc::Receiver<String>,
     _dir: tempfile::TempDir,
 }
 
@@ -61,6 +62,10 @@ fn command(bin: &Path, dir: &Path) -> Command {
 }
 
 fn start(bin: &Path) -> Server {
+    start_with(bin, &[])
+}
+
+fn start_with(bin: &Path, env: &[(&str, std::ffi::OsString)]) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -81,6 +86,7 @@ fn start(bin: &Path) -> Server {
     assert!(!token.is_empty());
     let port = free_port();
     let mut child = command(bin, dir.path())
+        .envs(env.iter().map(|(k, v)| (*k, v)))
         .arg("--home")
         .arg(&home)
         .arg("--listen")
@@ -105,12 +111,12 @@ fn start(bin: &Path) -> Server {
             }
         });
     }
-    let mut server = Server { child, base: format!("http://127.0.0.1:{port}"), token, _dir: dir };
+    let mut server = Server { child, base: format!("http://127.0.0.1:{port}"), token, lines: rx, _dir: dir };
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut seen = Vec::new();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(left) {
+        match server.lines.recv_timeout(left) {
             Ok(line) if line.contains("listening on") => break,
             Ok(line) => seen.push(line),
             Err(_) => {
@@ -244,6 +250,55 @@ fn run_checks(bin: &Path) {
 }
 
 #[cfg(unix)]
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_over_hundreds_of_old_capped_slices_lifts_the_workers_slice_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let fake = tempfile::tempdir().unwrap();
+    let control = fake.path().join("systemd/user.control");
+    let cap = |unit: &str| {
+        let dir = control.join(format!("{unit}.d"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("50-MemoryMax.conf"), "[Slice]\nMemoryMax=18060673024\n").unwrap();
+        std::fs::write(dir.join("50-MemorySwapMax.conf"), "[Slice]\nMemorySwapMax=0\n").unwrap();
+    };
+    cap("agentbenchtest.slice");
+    for i in 0..500 {
+        cap(&format!("agentbenchtest-{i:032x}.slice"));
+    }
+    let systemctl = fake.path().join("systemctl");
+    let calls = fake.path().join("calls");
+    std::fs::write(
+        &systemctl,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> {calls}\n\
+             [ \"$2\" = list-units ] && printf '%s loaded active active x\\n' agentbenchtest.slice agentbenchtest-{live:032x}.slice\n\
+             [ \"$2\" = set-property ] || exit 0\nsleep 0.05\n\
+             for f in {control}/\"$4\".d/50-Memory*.conf; do sed -i 's/=.*/=infinity/' \"$f\"; done\n",
+            live = 7,
+            calls = calls.display(),
+            control = control.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path = fake.path().as_os_str().to_owned();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let s = start_with(&binary(), &[("PATH", path), ("XDG_RUNTIME_DIR", fake.path().into())]);
+    let root = control.join("agentbenchtest.slice.d/50-MemoryMax.conf");
+    wait_for("the workers slice to lose its cap", || {
+        std::fs::read_to_string(&root).is_ok_and(|t| t.contains("=infinity"))
+    });
+    wait_for("the log of what was looked at and lifted", || {
+        s.lines.try_iter().any(|l| l.contains("old memory caps") && l.contains("looked") && l.contains("501"))
+    });
+    let made = std::fs::read_to_string(&calls).unwrap_or_default();
+    let set: Vec<&str> = made.lines().filter_map(|l| l.strip_prefix("--user set-property --runtime ")?.split(' ').next()).collect();
+    assert_eq!(set, ["agentbenchtest.slice", &format!("agentbenchtest-{:032x}.slice", 7)], "the workers slice first, then only loaded ones");
+    assert_eq!(std::fs::read_dir(&control).unwrap().count(), 2, "old drop-ins of unloaded slices stay behind");
+}
+
 #[test]
 fn the_built_server_answers_every_gui_read_in_three_seconds() {
     run_checks(&binary());

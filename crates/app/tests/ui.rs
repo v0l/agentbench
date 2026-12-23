@@ -5326,6 +5326,7 @@ fn the_needs_you_question_fits_a_phone() {
             prompt: Some("pick".into()),
             ..Default::default()
         });
+        until_label(&mut h, "projects");
         h.get_by_label("projects").click();
         h.run_steps(3);
         until(&mut h, "the card", |h| h.query_by_label("Apache-2.0").is_some());
