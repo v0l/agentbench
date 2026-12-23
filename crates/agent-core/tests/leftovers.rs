@@ -20,11 +20,18 @@ impl Drop for Slices {
     }
 }
 
-fn guard() -> Option<(std::sync::MutexGuard<'static, ()>, scope::TrackedUnits, Slices)> {
+struct Guard {
+    _slices: Slices,
+    _units: scope::TrackedUnits,
+    _serial: std::sync::MutexGuard<'static, ()>,
+}
+
+fn guard() -> Option<Guard> {
     if !scope::available() {
         return None;
     }
-    Some((SERIAL.lock().unwrap_or_else(|e| e.into_inner()), scope::tracked_units(), Slices))
+    let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    Some(Guard { _slices: Slices, _units: scope::tracked_units(), _serial: serial })
 }
 
 fn alive(pid: u32) -> bool {
