@@ -738,6 +738,7 @@ fn agentbench_specs() -> Vec<Spec> {
                     "id": string("The worker session id"),
                     "action": json!({ "type": "string", "enum": ["continue", "message", "escalate"] }),
                     "text": string("For message: what the worker gets. For escalate: why"),
+                    "waive_gate": boolean("For message: true lets the worker finish on targeted tests (and clippy) without the whole project run; set it whenever the text tells it to stop the full runs. false restores the gate"),
                 }),
                 &["id", "action"],
             ),

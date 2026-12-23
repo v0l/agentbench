@@ -366,8 +366,8 @@ fn runs_from(entries: impl IntoIterator<Item = Entry>) -> Vec<Run> {
         let Entry::Tool { name, input, output, error, .. } = entry else { continue };
         let output = output.unwrap_or_default();
         let text = |key: &str| input.get(key).and_then(|v| v.as_str());
-        let edit = ["edit_file", "write_file", "replace_in_files"].iter().any(|n| name.eq_ignore_ascii_case(n));
-        if edit {
+        let edit = commands::is_edit_tool(&name);
+        if edit && changed_the_repo(&input, &output, error) {
             runs.push(Run { command: name.clone(), output: String::new(), failed: false, edit, running: false });
         }
         if name == "bash_output" {
@@ -406,6 +406,26 @@ fn runs_from(entries: impl IntoIterator<Item = Entry>) -> Vec<Run> {
         runs.push(Run { command: command.to_string(), output, failed, edit: false, running });
     }
     runs
+}
+
+fn changed_the_repo(input: &serde_json::Value, output: &str, error: bool) -> bool {
+    let text = |v: &serde_json::Value, key: &str| v.get(key).and_then(|v| v.as_str()).map(str::to_string);
+    let ran_then = text(input, "then").is_some_and(|then| output.contains(&format!("\n$ {then}\n")));
+    if error && !ran_then || output.starts_with("would replace ") || output.starts_with("no match for ") {
+        return false;
+    }
+    let files = input.get("files").and_then(|v| v.as_array()).into_iter().flatten();
+    let paths: Vec<String> = std::iter::once(input).chain(files).flat_map(|v| ["path", "file_path", "filePath", "file", "notebook_path", "to"].iter().filter_map(move |k| text(v, k))).collect();
+    paths.is_empty() || !paths.iter().all(|p| outside_any_repo(p))
+}
+
+fn outside_any_repo(path: &str) -> bool {
+    let path = match path.strip_prefix("~/").zip(std::env::var_os("HOME")) {
+        Some((rest, home)) => Path::new(&home).join(rest),
+        None => Path::new(path).to_path_buf(),
+    };
+    let known_here = path.starts_with(std::env::temp_dir()) || path.parent().is_some_and(Path::is_dir);
+    path.is_absolute() && known_here && !path.ancestors().any(|a| a.join(".git").exists())
 }
 
 fn is_red(output: &str) -> bool {

@@ -5687,6 +5687,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_check_in_message_can_waive_the_gate() {
+        let (r, _a, sid) = finished_worker_with(DONE, true).await;
+        r.store.set_parent(sid, r.boss).unwrap();
+        settle_session(&r, sid).await;
+        let check_in = |waive: bool| {
+            let args = serde_json::json!({"id": sid.to_string(), "action": "message", "text": "quote the changed crates' tests and end", "waive_gate": waive});
+            r.ap.runner.tools().call("check_in", &args, r.boss.unwrap())
+        };
+        check_in(true).unwrap();
+        assert!(crate::finish::gate_waived(&r.store, sid));
+        settle_session(&r, sid).await;
+        check_in(false).unwrap();
+        assert!(!crate::finish::gate_waived(&r.store, sid));
+    }
+
+    #[tokio::test]
     async fn a_done_with_the_gate_run_reaches_the_supervisor_with_the_gate_checked() {
         let (r, _a, sid) = finished_worker_with(DONE, true).await;
         gate_run(&r, sid);
