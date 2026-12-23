@@ -7274,6 +7274,20 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn markup_beside_a_real_call_is_dropped_and_the_call_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, _) = stub(vec![
+            vec![say("Listing.\n<｜DSML｜ oops"), call("c1", "bash", json!({"command": "true"}))],
+            vec![say("built it")],
+        ]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        assert_eq!(streamed(&io), "Listing.\nbuilt it");
+        assert!(io.events().iter().any(|e| matches!(e, Event::ToolEnd { error: false, .. })));
+    }
+
+    #[tokio::test]
     async fn a_model_that_only_thinks_is_asked_again_then_reported() {
         let dir = tempfile::tempdir().unwrap();
         let (url, _) = stub(vec![vec![thought("hmm")]; 1 + RETRIES as usize]);
