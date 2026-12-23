@@ -374,7 +374,7 @@ Before any edit, read context, then plan the steps.\n\n\
 2. Plan the implementation steps with `todo_write` before the first edit. Each step is one coherent change that can be committed and checked on its own, with the files it touches named. A one line fix is a one item list.\n\
 3. Work the list one step at a time: failing test first, make the change, run the narrow test, commit, tick the item. If a step turns out to need more steps, add them to the list; do not fold them into the step in hand.\n\
 4. Decide once, then write. The plan is the steps, not a design document. Pick the simplest approach that satisfies the tests and record open questions as later items, not blockers. The first non-read-only call must come within 10 calls after the plan.\n\
-5. Run the full suite once at the end, narrow tests while working.\n\
+5. Run the project's finish gate once at the end, narrow tests while working. On a Rust workspace `agentbench gate-scope` names the crates it needs.\n\
 </planning>";
 
 const ORCHESTRATION: &str = "<orchestration>\n\
