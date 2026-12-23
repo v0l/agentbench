@@ -231,6 +231,13 @@ pub fn slice_name(session: &str) -> String {
     format!("{}-{id}.slice", root_slice())
 }
 
+pub const MERGE_GATE_SLICE: &str = "merge-gate";
+
+pub fn server_slice_names() -> Vec<String> {
+    [MERGE_GATE_SLICE].iter().map(|s| slice_name(s)).collect()
+}
+
+
 #[cfg(target_os = "linux")]
 fn set_max(slice: &str, mb: u64) {
     let _ = std::process::Command::new("systemctl")
@@ -336,6 +343,13 @@ mod tests {
 
     const MEMINFO: &str = "MemTotal:       65000000 kB\nMemAvailable:   40000000 kB\n";
     const GB: u64 = 1 << 30;
+
+    #[test]
+    fn the_server_slices_are_named_slices_and_include_the_merge_gate() {
+        let names = server_slice_names();
+        assert!(names.contains(&slice_name(MERGE_GATE_SLICE)), "{names:?}");
+        assert!(names.iter().all(|n| n.ends_with(".slice")), "{names:?}");
+    }
 
     #[test]
     fn a_test_server_names_its_own_root_slice() {

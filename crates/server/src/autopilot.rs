@@ -1507,7 +1507,8 @@ impl Autopilot {
 
     fn leftover_scope(&self) -> (HashSet<String>, Vec<String>, Vec<String>) {
         let store = self.store();
-        let live: HashSet<String> = store.sessions().unwrap_or_default().iter().map(|s| agent_core::cap::slice_name(&s.id.to_string())).collect();
+        let mut live: HashSet<String> = store.sessions().unwrap_or_default().iter().map(|s| agent_core::cap::slice_name(&s.id.to_string())).collect();
+        live.extend(agent_core::cap::server_slice_names());
         let trees: Vec<String> = store.worktrees(None).unwrap_or_default().into_iter().map(|w| w.path).collect();
         let roots: Vec<String> = trees.iter().filter_map(|p| Path::new(p).parent().map(|d| d.to_string_lossy().into_owned())).collect::<HashSet<_>>().into_iter().collect();
         (live, roots, trees)
@@ -3313,6 +3314,14 @@ pub fn spawn(runner: Runner) {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn the_leftover_scope_knows_the_merge_gate_slice() {
+        let store = Store::memory().unwrap();
+        let ap = Autopilot::new(Runner::new(store, vec![]));
+        let (known, _, _) = ap.leftover_scope();
+        assert!(known.contains(&agent_core::cap::slice_name(agent_core::cap::MERGE_GATE_SLICE)), "{known:?}");
+    }
+
     #[test]
     fn the_worker_brief_carries_the_api_rule() {
         let i = Issue { id: 7, ..issue(7, 1, 0, 0, IssueState::Todo) };
