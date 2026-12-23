@@ -132,8 +132,8 @@ pub(super) async fn github_pause(State(api): State<Api>, body: Option<Json<Pause
     Ok(Json(json!({ "paused": paused })))
 }
 
-pub(super) async fn pulls_list(State(api): State<Api>, Path(id): Path<Id>) -> Reply<Vec<agentbench_core::PullRequest>> {
-    Ok(Json(api.runner.store().pull_requests(id)?))
+pub(super) async fn pulls_list(State(api): State<Api>, Path(id): Path<Id>) -> Reply<Vec<serde_json::Value>> {
+    Ok(Json(crate::github::ship::listed(api.runner.store(), id)?))
 }
 
 pub(super) async fn pull_review(State(api): State<Api>, Path((id, number)): Path<(Id, i64)>) -> Reply<serde_json::Value> {

@@ -9,6 +9,7 @@ pub mod merge;
 pub mod outbox;
 pub mod ready;
 pub mod review;
+pub mod ship;
 pub mod sync;
 #[cfg(all(test, unix))]
 pub mod testing;

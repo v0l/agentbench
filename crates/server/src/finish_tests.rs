@@ -14,7 +14,7 @@ fn green() -> Run {
 }
 
 fn input<'a>(runs: &'a [Run], reply: &'a str) -> Input<'a> {
-    Input { gate: Some("cargo test"), waived: false, bug_fix: false, runs, reply, duplicate_script: false, new_file_lines: 0 }
+    Input { gate: Some("cargo test"), waived: false, bug_fix: false, runs, reply, duplicate_script: false, new_file_lines: 0, scope: None }
 }
 
 #[test]
@@ -78,7 +78,7 @@ const OK: &str = "test result: ok. 3 passed; 0 failed";
 const RED: &str = "test result: FAILED. 0 passed; 1 failed";
 
 fn summary(entries: Vec<Entry>) -> Check {
-    summary_check(Some("cargo test"), false, &runs_from(entries))
+    summary_check(Some("cargo test"), false, None, &runs_from(entries))
 }
 
 fn assert_passed(entries: Vec<Entry>) {
@@ -142,7 +142,7 @@ fn a_background_gate_with_clippy_passes_once_it_exits_cleanly() {
         background(gate, "job-1"),
         job_read("job-1", &format!("{OK}\n[job-1 exited 0]")),
     ]);
-    let check = summary_check(Some(gate), false, &runs);
+    let check = summary_check(Some(gate), false, None, &runs);
     assert!(matches!(check, Check::Passed(_)), "{check:?}");
 }
 
@@ -361,7 +361,7 @@ fn replay_recorded_issues() {
         let runs = runs_of(&store, s.id);
         let bug = store.issue(id).map(|i| is_bug_fix(&i)).unwrap_or(false);
         let gate = store.project(s.project_id).ok().and_then(|p| gate_command(&store, p.id, std::path::Path::new(&p.path)));
-        let f = evaluate(&Input { gate: gate.as_deref(), waived: false, bug_fix: bug, runs: &runs, reply: &reply, duplicate_script: false, new_file_lines: 0 });
+        let f = evaluate(&Input { gate: gate.as_deref(), waived: false, bug_fix: bug, runs: &runs, reply: &reply, duplicate_script: false, new_file_lines: 0, scope: None });
         seen += 1;
         if !ends_with_done(&reply) {
             println!("REPLAY #{id} nodone runs={}", runs.len());
@@ -468,7 +468,7 @@ fn a_prefixed_nextest_run_is_judged_by_its_summary_line() {
     let command = "systemd-run --user --scope -p MemoryMax=8G nice -n 19 cargo nextest run --workspace --no-fail-fast -j 4 2>&1 | tail -3";
     let check = |summary: &str| {
         let runs = runs_from([tool("bash", serde_json::json!({"command": command}), summary, false)]);
-        summary_check(Some("cargo nextest run --workspace"), false, &runs)
+        summary_check(Some("cargo nextest run --workspace"), false, None, &runs)
     };
     let green = check("     Summary [ 61.2s] 1934 tests run: 1934 passed, 3 skipped");
     assert!(green.missing().is_none(), "{green:?}");

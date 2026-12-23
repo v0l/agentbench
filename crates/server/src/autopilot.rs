@@ -1759,6 +1759,13 @@ impl Autopilot {
                     }
                 }
                 Err(Unshipped::NoBranch) => {}
+                Err(Unshipped::Red(why)) => {
+                    let _ = store.settle_verdicts(s.id);
+                    self.log(Some(s.project_id), s.issue_id, &format!("{name} not merged: the whole test run failed; sent back"));
+                    if let Err(e) = self.runner.tell(s, &red_request(&why), Origin::new("autopilot", Some(s.id))) {
+                        self.log(Some(s.project_id), s.issue_id, &format!("{name}: could not send the failure back: {}", clip(&e.0, 160)));
+                    }
+                }
                 Err(Unshipped::Conflict(files)) => {
                     let _ = store.settle_verdicts(s.id);
                     self.log(
@@ -2417,6 +2424,9 @@ impl Autopilot {
                 self.comment(w.issue, &format!("autopilot: not merged: {}", conflict_line(&files)));
                 self.rework(w, session, &text, &format!("not merged: {}", conflict_line(&files)));
             }
+            Err(Unshipped::Gating(why)) => {
+                self.log_once(Some(w.project), Some(w.issue), &format!("#{}: {why}", w.issue));
+            }
             Err(un) => self.merge_refused(w, session, &un, now),
         }
     }
@@ -2795,6 +2805,8 @@ pub enum Unshipped {
     WrongBranch(String),
     ProtectedNoPr(String),
     Held(String),
+    Gating(String),
+    Red(String),
 }
 
 impl Unshipped {
@@ -2807,7 +2819,9 @@ impl Unshipped {
             | Unshipped::WorktreeDirty(why)
             | Unshipped::WrongBranch(why)
             | Unshipped::ProtectedNoPr(why)
-            | Unshipped::Held(why) => why.clone(),
+            | Unshipped::Held(why)
+            | Unshipped::Gating(why)
+            | Unshipped::Red(why) => why.clone(),
             Unshipped::MainDirty(kind, files) => {
                 format!("the main checkout has {kind}: {}", files.join("; "))
             }
@@ -2834,6 +2848,12 @@ struct Explained {
     tell: Option<String>,
 }
 
+fn red_request(why: &str) -> String {
+    format!(
+        "The whole test run before the merge failed on your branch merged into the main branch: {why}\nMerge the main branch into yours, fix the failure, run the failing tests until they pass, commit and finish with a conclusion."
+    )
+}
+
 fn explain(un: &Unshipped, branch: &str, main: &str) -> Option<Explained> {
     let told = |why: &str| {
         format!(
@@ -2842,7 +2862,12 @@ fn explain(un: &Unshipped, branch: &str, main: &str) -> Option<Explained> {
         )
     };
     match un {
-        Unshipped::NoBranch | Unshipped::Conflict(_) | Unshipped::Held(_) => None,
+        Unshipped::NoBranch | Unshipped::Conflict(_) | Unshipped::Held(_) | Unshipped::Gating(_) => None,
+        Unshipped::Red(why) => Some(Explained {
+            cause: "f, the whole test run failed",
+            detail: why.clone(),
+            tell: Some(red_request(why)),
+        }),
         Unshipped::Failed(why) => Some(Explained {
             cause: "a, git merge failed",
             detail: clip(why, 600),
@@ -3018,6 +3043,21 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     }
     if crate::git::is_dirty(Path::new(&tree.path)).unwrap_or(false) {
         return Err(Unshipped::WorktreeDirty(format!("{branch} has uncommitted changes")));
+    }
+    let merged = crate::git::log_one(main, &["merge-base", "--is-ancestor", &tip, &main_name]).is_some();
+    if !merged && let Some(gate) = crate::finish::gate_command(store, project.id, main).filter(|g| crate::gatescope::applies(main, g)) {
+        let merge = crate::mergegate::Merge { project: &project, main, main_name: &main_name, branch: &branch, source: &source, tip: &tip };
+        match crate::mergegate::check(store, &merge, &gate) {
+            Ok(crate::mergegate::Gate::Green) => {}
+            Ok(crate::mergegate::Gate::Running(why)) => return Err(Unshipped::Gating(why)),
+            Ok(crate::mergegate::Gate::Red(why)) => return Err(Unshipped::Red(why)),
+            Err(e) => {
+                if let Some(files) = crate::git::conflicts_with(main, &source) {
+                    return Err(Unshipped::Conflict(files));
+                }
+                return Err(fail(format!("the whole test run could not start: {e}")));
+            }
+        }
     }
     if project.tracker.is_github()
         && project.merge_mode == agentbench_core::MergeMode::Direct
@@ -5204,6 +5244,26 @@ mod tests {
         assert_ne!(r.store.issue(waiting).unwrap().state, IssueState::Backlog, "released, and the loop may already have started it");
         assert!(r.store.comments(waiting).unwrap().iter().any(|c| c.body.starts_with(&format!("unblocked by #{a}"))));
         assert!(feed(&r).iter().any(|l| l == &format!("unblocked #{waiting} (all dependencies done)")));
+    }
+
+    #[tokio::test]
+    async fn a_red_whole_run_before_the_merge_goes_back_to_the_worker() {
+        let r = rig(DONE);
+        let (issue, sid) = worked_on(&r).await;
+        passed(&r, sid).await;
+        std::fs::write(r.repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        r.store.set_setting(&format!("{}{}", crate::finish::GATE_SETTING_PREFIX, r.project), "false && cargo test").unwrap();
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let told = || r.store.messages(sid, 0).unwrap().iter().any(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("The whole test run before the merge failed")));
+        for _ in 0..500 {
+            r.ap.tick();
+            if told() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(told(), "{:#?}", feed(&r));
+        assert_ne!(r.store.issue(issue).unwrap().state, IssueState::Done);
     }
 
     #[tokio::test]

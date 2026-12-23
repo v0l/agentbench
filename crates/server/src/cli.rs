@@ -893,6 +893,15 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<AutopilotAction>,
     },
+    #[command(about = "Print the crates a branch must test before it finishes, and why, from cargo metadata and the diff.")]
+    GateScope {
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        #[arg(long, help = "Branch to diff against; default the repo default branch.")]
+        base: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     #[command(about = "Print the workers slice memory read straight from the cgroup files: in use, limit, oom kills, biggest scopes.")]
     WorkersSlice,
     #[command(about = "Print the open descriptors of the running server by type, read from /proc without calling the server.")]
@@ -1152,7 +1161,7 @@ pub fn github(store: &Store, gh: &str, action: GithubAction) -> Result<serde_jso
             outbox::reject(store, id)?;
             json!({"rejected": id})
         }
-        GithubAction::Pulls { project } => json!(store.pull_requests(project_named(store, &project)?.id).map_err(|e| e.0)?),
+        GithubAction::Pulls { project } => json!(crate::github::ship::listed(store, project_named(store, &project)?.id).map_err(|e| e.0)?),
         GithubAction::Review { pr, project } => {
             let p = project_named(store, &project)?;
             store.pull_request(p.id, pr).map_err(|e| e.0)?.ok_or_else(|| format!("no mirrored pull request #{pr}"))?;
@@ -1873,6 +1882,10 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{}", ctx_command(&home, action)?);
         return Ok(());
     }
+    if let Some(Command::GateScope { dir, base, json }) = &cli.command {
+        println!("{}", crate::gatescope::report(dir, "cargo test", base.as_deref(), *json)?);
+        return Ok(());
+    }
     if let Some(Command::WorkersSlice) = &cli.command {
         println!("{}", agent_core::slicemem::report());
         return Ok(());
@@ -2099,7 +2112,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Message { .. } => unreachable!("handled before the store opens"),
         Command::Nodes { .. } => unreachable!("handled before the store opens"),
         Command::Work { .. } => unreachable!("handled before the store opens"),
-        Command::WorkersSlice => unreachable!("handled before the store opens"),
+        Command::WorkersSlice | Command::GateScope { .. } => unreachable!("handled before the store opens"),
         Command::Fds { .. } => unreachable!("handled before the store opens"),
         Command::StallCheck { .. } => Err("stall-check is part of the agentbench window binary, not agentbench-server".into()),
         Command::Disk { .. } => unreachable!("handled before the store opens"),

@@ -413,10 +413,9 @@ impl App {
     }
 
     pub fn pending(&self) -> Option<Pending> {
-        if !self.session.as_ref().is_some_and(|s| s.status == SessionStatus::Waiting) {
-            return None;
-        }
-        self.messages.iter().rev().find_map(|m| match &m.entry {
+        let waiting = self.session.as_ref().is_some_and(|s| s.status == SessionStatus::Waiting);
+        let held = |m: &&Message| matches!(&m.entry, Entry::Question { id, .. } if id.starts_with(crate::github::ship::ASK_PREFIX));
+        self.messages.iter().rev().filter(|m| waiting || held(m)).find_map(|m| match &m.entry {
             Entry::Question { id, question, answer: None } => {
                 Some(Pending { id: id.clone(), questions: vec![question.clone()] })
             }
