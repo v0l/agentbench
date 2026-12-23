@@ -495,6 +495,10 @@ pub struct PullRequest {
     #[serde(default)]
     pub review_row: Option<Id>,
     #[serde(default)]
+    pub review_error: Option<String>,
+    #[serde(default)]
+    pub review_failures: u32,
+    #[serde(default)]
     pub review_asked: i64,
     #[serde(default)]
     pub review_answered: i64,
@@ -511,6 +515,8 @@ pub struct PullRequest {
     #[serde(default)]
     pub updated_at: i64,
 }
+
+pub const REVIEW_ATTEMPTS: u32 = 3;
 
 impl PullRequest {
     pub fn checks_known(&self) -> bool {

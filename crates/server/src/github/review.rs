@@ -1,7 +1,7 @@
 use super::outbox::{Ask, sanitize};
 use crate::store::Store;
 use crate::titles::{Target, ask};
-use agentbench_core::{Id, PullRequest, untrusted_block};
+use agentbench_core::{Id, PullRequest, REVIEW_ATTEMPTS, untrusted_block};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -10,8 +10,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 pub const REVIEWS_PER_RUN: usize = 2;
-pub const MAX_FAILURES: u32 = 3;
-pub const COMMANDS_SETTING: &str = "github_review_commands";
+const COMMANDS_SETTING: &str = "github_review_commands";
 const COMMAND_LIMIT_SETTING: &str = "github_review_command_secs";
 const DEFAULT_COMMAND_SECS: u64 = 900;
 const MAX_COMMANDS: usize = 8;
@@ -38,17 +37,8 @@ pub fn due(pr: &PullRequest) -> bool {
     }
     match pr.reviewed_sha.as_deref() {
         None => true,
-        Some(_) if pr.review_asked > pr.review_answered => true,
-        Some(sha) => sha != pr.head_sha && pr.review_verdict.as_deref() == Some("request_changes"),
+        Some(sha) => sha != pr.head_sha || pr.review_asked > pr.review_answered,
     }
-}
-
-fn fail_key(project: Id, pr: &PullRequest) -> String {
-    format!("gh_review_fail_{project}_{}_{}", pr.number, pr.head_sha)
-}
-
-fn failures(store: &Store, project: Id, pr: &PullRequest) -> u32 {
-    store.setting(&fail_key(project, pr)).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -448,24 +438,45 @@ pub async fn review_pr(store: &Store, gh: &str, target: &Target, project: Id, nu
     let pr = store.pull_request(project, number).map_err(|e| e.0)?.ok_or(format!("no mirrored pull request #{number}"))?;
     if pr.trust.is_untrusted() {
         if !super::caps::turns_left(store, now) {
-            return Err("the daily cap on turns for untrusted input is used up".into());
+            let e = "the daily cap on turns for untrusted input is used up".to_string();
+            if pr.review_error.as_deref() != Some(e.as_str()) {
+                record_failure(store, project, &pr, pr.review_failures, &e);
+            }
+            return Err(e);
         }
         super::caps::count_turn(store, now);
     }
+    let started = std::time::Instant::now();
+    tracing::info!("review of pull request #{number} of project {project} at {} started", pr.head_sha);
     let (s, g, p) = (store.clone(), gh.to_string(), pr.clone());
-    let gathered = tokio::task::spawn_blocking(move || gather(&s, &g, project, &p)).await.map_err(|e| e.to_string())?;
     let result = async {
-        let g = gathered?;
+        let g = tokio::task::spawn_blocking(move || gather(&s, &g, project, &p)).await.map_err(|e| e.to_string())??;
         let raw = ask(target, INSTRUCTIONS, &prompt(store, &pr, &g), REPLY_TOKENS, PATIENCE).await?;
         let review = parse_review(&raw, &g.diff, may_approve(&pr, &g)).ok_or("the reviewer gave no usable review")?;
         propose(store, project, &pr, &review)
     }
     .await;
-    if let Err(e) = &result {
-        let _ = store.set_setting(&fail_key(project, &pr), &(failures(store, project, &pr) + 1).to_string());
-        let _ = store.log_autopilot(Some(project), pr.issue_id, &format!("review of pull request #{number} failed: {}", sanitize(e)));
+    match &result {
+        Ok(row) => tracing::info!("review of pull request #{number} of project {project} is outbox row {row} after {:?}", started.elapsed()),
+        Err(e) => record_failure(store, project, &pr, pr.review_failures + 1, e),
     }
     result
+}
+
+fn record_failure(store: &Store, project: Id, pr: &PullRequest, failures: u32, error: &str) {
+    let number = pr.number;
+    let error = clip_head(&sanitize(error), OUTPUT_CLIP);
+    let gave_up = if failures >= REVIEW_ATTEMPTS { ", giving up on this head until /review or review now" } else { "" };
+    let line = if failures == 0 {
+        format!("review of pull request #{number} waits: {error}")
+    } else {
+        format!("review of pull request #{number} failed (attempt {failures} of {REVIEW_ATTEMPTS}{gave_up}): {error}")
+    };
+    tracing::warn!("project {project}: {line}");
+    let _ = store.log_autopilot(Some(project), pr.issue_id, &line);
+    if let Err(e) = store.pr_review_failed(project, number, &pr.head_sha, failures, &error) {
+        tracing::warn!("could not record the failed review of pull request #{number}: {}", e.0);
+    }
 }
 
 pub async fn review_due(store: &Store, gh: &str, target: &Target, now: i64) -> usize {
@@ -475,7 +486,7 @@ pub async fn review_due(store: &Store, gh: &str, target: &Target, now: i64) -> u
             if done >= REVIEWS_PER_RUN {
                 return done;
             }
-            if !due(&pr) || failures(store, p.id, &pr) >= MAX_FAILURES {
+            if !due(&pr) || pr.review_failures >= REVIEW_ATTEMPTS {
                 continue;
             }
             if review_pr(store, gh, target, p.id, pr.number, now).await.is_ok() {
@@ -484,6 +495,79 @@ pub async fn review_due(store: &Store, gh: &str, target: &Target, now: i64) -> u
         }
     }
     done
+}
+
+#[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Told {
+    head: String,
+    row: Id,
+    gave_up: String,
+}
+
+pub fn report(store: &Store, deliver: impl FnOnce(&str) -> bool) {
+    let mut lines = Vec::new();
+    let mut said = Vec::new();
+    for p in store.projects().unwrap_or_default().into_iter().filter(|p| p.tracker.is_github()) {
+        let rows = store.outbox(Some(p.id)).unwrap_or_default();
+        for pr in store.pull_requests(p.id).unwrap_or_default() {
+            if pr.state != "open" || pr.head_sha.is_empty() {
+                continue;
+            }
+            let key = format!("gh_pr_told_{}_{}", p.id, pr.number);
+            let old: Option<Told> = store.setting(&key).ok().flatten().and_then(|v| serde_json::from_str(&v).ok());
+            let first = old.is_none();
+            let old = old.unwrap_or_default();
+            let at = format!("{} pull request #{}", p.name, pr.number);
+            let head = clip_head(&pr.head_sha, 7);
+            let before = lines.len();
+            if !first && old.head != pr.head_sha && !pr.by_agentbench {
+                lines.push(format!("{at}: new head {head}"));
+            }
+            let drafted = rows.iter().find(|r| Some(r.id) == pr.review_row && r.id != old.row && r.status == "proposed");
+            if let Some(row) = drafted {
+                let verdict = pr.review_verdict.as_deref().unwrap_or("comment");
+                lines.push(format!("{at}: review drafted ({verdict}), outbox row {} waits for the owner to approve", row.id));
+            }
+            let gave_up = pr.review_failures >= REVIEW_ATTEMPTS && old.gave_up != pr.head_sha;
+            if gave_up {
+                lines.push(format!("{at}: automatic review of {head} gave up: {}", pr.review_error.as_deref().unwrap_or_default()));
+            }
+            let new = Told {
+                head: pr.head_sha.clone(),
+                row: drafted.map_or(old.row, |r| r.id),
+                gave_up: if gave_up { pr.head_sha.clone() } else { old.gave_up.clone() },
+            };
+            if !first && new == old {
+                continue;
+            }
+            let value = serde_json::to_string(&new).unwrap_or_default();
+            if lines.len() > before {
+                said.push((key, value));
+            } else {
+                let _ = store.set_setting(&key, &value);
+            }
+        }
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let text = format!("GitHub pull requests, tell the user:\n{}", lines.join("\n"));
+    if deliver(&text) {
+        for (key, value) in said {
+            let _ = store.set_setting(&key, &value);
+        }
+        tracing::info!("told the supervisor about {} pull request changes", lines.len());
+    }
+}
+
+fn tell_supervisor(runner: &crate::runner::Runner) {
+    report(runner.store(), |text| {
+        let Some(s) = runner.supervisor_session() else { return false };
+        runner
+            .tell(&s, text, crate::runner::Origin::new("autopilot", None))
+            .inspect_err(|e| tracing::warn!("could not tell the supervisor about pull requests: {}", e.0))
+            .is_ok()
+    });
 }
 
 pub fn high_target(runner: &crate::runner::Runner) -> Option<Target> {
@@ -496,9 +580,11 @@ pub fn spawn(runner: crate::runner::Runner) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
+            tell_supervisor(&runner);
             let Some(target) = high_target(&runner) else { continue };
             let store = runner.store().clone();
             review_due(&store, &super::gh_program(), &target, crate::store::now()).await;
+            tell_supervisor(&runner);
         }
     });
 }
@@ -558,7 +644,12 @@ mod tests {
         assert!(due(&r.store.pull_request(r.project, 9).unwrap().unwrap()), "a push after request changes is reviewed");
         r.store.set_pr_review(r.project, 9, "b2", "comment", rows[0].id, 0).unwrap();
         r.pr(9, "kieran", Trust::Trusted, "c3");
-        assert!(!due(&r.store.pull_request(r.project, 9).unwrap().unwrap()), "a push after a comment review waits for /review");
+        assert!(due(&r.store.pull_request(r.project, 9).unwrap().unwrap()), "a push after a comment review is reviewed");
+        r.store.set_pr_review(r.project, 9, "c3", "approve", rows[0].id, 0).unwrap();
+        assert!(!due(&r.store.pull_request(r.project, 9).unwrap().unwrap()));
+        r.pr(9, "kieran", Trust::Trusted, "d4");
+        assert!(due(&r.store.pull_request(r.project, 9).unwrap().unwrap()), "a push after an approval is reviewed");
+        r.store.set_pr_review(r.project, 9, "d4", "comment", rows[0].id, 0).unwrap();
         assert!(r.store.pr_review_command(r.project, 9, 501).unwrap());
         assert!(!r.store.pr_review_command(r.project, 9, 501).unwrap(), "the same /review comment counts once");
         assert!(due(&r.store.pull_request(r.project, 9).unwrap().unwrap()));
@@ -604,6 +695,61 @@ mod tests {
         assert_eq!(rows.len(), 1);
         let payload: Value = serde_json::from_str(&rows[0].payload).unwrap();
         assert_eq!(payload["event"], "approve", "green checks let the reviewer approve over a broken host toolchain");
+    }
+
+    #[tokio::test]
+    async fn a_failed_review_keeps_its_cause_on_the_pull_request_until_asked_again() {
+        let r = Rig::new(PostMode::Draft, CI);
+        r.pr(9, "kieran", Trust::Trusted, &r.head);
+        let (url, _) = server(vec![(200, completion("no json")); 4]);
+        let t = target(url);
+        let get = || r.store.pull_request(r.project, 9).unwrap().unwrap();
+        for _ in 0..5 {
+            review_due(&r.store, &r.gh, &t, 1).await;
+        }
+        assert_eq!(get().review_failures, REVIEW_ATTEMPTS);
+        assert_eq!(get().review_error.as_deref(), Some("the reviewer gave no usable review"));
+        let log = r.store.autopilot_log(20).unwrap();
+        assert_eq!(log.iter().filter(|a| a.text.contains("#9") && a.text.contains("no usable review")).count(), 3, "{log:?}");
+        assert!(log.iter().any(|a| a.text.contains("giving up")), "{log:?}");
+        r.store.ask_pr_review(r.project, 9).unwrap();
+        assert_eq!(get().review_failures, 0, "asking again retries");
+        r.pr(9, "kieran", Trust::Trusted, "b2");
+        assert_eq!(get().review_error, None, "the error belongs to the old head");
+    }
+
+    fn heard(store: &Store) -> String {
+        let mut said = String::new();
+        report(store, |text| {
+            said = text.to_string();
+            true
+        });
+        said
+    }
+
+    #[tokio::test]
+    async fn the_supervisor_hears_of_a_drafted_review_a_new_head_and_a_given_up_review_once() {
+        let r = Rig::new(PostMode::Draft, CI);
+        r.pr(9, "kieran", Trust::Trusted, &r.head);
+        assert_eq!(heard(&r.store), "", "a pull request first seen is only remembered");
+        let (url, _) = server(vec![(200, reply("comment"))]);
+        review_due(&r.store, &r.gh, &target(url), 1).await;
+        let row = r.reviews()[0].id;
+        report(&r.store, |_| false);
+        let said = heard(&r.store);
+        assert!(said.contains("#9") && said.contains("drafted") && said.contains(&format!("outbox row {row}")), "{said}");
+        assert!(!said.contains("Make add subtract"), "no text from the pull request: {said}");
+        assert_eq!(heard(&r.store), "");
+
+        r.pr(9, "kieran", Trust::Trusted, "b2b2b2b2b2");
+        let said = heard(&r.store);
+        assert!(said.contains("#9") && said.contains("new head b2b2b2b"), "{said}");
+        assert_eq!(heard(&r.store), "");
+
+        r.store.pr_review_failed(r.project, 9, "b2b2b2b2b2", REVIEW_ATTEMPTS, "gh pr diff failed: HTTP 502").unwrap();
+        let said = heard(&r.store);
+        assert!(said.contains("#9") && said.contains("HTTP 502"), "{said}");
+        assert_eq!(heard(&r.store), "");
     }
 
     #[tokio::test]

@@ -516,6 +516,9 @@ const LATE_COLUMNS: &[(&str, &str, &str)] = &[
     ("pull_requests", "checks_sha", "TEXT"),
     ("pull_requests", "review_verdict", "TEXT"),
     ("pull_requests", "review_row", "INTEGER"),
+    ("pull_requests", "review_error", "TEXT"),
+    ("pull_requests", "review_failures", "INTEGER NOT NULL DEFAULT 0"),
+    ("pull_requests", "review_failed_sha", "TEXT"),
     ("pull_requests", "review_asked", "INTEGER NOT NULL DEFAULT 0"),
     ("pull_requests", "review_answered", "INTEGER NOT NULL DEFAULT 0"),
     ("pull_requests", "review_seen", "INTEGER NOT NULL DEFAULT 0"),
@@ -695,6 +698,14 @@ fn pull_request_row(r: &Row) -> rusqlite::Result<PullRequest> {
         checks_sha: r.get("checks_sha")?,
         issue_id: r.get("issue_id")?,
         reviewed_sha: r.get("reviewed_sha")?,
+        review_error: match r.get::<_, Option<String>>("review_failed_sha")? {
+            Some(sha) if sha == r.get::<_, String>("head_sha")? => r.get("review_error")?,
+            _ => None,
+        },
+        review_failures: match r.get::<_, Option<String>>("review_failed_sha")? {
+            Some(sha) if sha == r.get::<_, String>("head_sha")? => r.get("review_failures")?,
+            _ => 0,
+        },
         review_verdict: r.get("review_verdict")?,
         review_row: r.get("review_row")?,
         review_asked: r.get("review_asked")?,
@@ -3067,19 +3078,23 @@ impl Store {
         self.pr_update(
             project_id,
             number,
-            "reviewed_sha = ?3, review_verdict = ?4, review_row = ?5, review_answered = ?6",
+            "reviewed_sha = ?3, review_verdict = ?4, review_row = ?5, review_answered = ?6, review_failed_sha = NULL, review_error = NULL, review_failures = 0",
             &[&sha, &verdict, &row, &answered],
         )
     }
 
     pub fn ask_pr_review(&self, project_id: Id, number: i64) -> Result<()> {
-        self.pr_update(project_id, number, "review_asked = review_asked + 1", &[])
+        self.pr_update(project_id, number, "review_asked = review_asked + 1, review_failures = 0, review_error = NULL", &[])
+    }
+
+    pub fn pr_review_failed(&self, project_id: Id, number: i64, sha: &str, failures: u32, error: &str) -> Result<()> {
+        self.pr_update(project_id, number, "review_failed_sha = ?3, review_failures = ?4, review_error = ?5", &[&sha, &failures, &error])
     }
 
     pub fn pr_review_command(&self, project_id: Id, number: i64, comment_id: i64) -> Result<bool> {
         let db = self.db();
         let n = db.execute(
-            "UPDATE pull_requests SET review_seen = ?3, review_asked = review_asked + 1 WHERE project_id = ?1 AND number = ?2 AND review_seen < ?3",
+            "UPDATE pull_requests SET review_seen = ?3, review_asked = review_asked + 1, review_failures = 0, review_error = NULL WHERE project_id = ?1 AND number = ?2 AND review_seen < ?3",
             params![project_id, number, comment_id],
         )?;
         if n > 0 {
