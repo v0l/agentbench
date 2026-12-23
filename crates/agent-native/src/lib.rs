@@ -379,6 +379,11 @@ Before any edit, read context, then plan the steps.\n\n\
 
 const ORCHESTRATION: &str = "<orchestration>\n\
 When you start sub-sessions, you are the parent.\n\n\
+Split work when it falls into two or more parts that touch different files, each with its own check, and each big enough to be worth a brief. Do small, ordered or same file work yourself.\n\n\
+- To split: commit first, then one `start_children` call with a self-contained brief per part (the files it owns, what done looks like, how to test). Children get their own worktree from your commit and run on the low model; name a higher one only for a hard part.\n\
+- One report arrives when all children finish, or use `wait_for_children` (until=next for one at a time). Do not poll.\n\
+- Read each diff, then `merge_child` it into your branch; it closes the child. On a conflict, ask the child to merge your branch and resolve it, then merge again. Leave no child behind, then test the merged branch once.\n\n\
+For separate issues instead of parts of one task:\n\n\
 - Put your own session id (`$AGENTBENCH_SESSION`) in every worker prompt as `PARENT=<id>`.\n\
 - Do not block on `wait_for_session`. After `start_session`, start the next worker or do your own work. Finished workers report in the reply that ends their turn.\n\
 - Keep N workers running (default 3). When a report arrives, start the next todo issue straight away.\n\

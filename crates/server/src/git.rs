@@ -407,6 +407,10 @@ pub fn delete_branch(main: &Path, branch: &str) -> Result<(), String> {
     git(main, &["branch", "-d", branch]).map(|_| ())
 }
 
+pub fn drop_branch(main: &Path, branch: &str) -> Result<(), String> {
+    git(main, &["branch", "-D", branch]).map(|_| ())
+}
+
 type AncestorCache =
     std::collections::HashMap<(PathBuf, String, String), ((Option<String>, Option<String>), bool)>;
 
@@ -907,6 +911,14 @@ pub fn operation_in_progress(main: &Path) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+pub fn touched_files(dir: &Path, base: &str) -> Vec<String> {
+    [vec!["diff", "--name-only", base], vec!["ls-files", "--others", "--exclude-standard"]]
+        .iter()
+        .filter_map(|args| git(dir, args).ok())
+        .flat_map(|o| o.lines().map(str::to_string).collect::<Vec<_>>())
+        .collect()
 }
 
 pub fn changed_files(main: &Path, branch: &str) -> Vec<String> {

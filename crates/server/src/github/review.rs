@@ -435,6 +435,7 @@ pub fn propose(store: &Store, project: Id, pr: &PullRequest, review: &Review) ->
         asked_by: "reviewer".into(),
         trusted: !pr.trust.is_untrusted(),
     };
+    super::ship::since(store, project);
     let (id, _) = super::outbox::propose(store, ask)?;
     store.set_pr_review(project, pr.number, &pr.head_sha, &review.verdict, id, pr.review_asked).map_err(|e| e.0)?;
     super::ship::release(store, id);

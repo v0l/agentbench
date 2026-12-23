@@ -52,6 +52,26 @@ pub fn ships(store: &Store, project: Id) -> bool {
     crate::autopilot::level(store, project) >= Automation::Ship
 }
 
+pub fn since(store: &Store, project: Id) -> Option<i64> {
+    let key = format!("gh_ship_since_{project}");
+    if !ships(store, project) {
+        let _ = store.delete_setting(&key);
+        return None;
+    }
+    if let Some(at) = store.setting(&key).ok().flatten().and_then(|v| v.parse().ok()) {
+        return Some(at);
+    }
+    let at = crate::store::now();
+    if let Err(e) = store.set_setting(&key, &at.to_string()) {
+        tracing::warn!("could not record when project {project} reached ship level: {}", e.0);
+    }
+    Some(at)
+}
+
+fn releasable(store: &Store, row: &OutboxItem) -> bool {
+    row.status == "proposed" && since(store, row.project_id).is_some_and(|at| row.created_at >= at)
+}
+
 fn key(project: Id, number: i64) -> String {
     format!("gh_pr_ask_{project}_{number}")
 }
@@ -86,7 +106,7 @@ pub fn stage(store: &Store, pr: &PullRequest) -> Stage {
         return Stage::MergeAsked;
     }
     match review_row(store, pr) {
-        Some(row) if row.status == "done" => Stage::CommentPosted,
+        Some(row) if matches!(row.status.as_str(), "done" | "superseded") => Stage::CommentPosted,
         Some(row) if matches!(row.status.as_str(), "failed" | "rejected" | "local") => Stage::NotPosted,
         _ => Stage::WaitingPost,
     }
@@ -107,7 +127,7 @@ pub fn listed(store: &Store, project: Id) -> crate::store::Result<Vec<Value>> {
 
 pub fn release(store: &Store, row: Id) {
     let Ok(item) = store.outbox_item(row) else { return };
-    if item.asked_by != REVIEWER || item.kind != "review" || item.status != "proposed" || !ships(store, item.project_id) {
+    if item.asked_by != REVIEWER || item.kind != "review" || !releasable(store, &item) {
         return;
     }
     if let Err(e) = outbox::approve(store, row, None, APPROVER) {
@@ -116,7 +136,7 @@ pub fn release(store: &Store, row: Id) {
 }
 
 fn release_waiting(store: &Store, pr: &PullRequest) {
-    let Some(row) = review_row(store, pr).filter(|r| r.status == "proposed") else { return };
+    let Some(row) = review_row(store, pr).filter(|r| releasable(store, r)) else { return };
     let payload: Value = serde_json::from_str(&row.payload).unwrap_or(Value::Null);
     if outbox::review_event(&payload) != "approve" {
         release(store, row.id);
@@ -277,6 +297,53 @@ mod tests {
 
     fn merges(r: &Rig) -> usize {
         r.calls().iter().filter(|c| c.starts_with("pr merge")).count()
+    }
+
+    #[tokio::test]
+    async fn a_draft_on_a_head_this_account_already_reviewed_posts_nothing() {
+        let (r, chat) = rig(Automation::Ship);
+        open(&r, 9, Trust::Trusted);
+        r.put("reviews.json", &json!([{"id": 5, "user": {"login": "Me"}, "commit_id": r.head, "state": "COMMENTED", "body": "by hand"}]).to_string());
+        review(&r, 9, CLEAN).await;
+        post(&r);
+        tick(&r.store, Some(chat));
+        post(&r);
+        assert_eq!(r.posts(), Vec::<String>::new());
+        assert_eq!(r.reviews()[0].status, "superseded");
+        assert_eq!(stage(&r.store, &pr(&r, 9)), Stage::CommentPosted);
+    }
+
+    #[tokio::test]
+    async fn a_review_of_an_older_head_or_by_someone_else_does_not_stop_the_post() {
+        let (r, _) = rig(Automation::Ship);
+        open(&r, 9, Trust::Trusted);
+        let others = json!([
+            {"id": 5, "user": {"login": "me"}, "commit_id": "older", "state": "COMMENTED"},
+            {"id": 6, "user": {"login": "someone"}, "commit_id": r.head, "state": "APPROVED"},
+            {"id": 7, "user": {"login": "me"}, "commit_id": r.head, "state": "PENDING"},
+        ]);
+        r.put("reviews.json", &others.to_string());
+        review(&r, 9, CLEAN).await;
+        post(&r);
+        assert_eq!(r.posts().len(), 1);
+        assert_eq!(r.reviews()[0].status, "done");
+    }
+
+    #[tokio::test]
+    async fn a_draft_from_before_ship_level_is_never_released() {
+        let (r, chat) = rig(Automation::Delegate);
+        open(&r, 9, Trust::Trusted);
+        review(&r, 9, CLEAN).await;
+        r.store.update_project(r.project, &ProjectPatch { automation: Some(Some(Automation::Ship)), ..Default::default() }).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        tick(&r.store, Some(chat));
+        post(&r);
+        assert_eq!(r.posts(), Vec::<String>::new());
+        assert_eq!(r.reviews()[0].status, "proposed");
+        open(&r, 10, Trust::Trusted);
+        review(&r, 10, CLEAN).await;
+        post(&r);
+        assert_eq!(r.posts().len(), 1, "a draft made at ship level is released");
     }
 
     #[tokio::test]

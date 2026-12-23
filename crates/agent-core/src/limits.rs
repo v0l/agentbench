@@ -2,8 +2,6 @@ use serde_json::Value;
 use std::time::Duration;
 
 const POLL: Duration = Duration::from_secs(1);
-pub const DEFAULT_MEMORY_MB: u64 = 1024;
-pub const DEFAULT_BACKGROUND_MEMORY_MB: u64 = 8192;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Limits {
@@ -12,19 +10,7 @@ pub struct Limits {
 
 impl Limits {
     pub fn from_args(args: &Value) -> Limits {
-        Limits::with_default(args, DEFAULT_MEMORY_MB)
-    }
-
-    pub fn background_from_args(args: &Value) -> Limits {
-        Limits::with_default(args, DEFAULT_BACKGROUND_MEMORY_MB)
-    }
-
-    fn with_default(args: &Value, default_mb: u64) -> Limits {
-        let memory_mb = match args.get("memory_mb").and_then(Value::as_f64) {
-            None => Some(default_mb),
-            Some(m) if m >= 1.0 => Some(m as u64),
-            Some(_) => None,
-        };
+        let memory_mb = args.get("memory_mb").and_then(Value::as_f64).filter(|m| *m >= 1.0).map(|m| m as u64);
         Limits { memory_mb }
     }
 
@@ -194,8 +180,8 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
-    fn a_memory_limit_defaults_to_1g_and_zero_turns_it_off() {
-        assert_eq!(Limits::from_args(&json!({})).memory_mb, Some(1024));
+    fn a_memory_limit_is_only_what_the_caller_asks_for() {
+        assert_eq!(Limits::from_args(&json!({})).memory_mb, None);
         assert_eq!(Limits::from_args(&json!({"memory_mb": 0})).memory_mb, None);
         assert_eq!(Limits::from_args(&json!({"memory_mb": 512})).memory_mb, Some(512));
     }

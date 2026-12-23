@@ -263,10 +263,6 @@ async fn cancel_leaves_no_process_in_the_group() {
     let remote = node();
     let stop = CancellationToken::new();
     let trip = stop.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        trip.cancel();
-    });
     let seen = Arc::new(Mutex::new(String::new()));
     let sink = seen.clone();
     let started = Instant::now();
@@ -280,6 +276,7 @@ async fn cancel_leaves_no_process_in_the_group() {
             &move |c: Chunk| {
                 if let Chunk::Out(s) = c {
                     sink.lock().unwrap().push_str(&s);
+                    trip.cancel();
                 }
             },
             &stop,

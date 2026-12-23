@@ -346,6 +346,9 @@ Beyond that it can:
   *Always allow in that project*, *Always allow, any project* or *Deny*. The
   agent cannot grant this itself. `GET`/`DELETE /api/settings/cross-project`
   shows and clears the standing permissions;
+- split its own work: `start_children` gives several children a worktree each,
+  `wait_for_children` reports their replies and diffs, `merge_child` merges one
+  back and closes it;
 - manage worktrees with `list_worktrees` and `create_worktree`. `close_session`
   stops a session, deletes its chat and, when it was the last one in its
   worktree, removes a clean worktree and deletes its branch if merged. A dirty
