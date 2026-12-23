@@ -621,6 +621,21 @@ fn last_user_text(store: &Store, session: SessionId) -> Option<String> {
         })
 }
 
+pub fn is_review(title: &str, labels: &[String]) -> bool {
+    let title = title.to_lowercase();
+    let mut words = title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    let titled = match words.next() {
+        Some("review") => true,
+        Some("pr") => words.next() == Some("review"),
+        _ => false,
+    };
+    titled || labels.iter().any(|l| l.eq_ignore_ascii_case("review"))
+}
+
+pub fn holds_by_default(store: &Store, session: &Session) -> bool {
+    session.issue_id.and_then(|i| store.issue(i).ok()).is_some_and(|i| is_review(&i.title, &i.labels))
+}
+
 pub fn current_verdict(store: &Store, session: &Session) -> Option<Judged> {
     let v = store.latest_verdict(session.id).ok().flatten()?;
     (v.head == head_of(store, session)).then_some(v)
@@ -724,7 +739,8 @@ pub fn human_ahead_of_supervisor(store: &Store, session: &Session) -> bool {
 }
 
 fn verdict_line(v: &Judged) -> String {
-    format!("supervisor {} judged {}: {}", v.judge, v.verdict, clip(&v.reason, 300))
+    let held = if v.no_ship { ", branch held" } else { "" };
+    format!("supervisor {} judged {}{held}: {}", v.judge, v.verdict, clip(&v.reason, 300))
 }
 
 pub(crate) fn diff_summary(store: &Store, session: &Session) -> String {
@@ -819,10 +835,15 @@ pub fn judge_request(store: &Store, session: &Session) -> String {
         tests.join("\n")
     };
     let finish = crate::finish::judge_section(store, session, &reply);
+    let shipping = if holds_by_default(store, session) {
+        "This is a review issue, so a pass does not merge or push its branch. Give no_ship false only if the branch itself is meant to ship."
+    } else {
+        "A pass merges and pushes the branch at ship level. If shipping it is the user's decision, give no_ship true."
+    };
     format!(
         "Judge worker {id} (\"{title}\"), its turn ended.\n\n{about}\n\nIts last reply:\n{reply}\n\nDiff stat of its branch (head {head}):\n{diff}{fetched}\n\nTest runs in its transcript:\n{tests}{commands}\n\n{finish}\n\n\
          Call judge_session id={id} with verdict concluded_pass, concluded_fail, needs_followup (give `followup`, the message the worker gets), waiting_on_user or blocked, and a reason. \
-         Nothing is reviewed, merged or closed until you do. {rules}",
+         Nothing is reviewed, merged or closed until you do. {shipping} {rules}",
         id = session.id,
         title = session.title,
         reply = if reply.trim().is_empty() { "(empty)" } else { reply.trim() },
@@ -1707,7 +1728,7 @@ impl Autopilot {
                 continue;
             }
             let Some(v) = current_verdict(store, s)
-                .filter(|v| v.verdict == Verdict::ConcludedPass.as_str() && !v.acted)
+                .filter(|v| v.verdict == Verdict::ConcludedPass.as_str() && !v.acted && !v.no_ship)
             else {
                 continue;
             };
@@ -1903,6 +1924,9 @@ impl Autopilot {
                     );
                 } else if w.green {
                     match current_verdict(store, &session) {
+                        Some(v) if v.no_ship => {
+                            self.log_once(Some(w.project), Some(w.issue), &format!("#{} not merged: the verdict holds its branch", w.issue));
+                        }
                         Some(v) if v.verdict == Verdict::ConcludedPass.as_str() => self.merge(w, &session, &v, now),
                         _ => {
                             self.log(
@@ -1930,7 +1954,7 @@ impl Autopilot {
                     let _ = store.remove_worker(w.session);
                 } else if flag(store, ENABLED)
                     && level(store, w.project) >= Automation::Ship
-                    && let Some(v) = current_verdict(store, &session).filter(|v| v.verdict == Verdict::ConcludedPass.as_str())
+                    && let Some(v) = current_verdict(store, &session).filter(|v| v.verdict == Verdict::ConcludedPass.as_str() && !v.no_ship)
                 {
                     self.merge(w, &session, &v, now);
                 }
@@ -2245,9 +2269,9 @@ impl Autopilot {
                 self.log(
                     Some(w.project),
                     Some(w.issue),
-                    &format!("#{} moved to review{}; {line}", w.issue, if green { "" } else { ", will not merge" }),
+                    &format!("#{} moved to review{}; {line}", w.issue, if green && !v.no_ship { "" } else { ", will not merge" }),
                 );
-                if !green || level(store, w.project) < Automation::Ship {
+                if !green || v.no_ship || level(store, w.project) < Automation::Ship {
                     self.notify(&format!("#{} is ready for review", w.issue));
                 }
             }
@@ -2795,6 +2819,7 @@ pub enum Unshipped {
     WorktreeDirty(String),
     WrongBranch(String),
     ProtectedNoPr(String),
+    Held(String),
 }
 
 impl Unshipped {
@@ -2806,7 +2831,8 @@ impl Unshipped {
             | Unshipped::MissingBranch(why)
             | Unshipped::WorktreeDirty(why)
             | Unshipped::WrongBranch(why)
-            | Unshipped::ProtectedNoPr(why) => why.clone(),
+            | Unshipped::ProtectedNoPr(why)
+            | Unshipped::Held(why) => why.clone(),
             Unshipped::MainDirty(kind, files) => {
                 format!("the main checkout has {kind}: {}", files.join("; "))
             }
@@ -2841,7 +2867,7 @@ fn explain(un: &Unshipped, branch: &str, main: &str) -> Option<Explained> {
         )
     };
     match un {
-        Unshipped::NoBranch | Unshipped::Conflict(_) => None,
+        Unshipped::NoBranch | Unshipped::Conflict(_) | Unshipped::Held(_) => None,
         Unshipped::Failed(why) => Some(Explained {
             cause: "a, git merge failed",
             detail: clip(why, 600),
@@ -2949,6 +2975,11 @@ pub fn ship(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
 
 fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     let fail = |s: String| Unshipped::Failed(s);
+    if store.latest_verdict(session.id).ok().flatten().is_some_and(|v| v.no_ship) {
+        return Err(Unshipped::Held(
+            "the verdict holds this branch; once the user wants it shipped, judge_session with no_ship false".into(),
+        ));
+    }
     let (Ok(project), Ok(tree)) =
         (store.project(session.project_id), store.worktree(session.worktree_id))
     else {
@@ -5611,6 +5642,63 @@ mod tests {
         assert!(feed(&r).iter().any(|l| l.contains("done") && l.contains("judged concluded_pass: because concluded_pass")));
         let c = r.store.comments(a).unwrap();
         assert!(c.iter().any(|c| c.body.contains("concluded_pass") && c.body.contains("> Done. DONE #1")), "the judged reply is posted");
+    }
+
+    fn judge_shipping(r: &Rig, sid: agentbench_core::SessionId, no_ship: Option<bool>) {
+        let mut args = serde_json::json!({"id": sid.to_string(), "verdict": "concluded_pass", "reason": "USER DECISION on adding the app"});
+        if let Some(n) = no_ship {
+            args["no_ship"] = serde_json::json!(n);
+        }
+        r.ap.runner.tools().call("judge_session", &args, r.boss.unwrap()).unwrap();
+    }
+
+    async fn held_then_released(title: Option<&str>, no_ship: Option<bool>) {
+        let (r, a, sid) = finished_worker(DONE).await;
+        if let Some(title) = title {
+            r.store.update_issue(a, &IssuePatch { title: Some(title.into()), ..Default::default() }).unwrap();
+        }
+        let session = r.store.session(sid).unwrap();
+        let tree = r.store.worktree(session.worktree_id).unwrap();
+        commit_in(&tree.path, "feature.txt");
+        r.ap.tick();
+        judge_shipping(&r, sid, no_ship);
+        for _ in 0..4 {
+            r.ap.tick();
+        }
+        assert!(!r.repo.join("feature.txt").exists(), "a held branch is not merged");
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
+        assert!(ship(&r.store, &session).is_err(), "no path ships a held branch");
+        assert!(!r.repo.join("feature.txt").exists());
+        judge_shipping(&r, sid, Some(false));
+        r.ap.tick();
+        assert!(r.repo.join("feature.txt").exists(), "released by a new verdict");
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Done);
+    }
+
+    #[tokio::test]
+    async fn a_pass_with_no_ship_is_not_merged_until_judged_again() {
+        held_then_released(None, Some(true)).await;
+    }
+
+    #[tokio::test]
+    async fn a_passed_review_issue_is_not_merged_unless_the_verdict_says_ship() {
+        held_then_released(Some("Review PR #451: add an app"), None).await;
+    }
+
+    #[test]
+    fn reviews_are_known_by_label_or_title() {
+        for (title, label, review) in [
+            ("Review PR #451", "", true),
+            ("review: the landing page", "", true),
+            ("PR review of lnvps-api 448", "", true),
+            ("Add the app", "review", true),
+            ("Reviews page is blank", "", false),
+            ("Move issues to review", "ui", false),
+            ("", "", false),
+        ] {
+            let labels: Vec<String> = [label].iter().filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
+            assert_eq!(is_review(title, &labels), review, "{title} {label}");
+        }
     }
 
     #[tokio::test]

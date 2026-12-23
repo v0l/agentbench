@@ -1793,8 +1793,12 @@ impl Api for StoreApi {
                 }
                 let reply = crate::autopilot::last_reply(s, worker.id);
                 let head = crate::autopilot::head_of(s, &worker);
+                let no_ship = args
+                    .get("no_ship")
+                    .and_then(|v| v.as_bool().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())))
+                    .unwrap_or_else(|| crate::autopilot::holds_by_default(s, &worker));
                 let judged = s
-                    .add_verdict(
+                    .add_verdict_shipping(
                         worker.id,
                         worker.issue_id,
                         head.as_deref(),
@@ -1803,10 +1807,12 @@ impl Api for StoreApi {
                         followup.as_deref().map(str::trim),
                         &reply,
                         session,
+                        no_ship,
                     )
                     .map_err(|e| e.0)?;
                 let short = head.as_deref().map(|h| &h[..h.len().min(10)]).unwrap_or("no commit");
-                let line = format!("supervisor {session} judged {} at {short}: {}", verdict.as_str(), reason.trim());
+                let held = if no_ship { ", branch held" } else { "" };
+                let line = format!("supervisor {session} judged {}{held} at {short}: {}", verdict.as_str(), reason.trim());
                 if let Some(i) = worker.issue_id {
                     let quoted: String = reply.trim().lines().map(|l| format!("> {l}\n")).collect();
                     let body = format!("verdict on session {}: {line}\n\nReply judged:\n{quoted}", worker.id);
@@ -1834,7 +1840,7 @@ impl Api for StoreApi {
                         desktop_notice("needs you", &format!("#{i}: {}", reason.trim()));
                     }
                 }
-                json!({ "judged": worker.id, "verdict": judged.verdict, "head": judged.head })
+                json!({ "judged": worker.id, "verdict": judged.verdict, "head": judged.head, "no_ship": judged.no_ship })
             }
             "check_in" => {
                 if !sup {
