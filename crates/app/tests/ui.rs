@@ -2367,7 +2367,7 @@ fn a_dropped_picture_is_sent_with_the_message_and_shown_in_the_chat() {
     shot(&mut h, "composer-attachment");
     type_in_composer(&mut h, 800.0, 330.0, "what is this");
     h.key_press(egui::Key::Enter);
-    until(&mut h, "a chat", |h| h.state().open().is_some());
+    until(&mut h, "the sent message", |h| h.state().open().is_some_and(|id| !rig.store.messages(id, 0).unwrap().is_empty()));
     assert_eq!(h.state().pending_files(), 0, "sent files leave the composer");
     let id = h.state().open().unwrap();
     let first = rig.store.messages(id, 0).unwrap();
