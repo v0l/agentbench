@@ -401,6 +401,34 @@ fn a_ci_script_that_runs_nextest_and_clippy_passes() {
 }
 
 #[test]
+fn a_repo_set_up_for_nextest_is_gated_on_nextest() {
+    let store = Store::memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("Cargo.toml"), "[workspace]").unwrap();
+    assert_eq!(gate_command(&store, 1, dir.path()).as_deref(), Some("cargo test"));
+    std::fs::create_dir(dir.path().join(".config")).unwrap();
+    std::fs::write(dir.path().join(".config/nextest.toml"), "").unwrap();
+    assert_eq!(gate_command(&store, 1, dir.path()).as_deref(), Some("cargo nextest run --workspace"));
+    store.set_setting(&format!("{GATE_SETTING_PREFIX}1"), "make check").unwrap();
+    assert_eq!(gate_command(&store, 1, dir.path()).as_deref(), Some("make check"));
+}
+
+#[test]
+fn a_prefixed_nextest_run_is_judged_by_its_summary_line() {
+    let command = "systemd-run --user --scope -p MemoryMax=8G nice -n 19 cargo nextest run --workspace --no-fail-fast -j 4 2>&1 | tail -3";
+    let check = |summary: &str| {
+        let runs = runs_from([tool("bash", serde_json::json!({"command": command}), summary, false)]);
+        summary_check(Some("cargo nextest run --workspace"), false, &runs)
+    };
+    let green = check("     Summary [ 61.2s] 1934 tests run: 1934 passed, 3 skipped");
+    assert!(green.missing().is_none(), "{green:?}");
+    for red in ["1933 passed, 1 failed, 3 skipped", "1933 passed, 1 timed out, 3 skipped"] {
+        let got = check(&format!("     Summary [ 61.2s] 1934 tests run: {red}"));
+        assert!(got.missing().is_some_and(|m| m.contains("failed")), "{red}: {got:?}");
+    }
+}
+
+#[test]
 fn a_missing_gate_names_the_commands_it_looked_at() {
     let runs = [run("git status", "clean", false)];
     let text = evaluate(&input(&runs, "DONE #1")).summary.missing().unwrap().to_string();

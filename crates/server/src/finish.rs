@@ -253,7 +253,9 @@ pub fn gate_command(store: &Store, project: Id, root: &Path) -> Option<String> {
     if let Some(c) = store.setting(&format!("{GATE_SETTING_PREFIX}{project}")).ok().flatten().filter(|c| !c.trim().is_empty()) {
         return Some(c.trim().to_string());
     }
-    root.join("Cargo.toml").exists().then(|| "cargo test".to_string())
+    let nextest = root.join(".config/nextest.toml").exists();
+    let command = if nextest { "cargo nextest run --workspace" } else { "cargo test" };
+    root.join("Cargo.toml").exists().then(|| command.to_string())
 }
 
 pub fn gate_waived(store: &Store, session: agentbench_core::SessionId) -> bool {
@@ -323,7 +325,11 @@ fn runs_from(entries: impl IntoIterator<Item = Entry>) -> Vec<Run> {
 }
 
 fn is_red(output: &str) -> bool {
-    output.contains("test result: FAILED") || output.lines().any(|l| l.trim_start().starts_with("error[") || l.trim_end().ends_with("FAILED"))
+    output.contains("test result: FAILED") || output.lines().any(|l| l.trim_start().starts_with("error[") || l.trim_end().ends_with("FAILED") || is_red_nextest_summary(l))
+}
+
+fn is_red_nextest_summary(line: &str) -> bool {
+    line.trim_start().starts_with("Summary [") && [" failed", " timed out"].iter().any(|w| line.contains(w))
 }
 
 fn read_log(run: &mut Run, output: &str) {
