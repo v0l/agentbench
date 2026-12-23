@@ -866,71 +866,9 @@ pub fn summarise(samples: &[Sample], by: &str) -> WorkSummary {
         })
         .collect();
     groups.sort_by(|a, b| a.key.cmp(&b.key));
-    WorkSummary { by: by.into(), groups, phases: phase_totals(samples), cuts: derive_cuts(samples) }
+    WorkSummary { by: by.into(), groups, phases: phase_totals(samples), cuts: None }
 }
 
-pub fn derive_cuts(samples: &[Sample]) -> Option<Cuts> {
-    let clean: Vec<&Sample> = samples.iter().filter(|s| s.level == "med" && s.judge_rounds == 0 && s.diff_size.is_some()).collect();
-    if clean.len() < ESTIMATE_ENOUGH {
-        return None;
-    }
-    let median = |f: fn(&Sample) -> f64| spread(&clean.iter().map(|s| f(s)).collect::<Vec<_>>()).median.round();
-    Some(Cuts {
-        sample: clean.len(),
-        body_len: median(|s| s.body_len as f64) as usize,
-        files: median(|s| s.files_touched as f64) as u64,
-        lines_added: median(|s| s.lines_added as f64) as u64,
-    })
-}
-
-pub fn cuts_text(c: &Option<Cuts>) -> String {
-    match c {
-        Some(c) => format!(
-            "model rule: medium is chosen for a bug or feature naming at most {} files with a body up to {} characters; the cuts are the medians of the {} medium issues that finished with no follow-up round (median {} lines added)",
-            c.files, c.body_len, c.sample, c.lines_added
-        ),
-        None => format!("model rule: fewer than {ESTIMATE_ENOUGH} medium issues finished with no follow-up round, so there is no cut and nothing is chosen medium"),
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Choice {
-    pub level: crate::ModelLevel,
-    pub reason: String,
-}
-
-
-pub fn named_files(text: &str) -> usize {
-    let mut seen: Vec<String> = Vec::new();
-    for token in text.split_whitespace() {
-        let t = token.trim_matches(|c: char| !(c.is_alphanumeric() || c == '/' || c == '.' || c == '_' || c == '-')).trim_end_matches('.');
-        if (is_source_path(t) || t.contains("crates/") || t.contains("src/")) && !seen.iter().any(|s| s == t) {
-            seen.push(t.to_string());
-        }
-    }
-    seen.len()
-}
-
-pub fn choose_level(title: &str, body: &str, labels: &[String], cuts: Option<&Cuts>) -> Choice {
-    use crate::ModelLevel::{High, Med};
-    let high = |reason: String| Choice { level: High, reason };
-    let kind = kind_of(labels, title);
-    if matches!(kind, "design" | "review" | "release") {
-        return high(format!("kind {kind}"));
-    }
-    let Some(cuts) = cuts else {
-        return high("no medium record to derive a cut from".into());
-    };
-    let files = named_files(body) as u64;
-    if files > cuts.files {
-        return high(format!("names {files} files, over the {} file cut", cuts.files));
-    }
-    let len = body.chars().count();
-    if len > cuts.body_len {
-        return high(format!("body is {len} characters, over the {} cut", cuts.body_len));
-    }
-    Choice { level: Med, reason: format!("kind {kind}, {files} files named, {len} characters, within the cuts") }
-}
 
 pub const CSV_HEADER: &str = "group,count,elapsed_p25_ms,elapsed_median_ms,elapsed_p75_ms,elapsed_max_ms,active_p25_ms,active_median_ms,active_p75_ms,active_max_ms,tokens_in_p25,tokens_in_median,tokens_in_p75,tokens_in_max,tokens_out_p25,tokens_out_median,tokens_out_p75,tokens_out_max,cost_p25_usd,cost_median_usd,cost_p75_usd,cost_max_usd,judge_rounds_p25,judge_rounds_median,judge_rounds_p75,judge_rounds_max";
 
@@ -970,22 +908,27 @@ pub fn acceptance_steps(body: &str) -> usize {
         .count()
 }
 
+pub struct Kind {
+    pub name: &'static str,
+    pub labels: &'static [&'static str],
+    pub title_starts: &'static [&'static str],
+}
+
+pub const KINDS: [Kind; 5] = [
+    Kind { name: "bug", labels: &["bug", "fix", "regression"], title_starts: &["fix", "bug"] },
+    Kind { name: "release", labels: &["release"], title_starts: &["release"] },
+    Kind { name: "design", labels: &["design", "rfc"], title_starts: &["design"] },
+    Kind { name: "review", labels: &["review"], title_starts: &["review"] },
+    Kind { name: "feature", labels: &[], title_starts: &[] },
+];
+
 pub fn kind_of(labels: &[String], title: &str) -> &'static str {
     let labels = label_set(labels);
     let title = title.to_ascii_lowercase();
-    let has = |words: &[&str]| labels.iter().any(|l| words.contains(&l.as_str()));
-    let starts = |words: &[&str]| words.iter().any(|w| title.starts_with(w));
-    if has(&["bug", "fix", "regression"]) || starts(&["fix", "bug"]) {
-        "bug"
-    } else if has(&["release"]) || starts(&["release"]) {
-        "release"
-    } else if has(&["design", "rfc"]) || starts(&["design"]) {
-        "design"
-    } else if has(&["review"]) || starts(&["review"]) {
-        "review"
-    } else {
-        "feature"
-    }
+    let matches = |k: &&Kind| {
+        labels.iter().any(|l| k.labels.contains(&l.as_str())) || k.title_starts.iter().any(|w| title.starts_with(w))
+    };
+    KINDS.iter().find(matches).map_or("feature", |k| k.name)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1046,58 +989,13 @@ mod tests {
     }
 
     #[test]
-    fn the_model_level_follows_recorded_issue_facts() {
-        use crate::ModelLevel::{High, Med};
-        let cuts = Cuts { sample: 9, body_len: 400, files: 3, lines_added: 120 };
-        let spec = "Change crates/server/src/work.rs.\n1. add the field\n2. print it\nCheck: run the work tests.";
-        let long = format!("{spec} {}", "x".repeat(500));
-        let many = "Touch a.rs b.rs c.rs d.rs.\n1. edit\nVerify with a test.";
-        struct Case<'a> {
-            title: &'a str,
-            body: &'a str,
-            labels: &'a [&'a str],
-            cuts: Option<&'a Cuts>,
-            expect: crate::ModelLevel,
-        }
-        let case = |title, body, labels, cuts, expect| Case { title, body, labels, cuts, expect };
-        let rows = [
-            case("Add a column", spec, &[][..], Some(&cuts), Med),
-            case("Fix the crash", spec, &["bug"][..], Some(&cuts), Med),
-            case("Add a column", "make it nicer", &[][..], Some(&cuts), Med),
-            case("Add a column", spec, &["design"][..], Some(&cuts), High),
-            case("Review PR 4", spec, &[][..], Some(&cuts), High),
-            case("Add a column", &long, &[][..], Some(&cuts), High),
-            case("Add a column", many, &[][..], Some(&cuts), High),
-            case("Add a column", spec, &[][..], None, High),
-        ];
-        for Case { title, body, labels, cuts, expect: want } in rows {
-            let labels: Vec<String> = labels.iter().map(|l| l.to_string()).collect();
-            let got = choose_level(title, body, &labels, cuts);
-            assert_eq!(got.level, want, "{title} {body:?}: {}", got.reason);
-            assert!(!got.reason.is_empty());
-        }
-    }
-
-    #[test]
-    fn the_cuts_are_medians_of_clean_medium_issues() {
-        let s = |level: &str, rounds, body, files, lines| Sample {
-            level: level.into(),
-            judge_rounds: rounds,
-            body_len: body,
-            files_touched: files,
-            lines_added: lines,
-            diff_size: Some(lines),
-            ..Default::default()
-        };
-        let mut all: Vec<Sample> = (0..8).map(|i| s("med", 0, 100 + i * 100, 1 + i as u64 / 2, 10 + i as u64 * 10)).collect();
-        all.extend([s("med", 2, 9000, 40, 900), s("high", 0, 9000, 40, 900)]);
-        let c = derive_cuts(&all).unwrap();
-        assert_eq!((c.sample, c.body_len, c.files, c.lines_added), (8, 450, 3, 45));
-        assert_eq!(derive_cuts(&all[..7]), None);
+    fn a_summary_by_model_groups_by_level_and_counts_first_passes() {
+        let s = |level: &str, rounds| Sample { level: level.into(), judge_rounds: rounds, ..Default::default() };
+        let mut all: Vec<Sample> = (0..8).map(|_| s("med", 0)).collect();
+        all.extend([s("med", 2), s("high", 0)]);
         let summary = summarise(&all, "model");
         let med = summary.groups.iter().find(|g| g.key == "med").unwrap();
         assert_eq!((med.count, med.first_pass_pct.round()), (9, 89.0));
-        assert!(cuts_text(&summary.cuts).contains("8 medium issues"));
     }
 
     #[test]

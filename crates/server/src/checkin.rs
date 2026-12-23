@@ -322,11 +322,8 @@ pub struct Takeover<'a> {
 
 fn takeover_model(runner: &Runner, session: &Session, level: agentbench_core::ModelLevel) -> (Option<String>, String) {
     match runner.level_choice(&session.agent, session.project_id, level) {
-        Ok(c) => {
-            let name = c.session.clone().unwrap_or(c.quota);
-            (c.session, name)
-        }
-        Err(_) => (Some(level.as_str().to_string()), level.as_str().to_string()),
+        Ok(c) if !c.quota.is_empty() => (c.session, c.quota),
+        _ => (Some(level.as_str().to_string()), level.as_str().to_string()),
     }
 }
 

@@ -1102,6 +1102,10 @@ impl ModelLevel {
 }
 
 impl Issue {
+    pub fn start_level(&self) -> ModelLevel {
+        self.wanted_level().unwrap_or(ModelLevel::Low)
+    }
+
     pub fn wanted_level(&self) -> Option<ModelLevel> {
         self.model_level.filter(|l| *l != ModelLevel::Unknown).or_else(|| {
             self.labels.iter().find_map(|l| {
