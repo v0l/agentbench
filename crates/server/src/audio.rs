@@ -6,6 +6,8 @@ use std::time::Duration;
 
 pub type Failure = (StatusCode, String);
 
+pub const MODEL_HEADER: &str = "x-speech-model";
+
 fn internal(e: impl std::fmt::Display) -> Failure {
     (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
@@ -127,6 +129,7 @@ pub async fn speak(engines: &Engines, input: &str, voice: &str, stream: bool, se
         return Err(message(status, &text));
     }
     let mut headers = HeaderMap::new();
+    headers.insert(HeaderName::from_static(MODEL_HEADER), child.model.parse().map_err(internal)?);
     for name in [header::CONTENT_TYPE, HeaderName::from_static("x-sample-rate"), header::CACHE_CONTROL] {
         if let Some(v) = res.headers().get(&name) {
             headers.insert(name, v.clone());
