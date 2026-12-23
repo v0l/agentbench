@@ -359,7 +359,7 @@ fn a_missing_nodes_endpoint_is_not_an_error() {
     let mut h = harness(f.addr.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_nodes();
-    run_settled(&mut h, 6);
+    h.run_steps(6);
     assert_eq!(h.state().nodes_shown(), 0);
     assert!(h.query_by_label_contains("unexpected reply").is_none());
 }

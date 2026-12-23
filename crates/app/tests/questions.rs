@@ -179,7 +179,7 @@ fn a_long_press_on_a_message_under_touch_starts_a_reply() {
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase: egui::TouchPhase::Start, pos: at, force: None });
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    run_settled(&mut h, 3);
+    h.run_steps(3);
     assert!(h.state().reply_target(s.boss).is_none(), "a short press is not a reply");
     for _ in 0..40 {
         h.step();

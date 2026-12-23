@@ -4709,7 +4709,7 @@ mod tests {
         assert_eq!((done.usage.model.as_str(), done.usage.host.as_str()), ("big", "gpu.lan"));
     }
 
-    struct Eager(Mutex<Vec<String>>);
+    struct Eager(Mutex<Vec<String>>, std::sync::atomic::AtomicBool);
 
     #[async_trait]
     impl Agent for Eager {
@@ -4739,11 +4739,13 @@ mod tests {
             if compacting {
                 io.emit(Event::Text { delta: "A summary.".into() });
                 for _ in agent_core::testing::polls() {
-                    if let Some(steer) = io.steer() {
-                        self.0.lock().unwrap().push(format!("stolen: {}", steer.text));
-                        return Ok(());
+                    if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
                     }
                     tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                if let Some(steer) = io.steer() {
+                    self.0.lock().unwrap().push(format!("stolen: {}", steer.text));
                 }
                 return Ok(());
             }
@@ -4759,7 +4761,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_message_sent_during_compaction_waits_for_the_next_turn() {
-        let seen = Arc::new(Eager(Mutex::new(Vec::new())));
+        let seen = Arc::new(Eager(Mutex::new(Vec::new()), Default::default()));
         struct Shared(Arc<Eager>);
         #[async_trait]
         impl Agent for Shared {
@@ -4793,7 +4795,7 @@ mod tests {
         for _ in agent_core::testing::polls() {
             let started =
                 runner.store().messages(s.id, 0).unwrap().iter().any(
-                    |m| matches!(&m.entry, Entry::Notice { text } if text.contains("compacted")),
+                    |m| matches!(&m.entry, Entry::Notice { text } if text.contains("compacting")),
                 );
             if started {
                 break;
@@ -4801,6 +4803,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         runner.send(&s, "later").unwrap();
+        seen.1.store(true, std::sync::atomic::Ordering::SeqCst);
         wait_idle(&runner, s.id).await;
         let log = seen.0.lock().unwrap().clone();
         assert!(!log.iter().any(|l| l.starts_with("stolen")), "{log:?}");
