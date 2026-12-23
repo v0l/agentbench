@@ -526,7 +526,8 @@ fn combine(parts: Vec<Review>) -> Option<Review> {
             comments.push(c.clone());
         }
     }
-    Some(Review {.iter().map(|r| &r.verdict).max_by_key(|v| rank(v))?.clone(),
+    Some(Review {
+        verdict: parts.iter().map(|r| &r.verdict).max_by_key(|v| rank(v))?.clone(),
         summary: join(parts.iter().map(|r| r.summary.as_str()).collect()),
         comments,
         merge: parts.iter().all(|r| r.merge),
