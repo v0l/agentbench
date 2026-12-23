@@ -3567,11 +3567,9 @@ fn the_autopilot_panel_is_collapsed_by_default_and_has_no_levels_key() {
     assert!(h.query_by_label("autopilot toggle").is_some(), "the one-line summary shows");
     assert!(h.query_by_label("default automation").is_none(), "details are collapsed");
     assert!(h.query_by_label("automation levels").is_none(), "there is no levels key");
-    assert!(h.query_by_label("triage run").is_none(), "there is no triage panel");
     h.get_by_label("expand supervisor panels").click();
     h.run_steps(3);
     assert!(h.query_by_label("default automation").is_some(), "details expand on click");
-    assert!(h.query_by_label("triage run").is_none());
     assert!(h.query_by_label("automation levels").is_none());
     h.get_by_label("expand supervisor panels").click();
     h.run_steps(3);

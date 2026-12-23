@@ -199,8 +199,7 @@ fn calls(w: &World) -> Vec<Call> {
     add("autopilot::visions", Arc::new(move || drop(crate::autopilot::visions(&s))));
     let s = store.clone();
     add("process::digest", Arc::new(move || drop(crate::process::digest(&s, crate::store::now()))));
-    let s = store.clone();
-    add("caps::usage", Arc::new(move || drop(crate::caps::usage(&s))));
+    add("cap::usage", Arc::new(|| drop(agent_core::cap::usage())));
     add("host::sample", Arc::new(|| drop(crate::host::sample())));
     let s = store.clone();
     add(

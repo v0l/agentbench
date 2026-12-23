@@ -83,16 +83,16 @@ async fn run_process<T: Cli + ?Sized>(
         .envs(launch.env.iter().cloned());
     #[cfg(unix)]
     cmd.process_group(0);
-    let capped = agent_core::cap::effective_mb(None).filter(|_| resolve(&launch.program).is_some() && agent_core::jobs::scope::available());
-    if let Some(mb) = capped {
+    let scoped = resolve(&launch.program).is_some() && agent_core::jobs::scope::available();
+    if scoped {
         let slice = agent_core::cap::slice_for(&turn.context.session.to_string());
-        cmd = agent_core::jobs::scope::wrap_in(cmd, mb, slice.as_deref());
+        cmd = agent_core::jobs::scope::wrap_in(cmd, None, slice.as_deref());
     }
     cmd.stdin(if launch.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let oom_before = capped.and_then(|_| agent_core::slicemem::oom_kills_now());
+    let oom_before = scoped.then(agent_core::slicemem::oom_kills_now).flatten();
     let unit = agent_core::kill_reason::unit_of(&cmd);
     let mut child =
         cmd.spawn().map_err(|e| format!("could not start {}: {e}", launch.program.display()))?;
@@ -144,7 +144,7 @@ async fn run_process<T: Cli + ?Sized>(
     let code = exit.map(|s| format!(" (exit {})", agent_core::kill_reason::exit_code(&s))).unwrap_or_default();
     let mut detail = if stderr.is_empty() { "no output".to_string() } else { stderr };
     if let Some(status) = exit {
-        let job = agent_core::kill_reason::Job { unit: unit.as_deref(), cap_mb: capped, oom_before, watched_mb: None };
+        let job = agent_core::kill_reason::Job { unit: unit.as_deref(), cap_mb: None, oom_before, watched_mb: None };
         if let Some(why) = agent_core::kill_reason::note(&status, job).await {
             tracing::warn!(agent = cli.name(), %why, "agent process killed");
             detail = format!("{detail}\n[{why}]");

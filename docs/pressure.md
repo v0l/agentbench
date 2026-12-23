@@ -1,6 +1,6 @@
 # Host pressure
 
-The autopilot halves its worker cap when the host is under sustained load, and sends running workers what it measured. The message never asks them to wait: it tells them to keep working, to run heavy builds and tests under `systemd-run --user --scope -p MemoryMax=<size>` and `nice -n 19`, and never to invent a load limit.
+The autopilot halves its worker cap when the host is under sustained load, and sends running workers what it measured. The message never asks them to wait: it tells them to keep working, to run heavy builds and tests under `nice -n 19`, and never to invent a load limit.
 
 ## What counts
 

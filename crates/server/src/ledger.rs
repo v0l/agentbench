@@ -24,7 +24,7 @@ fn kind_of(source: &str) -> &str {
 }
 
 fn is_tracked(kind: &str) -> bool {
-    matches!(kind, "judge" | "check_in" | "watch" | "groom" | "idle" | "judge_issues" | "main_dirty" | "question" | "user")
+    matches!(kind, CHILD | "judge" | "check_in" | "watch" | "groom" | "idle" | "judge_issues" | "main_dirty" | "question" | "user")
 }
 
 fn clip(text: &str) -> String {
@@ -284,7 +284,7 @@ pub fn closing_for(tool: &str, args: &Value, out: &Value) -> Closing {
 
 const ASK: &str = "user_ask";
 
-fn supervisor_of(store: &Store) -> Option<SessionId> {
+pub(crate) fn supervisor_of(store: &Store) -> Option<SessionId> {
     let p = store.supervisor_project().ok().flatten()?;
     store.sessions().ok()?.into_iter().filter(|s| s.project_id == p.id).min_by_key(|s| s.created_at).map(|s| s.id)
 }
@@ -560,14 +560,57 @@ fn sweep_user_owned(store: &Store, supervisor: SessionId) {
 
 const USER_OWNED_OUTCOME: &str = "the user drives that session, so it is theirs to answer";
 
+pub const CHILD: &str = "child";
+
+pub fn child_stopped(store: &Store, parent: SessionId, child: SessionId, text: &str) {
+    child_handled(store, parent, child);
+    let _ = store.add_open_item(parent, CHILD, Some(&child.to_string()), None, &clip(text), None);
+}
+
+pub fn child_handled(store: &Store, parent: SessionId, child: SessionId) {
+    let id = child.to_string();
+    close_where(store, parent, &Closing::new("handled"), |i| i.kind == CHILD && i.target.as_deref() == Some(id.as_str()));
+}
+
+pub fn open_children(store: &Store, parent: SessionId) -> Vec<SessionId> {
+    store
+        .open_items(parent)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| i.kind == CHILD)
+        .filter_map(|i| i.target?.parse().ok())
+        .collect()
+}
+
+fn child_settled(store: &Store, parent: SessionId, child: SessionId) -> bool {
+    let Ok(session) = store.session(child) else { return true };
+    let asked_the_user = session.issue_id.is_some()
+        && crate::autopilot::current_verdict(store, &session).is_some_and(|v| {
+            [crate::autopilot::Verdict::WaitingOnUser, crate::autopilot::Verdict::Blocked].iter().any(|k| v.verdict == k.as_str())
+        });
+    session.parent != Some(parent)
+        || session.status.busy()
+        || asked_the_user
+        || crate::autopilot::human_ahead_of_supervisor(store, &session)
+}
+
+fn sweep_children(store: &Store, parent: SessionId) {
+    for child in open_children(store, parent) {
+        if child_settled(store, parent, child) {
+            child_handled(store, parent, child);
+        }
+    }
+}
+
 pub fn sweep(store: &Store, supervisor: SessionId) {
+    sweep_children(store, supervisor);
     sweep_user_owned(store, supervisor);
     sweep_asks(store, supervisor);
     let settled: Vec<(OpenItem, SessionId)> = store
         .open_items(supervisor)
         .unwrap_or_default()
         .into_iter()
-        .filter(|i| i.kind != "user" && i.kind != ASK)
+        .filter(|i| i.kind != "user" && i.kind != ASK && i.kind != CHILD)
         .filter_map(|i| {
             let t: SessionId = i.target.as_deref()?.parse().ok()?;
             target_settled(store, t, &i.kind).then_some((i, t))
@@ -665,8 +708,10 @@ pub enum Hold {
 pub const HOLD_SETTING: &str = "supervisor_hold_open_items";
 
 fn holds(kind: &str) -> bool {
-    matches!(kind, "judge" | "check_in" | "main_dirty" | "question" | "user")
+    matches!(kind, CHILD | "judge" | "check_in" | "main_dirty" | "question" | "user")
 }
+
+const CHILD_ACTIONS: &str = "For each child session give it more work (send_message), merge it (judge_session then merge_branch, which closes it) or close it (close_session).";
 
 pub const TODO_CONTINUE: &str = agentbench_core::notice::TODO_CONTINUE;
 
@@ -725,10 +770,12 @@ pub fn at_turn_end(store: &Store, supervisor: SessionId, now: i64) -> Hold {
         return Hold::GiveUp(lines);
     }
     let _ = store.set_setting(&key, &(sent + 1).to_string());
-    Hold::Nudge(format!(
-        "{}{} open items:\n{}\nClose each one by calling one of: judge_session, check_in, answer_session, escalate_question, file_issue or start_session (each closes the oldest user ask), or by replying. A comment on an issue (comment_on_issue) or update_issue does not close an ask. Or write what blocks it into a tracker issue, then end the turn.",
-        agentbench_core::notice::STILL_OPEN,
-        open.len(),
-        lines.join("\n")
-    ))
+    let children = open.iter().filter(|i| i.kind == CHILD).count();
+    let how = if children == open.len() {
+        CHILD_ACTIONS.to_string()
+    } else {
+        let children = if children > 0 { format!(" {CHILD_ACTIONS}") } else { String::new() };
+        format!("Close each one by calling one of: judge_session, check_in, answer_session, escalate_question, file_issue or start_session (each closes the oldest user ask), or by replying. A comment on an issue (comment_on_issue) or update_issue does not close an ask. Or write what blocks it into a tracker issue, then end the turn.{children}")
+    };
+    Hold::Nudge(format!("{}{} open items:\n{}\n{how}", agentbench_core::notice::STILL_OPEN, open.len(), lines.join("\n")))
 }

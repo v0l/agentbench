@@ -45,8 +45,6 @@ pub const DEFAULT_CAP: u32 = 4;
 pub const DEFAULT_PROJECT_CAP: u32 = 2;
 pub const DEFAULT_STUCK_MINUTES: u64 = 15;
 pub const DEFAULT_MAX_NUDGES: u32 = 2;
-const GRACE_MINUTES: &str = "autopilot_grace_minutes";
-pub const DEFAULT_GRACE_MINUTES: u64 = 30;
 const MAX_REWORKS: u32 = 3;
 const MAX_STUCK_RESTARTS: u32 = 2;
 const TICK_EVERY: Duration = Duration::from_secs(30);
@@ -1488,7 +1486,8 @@ impl Autopilot {
             self.reconcile(w, now);
         }
         self.provider_stall(now);
-        self.sweep(now);
+        self.hand_up_orphans();
+        self.sweep();
         let low = self.low_disk();
         if low {
             self.sweep_target_dirs(now);
@@ -1673,7 +1672,29 @@ impl Autopilot {
         }
     }
 
-    fn sweep(&self, now: i64) {
+    fn hand_up_orphans(&self) {
+        let store = self.store();
+        let tracked: HashSet<_> = store.workers().unwrap_or_default().iter().map(|w| w.session).collect();
+        for child in store.sessions().unwrap_or_default() {
+            let Some(parent) = child.parent else { continue };
+            if tracked.contains(&child.id) || self.runner.is_running(child.id) {
+                continue;
+            }
+            let left = match store.session(parent) {
+                Err(e) => e.is_missing(),
+                Ok(p) => {
+                    matches!(p.status, SessionStatus::Failed | SessionStatus::Stopped)
+                        && !self.runner.is_running(p.id)
+                        && crate::ledger::open_children(store, p.id).contains(&child.id)
+                }
+            };
+            if left {
+                self.runner.hand_up(&child);
+            }
+        }
+    }
+
+    fn sweep(&self) {
         let store = self.store();
         if !flag(store, ENABLED) || !auto_close_on(store) {
             return;
@@ -1687,6 +1708,7 @@ impl Autopilot {
                 || tracked.contains(&s.id)
                 || self.runner.is_running(s.id)
                 || s.status != SessionStatus::Idle
+                || human_ahead_of_supervisor(store, s)
                 || level(store, s.project_id) < Automation::Ship
             {
                 continue;
@@ -1694,22 +1716,15 @@ impl Autopilot {
             let Some(v) = current_verdict(store, s).filter(|v| v.verdict == Verdict::ConcludedPass.as_str()) else {
                 continue;
             };
-            let why = match s.issue_id {
-                Some(i) => match store.issue(i) {
-                    Ok(issue) if issue.state == IssueState::Done && self.branch_is_merged(s) => {
-                        format!("#{i} is done and its branch is merged")
-                    }
-                    _ => continue,
-                },
-                None => {
-                    let grace = number(store, GRACE_MINUTES, DEFAULT_GRACE_MINUTES) as i64 * 60_000;
-                    if now - s.updated_at < grace || !self.branch_is_merged_or_none(s) {
-                        continue;
-                    }
-                    "it is idle past the grace period and nothing is pending".to_string()
-                }
-            };
-            self.close_finished(s, &format!("{why}; {}", verdict_line(&v)));
+            let ships_first = !v.acted
+                && !v.no_ship
+                && s.issue_id.is_some()
+                && level(store, s.project_id) >= Automation::Ship
+                && store.worktree(s.worktree_id).is_ok_and(|t| !t.main);
+            if ships_first || !self.branch_is_merged_or_none(s) {
+                continue;
+            }
+            self.close_finished(s, &format!("nothing is left to merge; {}", verdict_line(&v)));
         }
     }
     fn ship_untracked(&self, now: i64) {
@@ -2965,13 +2980,52 @@ impl Shipped {
 }
 
 pub fn ship(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
+    let subjects = landing_subjects(store, session);
     let done = ship_now(store, session);
+    if let Ok(s) = &done {
+        announce_landed(store, session, s, subjects);
+    }
     let line = match &done {
         Ok(s) => s.describe(),
         Err(un) => format!("not merged: {}", clip(&un.why(), 300)),
     };
     let _ = store.set_log_merge(session.id, &line);
     done
+}
+
+fn landing_subjects(store: &Store, session: &Session) -> Vec<String> {
+    let (Ok(project), Ok(tree)) = (store.project(session.project_id), store.worktree(session.worktree_id)) else {
+        return Vec::new();
+    };
+    let main = Path::new(&project.path);
+    let (Some(branch), Some(base)) = (tree.branch, crate::git::default_branch(main, project.default_branch.as_deref())) else {
+        return Vec::new();
+    };
+    crate::github::landed::subjects(main, &base, &crate::node_git::tip_ref(main, &branch))
+}
+
+fn announce_landed(store: &Store, session: &Session, shipped: &Shipped, mut what: Vec<String>) {
+    if shipped.pr.is_some() || !matches!(shipped.pushed, Some(Ok(_))) {
+        return;
+    }
+    let Some(issue) = session.issue_id else { return };
+    let Ok(project) = store.project(session.project_id) else { return };
+    let main = Path::new(&project.path);
+    let source = crate::node_git::tip_ref(main, &shipped.branch);
+    let Some(tip) = crate::git::log_one(main, &["rev-parse", "--short=9", &source]).filter(|t| !t.is_empty()) else {
+        return;
+    };
+    if what.is_empty() {
+        what.extend(crate::git::log_one(main, &["log", "-1", "--format=%s", &tip]));
+    }
+    let landing = crate::github::landed::Landing {
+        key: tip.clone(),
+        released: crate::github::landed::released(main, &tip, matches!(shipped.deployed, Some(Ok(_)))),
+        commit: tip,
+        what,
+        untried: crate::github::landed::untried(&last_reply(store, session.id)),
+    };
+    crate::github::landed::comment(store, issue, &landing);
 }
 
 fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
@@ -3245,9 +3299,15 @@ pub fn run_deploy(dir: &Path, command: &str, limit: Duration) -> Result<String, 
     }
 }
 
+fn for_server(runner: Runner) -> Autopilot {
+    let sweeps = runner.sweeps_host;
+    let ap = Autopilot::new(runner);
+    ap.sweep_leftovers(sweeps);
+    ap
+}
+
 pub fn spawn(runner: Runner) {
-    let ap = Autopilot::new(runner.clone());
-    ap.sweep_leftovers(true);
+    let ap = for_server(runner.clone());
     let watcher = ap.clone();
     tokio::spawn(async move {
         let mut reader = Some((crate::host::Reader::system(), crate::attribution::Attribution::system()));
@@ -3277,15 +3337,7 @@ pub fn spawn(runner: Runner) {
                 } else {
                     this.observe_pressure(Default::default(), crate::store::now());
                 }
-                if let Some((desktop, total)) = agent_core::cap::host_desktop_and_total() {
-                    agent_core::cap::set_total_mb(Some(total >> 20));
-                    agent_core::cap::set_ceiling_mb(Some(agent_core::cap::ceiling_for(total, desktop) >> 20));
-                    agent_core::cap::set_default_floor_mb(crate::caps::default_floor(this.store()));
-                    agent_core::cap::set_floors(&crate::caps::floors(this.store()));
-                    for note in agent_core::cap::refresh() {
-                        let _ = this.store().log_autopilot(None, None, &note);
-                    }
-                }
+                agent_core::cap::refresh();
                 (r, attribution)
             })
             .await
@@ -4048,7 +4100,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_judged_session_with_no_issue_is_closed_only_after_the_grace_period() {
+    async fn a_judged_session_with_no_issue_and_nothing_to_merge_closes_itself() {
         let r = rig(DONE);
         let s = loose_session(&r, r.boss).await;
         let at = s.updated_at;
@@ -4057,10 +4109,22 @@ mod tests {
         assert!(r.store.session(s.id).is_ok(), "a DONE line alone closes nothing");
         judge(&r, s.id, "concluded_pass", None).unwrap();
         r.ap.tick_at(at + 60_000);
-        assert!(r.store.session(s.id).is_ok(), "within the grace period");
-        r.ap.tick_at(at + 31 * 60_000);
-        assert!(r.store.session(s.id).is_err(), "closed after it");
+        assert!(r.store.session(s.id).is_err(), "closed at once");
         assert!(feed(&r).iter().any(|l| l.contains("closed session") && l.contains("judged concluded_pass")));
+    }
+
+    #[tokio::test]
+    async fn a_judged_review_with_no_commits_closes_itself_while_its_issue_is_still_open() {
+        let r = rig(DONE);
+        let s = loose_session(&r, r.boss).await;
+        let issue = todo(&r, "review the parser", 0, &[]);
+        r.ap.set_state(issue, IssueState::Review);
+        let review = r.store.add_session(s.worktree_id, "echo", "review", None, Some(issue)).unwrap();
+        r.store.set_parent(review.id, r.boss).unwrap();
+        auto_close(&r);
+        judge(&r, review.id, "concluded_pass", None).unwrap();
+        r.ap.tick();
+        assert!(r.store.session(review.id).is_err(), "{:?}", feed(&r));
     }
 
     #[tokio::test]
@@ -4718,6 +4782,16 @@ mod tests {
         let before = agent_core::slicemem::walks_on_this_thread();
         state_for(&r.ap.runner);
         assert_eq!(agent_core::slicemem::walks_on_this_thread() - before, 1);
+    }
+
+    #[tokio::test]
+    async fn only_a_server_started_from_its_config_sweeps_the_hosts_leftover_processes() {
+        let mut r = pressure_rig(4, 6);
+        let sweeps = |ap: super::Autopilot| ap.leftovers_on.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(!sweeps(super::for_server(r.ap.runner.clone())), "a test server would stop every worker on the host");
+        r.ap.runner.sweeps_host = true;
+        assert!(sweeps(super::for_server(r.ap.runner.clone())));
+
     }
 
     #[tokio::test]
@@ -7467,6 +7541,137 @@ mod tests {
 
     fn merge_tool(r: &Rig, sid: agentbench_core::SessionId) -> Result<serde_json::Value, String> {
         r.ap.runner.tools().call("merge_branch", &serde_json::json!({"id": sid.to_string()}), r.boss.unwrap())
+    }
+
+    fn from_github(r: &Rig, issue: Id) {
+        r.store
+            .update_project(
+                r.project,
+                &ProjectPatch {
+                    tracker: Some(agentbench_core::Tracker::Github { repo: "o/r".into() }),
+                    merge_mode: Some(agentbench_core::MergeMode::Direct),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        r.store.link_external(issue, 7, "https://github.com/o/r/issues/7", "kieran").unwrap();
+    }
+
+    fn landed_rows(r: &Rig) -> Vec<agentbench_core::OutboxItem> {
+        r.store.outbox(Some(r.project)).unwrap().into_iter().filter(|o| o.text.starts_with("This has landed.")).collect()
+    }
+
+    fn assert_landed(r: &Rig, path: &str) {
+        let rows = landed_rows(r);
+        assert_eq!(rows.len(), 1, "{path}: {rows:?}");
+        let (row, head) = (&rows[0], git_out(&r.repo, &["rev-parse", "--short=9", "main"]));
+        assert_eq!((row.status.as_str(), row.number), ("approved", 7), "{path}");
+        assert!(!row.approved_by.is_empty(), "{path}: posted without an outbox approval");
+        for part in ["- work", &format!("Commit: {head}"), "Not released yet.", "Not tried:"] {
+            assert!(row.text.contains(part), "{path}: {part} in {}", row.text);
+        }
+        assert_closes(&r.store, r.project, 7, path);
+    }
+
+    fn assert_closes(store: &Store, project: Id, number: i64, path: &str) {
+        let closes: Vec<_> = store.outbox(Some(project)).unwrap().into_iter().filter(|o| o.kind == "issue_state" && o.number == number).collect();
+        assert_eq!(closes.len(), 1, "{path}: {closes:?}");
+        assert_eq!(closes[0].status, "approved", "{path}: closed without an outbox approval");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn projects_without_github_run_a_worker_with_nothing_said_about_it() {
+        for case in ["not a git repo", "no remote", "another host"] {
+            let r = rig(DONE);
+            let gh = r._dir.path().join("gh");
+            crate::testing_stub::write_script(&gh, "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/gh-calls\"\n");
+            let project = match case {
+                "not a git repo" => {
+                    let folder = r._dir.path().join("folder");
+                    std::fs::create_dir_all(&folder).unwrap();
+                    crate::projects::add_folder(&r.store, &folder, None).unwrap().id
+                }
+                "another host" => {
+                    let other = r._dir.path().join("other");
+                    crate::git::testing::repo(&other);
+                    git_in(&other, &["remote", "add", "origin", "https://gitlab.com/o/r.git"]);
+                    crate::projects::add(&r.store, &other, None, false).unwrap().id
+                }
+                _ => r.project,
+            };
+            let r = Rig { project, ..r };
+            set_level(&r.store, project, Some(Automation::Ship));
+            let issue = r.store.add_issue(&agentbench_core::NewIssue { project_id: project, title: "a".into(), ..Default::default() }).unwrap().id;
+            let tree = r.store.main_worktree(project).unwrap();
+            let session = r.store.add_session(tree.id, "echo", "work", None, Some(issue)).unwrap();
+            r.ap.runner.send(&session, "do it").unwrap();
+            idle(&r, session.id).await;
+            assert!(last_reply(&r.store, session.id).contains("DONE"), "{case}");
+            r.store.update_issue(issue, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+            let now = crate::store::now();
+            crate::github::connect::run(&r.store, &gh.to_string_lossy(), now);
+            assert!(crate::github::sync_due(&r.store, &gh.to_string_lossy(), now).is_empty(), "{case}");
+            r.ap.tick();
+            assert!(!r._dir.path().join("gh-calls").exists(), "{case}: gh was called");
+            assert!(r.store.outbox(None).unwrap().is_empty(), "{case}");
+            let after = r.store.project(project).unwrap();
+            assert!(!after.tracker.is_github(), "{case}");
+            assert!(crate::github::connect::describe(&r.store, &after, None, 60, now).is_empty(), "{case}");
+            let said = format!("{:?}{:?}", r.store.messages(r.boss.unwrap(), 0).unwrap(), crate::autopilot::state_for(&r.ap.runner).activity);
+            assert!(!said.to_ascii_lowercase().contains("github"), "{case}: {said}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_merge_branch_tool_comments_on_the_github_issue() {
+        let r = rig(DONE);
+        let _bare = bare_remote(&r);
+        let (a, sid, _tree) = judged_feature(&r).await;
+        from_github(&r, a);
+        merge_tool(&r, sid).unwrap();
+        assert_landed(&r, "merge_branch");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_autopilot_merge_comments_on_the_github_issue() {
+        let r = rig(DONE);
+        let _bare = bare_remote(&r);
+        let (a, _, _) = judged_feature(&r).await;
+        from_github(&r, a);
+        for _ in 0..2 {
+            r.ap.tick();
+            settle(&r).await;
+        }
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Done);
+        assert_landed(&r, "autopilot merge");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shipping_an_untracked_session_comments_on_the_github_issue() {
+        let r = rig(DONE);
+        let _bare = bare_remote(&r);
+        let (a, sid, _tree) = judged_feature(&r).await;
+        from_github(&r, a);
+        r.store.remove_worker(sid).unwrap();
+        r.ap.tick();
+        settle(&r).await;
+        assert_landed(&r, "untracked session");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn below_ship_level_a_merge_posts_no_landed_comment() {
+        let r = rig(DONE);
+        let _bare = bare_remote(&r);
+        let (a, sid, _tree) = judged_feature(&r).await;
+        from_github(&r, a);
+        set_level(&r.store, r.project, Some(Automation::Autowork));
+        let _ = ship(&r.store, &r.store.session(sid).unwrap());
+        assert!(landed_rows(&r).is_empty());
     }
 
     #[tokio::test]

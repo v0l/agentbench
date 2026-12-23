@@ -701,7 +701,7 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "judge_session",
-            "Supervisor chat only. Record your verdict on a finished worker you started. The autopilot acts only on this: nothing is moved to review, merged or closed without it, and a new commit on the branch voids it. \
+            "Record your verdict on a finished session you started (only its parent can). The autopilot acts only on this: nothing is moved to review, merged or closed without it, and a new commit on the branch voids it. \
              concluded_pass: finished, verified, nothing left. concluded_fail: finished but red or incomplete, not mergeable. needs_followup: it can do more itself; `followup` is sent to it and it carries on. waiting_on_user: a real user decision or secret. blocked: stuck. Both keep the issue open with no label and put your reason to the user as a question in this chat. \
              Decide from what it actually did, not its tone: idle after \"let me know if you want X\" is needs_followup unless X is a real user decision, and a claim of passing tests with no test output in its transcript is not a pass. \
              At ship level a concluded_pass merges and pushes the branch: give no_ship true when the work is done but shipping it is the user's decision. Review issues (labelled or titled review) are not shipped unless you give no_ship false.",
@@ -789,12 +789,12 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "stop_session",
-            "Stop a session's current turn (supervisor chat only). The chat and its worktree stay.",
+            "Stop the current turn of a session you started (the supervisor chat may stop any). The chat and its worktree stay.",
             object(json!({ "id": string("The session id, as list_sessions gives it") }), &["id"]),
         ),
         Spec::new(
             "close_session",
-            "Stop a session, delete its chat, and tidy up its worktree (supervisor chat only). When no other session is left in the worktree it is removed if it has no uncommitted changes (`force` removes it anyway), and its branch is deleted if merged; an unmerged branch or a dirty tree is kept and the result says why. The main worktree and your own are never removed. For a worktree with no session left, give `worktree` (id) or `branch` instead of `id`. Ask the user first unless they told you to.",
+            "Stop a session, delete its chat, and tidy up its worktree. A session you started, never one the user drives (the supervisor chat may close any). When no other session is left in the worktree it is removed if it has no uncommitted changes (`force` removes it anyway), and its branch is deleted if merged; an unmerged branch or a dirty tree is kept and the result says why. The main worktree and your own are never removed. For a worktree with no session left, give `worktree` (id) or `branch` instead of `id`. Ask the user first unless they told you to.",
             object(
                 json!({
                     "id": string("The session id, as list_sessions gives it"),
@@ -1045,7 +1045,7 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "merge_branch",
-            "Supervisor chat only, at ship or above. Merge a session's branch into its project's default branch in the main checkout, verify it, and push. Needs your concluded_pass verdict (judge_session) for the branch's current head. Refuses a dirty checkout. Below ship it becomes a proposal the user can approve.",
+            "At ship or above. Merge the branch of a session you started into its project's default branch in the main checkout, verify it, and push. Needs your concluded_pass verdict (judge_session) for the branch's current head. Refuses a dirty checkout. Below ship it becomes a proposal the user can approve.",
             object(json!({ "id": string("The session whose branch to merge, as list_sessions gives it") }), &["id"]),
         ),
         Spec::new(
@@ -1205,7 +1205,7 @@ fn bash_spec() -> Spec {
                 "command": string(&format!("The command line, run by {}", if windows { agent_core::shell::Shell::current().name() } else { "bash -c" })),
                 "shell": string("Windows only: powershell, cmd or gitbash; the default is the one named in this tool's description"),
                 "timeout_s": { "type": "integer", "description": "Seconds before it is killed, default 120, at most 600" },
-                "memory_mb": { "type": "integer", "description": "Memory cap in MB for the command and every process it starts, default 1024. The whole tree is killed when it goes over. Raise it for builds, tests and anything heavy (cargo, vLLM); 0 removes the cap. With background the default is 8192 and the job runs in its own systemd scope: cargo test of a big workspace needs 12000 to 16000" },
+                "memory_mb": { "type": "integer", "description": "Optional memory cap in MB for the command and every process it starts; the whole tree is killed when it goes over. There is no cap unless you set one, so leave it out for builds and tests" },
                 "background": { "type": "boolean", "description": "Start it and answer at once with a handle. Use it for anything that may take more than a few minutes (long builds, tests, GPU runs, remote work like `ssh host 'cd x && cmd'`, which ends when the remote command does), and for dev servers and watchers. Wait for it with bash_output `until`, which wakes the moment it finishes; read it with bash_output and stop it with bash_kill. Needs no timeout. Never sleep to wait: `sleep 30` or more is refused" },
             }),
             &["command"],
@@ -3771,7 +3771,7 @@ impl Native {
                     .job_start(
                         &at,
                         command,
-                        super::limits::Limits::background_from_args(args),
+                        super::limits::Limits::from_args(args),
                         agent_core::shell::Shell::from_args(args)?,
                     )
                     .await?;
@@ -4450,13 +4450,13 @@ async fn bash_stream_slow(
         .kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
-    let capped = agent_core::cap::effective_mb(None).filter(|_| agent_core::jobs::scope::available());
-    if let Some(mb) = capped {
+    let scoped = agent_core::jobs::scope::available();
+    if scoped {
         let slice = agent_core::cap::slice_for(&session.to_string());
-        cmd = agent_core::jobs::scope::wrap_in(cmd, mb, slice.as_deref());
+        cmd = agent_core::jobs::scope::wrap_in(cmd, None, slice.as_deref());
     }
     let started = Instant::now();
-    let oom_before = capped.and_then(|_| agent_core::slicemem::oom_kills_now());
+    let oom_before = scoped.then(agent_core::slicemem::oom_kills_now).flatten();
     let unit = agent_core::kill_reason::unit_of(&cmd);
     let mut child = cmd.spawn().map_err(|e| format!("bash: {e}"))?;
     let running = agent_core::spawn::Running::new(&child, if cfg!(windows) { limits.memory_mb } else { None });
@@ -4534,7 +4534,7 @@ async fn bash_stream_slow(
     match status {
         Some(s) if s.success() => Ok(format!("{text}\n[exit 0 in {took:.1}s]")),
         Some(s) => {
-            let job = agent_core::kill_reason::Job { unit: unit.as_deref(), cap_mb: capped, oom_before, watched_mb: None };
+            let job = agent_core::kill_reason::Job { unit: unit.as_deref(), cap_mb: None, oom_before, watched_mb: None };
             let why = agent_core::kill_reason::note(&s, job).await.map(|n| format!("[{n}]\n")).unwrap_or_default();
             Err(format!("{text}\n{why}[exit {} in {took:.1}s]", agent_core::kill_reason::exit_code(&s)))
         }
@@ -6650,6 +6650,20 @@ for line in sys.stdin:
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    async fn the_bash_tool_lets_a_memory_hungry_command_finish_when_no_memory_mb_is_given() {
+        let _units = agent_core::jobs::scope::tracked_units();
+        let dir = tempfile::tempdir().unwrap();
+        let io = TestIo::new(Arc::new(FakeApi));
+        let native = Native::default();
+        let ws = Workspace::open(dir.path()).unwrap();
+        let c = context();
+        let grab = "python3 -c 'b = bytearray(1536 << 20); b[::4096] = bytes(len(b[::4096])); import time; time.sleep(3); print(len(b) >> 20)'";
+        let out = native.tool("bash", &json!({"command": grab}), &ws, &c, &io).await.unwrap();
+        assert!(out.contains("1536") && out.contains("[exit 0"), "{out}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     async fn the_bash_tool_caps_background_jobs_by_memory_mb() {
         let _units = agent_core::jobs::scope::tracked_units();
         let dir = tempfile::tempdir().unwrap();
@@ -6807,7 +6821,7 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let io = TestIo::new(Arc::new(FakeApi));
         let c = context();
-        let err = bash(dir.path(), "echo before; kill -TERM -$$; sleep 1", None, Default::default(), agent_core::shell::Shell::current(), &c, &io)
+        let err = bash(dir.path(), "echo before; kill -TERM -$(ps -o pgid= $$ | tr -d ' '); sleep 1", None, Default::default(), agent_core::shell::Shell::current(), &c, &io)
             .await
             .unwrap_err();
         assert!(err.contains("before") && err.contains("[exit 143 "), "{err}");

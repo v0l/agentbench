@@ -177,6 +177,7 @@ pub struct Runner {
     pub quotas: crate::quota::Quotas,
     pub prices: crate::quota::Prices,
     pub slice_dir: Option<std::path::PathBuf>,
+    pub sweeps_host: bool,
     pub pressure: crate::pressure::Shared,
     pub links: crate::link::Links,
     pub lsp: Arc<agent_core::pool::Pool>,
@@ -316,6 +317,7 @@ impl Runner {
             quotas: Default::default(),
             prices: Default::default(),
             slice_dir: None,
+            sweeps_host: false,
             pressure: Default::default(),
             links: Default::default(),
             lsp: agent_core::pool::Pool::global(),
@@ -1172,15 +1174,21 @@ impl Runner {
     }
 
     fn hold_for_open_items(&self, session: &Session, inbox: &Arc<Mutex<Vec<Message>>>) -> bool {
-        if !self.is_supervisor(session) {
-            return self.hold_for_pending_todos(session, inbox);
+        let supervisor = self.is_supervisor(session);
+        if !supervisor && self.hold_for_pending_todos(session, inbox) {
+            return true;
         }
         if !inbox.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
             || self.store.deferred_count(session.id).unwrap_or_default() > 0
         {
             return false;
         }
+        let children = crate::ledger::open_children(&self.store, session.id);
+        if !supervisor && children.is_empty() {
+            return false;
+        }
         match crate::ledger::at_turn_end(&self.store, session.id, crate::store::now()) {
+            crate::ledger::Hold::Clear if !supervisor => false,
             crate::ledger::Hold::Clear => match crate::replies::nudge(&self.store, session.id) {
                 Some(text) => {
                     inbox.lock().unwrap_or_else(|e| e.into_inner()).push(Message {
@@ -1202,17 +1210,51 @@ impl Runner {
                 true
             }
             crate::ledger::Hold::GiveUp(lines) => {
+                let who = if supervisor { "the supervisor" } else { "this session" };
                 let text = format!(
-                    "notice: the supervisor left {} items open after {} reminders:\n{}",
+                    "notice: {who} left {} items open after {} reminders:\n{}",
                     lines.len(),
                     crate::ledger::MAX_NUDGES,
                     lines.join("\n")
                 );
                 let _ = self.store.add_message(session.id, &Entry::Notice { text: text.clone() });
-                crate::tools::desktop_notice("supervisor", &text);
+                if supervisor {
+                    crate::tools::desktop_notice("supervisor", &text);
+                } else {
+                    for child in children {
+                        if let Ok(child) = self.store.session(child) {
+                            self.hand_up(&child);
+                        }
+                    }
+                }
                 false
             }
         }
+    }
+
+    pub fn hand_up(&self, child: &Session) {
+        let Some(parent) = child.parent else { return };
+        let Some(sup) = self.supervisor_session().filter(|s| s.id != parent && s.id != child.id) else { return };
+        if child.status.busy() || crate::autopilot::human_ahead_of_supervisor(&self.store, child) {
+            return;
+        }
+        if self.store.set_parent(child.id, Some(sup.id)).is_err() {
+            return;
+        }
+        crate::ledger::child_handled(&self.store, parent, child.id);
+        let _ = self.store.log_autopilot(
+            Some(child.project_id),
+            child.issue_id,
+            &format!("session {} was not dealt with by its parent {parent}; handed to the supervisor", child.id),
+        );
+        let (text, source) = if child.status == SessionStatus::Idle && !crate::autopilot::already_judged(&self.store, child) {
+            (crate::autopilot::judge_request(&self.store, child), "judge")
+        } else {
+            let text = format!("Session {} (\"{}\") is {} and its parent {parent} left it: merge or close it.", child.id, child.title, child.status.as_str());
+            crate::ledger::child_stopped(&self.store, sup.id, child.id, &text);
+            (text, "watch")
+        };
+        let _ = self.tell(&sup, &text, Origin::new(source, Some(child.id)));
     }
 
     fn deliver_deferred(&self, id: SessionId) -> Result<(), StoreError> {
@@ -2317,10 +2359,21 @@ impl Runner {
         let Ok(done) = self.store.session(finished) else { return };
         let quiet = matches!(done.stopped_by.as_deref(), Some("user") | Some("supervisor"));
         if quiet {
+            let stopped_by_its_parent = done.stopped_by.as_deref() == Some("supervisor")
+                && !self.store.workers().is_ok_and(|w| w.iter().any(|w| w.session == finished));
+            if let Some(parent) = done.parent.filter(|_| stopped_by_its_parent) {
+                let text = format!("Session {finished} (\"{}\") was stopped.", done.title);
+                crate::ledger::child_stopped(&self.store, parent, finished, &text);
+                if let Some(parent) = self.store.session(parent).ok().filter(|p| !self.is_supervisor(p) && !self.is_running(p.id)) {
+                    let _ = self.tell(&parent, &text, Origin::new("watch", Some(finished)));
+                }
+            }
             return;
         }
         if let Some(parent) = done.parent {
-            if self.store.session(parent).is_ok() && !watchers.contains(&parent) {
+            if self.store.session(parent).is_err() {
+                self.hand_up(&done);
+            } else if !watchers.contains(&parent) {
                 watchers.push(parent);
             }
             let asked_by_autopilot = done.status == SessionStatus::Idle
@@ -2357,6 +2410,9 @@ impl Runner {
                 } else {
                     (plain.clone(), "watch")
                 };
+                if done.parent == Some(id) && !judges {
+                    crate::ledger::child_stopped(&self.store, id, finished, &plain);
+                }
                 let _ = self.tell(&watcher, &text, Origin::new(source, Some(finished)));
             }
         }
@@ -7345,6 +7401,67 @@ mod deferred_tests {
         let from = said_to(&r, r.boss.id).pop().unwrap().1;
         assert_eq!(from, [format!("watch {}", r.worker.id)]);
     }
+    async fn parent_rig(
+        r: &Rig,
+    ) -> (Session, Session) {
+        let tree = r.worker.worktree_id;
+        let parent = r.store.add_session(tree, "worker", "parent", None, None).unwrap();
+        let child = r.store.add_session(tree, "worker", "child", None, None).unwrap();
+        r.store.set_parent(child.id, Some(parent.id)).unwrap();
+        (parent, r.store.session(child.id).unwrap())
+    }
+
+    #[tokio::test]
+    async fn every_way_a_child_stops_is_an_open_item_its_parent_must_act_on() {
+        use agentbench_core::SessionStatus::{Failed, Idle, Stopped};
+        for (status, by) in [(Idle, None), (Failed, None), (Stopped, Some(crate::runner::StopBy::Supervisor))] {
+            let r = rig();
+            r.store.set_setting(crate::ledger::HOLD_SETTING, "1").unwrap();
+            let (parent, child) = parent_rig(&r).await;
+            r.store.set_status(child.id, status).unwrap();
+            if let Some(by) = by {
+                r.store.set_stopped_by(child.id, by.as_str()).unwrap();
+            }
+            r.runner.tell_watchers(child.id);
+            assert_eq!(crate::ledger::open_children(&r.store, parent.id), [child.id], "{status:?}");
+            idle(&r.runner, parent.id).await;
+            let nudged = log(&r.worker_log).iter().filter(|l| l.contains("You still have 1 open items") && l.contains(&child.id.to_string())).count();
+            assert!(nudged > 0, "{status:?}: the parent ended its turn past the child: {:?}", log(&r.worker_log));
+            assert!(crate::ledger::open_children(&r.store, parent.id).is_empty(), "{status:?}");
+            assert_eq!(r.store.session(child.id).unwrap().parent, Some(r.boss.id), "{status:?}: handed up");
+        }
+    }
+
+    #[tokio::test]
+    async fn acting_on_a_child_clears_its_item_and_the_users_stop_makes_none() {
+        for tool in ["send_message", "close_session", "user_stop"] {
+            let r = rig();
+            let (parent, child) = parent_rig(&r).await;
+            if tool == "user_stop" {
+                r.store.set_status(child.id, agentbench_core::SessionStatus::Stopped).unwrap();
+                r.store.set_stopped_by(child.id, crate::runner::StopBy::User.as_str()).unwrap();
+                r.runner.tell_watchers(child.id);
+            } else {
+                crate::ledger::child_stopped(&r.store, parent.id, child.id, "stopped");
+                let args = serde_json::json!({"id": child.id.to_string(), "text": "carry on"});
+                r.runner.api.call(tool, &args, parent.id).unwrap();
+                crate::ledger::sweep(&r.store, parent.id);
+            }
+            assert!(crate::ledger::open_children(&r.store, parent.id).is_empty(), "{tool}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_child_whose_parent_is_gone_goes_to_the_supervisor() {
+        let r = rig();
+        let (parent, child) = parent_rig(&r).await;
+        r.store.delete_session(parent.id).unwrap();
+        r.store.add_watch(child.id, r.boss.id).unwrap();
+        r.runner.tell_watchers(child.id);
+        assert_eq!(r.store.session(child.id).unwrap().parent, Some(r.boss.id));
+        assert!(r.store.open_items(r.boss.id).unwrap().iter().any(|i| i.target == Some(child.id.to_string())));
+    }
+
     #[tokio::test]
     async fn a_turn_the_user_started_is_not_sent_for_judging() {
         let r = rig();

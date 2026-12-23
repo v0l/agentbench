@@ -40,6 +40,19 @@ fn a_waiter_queues_past_the_ceiling_behind_a_holder_that_is_still_working() {
 }
 
 #[test]
+fn a_rig_is_past_startup_before_the_test_writes_to_its_store() {
+    let _serial = serial();
+    for n in 0..5 {
+        let rig = common::rig();
+        let session = rig.store.sessions().unwrap()[0].id;
+        rig.store.set_status(session, agentbench_core::SessionStatus::Running).unwrap();
+        common::http(&rig.url, "GET", "/api/health", "");
+        let status = rig.store.session(session).unwrap().status;
+        assert_eq!(status, agentbench_core::SessionStatus::Running, "rig {n}");
+    }
+}
+
+#[test]
 fn a_mutex_that_is_never_released_fails_fast_naming_what_it_waited_for() {
     let _serial = serial();
     let mutex = std::sync::Mutex::new(());
