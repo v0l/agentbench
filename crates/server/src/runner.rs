@@ -177,12 +177,13 @@ pub struct Runner {
     pub quotas: crate::quota::Quotas,
     pub prices: crate::quota::Prices,
     pub slice_dir: Option<std::path::PathBuf>,
+    pub sweeps_host: bool,
     pub pressure: crate::pressure::Shared,
     pub links: crate::link::Links,
     pub lsp: Arc<agent_core::pool::Pool>,
     /// This runner, as the tracker tools see it, for starting and messaging sessions.
     me: crate::tools::Handle,
-    claims: Arc<Mutex<()>>,
+    pub(crate) claims: Arc<Mutex<()>>,
     draining: Arc<std::sync::atomic::AtomicBool>,
     held: Arc<Mutex<()>>,
     started_at: i64,
@@ -316,6 +317,7 @@ impl Runner {
             quotas: Default::default(),
             prices: Default::default(),
             slice_dir: None,
+            sweeps_host: false,
             pressure: Default::default(),
             links: Default::default(),
             lsp: agent_core::pool::Pool::global(),
@@ -2355,6 +2357,7 @@ impl Runner {
     fn tell_watchers(&self, finished: SessionId) {
         let Ok(mut watchers) = self.store.take_watchers(finished) else { return };
         let Ok(done) = self.store.session(finished) else { return };
+        let grouped = crate::swarm::finished(self, &done);
         let quiet = matches!(done.stopped_by.as_deref(), Some("user") | Some("supervisor"));
         if quiet {
             let stopped_by_its_parent = done.stopped_by.as_deref() == Some("supervisor")
@@ -2371,6 +2374,8 @@ impl Runner {
         if let Some(parent) = done.parent {
             if self.store.session(parent).is_err() {
                 self.hand_up(&done);
+            } else if grouped {
+                watchers.retain(|w| *w != parent);
             } else if !watchers.contains(&parent) {
                 watchers.push(parent);
             }

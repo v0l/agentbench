@@ -8,12 +8,14 @@ pub struct Member {
     pub name: String,
     pub dir: String,
     pub deps: Vec<String>,
+    pub lib: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Needed {
     pub name: String,
     pub why: String,
+    pub lib: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -60,7 +62,7 @@ pub fn plan(members: &[Member], changed: &[String]) -> Vec<Needed> {
         }
         why.extend(next);
     }
-    why.into_iter().map(|(name, why)| Needed { name: name.to_string(), why }).collect()
+    why.into_iter().map(|(name, why)| Needed { name: name.to_string(), lib: members.iter().any(|m| m.name == name && m.lib), why }).collect()
 }
 
 fn members(root: &Path) -> Result<Vec<Member>, String> {
@@ -84,6 +86,7 @@ fn members(root: &Path) -> Result<Vec<Member>, String> {
                 .and_then(|d| d.strip_prefix(&base).ok())
                 .map(|d| d.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
                 .unwrap_or_default(),
+            lib: p.targets.iter().any(|t| t.doctest),
             deps: p.dependencies.iter().map(|d| d.name.to_string()).filter(|d| names.contains(d) && *d != p.name.as_str()).collect(),
         })
         .collect())
@@ -121,6 +124,29 @@ impl Scope {
         let tool = if gate.contains("nextest") { "cargo nextest run" } else { "cargo test" };
         let packages: Vec<String> = self.crates.iter().map(|c| format!("-p {}", c.name)).collect();
         format!("{tool} {}", packages.join(" "))
+    }
+
+    pub fn gate(&self, gate: &str) -> String {
+        gate.split("&&").map(|part| self.narrowed(part.trim())).collect::<Vec<_>>().join(" && ")
+    }
+
+    fn narrowed(&self, part: &str) -> String {
+        let doc = part.split_whitespace().any(|w| w == "--doc");
+        let bare: Vec<&str> = part.split_whitespace().filter(|w| !matches!(*w, "--workspace" | "--all" | "--doc")).collect();
+        let head = ["cargo nextest run", "cargo test"].into_iter().find(|h| bare.join(" ").starts_with(h));
+        let whole = matches!(commands::test_coverage(&bare.join(" ")).as_slice(), [Coverage::Workspace { excluded }] if excluded.is_empty());
+        let Some(head) = head.filter(|_| whole) else { return part.to_string() };
+        let packages: Vec<String> = self.crates.iter().filter(|c| c.lib || !doc).map(|c| format!("-p {}", c.name)).collect();
+        if packages.is_empty() {
+            return "true".into();
+        }
+        let mut out = format!("{head} {}{}", packages.join(" "), &bare.join(" ")[head.len()..]);
+        if doc {
+            out.push_str(" --doc");
+        } else if head.contains("nextest") {
+            out.push_str(" --no-tests=pass");
+        }
+        out
     }
 
     pub fn describe(&self) -> String {

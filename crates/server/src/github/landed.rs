@@ -68,6 +68,14 @@ fn text(l: &Landing) -> String {
     out
 }
 
+fn done_key(issue: Id, landing: &str) -> String {
+    format!("gh_landed_{issue}_{landing}")
+}
+
+pub fn skip(store: &Store, issue: Id, landing: &str) {
+    let _ = store.set_setting(&done_key(issue, landing), "old");
+}
+
 pub fn comment(store: &Store, issue: Id, landing: &Landing) {
     let Ok(i) = store.issue(issue) else { return };
     let Some(number) = i.external_number.filter(|_| i.source == IssueSource::Github) else { return };
@@ -75,7 +83,7 @@ pub fn comment(store: &Store, issue: Id, landing: &Landing) {
         return;
     }
     let _ = store.mark_landed(issue);
-    let key = format!("gh_landed_{issue}_{}", landing.key);
+    let key = done_key(issue, &landing.key);
     if store.setting(&key).ok().flatten().is_some() {
         return;
     }
@@ -84,7 +92,7 @@ pub fn comment(store: &Store, issue: Id, landing: &Landing) {
         kind: "comment".into(),
         number,
         text: text(landing),
-        params: serde_json::json!({"issue_id": issue}),
+        params: serde_json::json!({"issue_id": issue, "commit": landing.commit}),
         asked_by: super::flow::BOT_AUTHOR.into(),
         trusted: super::flow::trusted_target(store, &i),
     };

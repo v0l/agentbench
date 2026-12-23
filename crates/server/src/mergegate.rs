@@ -77,7 +77,7 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
     let log = std::env::temp_dir().join(format!("agentbench-merge-gate-{}-{}.log", merge.project.id, merge.tip));
     let store = store.clone();
     let main = merge.main.to_path_buf();
-    let command = command.to_string();
+    let command = narrowed(&tree.path, &base, command);
     let record = Record { tip: merge.tip.to_string(), base, red: None };
     std::thread::Builder::new()
         .name("merge-gate".into())
@@ -100,6 +100,19 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
         .map_err(|e| e.to_string())
 }
 
+fn narrowed(tree: &Path, base: &str, command: &str) -> String {
+    if !crate::gatescope::applies(tree, command) {
+        return command.to_string();
+    }
+    match crate::gatescope::of_tree(tree, base) {
+        Ok(scope) => scope.gate(command),
+        Err(e) => {
+            tracing::warn!("merge gate: the whole workspace is tested: {e}");
+            command.to_string()
+        }
+    }
+}
+
 fn run(dir: &Path, command: &str, target: &Path, log: &Path, limit: Duration) -> Result<(), String> {
     let out = std::fs::File::create(log).map_err(|e| format!("could not write {}: {e}", log.display()))?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
@@ -109,10 +122,8 @@ fn run(dir: &Path, command: &str, target: &Path, log: &Path, limit: Duration) ->
             .arg(format!("exec 2>&1; unset AGENTBENCH_SESSION AGENTBENCH_TOKEN AGENTBENCH_URL AGENTBENCH_PROJECT; {command}"))
             .current_dir(dir)
             .env("CARGO_TARGET_DIR", target);
-        if agent_core::jobs::scope::available()
-            && let Some(mb) = agent_core::cap::effective_mb(None)
-        {
-            cmd = agent_core::jobs::scope::wrap_in(cmd, mb, agent_core::cap::slice_for("merge-gate").as_deref());
+        if agent_core::jobs::scope::available() {
+            cmd = agent_core::jobs::scope::wrap_in(cmd, None, agent_core::cap::slice_for(agent_core::cap::MERGE_GATE_SLICE).as_deref());
         }
         let errors = out.try_clone().map_err(|e| e.to_string())?;
         cmd.stdin(Stdio::null()).stdout(out).stderr(errors).kill_on_drop(true);

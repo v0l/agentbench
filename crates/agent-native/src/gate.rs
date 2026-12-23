@@ -8,7 +8,7 @@ pub fn required(tool: &str) -> Option<Automation> {
         "file_issue" | "update_issue" | "comment_on_issue" | "github_post" | "remember" | "compact_memory" | "rename_session" | "set_model" => {
             Automation::Assist
         }
-        "start_session" | "send_message" | "stop_session" | "close_session"
+        "start_session" | "start_children" | "merge_child" | "send_message" | "stop_session" | "close_session"
         | "create_worktree" => Automation::Delegate,
         "merge_branch" | "main_checkout" => Automation::Ship,
         _ => return None,

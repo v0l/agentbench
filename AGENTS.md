@@ -24,7 +24,7 @@ A server on a copy of the store (a backup in another folder) runs no agents by d
 
 Build with a private `CARGO_TARGET_DIR` per issue. A shared one lets a stale `cargo install` hold the target-dir lock and every build waits blind.
 
-Heavy suites run under `systemd-run --user --scope -p MemoryMax=<size>` inside the workers slice, which has one shared limit (`agentbench-server autopilot` prints it). Set `RUST_TEST_THREADS` to the slice's free bytes (`memory.max` minus `memory.current`) divided by the measured peak per test thread (the app sweep binary peaks at 1.66 GB for 8 threads, about 0.21 GB each), at most the CPU count. A tool result that says `killed by the kernel: the workers slice is out of memory` is a capacity limit: wait for other jobs to finish and lower the thread count, do not retry blind.
+agentbench puts no memory cap on workers, so do not add one to builds or tests. A tool result that says `killed by the kernel` means the host itself ran out of memory: wait for other jobs to finish, do not retry blind.
 
 ## Worktrees of another repo
 
