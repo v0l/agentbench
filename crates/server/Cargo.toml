@@ -10,7 +10,7 @@ license.workspace = true
 name = "agentbench_server"
 
 [features]
-testing = []
+testing = ["agent-core/testing"]
 
 [dependencies]
 agentbench-core = { workspace = true, features = ["rusqlite", "pin"] }
