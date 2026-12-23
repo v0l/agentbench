@@ -167,6 +167,7 @@ pub fn pr_finished(store: &Store, project: Id, pr_number: i64, issue: Option<Id>
             let _ = store.unblock_dependents(issue_id);
         }
         let _ = store.add_comment_local(issue_id, &NewComment { author: Some(BOT_AUTHOR.into()), body: format!("Pull request #{pr_number} was merged.") });
+        announce_merged(store, project, pr_number, issue_id);
         return;
     }
     if i.state == IssueState::Done {
@@ -178,7 +179,31 @@ pub fn pr_finished(store: &Store, project: Id, pr_number: i64, issue: Option<Id>
         issue_id,
         &NewComment { author: Some(BOT_AUTHOR.into()), body: format!("Pull request #{pr_number} was closed without merging, so this issue is back in todo.") },
     );
-    let _ = project;
+}
+
+fn announce_merged(store: &Store, project: Id, pr_number: i64, issue: Id) {
+    let pr = store.pull_request(project, pr_number).ok().flatten();
+    let commit = pr.as_ref().map(|p| p.head_sha.chars().take(9).collect::<String>()).filter(|s| !s.is_empty());
+    let title = pr.as_ref().map(|p| p.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("Pull request #{pr_number}"));
+    let reply = store
+        .sessions()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.issue_id == Some(issue))
+        .max_by_key(|s| s.created_at)
+        .map(|s| crate::autopilot::last_reply(store, s.id))
+        .unwrap_or_default();
+    super::landed::comment(
+        store,
+        issue,
+        &super::landed::Landing {
+            key: format!("pr{pr_number}"),
+            commit: commit.map_or_else(|| format!("see pull request #{pr_number}"), |c| format!("{c} (pull request #{pr_number})")),
+            what: vec![title],
+            released: "Not released yet.".into(),
+            untried: super::landed::untried(&reply),
+        },
+    );
 }
 
 fn triage_key(issue: Id) -> String {

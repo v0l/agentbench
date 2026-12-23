@@ -4,6 +4,7 @@ use std::process::{Command, Stdio};
 pub mod caps;
 pub mod ci;
 pub mod flow;
+pub mod landed;
 pub mod map;
 pub mod merge;
 pub mod outbox;
