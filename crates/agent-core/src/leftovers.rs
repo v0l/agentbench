@@ -275,6 +275,20 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_gate_slice_is_known_and_never_swept() {
+        let slice = crate::leftovers::slice_name_in("w", crate::cap::MERGE_GATE_SLICE);
+        let known: HashSet<String> = [slice.clone()].into();
+        assert!(known.contains(&slice), "{known:?}");
+        let procs = vec![proc(1, &format!("/u/w.slice/{slice}/run-p1.scope"), None)];
+        let tracker = Tracker::default();
+        for _ in 0..2 {
+            let lines = sweep_with(&procs, "w", &known, &[], &[], &tracker);
+            assert!(lines.is_empty(), "{lines:?}");
+            assert!(tracker.confirmed().is_empty());
+        }
+    }
+
+    #[test]
     fn the_log_line_names_the_session_and_the_cores() {
         let l = |pid, s: &str| Leftover { pid, session: s.into(), cpu_secs: 3600.0, age_secs: 3600.0 };
         let lines = log_lines(&[l(1, "abc"), l(2, "abc"), l(3, "abc")]);

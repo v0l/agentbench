@@ -80,7 +80,7 @@ impl Toolbox<'_> {
                     cx.workspace.root(),
                     &command,
                     &confine,
-                    super::limits::Limits::background_from_args(args),
+                    super::limits::Limits::from_args(args),
                     super::shell::Shell::from_args(args)?,
                 )?;
                 Ok(format!(

@@ -1506,7 +1506,8 @@ impl Autopilot {
 
     fn leftover_scope(&self) -> (HashSet<String>, Vec<String>, Vec<String>) {
         let store = self.store();
-        let live: HashSet<String> = store.sessions().unwrap_or_default().iter().map(|s| agent_core::cap::slice_name(&s.id.to_string())).collect();
+        let mut live: HashSet<String> = store.sessions().unwrap_or_default().iter().map(|s| agent_core::cap::slice_name(&s.id.to_string())).collect();
+        live.extend(agent_core::cap::server_slice_names());
         let trees: Vec<String> = store.worktrees(None).unwrap_or_default().into_iter().map(|w| w.path).collect();
         let roots: Vec<String> = trees.iter().filter_map(|p| Path::new(p).parent().map(|d| d.to_string_lossy().into_owned())).collect::<HashSet<_>>().into_iter().collect();
         (live, roots, trees)
@@ -3298,9 +3299,15 @@ pub fn run_deploy(dir: &Path, command: &str, limit: Duration) -> Result<String, 
     }
 }
 
+fn for_server(runner: Runner) -> Autopilot {
+    let sweeps = runner.sweeps_host;
+    let ap = Autopilot::new(runner);
+    ap.sweep_leftovers(sweeps);
+    ap
+}
+
 pub fn spawn(runner: Runner) {
-    let ap = Autopilot::new(runner.clone());
-    ap.sweep_leftovers(true);
+    let ap = for_server(runner.clone());
     let watcher = ap.clone();
     tokio::spawn(async move {
         let mut reader = Some((crate::host::Reader::system(), crate::attribution::Attribution::system()));
@@ -3330,15 +3337,7 @@ pub fn spawn(runner: Runner) {
                 } else {
                     this.observe_pressure(Default::default(), crate::store::now());
                 }
-                if let Some((desktop, total)) = agent_core::cap::host_desktop_and_total() {
-                    agent_core::cap::set_total_mb(Some(total >> 20));
-                    agent_core::cap::set_ceiling_mb(Some(agent_core::cap::ceiling_for(total, desktop) >> 20));
-                    agent_core::cap::set_default_floor_mb(crate::caps::default_floor(this.store()));
-                    agent_core::cap::set_floors(&crate::caps::floors(this.store()));
-                    for note in agent_core::cap::refresh() {
-                        let _ = this.store().log_autopilot(None, None, &note);
-                    }
-                }
+                agent_core::cap::refresh();
                 (r, attribution)
             })
             .await
@@ -3367,6 +3366,14 @@ pub fn spawn(runner: Runner) {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn the_leftover_scope_knows_the_merge_gate_slice() {
+        let store = Store::memory().unwrap();
+        let ap = Autopilot::new(Runner::new(store, vec![]));
+        let (known, _, _) = ap.leftover_scope();
+        assert!(known.contains(&agent_core::cap::slice_name(agent_core::cap::MERGE_GATE_SLICE)), "{known:?}");
+    }
+
     #[test]
     fn the_worker_brief_carries_the_api_rule() {
         let i = Issue { id: 7, ..issue(7, 1, 0, 0, IssueState::Todo) };
@@ -4775,6 +4782,16 @@ mod tests {
         let before = agent_core::slicemem::walks_on_this_thread();
         state_for(&r.ap.runner);
         assert_eq!(agent_core::slicemem::walks_on_this_thread() - before, 1);
+    }
+
+    #[tokio::test]
+    async fn only_a_server_started_from_its_config_sweeps_the_hosts_leftover_processes() {
+        let mut r = pressure_rig(4, 6);
+        let sweeps = |ap: super::Autopilot| ap.leftovers_on.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(!sweeps(super::for_server(r.ap.runner.clone())), "a test server would stop every worker on the host");
+        r.ap.runner.sweeps_host = true;
+        assert!(sweeps(super::for_server(r.ap.runner.clone())));
+
     }
 
     #[tokio::test]
