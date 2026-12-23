@@ -23,6 +23,12 @@ const ANSWER_PATIENCE: Duration = Duration::from_secs(24 * 3600);
 /// Questions put to the user, each waiting on the channel its answers arrive on.
 type Waiting = Arc<Mutex<HashMap<String, oneshot::Sender<Vec<String>>>>>;
 
+struct Detached {
+    session: SessionId,
+    asked: String,
+    answer: oneshot::Sender<Vec<String>>,
+}
+
 type Pauses = Arc<Mutex<HashMap<SessionId, (String, Arc<Notify>)>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +161,7 @@ pub struct Runner {
     agents: Arc<HashMap<String, Arc<dyn Agent>>>,
     live: Arc<Mutex<HashMap<SessionId, Live>>>,
     routed: Arc<Mutex<HashMap<SessionId, Routed>>>,
+    detached: Arc<Mutex<HashMap<String, Detached>>>,
     approvals: Arc<Mutex<HashMap<String, agentbench_core::OpenApproval>>>,
     folded: Arc<Mutex<HashMap<SessionId, i64>>>,
     pauses: Pauses,
@@ -292,6 +299,7 @@ impl Runner {
             agents: Arc::new(agents),
             live: Arc::new(Mutex::new(HashMap::new())),
             routed: Arc::new(Mutex::new(HashMap::new())),
+            detached: Default::default(),
             approvals: Arc::new(Mutex::new(HashMap::new())),
             folded: Arc::new(Mutex::new(HashMap::new())),
             pauses: Arc::new(Mutex::new(HashMap::new())),
@@ -1042,7 +1050,11 @@ impl Runner {
             })
             .collect();
         let settings = self.store.settings(&keys).unwrap_or_default();
+        let carded: std::collections::HashSet<SessionId> = self.detached().values().map(|d| d.session).collect();
         for s in &mut sessions {
+            if s.status == SessionStatus::Idle && carded.contains(&s.id) {
+                s.status = SessionStatus::Waiting;
+            }
             let key = |what: &str| settings.get(&format!("{what}_{}", s.id)).cloned();
             s.queued = self.queued(s.id);
             s.no_plan_reads = key("no_plan").and_then(|n| n.parse().ok());
@@ -1404,10 +1416,16 @@ impl Runner {
         question: &str,
         answers: Vec<String>,
     ) -> Result<(), StoreError> {
-        let live = self.live();
-        let tx = live
+        let tx = self
+            .live()
             .get(&session)
-            .and_then(|l| l.questions.lock().unwrap_or_else(|e| e.into_inner()).remove(question))
+            .and_then(|l| l.questions.lock().unwrap_or_else(|e| e.into_inner()).remove(question));
+        let tx = tx
+            .or_else(|| {
+                let mut detached = self.detached();
+                detached.get(question).filter(|d| d.session == session)?;
+                detached.remove(question).map(|d| d.answer)
+            })
             .ok_or_else(|| StoreError("that question is no longer waiting".into()))?;
         tx.send(answers).map_err(|_| StoreError("the agent stopped waiting".into()))
     }
@@ -1432,6 +1450,20 @@ impl Runner {
         let session: SessionId = open.session_id.parse().map_err(|_| StoreError("bad session".into()))?;
         let reply = vec![format!("{}{choice}", agentbench_core::approval::CHOICE_PREFIX), reason.to_string()];
         self.deliver(session, id, reply)
+    }
+
+    fn detached(&self) -> std::sync::MutexGuard<'_, HashMap<String, Detached>> {
+        self.detached.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn close_detached_cards(&self) {
+        let cards: Vec<Detached> = self.detached().drain().map(|(_, d)| d).collect();
+        for card in cards {
+            let text = format!("the server restart closed this card before the user answered it, raise it again if it is still wanted: {}", card.asked);
+            if let Err(e) = self.store.defer(card.session, "server", None, false, &text) {
+                tracing::warn!("could not tell {} its card was closed: {}", card.session, e.0);
+            }
+        }
     }
 
     fn routed(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Routed>> {
@@ -1909,6 +1941,7 @@ impl Runner {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }
+        self.close_detached_cards();
         self.changed.notify_waiters();
         agentbench_core::Restarted {
             waited: waited.len(),
@@ -2939,7 +2972,9 @@ impl Sink {
         &self,
         id: &str,
         open: Entry,
-        answered: impl FnOnce(&[String]) -> Entry,
+        answered: impl FnOnce(&[String]) -> Entry + Send + 'static,
+        card: Option<OpenGuard>,
+        then: Option<(String, serde_json::Value)>,
     ) -> Result<Vec<String>, String> {
         let (tx, rx) = oneshot::channel();
         self.questions.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), tx);
@@ -2949,6 +2984,9 @@ impl Sink {
             Entry::Approval { .. } => true,
             _ => false,
         };
+        let can_wait_outside_the_turn = !secret || matches!(open, Entry::Approval { .. });
+        let holds_a_supervisor = can_wait_outside_the_turn
+            && self.store.session(self.session).is_ok_and(|s| self.runner.is_supervisor(&s));
         let supervisor = self.runner.supervisor_of(self.session);
         let asked = describe_question(&open);
         let msg = self.entry(open);
@@ -2999,10 +3037,31 @@ impl Sink {
                 let _ = self.store.set_status(self.session, SessionStatus::Waiting);
                 crate::tools::desktop_notice("needs you", "a chat is waiting for your answer");
                 self.changed.notify_waiters();
-                tokio::select! {
-                    _ = self.stop.cancelled() => Err("stopped".to_string()),
-                    _ = tokio::time::sleep(ANSWER_PATIENCE) => Err("nobody answered in a day".to_string()),
-                    a = rx => a.map_err(|_| "the question was withdrawn".to_string()),
+                let first = tokio::select! {
+                    _ = self.stop.cancelled() => Some(Err("stopped".to_string())),
+                    _ = tokio::time::sleep(ANSWER_PATIENCE) => Some(Err("nobody answered in a day".to_string())),
+                    a = &mut rx => Some(a.map_err(|_| "the question was withdrawn".to_string())),
+                    _ = self.messages_waiting(), if holds_a_supervisor => None,
+                };
+                match first {
+                    Some(a) => a,
+                    None => {
+                        let sender = self.questions.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+                        match sender {
+                            Some(answer) => {
+                                let detached = Detached { session: self.session, asked: asked.clone(), answer };
+                                self.runner.detached().insert(id.to_string(), detached);
+                                self.answer_later(id.to_string(), asked, rx, msg, answered, card, then);
+                                let _ = self.store.set_status(self.session, SessionStatus::Running);
+                                self.changed.notify_waiters();
+                                return Err(format!(
+                                    "{} the user has not answered and messages are waiting for you. The card stays with them and their answer reaches you as a message. Do not raise it again. End your turn now.",
+                                    agent_native::gate::STILL_OPEN
+                                ));
+                            }
+                            None => rx.await.map_err(|_| "the question was withdrawn".to_string()),
+                        }
+                    }
                 }
             }
         };
@@ -3038,7 +3097,78 @@ fn describe_question(open: &Entry) -> String {
 }
 
 impl Sink {
-    async fn decide(&self, approval: agentbench_core::Approval) -> Result<agentbench_core::ApprovalDecision, String> {
+    async fn messages_waiting(&self) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let typed = !self.inbox.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+            if typed || self.store.deferred(self.session).is_ok_and(|d| !d.is_empty()) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn answer_later(
+        &self,
+        id: String,
+        asked: String,
+        answer: oneshot::Receiver<Vec<String>>,
+        row: Option<Id>,
+        answered: impl FnOnce(&[String]) -> Entry + Send + 'static,
+        card: Option<OpenGuard>,
+        then: Option<(String, serde_json::Value)>,
+    ) {
+        let (runner, api, session) = (self.runner.clone(), self.api.clone(), self.session);
+        tokio::spawn(async move {
+            let Ok(Ok(answers)) = tokio::time::timeout(ANSWER_PATIENCE, answer).await else {
+                runner.detached().remove(&id);
+                return;
+            };
+            let entry = answered(&answers);
+            if let Some(row) = row {
+                let _ = runner.store.update_message(row, &entry);
+            }
+            drop(card);
+            let text = match &entry {
+                Entry::Approval { approval, decision: Some(d), .. } if d.choice.kind.allows() => {
+                    let granted = then.map(|(tool, mut args)| {
+                        args["scope"] = match d.choice.scope.as_str() {
+                            "" => "once",
+                            other => other,
+                        }
+                        .into();
+                        api.call(&tool, &args, session)
+                    });
+                    let failed = match granted {
+                        Some(Err(e)) => format!(" Recording the yes failed: {e}"),
+                        _ => String::new(),
+                    };
+                    format!("The user answered the card `{}`: {}. Run the call it was for again now if it is still wanted.{failed}", approval.title, d.choice.label)
+                }
+                Entry::Approval { approval, decision: Some(d), .. } => format!(
+                    "The user answered the card `{}`: {}. {} Do not try it again unless they ask.",
+                    approval.title,
+                    d.choice.label,
+                    d.reason.trim()
+                ),
+                _ => format!("The user answered your question.\n{asked}\nAnswer: {}", answers.join(", ")),
+            };
+            let told = runner.store.session(session).and_then(|s| runner.tell(&s, &text, Origin::new("server", None).urgent(true)));
+            if let Err(e) = told {
+                tracing::warn!("could not give {session} the user's answer: {}", e.0);
+            }
+            runner.changed.notify_waiters();
+        });
+    }
+
+    async fn decide(
+        &self,
+        approval: agentbench_core::Approval,
+        then: Option<(String, serde_json::Value)>,
+    ) -> Result<agentbench_core::ApprovalDecision, String> {
         let id = uuid::Uuid::new_v4().to_string();
         let open = Entry::Approval { id: id.clone(), approval: Box::new(approval.clone()), decision: None, at: agentbench_core::now_ms() };
         let shown = approval.clone();
@@ -3053,13 +3183,13 @@ impl Sink {
                 approval: approval.clone(),
             },
         );
-        let _open = OpenGuard { runner: self.runner.clone(), id: id.clone(), session: self.session, approval: approval.clone() };
-        let reply = self
-            .wait(&id, open, |a| {
-                let decision = shown.from_reply(a, "user", agentbench_core::now_ms());
-                Entry::Approval { id: id.clone(), approval: Box::new(shown.clone()), decision: Some(decision), at: agentbench_core::now_ms() }
-            })
-            .await;
+        let guard = OpenGuard { runner: self.runner.clone(), id: id.clone(), session: self.session, approval: approval.clone() };
+        let card = id.clone();
+        let answered = move |a: &[String]| {
+            let decision = shown.from_reply(a, "user", agentbench_core::now_ms());
+            Entry::Approval { id: card, approval: Box::new(shown), decision: Some(decision), at: agentbench_core::now_ms() }
+        };
+        let reply = self.wait(&id, open, answered, Some(guard), then).await;
         Ok(approval.from_reply(&reply?, "user", agentbench_core::now_ms()))
     }
 }
@@ -3268,35 +3398,40 @@ impl Io for Sink {
     async fn ask(&self, question: Question) -> Result<String, String> {
         let id = uuid::Uuid::new_v4().to_string();
         let open = Entry::Question { id: id.clone(), question: question.clone(), answer: None };
-        let answers = self
-            .wait(&id, open, |a| Entry::Question {
-                id: id.clone(),
-                question: question.clone(),
-                answer: Some(if question.secret {
-                    agentbench_core::SECRET_SHOWN.into()
-                } else {
-                    a.join(", ")
-                }),
-            })
-            .await?;
+        let row = id.clone();
+        let answered = move |a: &[String]| Entry::Question {
+            id: row,
+            answer: Some(if question.secret {
+                agentbench_core::SECRET_SHOWN.into()
+            } else {
+                a.join(", ")
+            }),
+            question,
+        };
+        let answers = self.wait(&id, open, answered, None, None).await?;
         Ok(answers.join(", "))
     }
 
     async fn approve(&self, approval: agentbench_core::Approval) -> Result<agentbench_core::ApprovalDecision, String> {
-        self.decide(approval).await
+        self.decide(approval, None).await
+    }
+
+    async fn approve_then(
+        &self,
+        approval: agentbench_core::Approval,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<agentbench_core::ApprovalDecision, String> {
+        self.decide(approval, Some((tool.to_string(), args))).await
     }
 
     async fn ask_many(&self, questions: Vec<Question>) -> Result<Vec<String>, String> {
         let id = uuid::Uuid::new_v4().to_string();
         let open = Entry::Questions { id: id.clone(), questions: questions.clone(), answers: None };
         let n = questions.len();
-        let mut answers = self
-            .wait(&id, open, |a| Entry::Questions {
-                id: id.clone(),
-                questions: questions.clone(),
-                answers: Some(a.to_vec()),
-            })
-            .await?;
+        let row = id.clone();
+        let answered = move |a: &[String]| Entry::Questions { id: row, questions, answers: Some(a.to_vec()) };
+        let mut answers = self.wait(&id, open, answered, None, None).await?;
         answers.resize(n, String::new());
         Ok(answers)
     }
@@ -5978,6 +6113,75 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         false
+    }
+
+    struct Carder(Arc<Mutex<Vec<String>>>);
+
+    #[async_trait]
+    impl Agent for Carder {
+        fn name(&self) -> &str {
+            "carder"
+        }
+        fn label(&self) -> &str {
+            "Carder"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            "test".into()
+        }
+        fn resumable(&self) -> bool {
+            false
+        }
+        async fn run(&self, turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
+            self.0.lock().unwrap().push(turn.prompt.to_string());
+            io.emit(Event::Text { delta: "ok".into() });
+            if turn.prompt.ends_with("restart") {
+                let approval = agentbench_core::Approval {
+                    kind: agentbench_core::ApprovalKind::RestartServer,
+                    project: None,
+                    title: "Restart the agentbench server".into(),
+                    reason: String::new(),
+                    facts: Vec::new(),
+                    list: Default::default(),
+                    risk: agentbench_core::Risk::Severe,
+                    choices: agentbench_core::Approval::standard_choices(),
+                };
+                let then = serde_json::json!({ "tool": "restart_server", "project": null });
+                let said = match io.approve_then(approval, "approve_action", then).await {
+                    Ok(d) => format!("decided {}", d.choice.label),
+                    Err(e) => e,
+                };
+                self.0.lock().unwrap().push(said);
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_card_the_user_has_not_answered_does_not_hold_the_supervisors_messages() {
+        let seen: Arc<Mutex<Vec<String>>> = Default::default();
+        let r = rig(Box::new(Carder(seen.clone())), false);
+        let tree = r.store.main_worktree(r.boss.project_id).unwrap();
+        let boss = r.store.add_session(tree.id, "carder", "sup", None, None).unwrap();
+        r.runner.send(&boss, "restart").unwrap();
+        assert!(until(|| !r.runner.open_approvals().is_empty()).await, "no card");
+        let card = r.runner.open_approvals()[0].id.clone();
+        r.runner.tell(&boss, "check_in about a worker", Origin::new("check_in", Some(r.worker.id))).unwrap();
+        let saw = |what: &str| seen.lock().unwrap().iter().any(|p| p.contains(what));
+        assert!(until(|| saw("check_in about a worker")).await, "held behind the card: {:?}", seen.lock().unwrap());
+        assert!(saw("still open"), "{:?}", seen.lock().unwrap());
+        assert_eq!(r.runner.open_approvals().len(), 1, "the card stays for the user");
+        assert!(until(|| !r.runner.is_running(boss.id)).await);
+        let listed = |status| r.runner.with_queued(r.store.sessions().unwrap()).iter().any(|s| s.id == boss.id && s.status == status);
+        assert!(listed(SessionStatus::Waiting), "the user no longer sees the chat needs them");
+        r.runner.decide_approval(&card, 0, "").unwrap();
+        assert!(until(|| saw("The user answered")).await, "{:?}", seen.lock().unwrap());
+        assert!(r.runner.open_approvals().is_empty());
+        assert!(until(|| listed(SessionStatus::Idle)).await);
+        let rows = r.store.messages(boss.id, 0).unwrap();
+        assert!(rows.iter().any(|m| matches!(&m.entry, Entry::Approval { decision: Some(d), .. } if d.choice.kind.allows())));
     }
 
     fn boss_was_told(r: &Rig) -> Vec<String> {
