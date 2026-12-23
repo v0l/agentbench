@@ -2370,15 +2370,11 @@ impl Runner {
             return;
         }
         if let Some(parent) = done.parent {
-<<<<<<< HEAD
-            if grouped {
-                watchers.retain(|w| *w != parent);
-            } else if self.store.session(parent).is_ok() && !watchers.contains(&parent) {
-=======
             if self.store.session(parent).is_err() {
                 self.hand_up(&done);
+            } else if grouped {
+                watchers.retain(|w| *w != parent);
             } else if !watchers.contains(&parent) {
->>>>>>> master
                 watchers.push(parent);
             }
             let asked_by_autopilot = done.status == SessionStatus::Idle

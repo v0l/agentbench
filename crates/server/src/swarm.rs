@@ -339,6 +339,7 @@ pub(crate) fn merge(api: &StoreApi, me: &Session, args: &Value) -> Result<Value,
     runner.end(child.id);
     store.delete_session(child.id).map_err(|e| e.0)?;
     forget(store, child.id);
+    crate::ledger::child_handled(store, me.id, child.id);
     let tidied = crate::projects::tidy_worktree(store, from.id, false, Some(me.worktree_id)).map_err(|e| e.0)?;
     let mut branch_deleted = tidied.branch_deleted;
     if tidied.removed.is_some() && !branch_deleted {
@@ -448,6 +449,10 @@ fn row(store: &Store, s: &Session, c: &Child, shared: &[(SessionId, SessionId, V
 fn told(store: &Store, rows: &[&(Session, Child)]) {
     for (s, c) in rows {
         let _ = remember(store, s.id, &Child { told: mark_of(store, s), ..c.clone() });
+        if let Some(parent) = s.parent {
+            let text = format!("Session {} (\"{}\") finished; merge_child or close_session it.", s.id, s.title);
+            crate::ledger::child_stopped(store, parent, s.id, &text);
+        }
     }
 }
 
@@ -726,6 +731,7 @@ mod tests {
         let r = rig(WRITES);
         let out = r.call("start_children", three()).unwrap();
         r.settled().await;
+        assert_eq!(crate::ledger::open_children(&r.store, r.parent.id).len(), 3);
         let main = r.tree(r.parent.id);
         let repo = r._dir.path().join("demo");
         for (id, name) in ids(&out).into_iter().zip(["one", "two", "three"]) {
@@ -739,6 +745,7 @@ mod tests {
         }
         assert_eq!(r.store.sessions().unwrap().len(), 1);
         assert_eq!(r.store.worktrees(Some(r.parent.project_id)).unwrap().len(), 2);
+        assert!(crate::ledger::open_children(&r.store, r.parent.id).is_empty());
     }
 
     #[tokio::test]

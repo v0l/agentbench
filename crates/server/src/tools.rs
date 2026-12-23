@@ -35,7 +35,7 @@ impl Handle {
 }
 
 pub struct StoreApi {
-    store: Store,
+    pub(crate) store: Store,
     changed: Option<std::sync::Arc<tokio::sync::Notify>>,
     pub(crate) runner: Handle,
     /// Sessions the user allowed to start one session in a project, the once.

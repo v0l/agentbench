@@ -5550,6 +5550,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn waiting_for_children_polls_until_ready_and_says_when_time_is_up() {
+        struct Kids(std::sync::Mutex<Vec<bool>>);
+        impl Api for Kids {
+            fn call(&self, tool: &str, args: &Value, _: agentbench_core::SessionId) -> Result<Value, String> {
+                assert_eq!(tool, "wait_for_children");
+                let mut lasts = self.0.lock().unwrap();
+                lasts.push(args["last"] == true);
+                Ok(json!({"ready": lasts.len() > 2, "children": []}))
+            }
+        }
+        let io = TestIo::new(Arc::new(Kids(Default::default())));
+        let out = wait_for_children(&json!({}), Duration::from_secs(30), &context(), &io).await.unwrap();
+        assert!(out.contains("\"ready\": true"), "{out}");
+
+        let io = TestIo::new(Arc::new(Kids(Default::default())));
+        let out = wait_for_children(&json!({}), Duration::ZERO, &context(), &io).await.unwrap();
+        assert!(out.contains("\"ready\": false"), "{out}");
+    }
+
+    #[tokio::test]
     async fn global_notes_open_every_session_before_the_project_notes() {
         let dir = tempfile::tempdir().unwrap();
         let (url, asked) = stub(vec![vec![say("hi")]]);
