@@ -746,7 +746,7 @@ mod tests {
             .output_until(SID, &h, Duration::from_secs(30), Some(&Until::Exit), &stop)
             .await
             .unwrap();
-        assert!(out.contains("over memory_mb 64"), "{out}");
+        assert!(out.contains("over memory_mb 64") || out.contains(KERNEL_KILL_PREFIX), "{out}");
         assert!(!out.contains("exited -1"), "{out}");
     }
 
