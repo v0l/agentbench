@@ -1939,6 +1939,7 @@ impl Api for StoreApi {
                     }
                     runner.store().set_effort(other.id, Some(effort.as_str())).map_err(|e| e.0)?;
                 }
+                let changed = runner.store().session(changed.id).map_err(|e| e.0)?;
                 let top = crate::models::top_model(s, other.project_id);
                 let note = crate::models::cost_note(&top, &choice.model);
                 let moved_on = !note.is_empty();
@@ -3609,6 +3610,17 @@ mod tests {
             high: crate::agent::native::Level { model: "code-x-high".into(), ..Default::default() },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn set_model_answers_with_the_effort_it_just_stored() {
+        let b = boss();
+        let (api, _runner) = with_runner(&b, base_model());
+        let out = api
+            .call("set_model", &json!({"id": b.worker.to_string(), "model": "low", "effort": "low"}), b.boss)
+            .unwrap();
+        assert_eq!(out["effort"], "low", "{out}");
+        assert_eq!(b.s.session(b.worker).unwrap().effort.as_deref(), Some("low"));
     }
 
     #[test]

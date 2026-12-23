@@ -310,7 +310,7 @@ pub fn apply(
     Ok(())
 }
 
-fn subscription_kind(agent: &str) -> Option<ProviderKind> {
+pub(crate) fn subscription_kind(agent: &str) -> Option<ProviderKind> {
     match agent {
         "claude" => Some(ProviderKind::ClaudeSubscription),
         "codex" => Some(ProviderKind::CodexSubscription),
