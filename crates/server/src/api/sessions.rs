@@ -232,19 +232,9 @@ pub(super) async fn attachment(
         .into_response())
 }
 
-#[derive(serde::Deserialize)]
-pub(super) struct CapBody {
-    mb: u64,
-}
-
-pub(super) async fn put_session_cap(State(api): State<Api>, Path(id): Path<SessionId>, Json(body): Json<CapBody>) -> Reply<Vec<agent_core::cap::Usage>> {
-    let store = api.runner.store();
-    store.session(id)?;
-    crate::caps::set_floor(store, &id.to_string(), body.mb).map_err(|e| bad(&e))?;
-    for note in agent_core::cap::refresh() {
-        let _ = store.log_autopilot(None, None, &note);
-    }
-    Ok(Json(crate::caps::usage(store)))
+pub(super) async fn put_session_cap(State(api): State<Api>, Path(id): Path<SessionId>) -> Reply<Vec<agent_core::cap::Usage>> {
+    api.runner.store().session(id)?;
+    Ok(Json(agent_core::cap::usage()))
 }
 
 pub(super) async fn release(State(api): State<Api>, Path(id): Path<SessionId>) -> Reply<agentbench_core::Session> {

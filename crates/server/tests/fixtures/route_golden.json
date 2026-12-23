@@ -1765,9 +1765,11 @@
     "status": 404
   },
   "PUT /api/sessions/{id}/cap": {
-    "content_type": "text/plain",
-    "shape": "some bytes of text/plain",
-    "status": 422
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 404
   },
   "PUT /api/settings/autorun": {
     "content_type": "application/json",

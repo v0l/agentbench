@@ -320,6 +320,7 @@ pub async fn serve_config(
         let _ = store.set_setting("tls_fingerprint", "");
         None
     };
+    std::thread::spawn(agent_core::cap::lift_old_caps);
     serve_inner(
         store,
         agents,

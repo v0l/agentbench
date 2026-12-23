@@ -55,7 +55,7 @@ pub struct Ending {
 pub enum Cause {
     Cap { used_mb: u64, cap_mb: u64 },
     Slice(String),
-    Kernel { peak_mb: Option<u64>, cap_mb: u64 },
+    Kernel { peak_mb: Option<u64>, cap_mb: Option<u64> },
     Signal(i32),
 }
 
@@ -69,9 +69,9 @@ pub fn cause(e: &Ending) -> Option<Cause> {
     }
     if e.unit_oom {
         let peak_mb = e.peak.map(|p| p >> 20);
-        return Some(match peak_mb {
-            Some(used_mb) if used_mb >= cap_mb => Cause::Cap { used_mb, cap_mb },
-            _ => Cause::Kernel { peak_mb, cap_mb },
+        return Some(match (peak_mb, e.cap_mb) {
+            (Some(used_mb), Some(cap_mb)) if used_mb >= cap_mb => Cause::Cap { used_mb, cap_mb },
+            _ => Cause::Kernel { peak_mb, cap_mb: e.cap_mb },
         });
     }
     e.signal.map(Cause::Signal)
@@ -96,11 +96,13 @@ impl Cause {
         match self {
             Cause::Cap { used_mb, cap_mb } => format!("killed: used {used_mb} MB, over memory_mb {cap_mb}"),
             Cause::Slice(note) => note.clone(),
-            Cause::Kernel { peak_mb: Some(peak), cap_mb } => format!(
-                "{prefix}: out of memory outside this job, which peaked at {peak} MB, under its memory_mb {cap_mb}.{host} This is not your command: wait for other jobs to finish before running it again"
-            ),
+            Cause::Kernel { peak_mb: Some(peak), cap_mb } => {
+                let under = cap_mb.map(|c| format!(", under its memory_mb {c}")).unwrap_or_default();
+                format!("{prefix}: out of memory outside this job, which peaked at {peak} MB{under}.{host} This is not your command: wait for other jobs to finish before running it again")
+            }
             Cause::Kernel { peak_mb: None, cap_mb } => {
-                format!("{prefix}: out of memory (memory_mb {cap_mb}, the job's peak is unknown).{host}")
+                let asked = cap_mb.map(|c| format!("memory_mb {c}, ")).unwrap_or_default();
+                format!("{prefix}: out of memory ({asked}the job's peak is unknown).{host}")
             }
             Cause::Signal(n) => {
                 format!("killed by signal {n} ({}), sent neither by bash_kill nor by a memory cap.{host}", signal_name(*n))
@@ -169,7 +171,7 @@ pub async fn find(status: &ExitStatus, job: Job<'_>) -> Option<Cause> {
         Some(unit) => unit_oom(unit, signal.is_some() || status.code().is_some_and(|c| c > 128)).await,
         None => (false, None),
     };
-    let slice_note = crate::slicemem::killed_note_since(job.oom_before, job.cap_mb.unwrap_or_default());
+    let slice_note = crate::slicemem::killed_note_since(job.oom_before, job.cap_mb.unwrap_or(u64::MAX >> 20));
     cause(&Ending { signal, unit_oom, peak, cap_mb: job.cap_mb, watched_mb: job.watched_mb, slice_note })
 }
 
@@ -189,8 +191,9 @@ mod tests {
             ("own exit code", base.clone(), None),
             ("watcher", Ending { watched_mb: Some(9000), signal: Some(9), ..base.clone() }, Some(Cause::Cap { used_mb: 9000, cap_mb: 8192 })),
             ("cap, stopped by systemd", Ending { signal: Some(15), unit_oom: true, peak: Some(8192 << 20), ..base.clone() }, Some(Cause::Cap { used_mb: 8192, cap_mb: 8192 })),
-            ("host oom under the cap", Ending { signal: Some(15), unit_oom: true, peak: Some(3000 << 20), ..base.clone() }, Some(Cause::Kernel { peak_mb: Some(3000), cap_mb: 8192 })),
-            ("oom, no peak", Ending { unit_oom: true, ..base.clone() }, Some(Cause::Kernel { peak_mb: None, cap_mb: 8192 })),
+            ("host oom under the cap", Ending { signal: Some(15), unit_oom: true, peak: Some(3000 << 20), ..base.clone() }, Some(Cause::Kernel { peak_mb: Some(3000), cap_mb: Some(8192) })),
+            ("oom, no peak", Ending { unit_oom: true, ..base.clone() }, Some(Cause::Kernel { peak_mb: None, cap_mb: Some(8192) })),
+            ("oom, nothing asked", Ending { unit_oom: true, peak: Some(3000 << 20), ..Ending::default() }, Some(Cause::Kernel { peak_mb: Some(3000), cap_mb: None })),
             ("slice full", Ending { signal: Some(9), slice_note: slice.clone(), ..base.clone() }, Some(Cause::Slice("slice full".into()))),
             ("slice note but own failure", Ending { slice_note: slice, ..base.clone() }, None),
             ("someone else's signal", Ending { signal: Some(15), ..base }, Some(Cause::Signal(15))),
@@ -204,7 +207,8 @@ mod tests {
     #[test]
     fn a_host_oom_says_so_with_the_host_numbers() {
         let host = HostMemory::parse("MemTotal: 65011712 kB\nMemAvailable: 6291456 kB\nSwapTotal: 55574528 kB\nSwapFree: 1048576 kB\n").unwrap();
-        let text = Cause::Kernel { peak_mb: Some(3000), cap_mb: 8192 }.text(Some(host));
+        let text = Cause::Kernel { peak_mb: Some(3000), cap_mb: None }.text(Some(host));
+        assert!(!text.contains("memory_mb"), "{text}");
         assert!(text.starts_with("killed by the kernel: out of memory outside this job"), "{text}");
         assert!(text.contains("6144 of 63488 MB available, 53248 of 54272 MB swap used"), "{text}");
     }
@@ -223,13 +227,13 @@ mod tests {
         user(&["set-property", "--runtime", &slice, "MemoryMax=64M", "MemorySwapMax=0"]);
         let mut inner = Command::new("python3");
         inner.args(["-c", "b = bytearray(300 << 20)"]);
-        let mut wrapped = scope::wrap_in(inner, 512, Some(&slice));
+        let mut wrapped = scope::wrap_in(inner, Some(512), Some(&slice));
         let unit = unit_of(&wrapped);
         let status = wrapped.output().await.unwrap().status;
         let found = find(&status, Job { unit: unit.as_deref(), cap_mb: Some(512), ..Job::default() }).await;
         user(&["stop", &slice]);
         user(&["revert", &slice]);
-        assert!(matches!(found, Some(Cause::Kernel { peak_mb: Some(p), cap_mb: 512 }) if p <= 64), "{found:?}");
+        assert!(matches!(found, Some(Cause::Kernel { peak_mb: Some(p), cap_mb: Some(512) }) if p <= 64), "{found:?}");
     }
 
     #[cfg(unix)]

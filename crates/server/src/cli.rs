@@ -834,7 +834,6 @@ pub enum DeviceAction {
 #[derive(Subcommand)]
 pub enum SessionAction {
     List,
-    Cap { id: String, mb: u64 },
     /// Change the model a session runs on, from its next turn.
     Model { id: String, model: String },
 }
@@ -1548,12 +1547,6 @@ pub async fn session_command(
         SessionAction::List => {
             let rows: Vec<agent_core::cap::Usage> = serde_json::from_value(remote_call(&server, Method::GET, "/api/caps", None).await?).map_err(|e| e.to_string())?;
             Ok(crate::caps::table_for(&sessions().await?, &rows))
-        }
-        SessionAction::Cap { id, mb } => {
-            let all = sessions().await?;
-            let found = all.iter().find(|s| s.id.to_string() == id || s.id.to_string().starts_with(&id)).ok_or_else(|| format!("no session {id}"))?;
-            remote_call(&server, Method::PUT, &format!("/api/sessions/{}/cap", found.id), Some(serde_json::json!({ "mb": mb }))).await?;
-            Ok(if mb == 0 { format!("session {} has no memory floor", found.id) } else { format!("session {} will not be capped below {mb} MB", found.id) })
         }
         SessionAction::Model { id, model } => {
             let all = sessions().await?;

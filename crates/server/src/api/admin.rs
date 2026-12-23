@@ -151,8 +151,8 @@ pub(super) async fn post_device(State(api): State<Api>, Path(name): Path<String>
     Ok(Json(out))
 }
 
-pub(super) async fn get_caps(State(api): State<Api>) -> Json<Vec<agent_core::cap::Usage>> {
-    Json(crate::caps::usage(api.runner.store()))
+pub(super) async fn get_caps() -> Json<Vec<agent_core::cap::Usage>> {
+    Json(agent_core::cap::usage())
 }
 
 pub fn watch_worktrees(api: Api, every: Duration) {

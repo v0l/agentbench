@@ -3276,15 +3276,7 @@ pub fn spawn(runner: Runner) {
                 } else {
                     this.observe_pressure(Default::default(), crate::store::now());
                 }
-                if let Some((desktop, total)) = agent_core::cap::host_desktop_and_total() {
-                    agent_core::cap::set_total_mb(Some(total >> 20));
-                    agent_core::cap::set_ceiling_mb(Some(agent_core::cap::ceiling_for(total, desktop) >> 20));
-                    agent_core::cap::set_default_floor_mb(crate::caps::default_floor(this.store()));
-                    agent_core::cap::set_floors(&crate::caps::floors(this.store()));
-                    for note in agent_core::cap::refresh() {
-                        let _ = this.store().log_autopilot(None, None, &note);
-                    }
-                }
+                agent_core::cap::refresh();
                 (r, attribution)
             })
             .await

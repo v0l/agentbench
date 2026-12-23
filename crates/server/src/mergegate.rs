@@ -109,10 +109,8 @@ fn run(dir: &Path, command: &str, target: &Path, log: &Path, limit: Duration) ->
             .arg(format!("exec 2>&1; unset AGENTBENCH_SESSION AGENTBENCH_TOKEN AGENTBENCH_URL AGENTBENCH_PROJECT; {command}"))
             .current_dir(dir)
             .env("CARGO_TARGET_DIR", target);
-        if agent_core::jobs::scope::available()
-            && let Some(mb) = agent_core::cap::effective_mb(None)
-        {
-            cmd = agent_core::jobs::scope::wrap_in(cmd, mb, agent_core::cap::slice_for("merge-gate").as_deref());
+        if agent_core::jobs::scope::available() {
+            cmd = agent_core::jobs::scope::wrap_in(cmd, None, agent_core::cap::slice_for("merge-gate").as_deref());
         }
         let errors = out.try_clone().map_err(|e| e.to_string())?;
         cmd.stdin(Stdio::null()).stdout(out).stderr(errors).kill_on_drop(true);

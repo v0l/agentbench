@@ -1265,8 +1265,10 @@ impl SessionMemory {
     }
 
     pub fn note(&self) -> Option<String> {
-        let cap = self.cap_mb?;
         let gb = |mb: u64| format!("{:.1} GB", mb as f64 / 1024.0);
+        let Some(cap) = self.cap_mb else {
+            return (self.peak_mb > 0).then(|| format!("peak {}", gb(self.peak_mb)));
+        };
         let mut out = format!("cap {}, peak {}", gb(cap), gb(self.peak_mb));
         if self.floor_mb > 0 {
             out.push_str(&format!(", floor {}", gb(self.floor_mb)));
@@ -3857,6 +3859,8 @@ mod tests {
         assert_eq!(m.note().as_deref(), Some("cap 3.5 GB, peak 2.0 GB"));
         let m = SessionMemory { floor_mb: 16384, ..m };
         assert_eq!(m.note().as_deref(), Some("cap 3.5 GB, peak 2.0 GB, floor 16.0 GB"));
+        let uncapped = SessionMemory { cap_mb: None, ..m };
+        assert_eq!(uncapped.note().as_deref(), Some("peak 2.0 GB"));
         assert_eq!(SessionMemory::default().note(), None);
     }
 
