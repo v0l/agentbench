@@ -58,10 +58,10 @@ fn fixed_wait_then_state_reads(source: &str) -> Vec<usize> {
             let l = l.trim_start();
             !l.is_empty() && !l.starts_with("//") && !l.starts_with("shot(")
         });
-        if let Some((n, next)) = next {
-            if reads_the_window_or_the_store(next.trim_start()) {
-                found.push(n + 1);
-            }
+        if let Some((n, next)) = next
+            && reads_the_window_or_the_store(next.trim_start())
+        {
+            found.push(n + 1);
         }
     }
     found
