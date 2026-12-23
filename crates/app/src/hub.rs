@@ -125,6 +125,7 @@ fn merge(links: &[Link], focus: Option<u32>, supervisor: u32) -> Option<Overview
     out.cursor = links.iter().filter_map(|l| l.cursor).sum();
     if let Some(t) = &mut out.cards {
         t.proposals.iter_mut().for_each(|p| tag_proposal(p, bs));
+        t.outside.iter_mut().for_each(|r| tag_outside(r, bs));
         t.notes.iter_mut().for_each(|(id, _)| *id = tag(bs, *id));
     }
     if let Some(u) = &mut out.usage {
@@ -190,6 +191,11 @@ fn merge(links: &[Link], focus: Option<u32>, supervisor: u32) -> Option<Overview
         }
     }
     Some(out)
+}
+
+fn tag_outside(r: &mut agentbench_core::GithubIssueRow, slot: u32) {
+    r.issue = tag(slot, r.issue);
+    r.project = tag(slot, r.project);
 }
 
 fn retag_issue(i: &mut agentbench_core::Issue, slot: u32) {
@@ -297,7 +303,7 @@ impl Hub {
         };
         let running = o.sessions.iter().filter(|s| s.status == agentbench_core::SessionStatus::Running).count();
         let waiting = o.sessions.iter().filter(|s| s.status == agentbench_core::SessionStatus::Waiting).count();
-        let pending = o.cards.as_ref().map_or(0, |t| t.proposals.len());
+        let pending = o.cards.as_ref().map_or(0, |t| t.proposals.len() + t.outside.len());
         (running, waiting, pending)
     }
 
@@ -331,6 +337,26 @@ impl Hub {
             }
         }
         out
+    }
+
+    pub fn outside_issues(&self) -> Vec<(u32, agentbench_core::GithubIssueRow)> {
+        let mut out = Vec::new();
+        for l in &self.links {
+            let Some(t) = l.overview.as_ref().and_then(|o| o.cards.as_ref()) else {
+                continue;
+            };
+            for r in &t.outside {
+                let mut r = r.clone();
+                tag_outside(&mut r, l.slot);
+                out.push((l.slot, r));
+            }
+        }
+        out
+    }
+
+    pub fn github_decide(&mut self, issue: Id, work: bool) {
+        let (c, id) = self.by_id(issue);
+        c.github_decide(id, work);
     }
 
     pub fn multi(&self) -> bool {

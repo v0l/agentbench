@@ -38,6 +38,18 @@ pub enum GithubAction {
     Sync {
         project: String,
     },
+    #[command(about = "List each GitHub issue and its state here")]
+    Issues {
+        project: Option<String>,
+    },
+    #[command(about = "Work on an issue from an outside author. Its text stays untrusted")]
+    Work {
+        issue: i64,
+    },
+    #[command(about = "Leave an issue from an outside author alone")]
+    Ignore {
+        issue: i64,
+    },
     /// Stop everything in the outbox from being posted.
     Pause,
     /// Let the outbox post again.
@@ -1161,6 +1173,18 @@ pub fn github(store: &Store, gh: &str, action: GithubAction) -> Result<serde_jso
             outbox::reject(store, id)?;
             json!({"rejected": id})
         }
+        GithubAction::Issues { project } => {
+            let id = project.map(|n| project_named(store, &n).map(|p| p.id)).transpose()?;
+            json!({"items": crate::github::outside::rows(store, id).map_err(|e| e.0)?})
+        }
+        GithubAction::Work { issue } => {
+            crate::github::outside::decide(store, issue, true)?;
+            json!({"work_on": issue})
+        }
+        GithubAction::Ignore { issue } => {
+            crate::github::outside::decide(store, issue, false)?;
+            json!({"ignored": issue})
+        }
         GithubAction::Pulls { project } => json!(crate::github::ship::listed(store, project_named(store, &project)?.id).map_err(|e| e.0)?),
         GithubAction::Review { pr, project } => {
             let p = project_named(store, &project)?;
@@ -1261,6 +1285,23 @@ pub async fn github_remote(server: &crate::tui::Server, action: GithubAction) ->
             let id = project_id(project.clone()).await?;
             let status = remote_call(server, POST, &format!("/api/projects/{id}/github/sync"), None).await?;
             json!({"synced": project, "outcome": "synced", "status": status})
+        }
+        GithubAction::Issues { project } => {
+            let path = match project {
+                Some(n) => format!("/api/github/issues?project={}", project_id(n).await?),
+                None => "/api/github/issues".to_string(),
+            };
+            remote_call(server, GET, &path, None).await?
+        }
+        GithubAction::Work { issue } => {
+            on();
+            remote_call(server, POST, &format!("/api/github/issues/{issue}"), Some(json!({"work": true}))).await?;
+            json!({"work_on": issue})
+        }
+        GithubAction::Ignore { issue } => {
+            on();
+            remote_call(server, POST, &format!("/api/github/issues/{issue}"), Some(json!({"work": false}))).await?;
+            json!({"ignored": issue})
         }
         GithubAction::Pause => {
             remote_call(server, POST, "/api/github/pause", Some(json!({"paused": true}))).await?;
@@ -1768,9 +1809,13 @@ pub async fn node_proxy_command(name: &str, args: Vec<String>) -> Result<i32, St
     use std::io::{IsTerminal, Read, Write};
     let sock = std::env::var(agent_native::proxy::ENV_SOCK).map_err(|_| "this is not a node: no proxy socket is set".to_string())?;
     let session = std::env::var("AGENTBENCH_SESSION").map_err(|_| "no session id in the environment".to_string())?;
+    if let Some(why) = agent_native::proxy::two_way_refusal(name, &args) {
+        return Err(why);
+    }
     let mut stdin = Vec::new();
     if !std::io::stdin().is_terminal() {
-        let _ = std::io::stdin().take(agent_native::proxy::STDIN_CAP as u64).read_to_end(&mut stdin);
+        let past_the_cap = agentbench_core::nodes::MAX_FRAME as u64 + 1;
+        std::io::stdin().take(past_the_cap).read_to_end(&mut stdin).map_err(|e| format!("could not read stdin, so nothing was run: {e}"))?;
     }
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let reply = agent_native::proxy::ask(std::path::Path::new(&sock), &session, name, args, &cwd, stdin).await?;
@@ -2535,6 +2580,22 @@ mod tests {
     #[cfg(unix)]
     fn run(r: &Rig, args: &[&str]) -> Result<serde_json::Value, String> {
         github(&r.store, &r.gh, parse(args))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn github_issues_lists_each_state_and_work_queues_an_outside_one() {
+        let r = Rig::new(PostMode::Draft, "");
+        let theirs = r.issue(4, agentbench_core::Trust::Untrusted, false);
+        r.store.set_mirror_state(theirs, agentbench_core::IssueState::Backlog).unwrap();
+        let listed = run(&r, &["issues"]).unwrap();
+        let row = &listed["items"][0];
+        assert_eq!((row["number"].as_i64(), row["outside"].as_bool()), (Some(4), Some(true)), "{listed}");
+        assert!(row["here"].as_str().is_some_and(|h| !h.is_empty()), "{listed}");
+        run(&r, &["work", &theirs.to_string()]).unwrap();
+        assert_eq!(run(&r, &["issues"]).unwrap()["items"][0]["here"], "queued to start");
+        run(&r, &["ignore", &theirs.to_string()]).unwrap();
+        assert_eq!(run(&r, &["issues"]).unwrap()["items"][0]["here"], "ignored by you");
     }
 
     #[cfg(unix)]

@@ -368,6 +368,8 @@ fn the_project_page_holds_the_github_settings_and_sync_status() {
         h.get_by_label("public address");
         h.get_by_label("create webhook");
         h.get_by_label("github project");
+        assert!(h.query_by_label_contains("tracker: issues and pull requests of o/r").is_some(), "the project view says what is connected");
+        assert!(h.query_by_label_contains("webhook: ").is_some(), "and the webhook state");
         let st = h.state().github_view(pid).unwrap().status.clone().unwrap();
         assert_eq!((st.authenticated, st.rate_limit_remaining, st.write_access), (true, Some(4321), Some(true)));
         let off = off_screen(&h, [size[0], 1600.0f32.max(size[1])]);
@@ -392,6 +394,40 @@ fn the_project_page_holds_the_github_settings_and_sync_status() {
     let secret = h.state().github_view(pid).unwrap().secret.clone().unwrap();
     assert_eq!(secret.url.as_deref(), Some(format!("https://bench.example.com/api/github/webhook/{pid}").as_str()));
     assert_eq!(agentbench_server::github::webhook::secret(&store, pid).as_deref(), Some(secret.secret.as_str()));
+}
+
+#[test]
+fn an_outside_issue_asks_in_the_supervisor_chat_and_work_on_it_queues_it() {
+    for size in [[1280.0, 800.0], [390.0, 844.0], [412.0, 900.0]] {
+        let g = gh_rig();
+        g.rig
+            .store
+            .update_project(g.project, &ProjectPatch { automation: Some(Some(agentbench_core::Automation::Ship)), ..Default::default() })
+            .unwrap();
+        agentbench_server::github::outside::raise(&g.rig.store, g.project);
+        let mut h = harness_at(g.rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        if size[0] < 600.0 {
+            h.get_by_label("projects").click();
+            h.run_steps(3);
+        }
+        h.get_by_label("supervisor").click();
+        until(&mut h, "the card", |h| h.query_by_label("work on issue 42").is_some());
+        h.run_steps(10);
+        if h.state().drawer_open() {
+            click(&mut h, size[0] - 10.0, 600.0);
+            h.run_steps(5);
+        }
+        shot(&mut h, &format!("github-outside-{}", size[0]));
+        for label in ["work on issue 42", "ignore issue 42"] {
+            let r = h.get_by_label(label).rect();
+            assert!(r.min.x >= 0.0 && r.max.x <= size[0], "{label} at {size:?}: {r:?}");
+        }
+        h.get_by_label("work on issue 42").click();
+        until(&mut h, "the card goes", |h| h.query_by_label("work on issue 42").is_none());
+        let issue = g.rig.store.mirrored_issue(g.project, 42).unwrap().unwrap();
+        assert_eq!((issue.state, issue.trust), (IssueState::Todo, Trust::Untrusted));
+    }
 }
 
 #[test]

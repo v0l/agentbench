@@ -40,6 +40,7 @@ pub fn refuse_unsafe(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone)]
 pub struct Ask {
     pub project: Id,
     pub kind: String,

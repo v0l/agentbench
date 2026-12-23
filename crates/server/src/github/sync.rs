@@ -356,6 +356,7 @@ fn apply(store: &Store, project: Id, f: &Fetched, gh: &str, repo: &str, now: i64
         store.mirror_comment(issue_id, &ext.to_string(), author, s("body"), s("html_url"), parse_time(s("created_at")), trust_of(author, assoc))?;
     }
     super::ready::evaluate(store, project, &fresh, now)?;
+    super::outside::raise(store, project);
     Ok(())
 }
 
@@ -910,6 +911,7 @@ esac
         assert!(store.comments(i.id).unwrap().iter().any(|c| c.body.contains("closed without merging")));
 
         let (store, p, stub) = setup();
+        store.update_project(p, &ProjectPatch { automation: Some(Some(agentbench_core::Automation::Ship)), ..Default::default() }).unwrap();
         stub.put("issues.json", &format!("[{}]", issue_json(4, "A", &["ready"], T0, "")));
         stub.put("pulls.json", "[{\"number\":9,\"title\":\"A\",\"body\":\"Closes #4\",\"user\":{\"login\":\"bot\"},\"head\":{\"ref\":\"issue-4\",\"sha\":\"s\"},\"base\":{\"ref\":\"main\"},\"html_url\":\"u\",\"author_association\":\"OWNER\"}]");
         sync(&store, p, &stub, 1_000);
@@ -918,6 +920,9 @@ esac
         stub.probe("200 OK", "\"e2\"", 4000, 4_000_000_000);
         sync(&store, p, &stub, 200_000);
         assert_eq!(all_issues(&store, p)[0].state, IssueState::Done);
+        let landed = store.outbox(Some(p)).unwrap().into_iter().filter(|o| o.text.starts_with("This has landed.") && o.status == "approved").count();
+        assert_eq!(landed, 1, "a pull request merged on GitHub is reported on its issue");
+        assert_eq!(store.outbox(Some(p)).unwrap().iter().filter(|o| o.kind == "issue_state" && o.status == "approved").count(), 1);
     }
 
     #[test]

@@ -435,6 +435,8 @@ impl Frame {
     }
 }
 
+pub const MAX_FRAME: usize = 256 * 1024 * 1024;
+
 pub fn encode(head: &Wire, tail: &[u8]) -> Vec<u8> {
     let json = serde_json::to_vec(head).unwrap_or_default();
     let mut out = Vec::with_capacity(4 + json.len() + tail.len());

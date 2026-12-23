@@ -32,7 +32,7 @@ fn ago(ms: i64) -> String {
     agentbench_core::span(ms.max(0))
 }
 
-fn owners(store: &Store, project: Id, except: Option<&Session>, now: i64) -> Vec<Session> {
+pub(crate) fn owners(store: &Store, project: Id, except: Option<&Session>, now: i64) -> Vec<Session> {
     let Ok(main) = store.main_worktree(project) else { return Vec::new() };
     store
         .sessions()

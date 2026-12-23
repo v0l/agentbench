@@ -284,7 +284,7 @@ pub fn closing_for(tool: &str, args: &Value, out: &Value) -> Closing {
 
 const ASK: &str = "user_ask";
 
-fn supervisor_of(store: &Store) -> Option<SessionId> {
+pub(crate) fn supervisor_of(store: &Store) -> Option<SessionId> {
     let p = store.supervisor_project().ok().flatten()?;
     store.sessions().ok()?.into_iter().filter(|s| s.project_id == p.id).min_by_key(|s| s.created_at).map(|s| s.id)
 }
@@ -446,6 +446,11 @@ pub fn closed_by(store: &Store, tool: &str, args: &Value, supervisor: SessionId,
                     .map(|s| s.project_id),
             };
             close_idle(store, supervisor, &closing, project.or_else(|| named_project(store, args)));
+            if let Some(project) = project.or_else(|| named_project(store, args)) {
+                close_where(store, supervisor, &closing, |i| {
+                    i.kind == "main_dirty" && item_project(store, i) == Some(project)
+                });
+            }
         }
         "groom_done" => {
             close_where(store, supervisor, &closing, |i| i.kind == "groom");
@@ -522,17 +527,32 @@ fn user_owns(store: &Store, supervisor: SessionId, worker: SessionId, since: Opt
     since.is_some_and(|at| crate::autopilot::human_wrote_after(store, &session, at))
 }
 
+fn item_project(store: &Store, item: &OpenItem) -> Option<agentbench_core::Id> {
+    let session: SessionId = item.target.as_deref()?.parse().ok()?;
+    store.session(session).ok().map(|s| s.project_id)
+}
+
+fn main_dirty_is_users(store: &Store, supervisor: SessionId, blocked: SessionId, at: i64) -> bool {
+    if user_owns(store, supervisor, blocked, Some(at)) {
+        return true;
+    }
+    let Ok(session) = store.session(blocked) else { return false };
+    let owners = crate::maindirty::owners(store, session.project_id, Some(&session), crate::store::now());
+    !owners.is_empty() && owners.iter().all(|s| user_owns(store, supervisor, s.id, Some(at)))
+}
+
 fn sweep_user_owned(store: &Store, supervisor: SessionId) {
     let owned: Vec<OpenItem> = store
         .open_items(supervisor)
         .unwrap_or_default()
         .into_iter()
-        .filter(|i| matches!(i.kind.as_str(), "question" | "judge"))
         .filter(|i| {
-            i.target
-                .as_deref()
-                .and_then(|t| t.parse::<SessionId>().ok())
-                .is_some_and(|w| user_owns(store, supervisor, w, Some(i.delivered_at)))
+            let Some(w) = i.target.as_deref().and_then(|t| t.parse::<SessionId>().ok()) else { return false };
+            match i.kind.as_str() {
+                "question" | "judge" => user_owns(store, supervisor, w, Some(i.delivered_at)),
+                "main_dirty" => main_dirty_is_users(store, supervisor, w, i.delivered_at),
+                _ => false,
+            }
         })
         .collect();
     close_items(store, &owned, &Closing::new("user_owned").outcome(USER_OWNED_OUTCOME));
