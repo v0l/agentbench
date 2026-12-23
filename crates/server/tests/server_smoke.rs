@@ -406,6 +406,7 @@ fn the_device_cli_leases_over_http_and_a_stopped_holder_goes_stale() {
 }
 
 const NOT_RUN: &[(&str, &str)] = &[
+    ("speak", "needs a speech engine: run against a fake one in speech_engine.rs"),
     ("serve", "long running: logs on purpose"),
     ("worker", "long running: logs on purpose"),
     ("chat", "interactive terminal"),
