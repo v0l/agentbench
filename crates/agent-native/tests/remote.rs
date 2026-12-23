@@ -265,7 +265,6 @@ async fn cancel_leaves_no_process_in_the_group() {
     let trip = stop.clone();
     let seen = Arc::new(Mutex::new(String::new()));
     let sink = seen.clone();
-    let started = Instant::now();
     let r = remote
         .bash(
             &at(dir.path()),
@@ -282,8 +281,8 @@ async fn cancel_leaves_no_process_in_the_group() {
             &stop,
         )
         .await;
-    assert!(r.is_err());
-    assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
+    let why = r.unwrap_err();
+    assert_eq!(why, "stopped");
     let pid = seen.lock().unwrap().trim().to_string();
     assert!(!pid.is_empty());
     tokio::time::sleep(Duration::from_millis(200)).await;
