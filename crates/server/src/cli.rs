@@ -1761,9 +1761,13 @@ pub async fn node_proxy_command(name: &str, args: Vec<String>) -> Result<i32, St
     use std::io::{IsTerminal, Read, Write};
     let sock = std::env::var(agent_native::proxy::ENV_SOCK).map_err(|_| "this is not a node: no proxy socket is set".to_string())?;
     let session = std::env::var("AGENTBENCH_SESSION").map_err(|_| "no session id in the environment".to_string())?;
+    if let Some(why) = agent_native::proxy::two_way_refusal(name, &args) {
+        return Err(why);
+    }
     let mut stdin = Vec::new();
     if !std::io::stdin().is_terminal() {
-        let _ = std::io::stdin().take(agent_native::proxy::STDIN_CAP as u64).read_to_end(&mut stdin);
+        let past_the_cap = agentbench_core::nodes::MAX_FRAME as u64 + 1;
+        std::io::stdin().take(past_the_cap).read_to_end(&mut stdin).map_err(|e| format!("could not read stdin, so nothing was run: {e}"))?;
     }
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let reply = agent_native::proxy::ask(std::path::Path::new(&sock), &session, name, args, &cwd, stdin).await?;
