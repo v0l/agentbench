@@ -75,14 +75,13 @@ impl<T> Tree<T> {
 pub fn nest<T>(
     items: Vec<T>,
     of: impl Fn(&T) -> &Session,
-    supervisor: Option<SessionId>,
     folded: &HashSet<SessionId>,
 ) -> Vec<Row<T>> {
     let n = items.len();
     let index: HashMap<SessionId, usize> = items.iter().enumerate().map(|(i, t)| (of(t).id, i)).collect();
     let parents: Vec<Option<usize>> = items
         .iter()
-        .map(|t| of(t).parent.filter(|p| Some(*p) != supervisor).and_then(|p| index.get(&p).copied()))
+        .map(|t| of(t).parent.and_then(|p| index.get(&p).copied()))
         .collect();
     let mut children = vec![Vec::new(); n];
     for (i, parent) in parents.iter().enumerate() {
@@ -133,9 +132,9 @@ mod tests {
         .unwrap()
     }
 
-    fn shape(list: &[Session], supervisor: Option<u8>, folded: &[u8]) -> Vec<(String, usize, String)> {
+    fn shape(list: &[Session], folded: &[u8]) -> Vec<(String, usize, String)> {
         let folded = folded.iter().map(|n| id(*n)).collect();
-        nest(list.to_vec(), |s| s, supervisor.map(id), &folded)
+        nest(list.to_vec(), |s| s, &folded)
             .into_iter()
             .map(|r| (r.item.title, r.depth, r.kids.label()))
             .collect()
@@ -156,7 +155,7 @@ mod tests {
             session(6, Some(4), "stopped"),
         ];
         assert_eq!(
-            shape(&list, None, &[]),
+            shape(&list, &[]),
             rows(&[
                 ("1", 0, "1 running, 1 waiting, 2 done"),
                 ("2", 1, ""),
@@ -167,27 +166,27 @@ mod tests {
             ])
         );
         assert_eq!(
-            shape(&list, None, &[1]),
+            shape(&list, &[1]),
             rows(&[("1", 0, "1 running, 1 waiting, 2 done"), ("3", 0, "")])
         );
     }
 
     #[test]
-    fn the_supervisors_children_and_orphans_stay_at_the_top() {
-        let list = [session(2, Some(1), "idle"), session(3, Some(9), "idle"), session(1, None, "idle")];
-        assert_eq!(shape(&list, Some(1), &[]), rows(&[("2", 0, ""), ("3", 0, ""), ("1", 0, "")]));
+    fn a_child_whose_parent_is_not_listed_stays_at_the_top() {
+        let list = [session(2, Some(8), "idle"), session(3, Some(9), "idle"), session(1, None, "idle")];
+        assert_eq!(shape(&list, &[]), rows(&[("2", 0, ""), ("3", 0, ""), ("1", 0, "")]));
     }
 
     #[test]
     fn a_family_sits_where_its_first_member_would() {
         let list = [session(2, Some(1), "waiting"), session(3, None, "idle"), session(1, None, "idle")];
-        assert_eq!(shape(&list, None, &[]), rows(&[("1", 0, "1 waiting"), ("2", 1, ""), ("3", 0, "")]));
+        assert_eq!(shape(&list, &[]), rows(&[("1", 0, "1 waiting"), ("2", 1, ""), ("3", 0, "")]));
     }
 
     #[test]
     fn a_parent_loop_loses_no_session() {
         let list = [session(1, Some(2), "idle"), session(2, Some(1), "idle"), session(3, Some(3), "idle")];
-        let got = shape(&list, None, &[]);
+        let got = shape(&list, &[]);
         let mut titles: Vec<&str> = got.iter().map(|r| r.0.as_str()).collect();
         titles.sort();
         assert_eq!(titles, ["1", "2", "3"]);

@@ -190,10 +190,9 @@ impl App {
             hint(ui, if needle.is_empty() { "no chats yet" } else { "no chats match" });
             return;
         }
-        let supervisor = o.supervisor;
         let none = HashSet::new();
         let folded = if needle.is_empty() { &self.folded_families } else { &none };
-        for row in nest(chats, |c| &c.0, supervisor, folded) {
+        for row in nest(chats, |c| &c.0, folded) {
             let (s, project, branch) = &row.item;
             let tallied = row.kids.total() > 0;
             self.session_row(ui, s, project, branch, row.depth, tallied);
