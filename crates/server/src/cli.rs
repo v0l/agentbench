@@ -1021,6 +1021,17 @@ pub enum Command {
         #[command(subcommand)]
         action: SupervisorAction,
     },
+    /// Speak a line through the running server and print the device, the model, the time to first audio and the total time.
+    Speak {
+        /// The line to say.
+        text: String,
+        /// A voice name; the server picks one when left out.
+        #[arg(long)]
+        voice: Option<String>,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Restart the server once no turn is running, or once the drain limit passes.
     Restart {
         /// Seconds a tool call may still run before it is interrupted; default the `restart_drain_secs` setting (600).
@@ -1646,6 +1657,55 @@ pub async fn device_command(
     }
 }
 
+pub async fn speak_command(
+    home: &std::path::Path,
+    url: Option<String>,
+    token: Option<String>,
+    text: &str,
+    voice: Option<&str>,
+    json: bool,
+) -> Result<String, String> {
+    let Target::Remote(server) = resolve_target(home, url, token)? else {
+        return Err("the agentbench server is not running, so nothing can speak".into());
+    };
+    let ask = serde_json::json!({"input": text, "voice": voice.unwrap_or_default(), "response_format": "pcm"});
+    let started = std::time::Instant::now();
+    let mut res = server
+        .http()
+        .post(format!("{}/v1/audio/speech", server.base()))
+        .bearer_auth(&server.token)
+        .json(&ask)
+        .timeout(std::time::Duration::from_secs(3600))
+        .send()
+        .await
+        .map_err(|e| format!("{}: {e}", server.base()))?;
+    let status = res.status();
+    if !status.is_success() {
+        let said = res.text().await.unwrap_or_default();
+        return Err(serde_json::from_str::<agentbench_core::ApiError>(&said).map(|e| e.error).unwrap_or_else(|_| status.to_string()));
+    }
+    let header = |name: &str| res.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let model = header(crate::audio::MODEL_HEADER).unwrap_or_else(|| "unknown".into());
+    let rate: u32 = header("x-sample-rate").and_then(|r| r.parse().ok()).filter(|r| *r > 0).ok_or("the server did not say the sample rate")?;
+    let (mut first, mut bytes) = (None, 0usize);
+    while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
+        if !chunk.is_empty() {
+            first.get_or_insert_with(|| started.elapsed().as_secs_f64());
+            bytes += chunk.len();
+        }
+    }
+    let total = started.elapsed().as_secs_f64();
+    let first = first.ok_or("the server answered with no audio")?;
+    let audio = (bytes / 2) as f64 / f64::from(rate);
+    let status = remote_call(&server, reqwest::Method::GET, "/v1/audio/status", None).await?;
+    let device = status["speaking_on"].as_str().or(status["device"].as_str()).unwrap_or("unknown");
+    Ok(if json {
+        serde_json::json!({"device": device, "model": model, "first_audio_secs": first, "total_secs": total, "audio_secs": audio}).to_string()
+    } else {
+        format!("device: {device}\nmodel: {model}\nfirst audio: {first:.2} s\ntotal: {total:.2} s for {audio:.2} s of audio")
+    })
+}
+
 pub async fn restart_command(
     home: &std::path::Path,
     url: Option<String>,
@@ -1987,6 +2047,11 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{out}");
         return Ok(());
     }
+    if let Some(Command::Speak { text, voice, json }) = &cli.command {
+        let out = speak_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), text, voice.as_deref(), *json).await?;
+        println!("{out}");
+        return Ok(());
+    }
     if let Some(Command::Restart { drain_secs }) = &cli.command {
         let out = restart_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), *drain_secs).await?;
         println!("{out}");
@@ -2145,6 +2210,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Supervisor { .. } => unreachable!("handled before the store opens"),
         Command::Chat { .. } => unreachable!("handled before the store opens"),
         Command::Restart { .. } => unreachable!("handled before the store opens"),
+        Command::Speak { .. } => unreachable!("handled before the store opens"),
         Command::Device { .. } => unreachable!("handled before the store opens"),
         Command::Session { .. } => unreachable!("handled before the store opens"),
         Command::Message { .. } => unreachable!("handled before the store opens"),
