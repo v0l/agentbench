@@ -709,6 +709,48 @@ fn a_judge_request_for_a_session_the_user_typed_into_is_not_delivered() {
 }
 
 #[test]
+fn a_main_dirty_item_closes_when_the_dirty_checkout_belongs_to_the_user() {
+    let w = world();
+    w.store.set_parent(w.worker.id, None).unwrap();
+    delivered(&w.store, w.boss.id, "main_dirty", Some(w.worker.id), "Dirty main checkout: tracked changes in main");
+    assert_eq!(w.store.open_items(w.boss.id).unwrap().len(), 1);
+    let block = pending_block(&w.store, w.boss.id, crate::store::now() + LATER);
+    assert_eq!(block, "");
+    assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
+    let log = w.store.log_items(&Default::default()).unwrap().items;
+    assert_eq!(log[0].action, "user_owned");
+}
+
+#[test]
+fn a_main_dirty_item_for_a_supervisor_worker_stays_open() {
+    let w = world();
+    delivered(&w.store, w.boss.id, "main_dirty", Some(w.worker.id), "Dirty main checkout: tracked changes in main");
+    let block = pending_block(&w.store, w.boss.id, crate::store::now() + LATER);
+    assert!(block.contains("main_dirty"), "{block}");
+    assert_eq!(w.store.open_items(w.boss.id).unwrap().len(), 1);
+}
+
+#[test]
+fn file_issue_closes_the_main_dirty_item_of_the_project_it_filed_in() {
+    let w = world();
+    delivered(&w.store, w.boss.id, "main_dirty", Some(w.worker.id), "Dirty main checkout: tracked changes in main");
+    let filed = w
+        .store
+        .add_issue(&agentbench_core::NewIssue { project_id: w.project, title: "blocker".into(), ..Default::default() })
+        .unwrap();
+    closed_by(
+        &w.store,
+        "file_issue",
+        &serde_json::json!({"title": "blocker"}),
+        w.boss.id,
+        &serde_json::json!({"filed": filed.id}),
+    );
+    assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
+    let log = w.store.log_items(&Default::default()).unwrap().items;
+    assert_eq!(log.iter().find(|l| l.kind == "main_dirty").unwrap().action, "file_issue");
+}
+
+#[test]
 fn only_structural_refusals_close_an_item_and_the_still_working_one_keeps_it() {
     let table = [
         ("that session is not one of yours, so the user or its owner answers it; this item is closed", true),
