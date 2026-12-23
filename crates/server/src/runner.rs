@@ -527,6 +527,15 @@ impl Runner {
         if let Some(i) = issue.as_ref().filter(|i| i.project_id != project.id) {
             return Err(bad(format!("issue #{} belongs to another project", i.id)));
         }
+        let asked = new.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(str::to_string);
+        let levelled = match issue.as_ref().filter(|_| asked.is_none()) {
+            Some(i) => match self.level_choice(&new.agent, project.id, i.start_level()) {
+                Ok(c) => c.session.filter(|m| !m.is_empty()),
+                Err(why) if i.wanted_level().is_some() => return Err(bad(why)),
+                Err(_) => None,
+            },
+            None => None,
+        };
         let reused = if matches!(new.place, Place::New { .. }) {
             issue.as_ref().and_then(|i| {
                 store
@@ -592,12 +601,8 @@ impl Runner {
                     format!("{} on {}", agent.label(), worktree.label())
                 }
             });
-        let model = new
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(str::to_string)
+        let model = asked
+            .or(levelled)
             .or_else(|| {
                 project
                     .supervisor

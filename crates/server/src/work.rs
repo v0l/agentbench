@@ -661,10 +661,6 @@ pub fn summary_text(s: &WorkSummary) -> String {
         ));
     }
     out.push_str("Each figure is the median, then the 25 to 75 percent range and the max.\n");
-    if s.by == "model" {
-        out.push_str(&work::cuts_text(&s.cuts));
-        out.push('\n');
-    }
     out.push_str(work::phase_table(&s.phases).trim_end());
     out
 }

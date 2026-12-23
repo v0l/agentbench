@@ -2593,41 +2593,15 @@ impl Autopilot {
         }
         let mut started = 0;
         let mut started_on: HashMap<Id, u32> = HashMap::new();
-        let cuts = if picked.issues.iter().any(|i| i.wanted_level().is_none()) {
-            agentbench_core::work::derive_cuts(&store.work_samples().unwrap_or_default())
-        } else {
-            None
-        };
         for issue in &picked.issues {
-            let mut level = issue.wanted_level();
+            let mut level = issue.start_level();
             let mut chosen_model: Option<String> = None;
             let moved_route = route_misbehaving(store, issue.id);
-            if level.is_none() {
-                let choice = agentbench_core::work::choose_level(&issue.title, &issue.body, &issue.labels, cuts.as_ref());
-                match self.runner.level_choice(&agent, issue.project_id, choice.level) {
-                    Ok(c) => {
-                        chosen_model = c.session;
-                        level = Some(choice.level);
-                        self.log_once(
-                            Some(issue.project_id),
-                            Some(issue.id),
-                            &format!("chose the {} model for #{}: {}", choice.level.as_str(), issue.id, choice.reason),
-                        );
-                    }
-                    Err(_) => {
-                        self.log_once(
-                            Some(issue.project_id),
-                            Some(issue.id),
-                            &format!("chose the default model for #{}: the {} level has no model set; {}", issue.id, choice.level.as_str(), choice.reason),
-                        );
-                    }
-                }
-            }
-            if moved_route && level.is_none_or(|l| l == agentbench_core::ModelLevel::Low) {
+            if moved_route && level == agentbench_core::ModelLevel::Low {
                 match self.runner.level_choice(&agent, issue.project_id, agentbench_core::ModelLevel::Med) {
                     Ok(c) => {
                         chosen_model = c.session;
-                        level = Some(agentbench_core::ModelLevel::Med);
+                        level = agentbench_core::ModelLevel::Med;
                         self.log_once(
                             Some(issue.project_id),
                             Some(issue.id),
@@ -2646,7 +2620,7 @@ impl Autopilot {
             if moved_route {
                 let _ = store.delete_setting(&route_misbehaving_key(issue.id));
             }
-            if let Some(level) = level {
+            {
                 let word = match level {
                     agentbench_core::ModelLevel::Low => "low",
                     agentbench_core::ModelLevel::Med => "medium",
@@ -2687,6 +2661,7 @@ impl Autopilot {
                             }
                         }
                     }
+                    None if issue.wanted_level().is_none() && level == agentbench_core::ModelLevel::Low => {}
                     None => {
                         let why = format!("the {} level has no model available for agent {agent}; set one in the project's model levels", level.as_str());
                         let line = format!("cannot start #{}: {why}", issue.id);
@@ -2720,7 +2695,7 @@ impl Autopilot {
                     );
                 }
                 Ok(crate::runner::Claim::Started(s)) => {
-                    if level == Some(agentbench_core::ModelLevel::Med) {
+                    if level == agentbench_core::ModelLevel::Med {
                         let _ = store.set_setting(&crate::checkin::level_key(s.id), "med");
                     }
                     started += 1;
@@ -8809,15 +8784,73 @@ mod tests {
         assert_eq!(model_of(&r, a), Some(None));
     }
 
+    fn issues_of_every_kind() -> Vec<(String, String, Vec<String>)> {
+        use agentbench_core::work::{KINDS, kind_of};
+        let mut out = Vec::new();
+        for kind in KINDS {
+            let labelled = kind.labels.iter().map(|l| (kind.name, format!("a {l} job"), vec![l.to_string()]));
+            let titled = kind.title_starts.iter().map(|w| (kind.name, format!("{w} the thing"), Vec::new()));
+            let plain = (kind.labels.is_empty() && kind.title_starts.is_empty()).then(|| (kind.name, "Add a column".into(), Vec::new()));
+            for (name, title, labels) in labelled.chain(titled).chain(plain) {
+                assert_eq!(kind_of(&labels, &title), name, "{title}");
+                out.push((name.to_string(), title, labels));
+            }
+        }
+        out
+    }
+
+    fn unset_issue(r: &Rig, title: &str, labels: &[String]) -> Id {
+        let body = format!("Touch a.rs b.rs c.rs d.rs e.rs f.rs g.rs. {}", "long ".repeat(4000));
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let id = todo(r, title, 0, &labels);
+        r.store.update_issue(id, &agentbench_core::IssuePatch { body: Some(body), ..Default::default() }).unwrap();
+        id
+    }
+
+    fn session_on(r: &Rig, issue: Id) -> NewSession {
+        NewSession {
+            project_id: r.project,
+            agent: "echo".into(),
+            place: agentbench_core::Place::New { branch: String::new() },
+            issue_id: Some(issue),
+            ..Default::default()
+        }
+    }
+
     #[tokio::test]
-    async fn an_untagged_issue_with_no_medium_record_goes_high_and_the_feed_says_why() {
+    async fn the_autopilot_starts_an_unset_issue_of_every_kind_on_the_low_model() {
+        for (kind, title, labels) in issues_of_every_kind() {
+            let r = rig(DONE);
+            with_levels(&r);
+            let a = unset_issue(&r, &title, &labels);
+            on(&r);
+            r.ap.tick();
+            assert_eq!(model_of(&r, a), Some(Some("code-low".into())), "{kind}: {title} {labels:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_started_session_or_worker_on_an_unset_issue_of_every_kind_runs_on_the_low_model() {
+        let r = rig(DONE);
+        with_levels(&r);
+        for (kind, title, labels) in issues_of_every_kind() {
+            let a = unset_issue(&r, &title, &labels);
+            r.ap.runner.start_worker(session_on(&r, a), false).unwrap();
+            assert_eq!(model_of(&r, a), Some(Some("code-low".into())), "worker {kind}: {title}");
+            let b = unset_issue(&r, &title, &labels);
+            r.ap.runner.start_session(session_on(&r, b)).unwrap();
+            assert_eq!(model_of(&r, b), Some(Some("code-low".into())), "session {kind}: {title}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_started_on_an_issue_with_a_level_runs_on_that_level() {
         let r = rig(DONE);
         with_levels(&r);
         let a = todo(&r, "a", 0, &[]);
-        on(&r);
-        r.ap.tick();
+        level_of_issue(&r, a, agentbench_core::ModelLevel::High);
+        r.ap.runner.start_session(session_on(&r, a)).unwrap();
         assert_eq!(model_of(&r, a), Some(Some("code-x-high".into())));
-        assert!(feed(&r).iter().any(|l| l.contains("chose the high model for #") && l.contains("no medium record")), "{:?}", feed(&r));
     }
 
     #[tokio::test]
