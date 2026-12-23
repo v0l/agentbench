@@ -336,12 +336,11 @@ impl Jobs {
             format!("job-{n}")
         };
         let (watch_out, watch_woke) = (out.clone(), woke.clone());
-        let watchdog = if use_scope { Limits::default() } else { limits };
         tokio::spawn(async move {
             let mut over = None;
             let status = tokio::select! {
                 s = child.wait() => s.ok(),
-                used = watchdog.exceeded(pid) => {
+                used = limits.exceeded(pid) => {
                     over = Some(used);
                     if let Some(pid) = pid {
                         spawn::kill_now(pid);
@@ -734,7 +733,7 @@ mod tests {
         let jobs = Jobs::default();
         let dir = tempfile::tempdir().unwrap();
         let stop = CancellationToken::new();
-        let cmd = "python3 -c 'b = bytearray(300 << 20)'; sleep 30";
+        let cmd = "python3 -c 'b = bytearray(300 << 20); import time; time.sleep(3)'; sleep 30";
         let limits = Limits { memory_mb: Some(64) };
         let h = jobs.start_limited(SID, dir.path(), cmd, &open(), limits).unwrap();
         let out = jobs
