@@ -2,6 +2,7 @@ use crate::autopilot::{self, Autopilot, clip, number};
 use crate::runner::Origin;
 use crate::store::{Store, StoreError, Worker};
 use agentbench_core::{Id, Issue, IssueState, Project, SessionStatus, Vision, span};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 const BACKLOG_SHOWN: usize = 40;
@@ -35,6 +36,37 @@ pub fn idle_since(store: &Store, project: Id) -> Option<i64> {
     store.setting(&since_key(project)).ok().flatten().and_then(|v| v.trim().parse().ok())
 }
 
+fn groomed_key(project: Id) -> String {
+    format!("idle_groomed_{project}")
+}
+
+fn fingerprint(store: &Store, project: &Project, issues: &[Issue]) -> String {
+    let path = Path::new(&project.path);
+    let commit = crate::git::default_branch(path, project.default_branch.as_deref()).and_then(|b| crate::gitfs::branch_sha(path, &b));
+    let issues: Vec<(Id, &str, i64)> =
+        issues.iter().filter(|i| i.project_id == project.id).map(|i| (i.id, i.state.as_str(), i.updated_at)).collect();
+    let vision = store.vision(project.id).ok().flatten().map(|v| v.body);
+    let pulls: Vec<_> = store
+        .pull_requests(project.id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| {
+            let checks: Vec<_> = p.checks.into_iter().map(|c| (c.name, c.status, c.conclusion)).collect();
+            (p.number, p.state, p.head_sha, checks)
+        })
+        .collect();
+    let seen = serde_json::json!([commit, issues, vision, pulls]).to_string();
+    format!("{:x}", Sha256::digest(seen.as_bytes()))
+}
+
+fn unchanged_since_groomed(store: &Store, project: &Project, issues: &[Issue]) -> bool {
+    store.setting(&groomed_key(project.id)).ok().flatten().is_some_and(|seen| seen == fingerprint(store, project, issues))
+}
+
+pub(crate) fn forget_groomed(store: &Store, project: Id) -> Result<(), StoreError> {
+    store.delete_setting(&groomed_key(project))
+}
+
 fn in_flight(workers: &[Worker], issues: &[Issue], sessions: &[agentbench_core::Session]) -> Vec<Id> {
     let live = |s: &agentbench_core::Session| matches!(s.status, SessionStatus::Running | SessionStatus::Waiting | SessionStatus::Idle);
     workers
@@ -55,6 +87,7 @@ fn backlog_of(issues: &[Issue], project: Id) -> Vec<&Issue> {
 
 pub fn done(store: &Store, project: &Project, summary: &str, now: i64) -> Result<(), StoreError> {
     store.set_setting(&told_key(project.id), &now.to_string())?;
+    store.set_setting(&groomed_key(project.id), &fingerprint(store, project, &store.issues()?))?;
     let line = match summary.trim() {
         "" => format!("groomed {}", project.name),
         s => format!("groomed {}: {}", project.name, clip(s, 300)),
@@ -160,7 +193,8 @@ pub(crate) fn message(entries: &[Idle], minutes: u64, now: i64) -> String {
         "{n} project{} at autowork or above {} been idle for at least {minutes} minutes. The goal is workers running all the time, so put one todo line per numbered project and end each with exactly one of:\n\
          - promote: move backlog issues that serve an active goal and are still wanted to todo (update_issue state todo, with goal and priority), then groom_done with the project and a one line summary;\n\
          - scope: file 1 or more concrete todo issues (file_issue with project, state todo, an active goal, and the implementation steps in the body) that the user would want, never busywork and never off vision. For a large or unfamiliar repo, start_session a read only scoping worker in that project that reads the repo and the vision and files the issues itself;\n\
-         - pause: pause_project with the project and a reason, when there is nothing worth doing now. That is the honest answer, better than busywork. A new todo issue, a vision change or the user resumes it.\n\n",
+         - pause: pause_project with the project and a reason, when there is nothing worth doing now. That is the honest answer, better than busywork. A new todo issue, a vision change or the user resumes it.\n\
+         When nothing is worth doing and you may not pause, groom_done is enough: a groomed project is not listed again until a commit, an issue, a pull request check or the vision changes there. Close several projects in one call with groom_done projects=[...].\n\n",
         if n == 1 { "" } else { "s" },
         if n == 1 { "has" } else { "have" },
     );
@@ -216,7 +250,7 @@ impl Autopilot {
                 continue;
             }
             let told: i64 = number(store, &told_key(p.id), 0);
-            if told > 0 && now - told < window {
+            if told > 0 && now - told < window || unchanged_since_groomed(store, p, &issues) {
                 continue;
             }
             due.push((p, now - since));

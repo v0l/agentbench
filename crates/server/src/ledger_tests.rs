@@ -531,6 +531,10 @@ fn each_idle_project_is_its_own_item_closed_by_its_own_action() {
     assert!(idle_targets(&w).is_empty(), "groom_done");
 
     idle_delivered(&w.store, w.boss.id, &both());
+    closed_by(&w.store, "groom_done", &serde_json::json!({"projects": [name, "other"], "summary": "quiet"}), w.boss.id, &null);
+    assert!(idle_targets(&w).is_empty(), "groom_done with projects");
+
+    idle_delivered(&w.store, w.boss.id, &both());
     let filed = w.store.add_issue(&agentbench_core::NewIssue { project_id: other, title: "scoped".into(), ..Default::default() }).unwrap();
     closed_by(&w.store, "file_issue", &serde_json::json!({"title": "scoped", "project": "other"}), w.boss.id, &serde_json::json!({"filed": filed.id}));
     assert_eq!(idle_targets(&w), vec![w.project.to_string()], "file_issue closes the project it filed in");

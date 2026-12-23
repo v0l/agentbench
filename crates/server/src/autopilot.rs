@@ -8538,10 +8538,110 @@ mod tests {
         assert!(feed(&r).iter().any(|l| l == "groomed demo: closed 1 stale"), "{:?}", feed(&r));
         assert!(r.store.open_items(r.boss.unwrap()).unwrap().iter().all(|i| i.kind != "idle"), "groom_done closes the idle item");
         let done_at = crate::store::now();
-        r.ap.idle_projects(done_at + IDLE_MS / 2);
-        assert_eq!(idles(&r).await.len(), 1, "inside idle_minutes of groom_done");
-        r.ap.idle_projects(done_at + IDLE_MS);
-        assert_eq!(idles(&r).await.len(), 2);
+        for hours in 1..30 {
+            r.ap.idle_projects(done_at + hours * IDLE_MS);
+        }
+        assert_eq!(idles(&r).await.len(), 1, "nothing changed since groom_done");
+    }
+
+    #[tokio::test]
+    async fn a_groomed_project_is_told_again_only_after_something_changes_there() {
+        let r = rig(DONE);
+        on(&r);
+        with_vision(&r);
+        let issue = backlog(&r, "idea");
+        let path = std::path::PathBuf::from(r.store.project(r.project).unwrap().path);
+        let commit = || {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "more"])
+                .current_dir(&path)
+                .status()
+                .unwrap();
+            assert!(ok.success());
+        };
+        let pr = || {
+            let m = crate::store::MirrorPr {
+                number: 1,
+                title: "pr".into(),
+                body: String::new(),
+                author: "a".into(),
+                association: "OWNER".into(),
+                head_ref: "f".into(),
+                base_ref: "main".into(),
+                head_sha: "abc".into(),
+                state: "open".into(),
+                draft: false,
+                url: String::new(),
+                created_at: 1,
+                updated_at: 1,
+                trust: Default::default(),
+            };
+            r.store.mirror_pr(r.project, &m).unwrap();
+        };
+        let checks = || {
+            let failed = agentbench_core::PrCheck { name: "ci".into(), status: "completed".into(), conclusion: Some("failure".into()), ..Default::default() };
+            r.store.set_pr_checks(r.project, 1, "abc", &[failed]).unwrap();
+        };
+        let new_issue = || {
+            backlog(&r, "another");
+        };
+        let comment = || {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            r.store.add_comment(issue, &agentbench_core::NewComment { body: "more".into(), ..Default::default() }).unwrap();
+        };
+        let vision = || {
+            let goals = vec![agentbench_core::Goal { id: "g2".into(), text: "more".into(), status: Default::default() }];
+            r.store.set_vision(r.project, agentbench_core::VisionBody { summary: "new".into(), goals, non_goals: vec![] }, "user").unwrap();
+        };
+        let changes: [(&str, &dyn Fn()); 6] =
+            [("commit", &commit), ("issue", &new_issue), ("comment", &comment), ("pull request", &pr), ("CI", &checks), ("vision", &vision)];
+
+        let mut at = crate::store::now();
+        r.ap.idle_projects(at);
+        at += IDLE_MS;
+        r.ap.idle_projects(at);
+        let mut told = 1;
+        assert_eq!(idles(&r).await.len(), told);
+        for (what, change) in changes {
+            sup(&r, "groom_done", serde_json::json!({"project": "demo", "summary": "nothing to do"})).unwrap();
+            at += 3 * IDLE_MS;
+            r.ap.idle_projects(at);
+            assert_eq!(idles(&r).await.len(), told, "quiet before {what}");
+            change();
+            at += IDLE_MS;
+            r.ap.idle_projects(at);
+            told += 1;
+            assert_eq!(idles(&r).await.len(), told, "told after {what}");
+        }
+    }
+
+    #[tokio::test]
+    async fn groom_done_takes_many_projects_in_one_call() {
+        let r = rig(DONE);
+        on(&r);
+        with_vision(&r);
+        second_project(&r, "zeta");
+        let t = crate::store::now();
+        r.ap.idle_projects(t);
+        r.ap.idle_projects(t + IDLE_MS);
+        let e = sup(&r, "groom_done", serde_json::json!({"projects": ["demo", "nope"], "summary": "x"})).unwrap_err();
+        assert!(e.contains("no project"), "{e}");
+        assert!(!feed(&r).iter().any(|l| l.starts_with("groomed")), "nothing is applied when one name is wrong");
+        let e = sup(&r, "groom_done", serde_json::json!({"summary": "x"})).unwrap_err();
+        assert!(e.contains("projects"), "{e}");
+
+        let out = sup(&r, "groom_done", serde_json::json!({"projects": ["demo", "zeta"], "summary": "nothing to do"})).unwrap();
+        assert_eq!(out["groomed"], serde_json::json!(["demo", "zeta"]));
+        assert!(r.store.open_items(r.boss.unwrap()).unwrap().iter().all(|i| i.kind != "idle"), "every idle item is closed");
+        r.ap.idle_projects(t + 5 * IDLE_MS);
+        assert_eq!(idles(&r).await.len(), 1);
+
+        sup(&r, "pause_project", serde_json::json!({"project": "zeta", "reason": "later"})).unwrap();
+        sup(&r, "resume_project", serde_json::json!({"project": "zeta"})).unwrap();
+        r.ap.idle_projects(t + 6 * IDLE_MS);
+        let told = idles(&r).await;
+        assert_eq!(told.len(), 2, "a resume lifts the groomed mark");
+        assert!(told[1].contains("1. zeta (id ") && !told[1].contains("demo (id "), "{}", told[1]);
     }
 
     #[tokio::test]
