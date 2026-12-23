@@ -378,6 +378,26 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_child_starts_from_the_parents_commit_and_its_work_comes_back() {
+        let r = rig().await;
+        let node = node_id(&r);
+        sh(&r.main, &["checkout", "-q", "-b", "parent"]);
+        std::fs::write(r.main.join("p.txt"), "parent\n").unwrap();
+        sh(&r.main, &["add", "p.txt"]);
+        sh(&r.main, &["commit", "-q", "-m", "p"]);
+        let head = crate::git::head(&r.main).unwrap();
+        send_branch(&r.host, &r.project, "parent").unwrap();
+        let wt = add_worktree(&r.store, &r.host, node, &r.project, "child", Some(&head)).unwrap();
+        let at = Path::new(&wt.path);
+        assert!(at.join("p.txt").is_file());
+        let new = node_commit(&r, at, "c.txt");
+        fetch_back(&r.store, &wt).unwrap();
+        assert_eq!(crate::git::branch_tip(&r.main, "child").unwrap(), new);
+        crate::git::merge_branch(&r.main, &tip_ref(&r.main, "child")).unwrap();
+        assert!(r.main.join("c.txt").is_file());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_project_with_no_remote_is_bundled_to_the_node_and_its_branch_merges_back() {
         let r = rig().await;
         let node = node_id(&r);

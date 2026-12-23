@@ -7968,7 +7968,7 @@ for line in sys.stdin:
     #[test]
     fn every_api_call_names_a_known_tool_and_self_targeting_ones_carry_an_id() {
         let needs_id = ["set_model"];
-        let session_scoped = ["ctx_store", "ctx_shown", "check_guard"];
+        let session_scoped = ["ctx_store", "ctx_shown", "check_guard", "wait_for_children"];
         let other_session = ["session_status"];
         let source = include_str!("native.rs");
         let production = source.split("#[cfg(test)]\nmod tests").next().unwrap();
