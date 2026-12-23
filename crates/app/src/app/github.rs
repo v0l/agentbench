@@ -1,7 +1,7 @@
 use super::*;
 use agentbench_core::{
     API_GITHUB_APP, API_GITHUB_FLOW, API_GITHUB_WORK, API_PR_REVIEW, AutoMerge, GithubSettings, GithubStatus, IssueSource,
-    MergeMethod, MergeMode, OutboxItem, OutboxList, PostMode, PullRequest, Tracker, Trust, WebhookSecret,
+    MergeMethod, MergeMode, OutboxItem, OutboxList, PostMode, PullRequest, REVIEW_ATTEMPTS, Tracker, Trust, WebhookSecret,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -563,6 +563,13 @@ impl App {
                     });
                     if !summary.is_empty() {
                         Line::new().value(&summary).size(11.5).tint(VALUE).wrapped(ui);
+                    }
+                    if let Some(error) = &pr.review_error {
+                        let what = match pr.review_failures {
+                            0 => "review waits".to_string(),
+                            n => format!("review failed {n} of {REVIEW_ATTEMPTS} times"),
+                        };
+                        note(ui, format!("{what}: {error}"), FAULT);
                     }
                     let failed: Vec<&str> = pr.checks.iter().filter(|c| c.failed()).map(|c| c.name.as_str()).collect();
                     if !failed.is_empty() {

@@ -338,6 +338,21 @@ fn the_pull_requests_tab_shows_checks_verdict_and_summary_and_merge_confirms() {
 }
 
 #[test]
+fn a_failed_review_shows_its_cause_on_the_pull_request() {
+    let g = gh_rig();
+    g.rig.store.pr_review_failed(g.project, 44, "abc123", 3, "gh pr diff failed: HTTP 502 from the GitHub gateway while reading the change").unwrap();
+    for size in SIZES {
+        let mut h = harness_at(g.rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        open_github(&mut h, g.project, GhTab::Pulls);
+        until(&mut h, "the failure", |h| h.query_by_label_contains("HTTP 502").is_some());
+        let wide = off_screen(&h, size);
+        assert!(wide.is_empty(), "{size:?}: {wide:?}");
+        shot(&mut h, &format!("github-review-failed-{}", size[0]));
+    }
+}
+
+#[test]
 fn the_project_page_holds_the_github_settings_and_sync_status() {
     let g = gh_rig();
     for size in SIZES {
