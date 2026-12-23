@@ -2816,7 +2816,7 @@ fn the_speak_key_sits_in_the_composer_and_says_what_is_missing() {
     drop(_build);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     open_home_row(&mut h);
-    h.run_steps(3);
+    until_label(&mut h, "speak");
     shot(&mut h, "composer-speak");
     let speak = h.get_by_label("speak");
     let attach = h.get_by_label("attach");
