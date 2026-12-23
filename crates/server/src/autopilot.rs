@@ -4068,6 +4068,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_judged_review_with_no_commits_closes_itself_while_its_issue_is_still_open() {
+        let r = rig(DONE);
+        let s = loose_session(&r, r.boss).await;
+        let issue = todo(&r, "review the parser", 0, &[]);
+        r.ap.set_state(issue, IssueState::Review);
+        let review = r.store.add_session(s.worktree_id, "echo", "review", None, Some(issue)).unwrap();
+        r.store.set_parent(review.id, r.boss).unwrap();
+        auto_close(&r);
+        judge(&r, review.id, "concluded_pass", None).unwrap();
+        r.ap.tick();
+        assert!(r.store.session(review.id).is_err(), "{:?}", feed(&r));
+    }
+
+    #[tokio::test]
     async fn the_sweep_never_closes_a_user_started_session() {
         let r = rig(DONE);
         let s = loose_session(&r, None).await;
