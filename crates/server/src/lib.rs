@@ -14,6 +14,8 @@ mod ctx_fixture;
 pub mod connect;
 pub mod devices;
 pub mod finish;
+pub mod gatescope;
+pub mod mergegate;
 pub mod git;
 pub mod gitfs;
 pub mod fdlimit;

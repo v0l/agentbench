@@ -1,5 +1,6 @@
+use crate::gatescope::{self, Scope};
 use crate::store::Store;
-use agentbench_core::commands::{self, Weight};
+use agentbench_core::commands::{self, Coverage, Weight};
 use agentbench_core::work::{self, Sample};
 use agentbench_core::{Entry, Id, Issue, Session};
 use std::collections::HashMap;
@@ -78,6 +79,7 @@ pub struct Input<'a> {
     pub reply: &'a str,
     pub duplicate_script: bool,
     pub new_file_lines: u64,
+    pub scope: Option<&'a Scope>,
 }
 
 fn is_summary(line: &str) -> bool {
@@ -124,13 +126,54 @@ fn waived_check(runs: &[Run]) -> Check {
     Check::Passed(format!("whole project run waived by the parent, `{}`: {}", last.command.chars().take(100).collect::<String>(), summary_of(last).unwrap_or_default()))
 }
 
-fn summary_check(gate: Option<&str>, waived: bool, runs: &[Run]) -> Check {
+fn scope_check(gate: &str, scope: &Scope, runs: &[Run]) -> Check {
+    if scope.crates.is_empty() {
+        return Check::Passed(format!("{}; the whole run happens before the merge", scope.describe()));
+    }
+    let after = runs.iter().rposition(|r| r.edit).map_or(0, |at| at + 1);
+    let tests: Vec<(&Run, Vec<Coverage>)> = runs[after..]
+        .iter()
+        .filter(|r| !r.running && summary_of(r).is_some())
+        .map(|r| (r, commands::test_coverage(&r.command)))
+        .filter(|(_, c)| !c.is_empty())
+        .collect();
+    let latest = |name: &str| tests.iter().rfind(|(_, c)| c.iter().any(|c| c.covers(name))).map(|(r, _)| *r);
+    let mut missing = Vec::new();
+    let mut red = Vec::new();
+    let mut used: Vec<&Run> = Vec::new();
+    for c in &scope.crates {
+        match latest(&c.name) {
+            None => missing.push(c.name.as_str()),
+            Some(r) if r.failed => red.push(c.name.as_str()),
+            Some(r) if !used.iter().any(|u| std::ptr::eq(*u, r)) => used.push(r),
+            Some(_) => {}
+        }
+    }
+    let need = format!("crates to test: {}. Run `{}`", scope.describe(), scope.command(gate));
+    if !red.is_empty() {
+        return Check::Missing(format!("the last test run of {} failed; fix it and run it again; {need}", red.join(", ")));
+    }
+    if !missing.is_empty() {
+        return Check::Missing(format!(
+            "no test run after the last edit, with a summary line, covers {}; {need}. Commands looked at: {}",
+            missing.join(", "),
+            looked_at(runs)
+        ));
+    }
+    let lines: Vec<String> = used.iter().map(|r| format!("`{}`: {}", r.command.chars().take(100).collect::<String>(), summary_of(r).unwrap_or_default())).collect();
+    Check::Passed(format!("{}; covers {}; the whole run happens before the merge", lines.join("; "), scope.describe()))
+}
+
+fn summary_check(gate: Option<&str>, waived: bool, scope: Option<&Scope>, runs: &[Run]) -> Check {
     let Some(gate) = gate else { return Check::NotRequired("the project defines no gate command".into()) };
     if let Some(missing) = clippy_check(gate, runs) {
         return missing;
     }
     if waived {
         return waived_check(runs);
+    }
+    if let Some(scope) = scope {
+        return scope_check(gate, scope, runs);
     }
     let mine: Vec<(usize, &Run)> = runs.iter().enumerate().filter(|(_, r)| weight(r) == Weight::Broad && !r.running && summary_of(r).is_some()).collect();
     let Some(&(last_at, last)) = mine.last() else {
@@ -277,10 +320,16 @@ fn duplicate_check(script: bool, new_file_lines: u64, runs: &[Run]) -> Check {
 
 pub fn evaluate(i: &Input) -> Finish {
     Finish {
-        summary: summary_check(i.gate, i.waived, i.runs),
+        summary: summary_check(i.gate, i.waived, i.scope, i.runs),
         red_then_green: red_then_green_check(i.bug_fix, i.runs),
         duplicates: duplicate_check(i.duplicate_script, i.new_file_lines, i.runs),
-        no_skipped_gate: if i.waived { Check::NotRequired("the parent waived the whole project run".into()) } else { skipped_check(i.gate, i.reply) },
+        no_skipped_gate: if i.waived {
+            Check::NotRequired("the parent waived the whole project run".into())
+        } else if i.scope.is_some() {
+            Check::NotRequired("the whole run happens before the merge".into())
+        } else {
+            skipped_check(i.gate, i.reply)
+        },
     }
 }
 
@@ -396,7 +445,9 @@ pub fn for_session(store: &Store, session: &Session, reply: &str) -> Option<Fini
     let issue = session.issue_id.and_then(|i| store.issue(i).ok());
     let runs = runs_of(store, session.id);
     let (duplicate_script, new_file_lines) = new_file_facts(store, session, &project);
+    let scope = gate.as_deref().and_then(|g| scope_of(store, session, &project, g));
     Some(evaluate(&Input {
+        scope: scope.as_ref(),
         gate: gate.as_deref(),
         waived: gate_waived(store, session.id),
         bug_fix: issue.as_ref().is_some_and(is_bug_fix),
@@ -405,6 +456,18 @@ pub fn for_session(store: &Store, session: &Session, reply: &str) -> Option<Fini
         duplicate_script,
         new_file_lines,
     }))
+}
+
+fn scope_of(store: &Store, session: &Session, project: &agentbench_core::Project, gate: &str) -> Option<Scope> {
+    let tree = store.worktree(session.worktree_id).ok().filter(|t| !t.main && t.node == 0)?;
+    let path = Path::new(&tree.path);
+    if !gatescope::applies(path, gate) || crate::autopilot::level(store, project.id) < agentbench_core::Automation::Ship {
+        return None;
+    }
+    let main = crate::git::default_branch(Path::new(&project.path), project.default_branch.as_deref())?;
+    gatescope::of_tree(path, &main)
+        .inspect_err(|e| tracing::warn!("finish gate: session {} needs the whole run: {e}", session.id))
+        .ok()
 }
 
 fn new_file_facts(store: &Store, session: &Session, project: &agentbench_core::Project) -> (bool, u64) {

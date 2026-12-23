@@ -2171,6 +2171,7 @@ impl Api for StoreApi {
                     Err(crate::autopilot::Unshipped::Conflict(files)) => {
                         return Err(format!("merge conflict with the main branch ({files}); send the worker a needs_followup asking it to rebase"));
                     }
+                    Err(crate::autopilot::Unshipped::Gating(why)) => json!({ "merged": false, "running": format!("{why}; call merge_branch again when it has finished") }),
                     Err(e) => return Err(format!("merge failed: {}", e.why())),
                 }
             }
