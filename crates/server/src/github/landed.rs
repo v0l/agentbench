@@ -1,6 +1,7 @@
 use super::outbox::{self, Ask, sanitize};
+use super::ship::ships;
 use crate::store::Store;
-use agentbench_core::{Automation, Id, IssueSource};
+use agentbench_core::{Id, IssueSource};
 use std::path::Path;
 
 const APPROVER: &str = "ship level";
@@ -13,10 +14,6 @@ pub struct Landing {
     pub what: Vec<String>,
     pub released: String,
     pub untried: Vec<String>,
-}
-
-pub fn ships(store: &Store, project: Id) -> bool {
-    crate::autopilot::level(store, project) >= Automation::Ship
 }
 
 pub fn untried(reply: &str) -> Vec<String> {

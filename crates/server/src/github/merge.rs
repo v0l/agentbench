@@ -29,7 +29,7 @@ pub fn fresh(gh: &str, repo: &str, number: i64) -> Result<Fresh, String> {
     Ok(Fresh { head, state, draft, checks: super::sync::check_runs(&cv) })
 }
 
-fn checks_line(checks: &[PrCheck]) -> Option<String> {
+pub fn checks_line(checks: &[PrCheck]) -> Option<String> {
     let red: Vec<&str> = checks.iter().filter(|c| c.failed()).map(|c| c.name.as_str()).collect();
     if !red.is_empty() {
         return Some(format!("checks failed: {}", red.join(", ")));

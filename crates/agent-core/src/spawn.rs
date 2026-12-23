@@ -246,7 +246,11 @@ pub async fn run_limited(
             return Err("stopped".into());
         }
     };
-    running.finished();
+    if matches!(status, Status::Signal) {
+        drop(running);
+    } else {
+        running.finished();
+    }
     let mut text = String::new();
     for reader in [out, err] {
         let Ok(Ok(bytes)) = tokio::time::timeout(Duration::from_millis(500), reader).await else {

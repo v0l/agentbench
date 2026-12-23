@@ -38,15 +38,15 @@ pub enum GithubAction {
     Sync {
         project: String,
     },
-    /// List each GitHub issue and its state here.
+    #[command(about = "List each GitHub issue and its state here")]
     Issues {
         project: Option<String>,
     },
-    /// Work on an issue from an outside author. Its text stays untrusted.
+    #[command(about = "Work on an issue from an outside author. Its text stays untrusted")]
     Work {
         issue: i64,
     },
-    /// Leave an issue from an outside author alone.
+    #[command(about = "Leave an issue from an outside author alone")]
     Ignore {
         issue: i64,
     },
@@ -905,6 +905,15 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<AutopilotAction>,
     },
+    #[command(about = "Print the crates a branch must test before it finishes, and why, from cargo metadata and the diff.")]
+    GateScope {
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        #[arg(long, help = "Branch to diff against; default the repo default branch.")]
+        base: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     #[command(about = "Print the workers slice memory read straight from the cgroup files: in use, limit, oom kills, biggest scopes.")]
     WorkersSlice,
     #[command(about = "Print the open descriptors of the running server by type, read from /proc without calling the server.")]
@@ -1176,7 +1185,7 @@ pub fn github(store: &Store, gh: &str, action: GithubAction) -> Result<serde_jso
             crate::github::outside::decide(store, issue, false)?;
             json!({"ignored": issue})
         }
-        GithubAction::Pulls { project } => json!(store.pull_requests(project_named(store, &project)?.id).map_err(|e| e.0)?),
+        GithubAction::Pulls { project } => json!(crate::github::ship::listed(store, project_named(store, &project)?.id).map_err(|e| e.0)?),
         GithubAction::Review { pr, project } => {
             let p = project_named(store, &project)?;
             store.pull_request(p.id, pr).map_err(|e| e.0)?.ok_or_else(|| format!("no mirrored pull request #{pr}"))?;
@@ -1800,9 +1809,13 @@ pub async fn node_proxy_command(name: &str, args: Vec<String>) -> Result<i32, St
     use std::io::{IsTerminal, Read, Write};
     let sock = std::env::var(agent_native::proxy::ENV_SOCK).map_err(|_| "this is not a node: no proxy socket is set".to_string())?;
     let session = std::env::var("AGENTBENCH_SESSION").map_err(|_| "no session id in the environment".to_string())?;
+    if let Some(why) = agent_native::proxy::two_way_refusal(name, &args) {
+        return Err(why);
+    }
     let mut stdin = Vec::new();
     if !std::io::stdin().is_terminal() {
-        let _ = std::io::stdin().take(agent_native::proxy::STDIN_CAP as u64).read_to_end(&mut stdin);
+        let past_the_cap = agentbench_core::nodes::MAX_FRAME as u64 + 1;
+        std::io::stdin().take(past_the_cap).read_to_end(&mut stdin).map_err(|e| format!("could not read stdin, so nothing was run: {e}"))?;
     }
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let reply = agent_native::proxy::ask(std::path::Path::new(&sock), &session, name, args, &cwd, stdin).await?;
@@ -1912,6 +1925,10 @@ pub async fn run(cli: Cli) -> Result<(), String> {
     if let Some(Command::Ctx { .. }) = &cli.command {
         let Some(Command::Ctx { action }) = cli.command else { unreachable!() };
         println!("{}", ctx_command(&home, action)?);
+        return Ok(());
+    }
+    if let Some(Command::GateScope { dir, base, json }) = &cli.command {
+        println!("{}", crate::gatescope::report(dir, "cargo test", base.as_deref(), *json)?);
         return Ok(());
     }
     if let Some(Command::WorkersSlice) = &cli.command {
@@ -2140,7 +2157,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Message { .. } => unreachable!("handled before the store opens"),
         Command::Nodes { .. } => unreachable!("handled before the store opens"),
         Command::Work { .. } => unreachable!("handled before the store opens"),
-        Command::WorkersSlice => unreachable!("handled before the store opens"),
+        Command::WorkersSlice | Command::GateScope { .. } => unreachable!("handled before the store opens"),
         Command::Fds { .. } => unreachable!("handled before the store opens"),
         Command::StallCheck { .. } => Err("stall-check is part of the agentbench window binary, not agentbench-server".into()),
         Command::Disk { .. } => unreachable!("handled before the store opens"),

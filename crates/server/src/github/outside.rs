@@ -1,4 +1,4 @@
-use super::{landed::ships, ready};
+use super::{ship::ships, ready};
 use crate::store::Store;
 use agentbench_core::{Entry, GithubIssueRow, Id, Issue, IssueSource, IssueState, NewComment};
 

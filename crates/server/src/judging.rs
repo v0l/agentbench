@@ -49,7 +49,7 @@ pub fn unset(i: &Issue) -> bool {
 
 fn judged_here(store: &Store, i: &Issue) -> bool {
     i.source != IssueSource::Github
-        || i.ready_by.is_none() && i.held.is_none() && i.trust.is_untrusted() != crate::github::landed::ships(store, i.project_id)
+        || i.ready_by.is_none() && i.held.is_none() && i.trust.is_untrusted() != crate::github::ship::ships(store, i.project_id)
 }
 
 pub fn wants_judging(i: &Issue) -> bool {
@@ -293,7 +293,7 @@ pub fn judge(store: &Store, j: &Judgement) -> Result<Issue, String> {
         patch.labels = Some(labels);
     }
     let mut after = store.update_issue(issue.id, &patch).map_err(|e| e.0)?;
-    if j.verdict == "serves_goal" && issue.source == IssueSource::Github && crate::github::landed::ships(store, issue.project_id) {
+    if j.verdict == "serves_goal" && issue.source == IssueSource::Github && crate::github::ship::ships(store, issue.project_id) {
         crate::github::ready::approve(store, issue.id, "vision").map_err(|e| e.0)?;
         after = store.issue(issue.id).map_err(|e| e.0)?;
     }

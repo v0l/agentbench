@@ -138,7 +138,7 @@ fn base(w: &str) -> &str {
     w.rsplit('/').next().unwrap_or(w)
 }
 
-fn skip_flags<'a>(mut w: &'a [&'a str], with_value: &[&str]) -> &'a [&'a str] {
+fn skip_flags<'a, 'b>(mut w: &'b [&'a str], with_value: &[&str]) -> &'b [&'a str] {
     while let Some(first) = w.first() {
         if !first.starts_with('-') || *first == "--" {
             break;
@@ -160,7 +160,19 @@ fn weight_of_script(name: &str) -> Weight {
     if tool || qemu { Weight::Broad } else { Weight::Other }
 }
 
-fn cargo_weight(args: &[&str]) -> Weight {
+#[derive(Default)]
+struct Cargo<'a> {
+    sub: &'a str,
+    packages: Vec<&'a str>,
+    excluded: Vec<&'a str>,
+    workspace: bool,
+    targeted: bool,
+    partial: bool,
+    broad_flag: bool,
+    filters: usize,
+}
+
+fn cargo_args<'a>(args: &[&'a str]) -> Option<Cargo<'a>> {
     const VALUE: [&str; 20] = [
         "-p", "--package", "--test", "--bin", "--example", "--bench", "--features", "-F", "--target", "--config", "-Z",
         "--manifest-path", "-j", "--jobs", "--profile", "--target-dir", "--color", "--exclude", "-E", "--filterset",
@@ -169,25 +181,17 @@ fn cargo_weight(args: &[&str]) -> Weight {
     while i < args.len() && (args[i].starts_with('+') || args[i].starts_with('-')) {
         i += if VALUE.contains(&args[i]) { 2 } else { 1 };
     }
-    let Some(sub) = args.get(i) else { return Weight::Other };
-    let is_test = matches!(*sub, "test" | "t" | "nextest" | "bench");
-    let is_build = matches!(*sub, "build" | "b" | "check" | "c" | "clippy" | "run" | "r" | "rustc" | "doc");
-    if !is_test && !is_build {
-        return Weight::Other;
-    }
-    let mut package = false;
-    let mut targeted = false;
-    let mut broad_flag = false;
-    let mut filters = 0;
+    let sub = *args.get(i)?;
+    let mut c = Cargo { sub, ..Default::default() };
     let mut after_dd = false;
-    let mut skipped_nextest_sub = *sub != "nextest";
+    let mut skipped_nextest_sub = sub != "nextest";
     let mut j = i + 1;
     while j < args.len() {
         let a = args[j];
         j += 1;
         if after_dd {
             if !a.starts_with('-') {
-                filters += 1;
+                c.filters += 1;
             }
             continue;
         }
@@ -197,10 +201,17 @@ fn cargo_weight(args: &[&str]) -> Weight {
         }
         if a.starts_with('-') {
             let name = a.split('=').next().unwrap_or(a);
+            let value = a.split_once('=').map(|(_, v)| v).or_else(|| args.get(j).copied()).unwrap_or_default();
             match name {
-                "-p" | "--package" => package = true,
-                "--test" | "--bin" | "--example" | "--bench" | "-E" | "--filterset" => targeted = true,
-                "--workspace" | "--all" | "--all-targets" | "--release" => broad_flag = true,
+                "-p" | "--package" => c.packages.push(value),
+                "--exclude" => c.excluded.push(value),
+                "--test" | "--bin" | "--example" | "--bench" | "-E" | "--filterset" => c.targeted = true,
+                "--lib" | "--bins" | "--tests" | "--examples" | "--benches" | "--doc" | "--no-run" => c.partial = true,
+                "--workspace" | "--all" => {
+                    c.workspace = true;
+                    c.broad_flag = true;
+                }
+                "--all-targets" | "--release" => c.broad_flag = true,
                 _ => {}
             }
             if VALUE.contains(&name) && !a.contains('=') {
@@ -212,10 +223,76 @@ fn cargo_weight(args: &[&str]) -> Weight {
             skipped_nextest_sub = true;
             continue;
         }
-        filters += 1;
+        c.filters += 1;
     }
-    let narrow = if is_test { filters > 0 || targeted } else { package && !broad_flag };
+    Some(c)
+}
+
+fn cargo_weight(args: &[&str]) -> Weight {
+    let Some(c) = cargo_args(args) else { return Weight::Other };
+    let is_test = matches!(c.sub, "test" | "t" | "nextest" | "bench");
+    let is_build = matches!(c.sub, "build" | "b" | "check" | "c" | "clippy" | "run" | "r" | "rustc" | "doc");
+    if !is_test && !is_build {
+        return Weight::Other;
+    }
+    let narrow = if is_test { c.filters > 0 || c.targeted } else { !c.packages.is_empty() && !c.broad_flag };
     if narrow { Weight::Narrow } else { Weight::Broad }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Coverage {
+    Workspace { excluded: Vec<String> },
+    Packages(Vec<String>),
+}
+
+impl Coverage {
+    pub fn covers(&self, package: &str) -> bool {
+        match self {
+            Coverage::Workspace { excluded } => !excluded.iter().any(|e| e == package),
+            Coverage::Packages(p) => p.iter().any(|p| p == package),
+        }
+    }
+}
+
+pub fn test_coverage(command: &str) -> Vec<Coverage> {
+    let owned = |names: Vec<&str>| names.into_iter().map(str::to_string).collect();
+    segments(command)
+        .iter()
+        .flat_map(|s| {
+            let cleaned = clean(s);
+            let w = bare(&cleaned);
+            if let Some(script) = shell_script(w) {
+                return test_coverage(script);
+            }
+            if w.first().is_none_or(|p| base(p) != "cargo") {
+                return Vec::new();
+            }
+            let Some(c) = cargo_args(&w[1..]) else { return Vec::new() };
+            let tests = matches!(c.sub, "test" | "t" | "nextest") && !w.contains(&"list");
+            if !tests || c.targeted || c.partial || c.filters > 0 {
+                return Vec::new();
+            }
+            vec![if c.workspace || c.packages.is_empty() {
+                Coverage::Workspace { excluded: owned(c.excluded) }
+            } else {
+                Coverage::Packages(owned(c.packages))
+            }]
+        })
+        .collect()
+}
+
+fn shell_script<'a>(w: &[&'a str]) -> Option<&'a str> {
+    if !matches!(base(w.first()?), "sh" | "bash" | "zsh" | "dash") {
+        return None;
+    }
+    let mut script = false;
+    for a in &w[1..] {
+        if !a.starts_with('-') {
+            return script.then_some(*a);
+        }
+        script |= !a.starts_with("--") && a.contains('c');
+    }
+    None
 }
 
 fn is_source_file(w: &str) -> bool {
@@ -240,10 +317,10 @@ fn js_weight(prog: &str, args: &[&str]) -> Weight {
     }
 }
 
-fn weight_of(words: &[&str]) -> Weight {
+fn bare<'a, 'b>(words: &'b [&'a str]) -> &'b [&'a str] {
     let mut w = words;
     loop {
-        let Some(&first) = w.first() else { return Weight::Other };
+        let Some(&first) = w.first() else { return w };
         if is_assignment(first) || first.starts_with('$') || matches!(first, "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "}" | "time" | "exec" | "command" | "builtin" | "nohup" | "setsid" | "sudo" | "bunx" | "npx") {
             w = &w[1..];
             continue;
@@ -268,28 +345,21 @@ fn weight_of(words: &[&str]) -> Weight {
                 )
             }
             "gpu-run" => w = w.iter().position(|a| *a == "--").map_or(&[][..], |p| &w[p + 1..]),
-            _ => break,
+            _ => return w,
         }
     }
-    let prog = base(w[0]);
+}
+
+fn weight_of(words: &[&str]) -> Weight {
+    let w = bare(words);
+    let Some(first) = w.first() else { return Weight::Other };
+    let prog = base(first);
     let args = &w[1..];
     match prog {
-        "sh" | "bash" | "zsh" | "dash" => {
-            let mut rest = args;
-            let mut script = false;
-            while let Some(a) = rest.first() {
-                if !a.starts_with('-') {
-                    break;
-                }
-                script |= !a.starts_with("--") && a.contains('c');
-                rest = &rest[1..];
-            }
-            match rest.first() {
-                Some(text) if script => classify(text),
-                Some(path) => weight_of_script(base(path)),
-                None => Weight::Other,
-            }
-        }
+        "sh" | "bash" | "zsh" | "dash" => match shell_script(w) {
+            Some(text) => classify(text),
+            None => args.iter().find(|a| !a.starts_with('-')).map_or(Weight::Other, |path| weight_of_script(base(path))),
+        },
         "cargo" => cargo_weight(args),
         "rustfmt" => Weight::Narrow,
         "bun" | "npm" | "pnpm" | "yarn" => js_weight(prog, args),
