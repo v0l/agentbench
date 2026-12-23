@@ -24,7 +24,6 @@ pub mod screenshot;
 pub mod search;
 pub mod secrets;
 pub mod steer;
-pub mod tree;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 

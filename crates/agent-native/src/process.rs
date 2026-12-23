@@ -1,4 +1,4 @@
-use crate::tree::kill_tree;
+use agent_core::spawn::kill_tree;
 use crate::{Agent, Decoder, Event, Io, Turn, async_trait, brief, resolve, with_files};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

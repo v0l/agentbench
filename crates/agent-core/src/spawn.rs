@@ -218,8 +218,7 @@ pub async fn run_limited(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    track(&child, memory_mb);
-    let root_pid = child.id();
+    let running = Running::new(&child, memory_mb);
     feed(&mut child, input);
     let drain = |pipe: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
         tokio::spawn(async move {
@@ -243,11 +242,11 @@ pub async fn run_limited(
         }
         _ = stop.cancelled() => {
             kill_tree(&mut child).await;
-            untrack(root_pid);
+            running.finished();
             return Err("stopped".into());
         }
     };
-    untrack(root_pid);
+    running.finished();
     let mut text = String::new();
     for reader in [out, err] {
         let Ok(Ok(bytes)) = tokio::time::timeout(Duration::from_millis(500), reader).await else {
@@ -333,19 +332,68 @@ pub fn decode(bytes: &[u8]) -> String {
 }
 
 pub async fn kill_tree(child: &mut Child) {
-    #[cfg(windows)]
     if let Some(pid) = child.id() {
-        signal_group(pid, "-KILL").await;
-    }
-    #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        signal_group(pid, "-TERM").await;
-        if tokio::time::timeout(TERM_GRACE, child.wait()).await.is_ok() {
-            return;
+        let below = crate::limits::descendants(pid);
+        #[cfg(unix)]
+        {
+            signal_group(pid, "-TERM").await;
+            let _ = tokio::time::timeout(TERM_GRACE, child.wait()).await;
         }
-        signal_group(pid, "-KILL").await;
+        kill_these(pid, &below);
     }
     let _ = child.kill().await;
+}
+
+pub fn kill_now(pid: u32) {
+    kill_these(pid, &crate::limits::descendants(pid));
+}
+
+#[cfg(unix)]
+fn kill_these(group: u32, below: &[u32]) {
+    if let Ok(group) = i32::try_from(group) {
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    for pid in below.iter().filter_map(|p| i32::try_from(*p).ok()) {
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
+#[cfg(windows)]
+fn kill_these(pid: u32, _below: &[u32]) {
+    if super::winjob::terminate(pid) {
+        return;
+    }
+    let mut taskkill = std::process::Command::new("taskkill");
+    taskkill.args(["/F", "/T", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null());
+    std::os::windows::process::CommandExt::creation_flags(&mut taskkill, 0x0800_0000);
+    let _ = taskkill.status();
+}
+
+#[cfg(not(any(unix, windows)))]
+fn kill_these(_pid: u32, _below: &[u32]) {}
+
+pub struct Running {
+    pid: Option<u32>,
+}
+
+impl Running {
+    pub fn new(child: &Child, memory_mb: Option<u64>) -> Self {
+        track(child, memory_mb);
+        Running { pid: child.id() }
+    }
+
+    pub fn finished(mut self) {
+        untrack(self.pid.take());
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            kill_now(pid);
+            untrack(Some(pid));
+        }
+    }
 }
 
 #[cfg(unix)]

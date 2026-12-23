@@ -312,6 +312,7 @@ mod request_times_tests {
         let out = Captured::default();
         let sink = out.clone();
         let subscriber = tracing_subscriber::fmt().with_writer(move || sink.clone()).with_ansi(false).finish();
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         tracing::subscriber::with_default(subscriber, || {
             let path = "/api/sessions/92a409df/open-messages";
             assert!(log_if_slow("GET", path, crate::jobs::SLOW_AFTER + Duration::from_secs(60), 38_601));
