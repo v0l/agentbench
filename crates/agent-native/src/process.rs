@@ -83,7 +83,8 @@ async fn run_process<T: Cli + ?Sized>(
         .envs(launch.env.iter().cloned());
     #[cfg(unix)]
     cmd.process_group(0);
-    if let Some(mb) = agent_core::cap::effective_mb(None).filter(|_| resolve(&launch.program).is_some() && agent_core::jobs::scope::available()) {
+    let capped = agent_core::cap::effective_mb(None).filter(|_| resolve(&launch.program).is_some() && agent_core::jobs::scope::available());
+    if let Some(mb) = capped {
         let slice = agent_core::cap::slice_for(&turn.context.session.to_string());
         cmd = agent_core::jobs::scope::wrap_in(cmd, mb, slice.as_deref());
     }
@@ -91,6 +92,8 @@ async fn run_process<T: Cli + ?Sized>(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    let oom_before = capped.and_then(|_| agent_core::slicemem::oom_kills_now());
+    let unit = agent_core::kill_reason::unit_of(&cmd);
     let mut child =
         cmd.spawn().map_err(|e| format!("could not start {}: {e}", launch.program.display()))?;
     if let (Some(text), Some(mut stdin)) = (launch.stdin, child.stdin.take()) {
@@ -138,7 +141,14 @@ async fn run_process<T: Cli + ?Sized>(
     if exit.is_some_and(|s| s.success()) || errored {
         return if errored { Err(String::new()) } else { Ok(()) };
     }
-    let code = exit.and_then(|s| s.code()).map(|c| format!(" (exit {c})")).unwrap_or_default();
-    let detail = if stderr.is_empty() { "no output".to_string() } else { stderr };
+    let code = exit.map(|s| format!(" (exit {})", agent_core::kill_reason::exit_code(&s))).unwrap_or_default();
+    let mut detail = if stderr.is_empty() { "no output".to_string() } else { stderr };
+    if let Some(status) = exit {
+        let job = agent_core::kill_reason::Job { unit: unit.as_deref(), cap_mb: capped, oom_before, watched_mb: None };
+        if let Some(why) = agent_core::kill_reason::note(&status, job).await {
+            tracing::warn!(agent = cli.name(), %why, "agent process killed");
+            detail = format!("{detail}\n[{why}]");
+        }
+    }
     Err(format!("{} failed{code}: {detail}", cli.name()))
 }

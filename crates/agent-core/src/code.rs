@@ -346,10 +346,6 @@ impl Live {
     }
 }
 
-fn killed_by_signal(status: &std::process::ExitStatus) -> bool {
-    scope::killed_by_signal(&Some(*status)).is_some()
-}
-
 struct Busy {
     live: Arc<Live>,
     pool: Arc<Pool>,
@@ -725,8 +721,9 @@ impl Code {
                             return Err(e);
                         }
                     };
-                    let client = self.start(spec, &program, root).await.map(Arc::new)?;
-                    self.watch(&key, &live, &client, slot, &holder);
+                    let (client, unit) = self.start(spec, &program, root).await?;
+                    let client = Arc::new(client);
+                    self.watch(&key, &live, &client, slot, &holder, unit);
                     Ok(client)
                 })
                 .await
@@ -762,7 +759,7 @@ impl Code {
         Err(format!("{} keeps stopping", spec.name))
     }
 
-    async fn start(&self, spec: &ServerSpec, program: &Path, root: &Path) -> Result<Client, String> {
+    async fn start(&self, spec: &ServerSpec, program: &Path, root: &Path) -> Result<(Client, Option<String>), String> {
         let prepared = self.launch(spec, program, root)?;
         let config = self.pool.config();
         let prepared = match config.memory_mb {
@@ -773,10 +770,12 @@ impl Code {
             },
             _ => prepared,
         };
-        Client::start(&spec.name, prepared, root, spec.options.clone(), START).await
+        let unit = crate::kill_reason::unit_of(&prepared.command);
+        let client = Client::start(&spec.name, prepared, root, spec.options.clone(), START).await?;
+        Ok((client, unit))
     }
 
-    fn watch(self: &Arc<Self>, key: &Key, live: &Arc<Live>, client: &Arc<Client>, slot: Slot, holder: &str) {
+    fn watch(self: &Arc<Self>, key: &Key, live: &Arc<Live>, client: &Arc<Client>, slot: Slot, holder: &str, unit: Option<String>) {
         let config = self.pool.config();
         let scoped = config.scope && config.memory_mb.is_some() && scope::available();
         let id = slot.id();
@@ -810,10 +809,12 @@ impl Code {
                 }
                 if let Some(status) = c.exit() {
                     if lock(&live.why).is_none() {
-                        let why = if scoped && killed_by_signal(&status) {
-                            format!("killed by its memory cap (lsp_memory_mb {})", config.memory_mb.unwrap_or_default())
-                        } else {
-                            format!("stopped by itself ({status})")
+                        let cap_mb = config.memory_mb.filter(|_| scoped);
+                        let job = crate::kill_reason::Job { unit: unit.as_deref(), cap_mb, ..Default::default() };
+                        let why = match crate::kill_reason::find(&status, job).await {
+                            Some(crate::kill_reason::Cause::Cap { cap_mb, .. }) => format!("killed by its memory cap (lsp_memory_mb {cap_mb})"),
+                            Some(cause) => cause.text(crate::kill_reason::HostMemory::now()),
+                            None => format!("stopped by itself ({status})"),
                         };
                         *lock(&live.why) = Some(why);
                     }

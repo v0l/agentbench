@@ -173,7 +173,7 @@ pub fn ceiling_for(mem_total: u64, desktop: u64) -> u64 {
     mem_total.saturating_sub(desktop)
 }
 
-fn meminfo_bytes(text: &str, key: &str) -> Option<u64> {
+pub(crate) fn meminfo_bytes(text: &str, key: &str) -> Option<u64> {
     let line = text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))?;
     Some(line.split_whitespace().next()?.parse::<u64>().ok()? * 1024)
 }

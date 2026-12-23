@@ -141,6 +141,12 @@ pub mod scope {
         }
     }
 
+    fn job_unit() -> String {
+        let n = NEXT_UNIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        format!("ab-p{}-{at}-n{n}", std::process::id())
+    }
+
     pub fn wrap(cmd: Command, mb: u64) -> Command {
         wrap_in(cmd, mb, None)
     }
@@ -187,9 +193,8 @@ pub mod scope {
                 w
             }
         };
-        if TRACKING.load(std::sync::atomic::Ordering::SeqCst) > 0 {
-            wrapped.arg(format!("--unit={}", fresh_unit()));
-        }
+        let unit = if TRACKING.load(std::sync::atomic::Ordering::SeqCst) > 0 { fresh_unit() } else { job_unit() };
+        wrapped.arg(format!("{}{unit}", crate::kill_reason::UNIT_ARG));
         wrapped
             .arg("-p")
             .arg(format!("MemoryMax={mb}M"))
@@ -227,29 +232,12 @@ pub mod scope {
 
 pub const KERNEL_KILL_PREFIX: &str = "killed by the kernel";
 
-pub fn kill_note(
-    by_cap: Option<u64>,
-    own_watcher_silent: bool,
-    stopped: bool,
-    cap_mb: u64,
-    kernel_note: impl FnOnce() -> Option<String>,
-) -> Option<String> {
-    if stopped {
-        return None;
-    }
-    let used = by_cap?;
-    own_watcher_silent
-        .then(kernel_note)
-        .flatten()
-        .or_else(|| Some(format!("killed: used {} MB, over memory_mb {cap_mb}", used.max(cap_mb))))
-}
-
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn exit_code(s: Option<ExitStatus>) -> Option<i32> {
-    s.map(|s| s.code().unwrap_or(-1))
+    s.map(|s| crate::kill_reason::exit_code(&s))
 }
 
 impl Jobs {
@@ -321,6 +309,7 @@ impl Jobs {
             _ => cmd,
         };
         let oom_before = if scoped { crate::slicemem::oom_kills_now() } else { None };
+        let unit = crate::kill_reason::unit_of(&cmd);
         let mut child = cmd.spawn().map_err(|e| format!("bash: {e}"))?;
         spawn::track(&child, if cfg!(windows) { limits.memory_mb } else { None });
         spawn::feed(&mut child, input);
@@ -378,16 +367,19 @@ impl Jobs {
                 }
             };
             spawn::untrack(pid);
-            let cap = limits.memory_mb.unwrap_or_default();
-            let by_cap = over.or_else(|| scoped.then(|| scope::killed_by_signal(&status)).flatten().map(|_| cap));
             for r in readers {
                 let _ = tokio::time::timeout(Duration::from_secs(2), r).await;
             }
             let stopped = lock(&watch_out).stopped;
-            let note = kill_note(by_cap, over.is_none(), stopped, cap, || {
-                crate::slicemem::killed_note_since(oom_before, cap)
-            });
+            let note = match status {
+                Some(s) if !stopped => {
+                    let job = crate::kill_reason::Job { unit: unit.as_deref(), cap_mb: limits.memory_mb, oom_before, watched_mb: over };
+                    crate::kill_reason::note(&s, job).await
+                }
+                _ => None,
+            };
             if note.is_some() {
+                tracing::warn!(command = %unit.as_deref().unwrap_or("unscoped"), why = note.as_deref(), "background job killed");
                 lock(&watch_out).killed = note;
             }
             lock(&watch_out).exit = Some(exit_code(status));
@@ -727,19 +719,6 @@ mod tests {
         Confine::Open { env: Vec::new() }
     }
 
-    #[test]
-    fn a_kernel_kill_before_the_watcher_reports_the_kernel_text() {
-        let kernel = || Some(format!("{KERNEL_KILL_PREFIX}: the workers slice is out of memory"));
-        let note = kill_note(Some(64), true, false, 64, kernel).unwrap();
-        assert!(note.starts_with(KERNEL_KILL_PREFIX), "{note}");
-        let own = kill_note(Some(300), false, false, 64, kernel).unwrap();
-        assert_eq!(own, "killed: used 300 MB, over memory_mb 64");
-        let quiet = kill_note(Some(64), true, false, 64, || None).unwrap();
-        assert_eq!(quiet, "killed: used 64 MB, over memory_mb 64");
-        assert_eq!(kill_note(Some(64), true, true, 64, kernel), None);
-        assert_eq!(kill_note(None, true, false, 64, kernel), None);
-    }
-
     #[tokio::test]
     async fn a_background_job_over_its_memory_cap_is_killed_and_says_so() {
         let _units = scope::tracked_units();
@@ -760,6 +739,42 @@ mod tests {
             let own = out.contains("killed: used") && out.contains("over memory_mb 64");
             assert!(own || out.contains(KERNEL_KILL_PREFIX), "{scoped} {out}");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_background_build_stopped_after_an_oom_kill_says_why() {
+        let _units = scope::tracked_units();
+        if !scope::available() {
+            return;
+        }
+        let jobs = Jobs::default();
+        let dir = tempfile::tempdir().unwrap();
+        let stop = CancellationToken::new();
+        let cmd = "python3 -c 'b = bytearray(300 << 20)'; sleep 30";
+        let limits = Limits { memory_mb: Some(64) };
+        let h = jobs.start_limited(SID, dir.path(), cmd, &open(), limits).unwrap();
+        let out = jobs
+            .output_until(SID, &h, Duration::from_secs(30), Some(&Until::Exit), &stop)
+            .await
+            .unwrap();
+        assert!(out.contains("over memory_mb 64"), "{out}");
+        assert!(!out.contains("exited -1"), "{out}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_job_killed_by_a_signal_names_it() {
+        let _units = scope::tracked_units();
+        let jobs = Jobs::default();
+        let dir = tempfile::tempdir().unwrap();
+        let stop = CancellationToken::new();
+        let h = jobs.start(SID, dir.path(), "kill -TERM $$", &open()).unwrap();
+        let out = jobs
+            .output_until(SID, &h, Duration::from_secs(30), Some(&Until::Exit), &stop)
+            .await
+            .unwrap();
+        assert!(out.contains("killed by signal 15 (SIGTERM)") && out.contains("exited 143"), "{out}");
     }
 
     #[tokio::test]
