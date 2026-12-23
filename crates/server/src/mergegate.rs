@@ -77,7 +77,7 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
     let log = std::env::temp_dir().join(format!("agentbench-merge-gate-{}-{}.log", merge.project.id, merge.tip));
     let store = store.clone();
     let main = merge.main.to_path_buf();
-    let command = command.to_string();
+    let command = narrowed(&tree.path, &base, command);
     let record = Record { tip: merge.tip.to_string(), base, red: None };
     std::thread::Builder::new()
         .name("merge-gate".into())
@@ -98,6 +98,19 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
         })
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+fn narrowed(tree: &Path, base: &str, command: &str) -> String {
+    if !crate::gatescope::applies(tree, command) {
+        return command.to_string();
+    }
+    match crate::gatescope::of_tree(tree, base) {
+        Ok(scope) => scope.gate(command),
+        Err(e) => {
+            tracing::warn!("merge gate: the whole workspace is tested: {e}");
+            command.to_string()
+        }
+    }
 }
 
 fn run(dir: &Path, command: &str, target: &Path, log: &Path, limit: Duration) -> Result<(), String> {

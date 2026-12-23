@@ -1,7 +1,7 @@
 use super::*;
 
 fn member(name: &str, dir: &str, deps: &[&str]) -> Member {
-    Member { name: name.into(), dir: dir.into(), deps: deps.iter().map(|d| d.to_string()).collect() }
+    Member { name: name.into(), dir: dir.into(), deps: deps.iter().map(|d| d.to_string()).collect(), lib: true }
 }
 
 fn workspace() -> Vec<Member> {
@@ -34,6 +34,25 @@ fn the_scope_says_which_crates_and_why() {
     let scope = Scope { crates, base: "abc".into(), changed: 1 };
     assert_eq!(scope.describe(), "app (depends on server), server (changed crates/server/src/lib.rs)");
     assert_eq!(scope.command("cargo nextest run --workspace"), "cargo nextest run -p app -p server");
+}
+
+#[test]
+fn the_merge_gate_tests_only_the_crates_in_scope() {
+    let gate = "cargo nextest run --workspace && cargo test --doc --workspace && cargo clippy --locked --workspace --all-targets -- -D warnings";
+    let clippy = "cargo clippy --locked --workspace --all-targets -- -D warnings";
+    let scope = |files: &[&str]| {
+        let changed: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+        Scope { crates: plan(&workspace(), &changed), base: String::new(), changed: changed.len() }
+    };
+    assert_eq!(
+        scope(&["crates/server/src/lib.rs"]).gate(gate),
+        format!("cargo nextest run -p app -p server --no-tests=pass && cargo test -p app -p server --doc && {clippy}")
+    );
+    assert_eq!(scope(&["README.md"]).gate(gate), format!("true && true && {clippy}"));
+    assert_eq!(scope(&["crates/voice/a.rs"]).gate("cargo test && ./check.sh"), "cargo test -p voice && ./check.sh");
+    for kept in ["cargo test -p core", "cargo test --workspace --exclude app", "cargo test --workspace one_test", "make test"] {
+        assert_eq!(scope(&["crates/voice/a.rs"]).gate(kept), kept);
+    }
 }
 
 #[test]
