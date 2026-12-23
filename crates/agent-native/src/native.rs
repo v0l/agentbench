@@ -761,13 +761,14 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "groom_done",
-            "Supervisor chat only. Close an idle message for a project you groomed: say what you promoted in one line. It goes to the autopilot feed and restarts the wait before the next idle message for that project.",
+            "Supervisor chat only. Close an idle message for the projects you groomed, one in `project` or many in `projects`: say what you promoted in one line. It goes to the autopilot feed. No further idle message comes for a project until something changes there: a commit, an issue, a pull request check or the vision.",
             object(
                 json!({
                     "project": string("The project that was groomed, by name or id"),
+                    "projects": { "type": "array", "items": { "type": "string" }, "description": "Several groomed projects at once, by name or id" },
                     "summary": string("One line: what was promoted, merged, closed or left"),
                 }),
-                &["project", "summary"],
+                &["summary"],
             ),
         ),
         Spec::new(
