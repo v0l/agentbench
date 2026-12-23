@@ -756,6 +756,7 @@ fn agentbench_specs() -> Vec<Spec> {
                     "id": string("The worker session id"),
                     "action": json!({ "type": "string", "enum": ["continue", "message", "escalate"] }),
                     "text": string("For message: what the worker gets. For escalate: why"),
+                    "waive_gate": boolean("For message: true lets the worker finish on targeted tests (and clippy) without the whole project run; set it whenever the text tells it to stop the full runs. false restores the gate"),
                 }),
                 &["id", "action"],
             ),
@@ -6690,10 +6691,7 @@ for line in sys.stdin:
         assert!(!quick.contains("[slow"), "{quick}");
         native.tool("write_file", &json!({"path": "a.txt", "content": "x"}), &ws, &c, &io).await.unwrap();
         let again = native.tool("bash", &bash("bash check.sh"), &ws, &c, &io).await.unwrap();
-        assert!(
-            again.contains("[slow: this took ") && again.contains("Do the rest of the edits first and run this once at the end, not after each change.]"),
-            "{again}"
-        );
+        assert!(again.contains("[slow: this took ") && again.contains("s. Do the rest of the edits first and run this once at the end, not after each change.]"), "{again}");
         let exit_then_line = again.find("[exit 0").unwrap() < again.find("[slow").unwrap();
         assert!(exit_then_line, "{again}");
         let mut heavy = c.clone();

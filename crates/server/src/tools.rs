@@ -1888,6 +1888,9 @@ impl Api for StoreApi {
                     "continue" => json!({ "checked_in": worker.id, "action": "continue" }),
                     "message" => {
                         let words = text(args, "text").filter(|t| !t.trim().is_empty()).ok_or("message needs `text`, the message the worker gets")?;
+                        if let Some(waived) = args.get("waive_gate").and_then(Value::as_bool) {
+                            crate::finish::waive_gate(s, worker.id, waived).map_err(|e| e.0)?;
+                        }
                         runner.send(&worker, words.trim()).map_err(|e| e.0)?;
                         json!({ "checked_in": worker.id, "action": "message" })
                     }
