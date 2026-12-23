@@ -13,6 +13,7 @@ pub mod media;
 pub mod native;
 pub mod node_area;
 pub mod lock_wait;
+mod markup;
 mod process;
 pub mod progress;
 pub mod proxy;

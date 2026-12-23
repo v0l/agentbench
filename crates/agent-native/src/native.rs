@@ -2196,6 +2196,8 @@ struct Reply {
     finish: Option<String>,
     refusal: String,
     thought: bool,
+    shown: usize,
+    markup: bool,
 }
 
 #[async_trait]
@@ -3282,6 +3284,9 @@ async fn complete(
     loop {
         let failure = match attempt_once(model, &body, patience, pace, io).await {
             Ok(reply) => {
+                if reply.markup {
+                    tracing::warn!(model = %model.model, "unparsed tool call markup dropped from a reply that also made a call");
+                }
                 if outages > 0 {
                     io.emit(Event::Outage(String::new()));
                 }
@@ -3300,6 +3305,10 @@ async fn complete(
                 }
             }
             Err(Failure::Transient(e)) => e,
+            Err(Failure::Unparsed) => {
+                tracing::warn!(model = %model.model, attempt, "unparsed tool call markup as the whole reply");
+                format!("{} left tool call markup as text instead of making a call", model.model.trim())
+            }
             Err(Failure::Outage(e)) => {
                 if io.stopped() {
                     return Err("stopped".into());
@@ -3490,6 +3499,7 @@ enum Failure {
     /// The reply ran into the server's output limit, usually because thinking used it all.
     Truncated(Reply),
     EffortRefused(String),
+    Unparsed,
 }
 
 fn body_has_effort(body: &Value) -> bool {
@@ -4199,7 +4209,11 @@ where
         }
         take(&v, &mut reply, io);
     }
-    check_complete(done, reply)
+    let mut outcome = check_complete(done, unmarked(reply)?);
+    if let Ok(reply) | Err(Failure::Truncated(reply)) = &mut outcome {
+        show(reply, reply.text.len(), io);
+    }
+    outcome
 }
 
 fn refused(reply: &Reply) -> Option<String> {
@@ -4292,6 +4306,23 @@ fn stalled(stall: Duration, reply: &Reply) -> String {
     format!("the server went quiet for {}s {got}", stall.as_secs_f32())
 }
 
+fn show(reply: &mut Reply, upto: usize, io: &dyn Io) {
+    if upto > reply.shown {
+        io.emit(Event::Text { delta: reply.text[reply.shown..upto].to_string() });
+        reply.shown = upto;
+    }
+}
+
+fn unmarked(mut reply: Reply) -> Result<Reply, Failure> {
+    let Some(at) = crate::markup::start(&reply.text) else { return Ok(reply) };
+    if reply.calls.is_empty() {
+        return Err(Failure::Unparsed);
+    }
+    reply.text.truncate(at);
+    reply.markup = true;
+    Ok(reply)
+}
+
 fn take(v: &Value, reply: &mut Reply, io: &dyn Io) {
     if let Some(u) = crate::quota::usage_of(v, "", crate::quota::now()) {
         reply.usage = Some(u);
@@ -4312,7 +4343,7 @@ fn take(v: &Value, reply: &mut Reply, io: &dyn Io) {
     }
     if let Some(text) = delta.get("content").and_then(Value::as_str).filter(|t| !t.is_empty()) {
         reply.text.push_str(text);
-        io.emit(Event::Text { delta: text.to_string() });
+        show(reply, crate::markup::showable(&reply.text), io);
     }
     let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) else { return };
     for c in calls {
@@ -7191,6 +7222,55 @@ for line in sys.stdin:
             "{events:?}"
         );
         assert!(events.iter().any(|e| matches!(e, Event::Text { delta } if delta == "built it")));
+    }
+
+    const UNPARSED: [&str; 4] = [
+        "\n\n<｜DSML｜ invoke name=\"bash\">\n<｜DSML｜ parameter name=\"command\" string=\"true\">ls</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+        "<<DSMLL｜tool▁ool▁_call｜>",
+        "</think>｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+        "I will look.\n<｜DSML｜<｜DSML｜ invoke name=\"bash\">",
+    ];
+
+    fn in_pieces(text: &str) -> Vec<Value> {
+        text.chars().map(|c| say(&c.to_string())).collect()
+    }
+
+    fn streamed(io: &TestIo) -> String {
+        io.events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Text { delta } => Some(delta.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn tool_markup_left_as_text_is_sent_again_not_shown_as_the_reply() {
+        for shape in UNPARSED {
+            let dir = tempfile::tempdir().unwrap();
+            let (url, _) = stub(vec![in_pieces(shape), vec![say("built it")]]);
+            let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+            let io = TestIo::new(Arc::new(FakeApi));
+            run(&native, dir.path(), "go", &io).await.unwrap();
+            let said = streamed(&io);
+            assert!(said.ends_with("built it") && !said.contains('｜'), "{shape}: {said}");
+            assert!(
+                io.events().iter().any(|e| matches!(e, Event::Warning(n) if n.contains("tool call markup"))),
+                "{shape}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_model_that_keeps_leaving_tool_markup_fails_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, _) = stub(vec![vec![say(UNPARSED[1])]; 1 + RETRIES as usize]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        let e = run(&native, dir.path(), "go", &io).await.unwrap_err();
+        assert!(e.contains("tool call markup"), "{e}");
+        assert_eq!(streamed(&io), "");
     }
 
     #[tokio::test]
