@@ -25,7 +25,7 @@ impl Handle {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
-    fn get(&self) -> Result<Runner, String> {
+    pub(crate) fn get(&self) -> Result<Runner, String> {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -35,9 +35,9 @@ impl Handle {
 }
 
 pub struct StoreApi {
-    store: Store,
+    pub(crate) store: Store,
     changed: Option<std::sync::Arc<tokio::sync::Notify>>,
-    runner: Handle,
+    pub(crate) runner: Handle,
     /// Sessions the user allowed to start one session in a project, the once.
     once: Mutex<std::collections::HashSet<(SessionId, Id)>>,
     approved: Mutex<std::collections::HashSet<(SessionId, Id, String)>>,
@@ -344,7 +344,7 @@ impl StoreApi {
         Ok(other)
     }
 
-    fn own_child(&self, me: &agentbench_core::Session, other: &agentbench_core::Session) -> Result<(), String> {
+    pub(crate) fn own_child(&self, me: &agentbench_core::Session, other: &agentbench_core::Session) -> Result<(), String> {
         if other.parent != Some(me.id) {
             return Err("that session is not one of yours; only its parent or the supervisor chat can judge, merge, stop or close it".into());
         }
@@ -357,7 +357,7 @@ impl StoreApi {
         Ok(())
     }
 
-    fn linked_node(&self, name: &str) -> Result<agentbench_core::nodes::Node, String> {
+    pub(crate) fn linked_node(&self, name: &str) -> Result<agentbench_core::nodes::Node, String> {
         let runner = self.runner.get()?;
         let name = name.trim();
         let node = crate::placing::node_list(&runner)
@@ -456,6 +456,7 @@ impl StoreApi {
             }
             "send_message" | "stop_session" | "close_session" | "rename_session" | "set_model"
             | "merge_branch" => s.session(session_id(args).ok()?).ok()?.project_id,
+            "start_children" | "merge_child" => project,
             "start_session" => match args.get("project").filter(|v| !v.is_null()) {
                 Some(v) => self.find_project(v).ok()?.id,
                 None => project,
@@ -831,6 +832,8 @@ fn describe(tool: &str, args: &Value) -> String {
         "compact_memory" => "compact the notes",
         "rename_session" => "rename a session",
         "start_session" => "start a session",
+        "start_children" => "start child sessions",
+        "merge_child" => "merge a child's branch and close it",
         "send_message" => "send a message to a session",
         "stop_session" => "stop a session",
         "close_session" => "close a session",
@@ -885,7 +888,7 @@ impl StoreApi {
         };
         match tool {
             "update_issue" if touches_stranger(args) && marks_ready(args) => Some("only a trusted maintainer marks an issue ready, by label or a /ready comment on GitHub".into()),
-            "update_issue" | "file_issue" | "start_session" | "send_message" | "judge_session" | "merge_branch" | "main_checkout" | "close_session" if worker_on_stranger => {
+            "update_issue" | "file_issue" | "start_session" | "start_children" | "merge_child" | "send_message" | "judge_session" | "merge_branch" | "main_checkout" | "close_session" if worker_on_stranger => {
                 Some(format!("a worker on an issue written by an untrusted author may not use {tool}; report in your reply and use comment_on_issue for the outbox"))
             }
             _ => None,
@@ -953,6 +956,7 @@ impl StoreApi {
             runner.end(other.id);
         }
         self.store.delete_session(other.id).map_err(|e| e.0)?;
+        crate::swarm::forget(&self.store, other.id);
         let tree = self.store.worktree(other.worktree_id).map_err(|e| e.0)?;
         let mut out = if tree.main || tree.id == me.worktree_id {
             json!({ "worktree_removed": null, "branch_deleted": false, "worktree_kept": null })
@@ -1494,6 +1498,9 @@ impl Api for StoreApi {
                 }
                 json!({ "granted": p.id })
             }
+            "start_children" => crate::swarm::start(self, &me, args)?,
+            "merge_child" => crate::swarm::merge(self, &me, args)?,
+            "wait_for_children" => crate::swarm::wait(self, &me, args)?,
             "start_session" => {
                 let runner = self.runner.get()?;
                 let (project, other_project) = match args.get("project") {

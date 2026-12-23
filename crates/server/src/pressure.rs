@@ -400,7 +400,7 @@ impl Monitor {
         };
         let notes = if d.reason.notes.is_empty() { String::new() } else { format!(" ({})", d.reason.notes.join("; ")) };
         Some(format!(
-            "{host} measures heavy {kind} load: {}{notes}. {PAUSE_MARK}. Run heavy builds and tests on {host} under `systemd-run --user --scope -p MemoryMax=<size>` and `nice -n 19` so they yield to other work. Never invent a load limit or gate your work on a number. Do not end your turn or report BLOCKED because of this",
+            "{host} measures heavy {kind} load: {}{notes}. {PAUSE_MARK}. Run heavy builds and tests on {host} under `nice -n 19` so they yield to other work. Never invent a load limit or gate your work on a number. Do not end your turn or report BLOCKED because of this",
             d.reason.text
         ))
     }
@@ -1126,7 +1126,7 @@ pub(crate) mod tests {
         for banned in ["hold", "wait", "until the load", "recover"] {
             assert!(!text.contains(banned), "{banned} in {text}");
         }
-        assert!(text.contains("nice -n 19") && text.contains("systemd-run --user") && text.contains("memorymax"), "{text}");
+        assert!(text.contains("nice -n 19") && !text.contains("memorymax"), "{text}");
         assert!(text.contains("never invent a load limit"), "{text}");
     }
 

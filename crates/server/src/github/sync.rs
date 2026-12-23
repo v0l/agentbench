@@ -122,7 +122,7 @@ fn parse_probe(out: &str) -> Probe {
     p
 }
 
-fn json_values(body: &str) -> Result<Vec<Value>, String> {
+pub(super) fn json_values(body: &str) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
     for v in serde_json::Deserializer::from_str(body).into_iter::<Value>() {
         match v.map_err(|e| format!("bad JSON from gh: {e}"))? {
@@ -273,6 +273,7 @@ fn apply(store: &Store, project: Id, f: &Fetched, gh: &str, repo: &str, now: i64
                 let id = store.mirror_issue(project, &m)?;
                 if before.is_none() {
                     fresh.insert(id);
+                    super::outside::opened(store, project, id, i.created_at);
                 }
                 if m.state == IssueState::Done && before.is_none_or(|b| b.state != IssueState::Done) {
                     store.unblock_dependents(id)?;
@@ -319,6 +320,10 @@ fn apply(store: &Store, project: Id, f: &Fetched, gh: &str, repo: &str, now: i64
         let Some(v) = serde_json::from_str::<Value>(&r.stdout).ok() else { continue };
         let merged = v.get("merged").and_then(Value::as_bool).unwrap_or(false) || v.get("merged_at").is_some_and(|m| !m.is_null());
         store.set_pr_state(project, n, if merged { "merged" } else { "closed" })?;
+        let merged_at = super::map::parse_time(v.get("merged_at").and_then(Value::as_str).unwrap_or_default());
+        if let Some(issue) = linked_issue.filter(|_| merged && super::ship::since(store, project).is_some_and(|at| merged_at > 0 && merged_at < at)) {
+            super::landed::skip(store, issue, &format!("pr{n}"));
+        }
         super::flow::pr_finished(store, project, n, linked_issue, merged);
     }
     store.close_prs_not_in(project, &pr_numbers)?;
@@ -916,13 +921,30 @@ esac
         stub.put("pulls.json", "[{\"number\":9,\"title\":\"A\",\"body\":\"Closes #4\",\"user\":{\"login\":\"bot\"},\"head\":{\"ref\":\"issue-4\",\"sha\":\"s\"},\"base\":{\"ref\":\"main\"},\"html_url\":\"u\",\"author_association\":\"OWNER\"}]");
         sync(&store, p, &stub, 1_000);
         stub.put("pulls.json", "[]");
-        stub.put("pull_9.json", "{\"number\":9,\"state\":\"closed\",\"merged\":true,\"merged_at\":\"2025-01-01T00:00:00Z\"}");
+        stub.put("pull_9.json", "{\"number\":9,\"state\":\"closed\",\"merged\":true,\"merged_at\":\"2999-01-01T00:00:00Z\"}");
         stub.probe("200 OK", "\"e2\"", 4000, 4_000_000_000);
         sync(&store, p, &stub, 200_000);
         assert_eq!(all_issues(&store, p)[0].state, IssueState::Done);
         let landed = store.outbox(Some(p)).unwrap().into_iter().filter(|o| o.text.starts_with("This has landed.") && o.status == "approved").count();
         assert_eq!(landed, 1, "a pull request merged on GitHub is reported on its issue");
         assert_eq!(store.outbox(Some(p)).unwrap().iter().filter(|o| o.kind == "issue_state" && o.status == "approved").count(), 1);
+    }
+
+    #[test]
+    fn merges_and_outside_issues_from_before_ship_level_are_not_backfilled() {
+        let (store, p, stub) = setup();
+        store.update_project(p, &ProjectPatch { automation: Some(Some(agentbench_core::Automation::Ship)), ..Default::default() }).unwrap();
+        stub.put("issues.json", &format!("[{}]", issue_json(4, "A", &["ready"], T0, "")));
+        stub.put("pulls.json", "[{\"number\":9,\"title\":\"A\",\"body\":\"Closes #4\",\"user\":{\"login\":\"bot\"},\"head\":{\"ref\":\"issue-4\",\"sha\":\"s\"},\"base\":{\"ref\":\"main\"},\"html_url\":\"u\",\"author_association\":\"OWNER\"}]");
+        sync(&store, p, &stub, 1_000);
+        let old = issue_json(5, "Old", &[], T0, "").replace("\"state\":\"open\"", "\"state\":\"open\",\"created_at\":\"2001-01-01T00:00:00Z\"");
+        stub.put("issues.json", &format!("[{old}]"));
+        stub.put("pulls.json", "[]");
+        stub.put("pull_9.json", "{\"number\":9,\"state\":\"closed\",\"merged\":true,\"merged_at\":\"2001-01-01T00:00:00Z\"}");
+        stub.probe("200 OK", "\"e2\"", 4000, 4_000_000_000);
+        sync(&store, p, &stub, 200_000);
+        assert!(store.outbox(Some(p)).unwrap().is_empty(), "{:?}", store.outbox(Some(p)).unwrap());
+        assert!(crate::github::outside::rows(&store, Some(p)).unwrap().iter().all(|r| !r.waiting));
     }
 
     #[test]

@@ -147,7 +147,7 @@ pub mod scope {
     }
 
     pub fn wrap(cmd: Command, mb: u64) -> Command {
-        wrap_in(cmd, mb, None)
+        wrap_in(cmd, Some(mb), None)
     }
 
     const RETRY_DELAYS: &str = "0.01 0.02 0.04 0.08 0.16 0.32";
@@ -174,11 +174,11 @@ pub mod scope {
         )
     }
 
-    pub fn wrap_in(cmd: Command, mb: u64, slice: Option<&str>) -> Command {
+    pub fn wrap_in(cmd: Command, mb: Option<u64>, slice: Option<&str>) -> Command {
         wrap_program("systemd-run", cmd, mb, slice)
     }
 
-    pub(super) fn wrap_program(program: &str, cmd: Command, mb: u64, slice: Option<&str>) -> Command {
+    pub(super) fn wrap_program(program: &str, cmd: Command, mb: Option<u64>, slice: Option<&str>) -> Command {
         let inner = cmd.as_std();
         let mut wrapped = match slice {
             Some(slice) => {
@@ -194,10 +194,10 @@ pub mod scope {
         };
         let unit = if TRACKING.load(std::sync::atomic::Ordering::SeqCst) > 0 { fresh_unit() } else { job_unit() };
         wrapped.arg(format!("{}{unit}", crate::kill_reason::UNIT_ARG));
-        wrapped
-            .arg("-p")
-            .arg(format!("MemoryMax={mb}M"))
-            .args(["-p", "MemorySwapMax=0", "-p", "CPUWeight=30", "-p", "IOWeight=30", "--"]);
+        if let Some(mb) = mb {
+            wrapped.arg("-p").arg(format!("MemoryMax={mb}M")).args(["-p", "MemorySwapMax=0"]);
+        }
+        wrapped.args(["-p", "CPUWeight=30", "-p", "IOWeight=30", "--"]);
         if slice.is_some() {
             wrapped.args(["sh", "-c", "exec 2>&3 3>&-; exec \"$@\"", "sh"]);
         }
@@ -290,13 +290,8 @@ impl Jobs {
         cmd.stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let limits = Limits { memory_mb: crate::cap::effective_mb(limits.memory_mb) };
-        let scoped = limits.memory_mb.is_some() && use_scope;
-        let mut cmd = match limits.memory_mb {
-            Some(mb) if scoped => scope::wrap_in(cmd, mb, crate::cap::slice_for(session).as_deref()),
-            _ => cmd,
-        };
-        let oom_before = if scoped { crate::slicemem::oom_kills_now() } else { None };
+        let mut cmd = if use_scope { scope::wrap_in(cmd, limits.memory_mb, crate::cap::slice_for(session).as_deref()) } else { cmd };
+        let oom_before = if use_scope { crate::slicemem::oom_kills_now() } else { None };
         let unit = crate::kill_reason::unit_of(&cmd);
         let mut child = cmd.spawn().map_err(|e| format!("bash: {e}"))?;
         spawn::track(&child, if cfg!(windows) { limits.memory_mb } else { None });
@@ -341,12 +336,11 @@ impl Jobs {
             format!("job-{n}")
         };
         let (watch_out, watch_woke) = (out.clone(), woke.clone());
-        let watchdog = if scoped { Limits::default() } else { limits };
         tokio::spawn(async move {
             let mut over = None;
             let status = tokio::select! {
                 s = child.wait() => s.ok(),
-                used = watchdog.exceeded(pid) => {
+                used = limits.exceeded(pid) => {
                     over = Some(used);
                     if let Some(pid) = pid {
                         spawn::kill_now(pid);
@@ -614,7 +608,7 @@ mod tests {
     async fn run_wrapped_with(program: &str, systemctl: Option<&str>, slice: Option<&str>, script: &str) -> (Option<i32>, String, String) {
         let mut inner = tokio::process::Command::new("sh");
         inner.args(["-c", script]);
-        let mut wrapped = scope::wrap_program(program, inner, 64, slice);
+        let mut wrapped = scope::wrap_program(program, inner, Some(64), slice);
         if let Some(c) = systemctl {
             wrapped.env(scope::SYSTEMCTL_ENV, c);
         }
@@ -785,7 +779,7 @@ mod tests {
         let jobs = Jobs::default();
         let dir = tempfile::tempdir().unwrap();
         let stop = CancellationToken::new();
-        let cmd = "python3 -c 'b = bytearray(300 << 20)'; sleep 30";
+        let cmd = "python3 -c 'b = bytearray(300 << 20); import time; time.sleep(3)'; sleep 30";
         let limits = Limits { memory_mb: Some(64) };
         let h = jobs.start_limited(SID, dir.path(), cmd, &open(), limits).unwrap();
         let out = jobs

@@ -1,4 +1,4 @@
-use super::app::{App, Overlay, Pending, Pick, Tone, commands};
+use super::app::{App, Overlay, Pending, Pick, Tone, commands, session_rows};
 use super::text::{Piece, cols, hard_wrap, line, markdown, truncate, wrap};
 use agentbench_core::{ChatFilter, Entry, Id, Message, Session, SessionStatus, Usage, view};
 use ratatui::Frame;
@@ -770,18 +770,29 @@ fn overlay_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         }
         Overlay::Sessions { items, at } => {
             let mut rows = vec![line(piece(
-                "earlier chats  ↑↓ move  enter open  esc close",
+                "earlier chats  ↑↓ move  ←→ fold  enter open  esc close",
                 Style::default().add_modifier(Modifier::BOLD),
             ))];
             if items.is_empty() {
                 rows.push(line(piece("  none yet", dim())));
             }
-            for (i, s) in items.iter().enumerate() {
+            for (i, row) in session_rows(items, &app.folded_families, app.project.supervisor).iter().enumerate() {
+                let s = row.item;
                 let on = i == *at;
                 let style = if on { Style::default().fg(ACCENT) } else { Style::default() };
+                let kids = row.kids.label();
+                let mark = match (row.kids.total(), row.open) {
+                    (0, _) => "",
+                    (_, true) => "▾ ",
+                    (_, false) => "▸ ",
+                };
+                let lead = format!("{}{mark}", "  ".repeat(row.depth));
+                let used = 18 + lead.chars().count() + if kids.is_empty() { 0 } else { kids.len() + 2 };
                 rows.push(line(vec![
                     ((if on { "❯ " } else { "  " }).into(), style),
-                    (truncate(&s.title, width.saturating_sub(18)), style),
+                    (lead, dim()),
+                    (truncate(&s.title, width.saturating_sub(used)), style),
+                    (format!("  {kids}"), Style::default().fg(Color::Yellow)),
                     (format!("  {}", s.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| s.agent.clone())), dim()),
                     (format!("  {}", s.status.as_str()), dim()),
                 ]));
@@ -1317,6 +1328,27 @@ mod tests {
         s.title = "planning the trip".into();
         a.overlay = Overlay::Sessions { items: vec![s], at: 0 };
         assert!(joined(&render(&mut a, 90, 20)).contains("planning the trip"));
+    }
+
+    #[test]
+    fn the_chat_picker_nests_a_child_and_counts_it_on_the_parent() {
+        let mut a = app();
+        let mut parent = session(SessionStatus::Idle);
+        parent.title = "planning the trip".into();
+        let mut child = session(SessionStatus::Running);
+        child.id = agentbench_core::SessionId(uuid::Uuid::from_u128(7));
+        child.parent = Some(parent.id);
+        child.title = "book the train".into();
+        a.overlay = Overlay::Sessions { items: vec![child, parent.clone()], at: 0 };
+        for width in [90, 46] {
+            let text = joined(&render(&mut a, width, 20));
+            assert!(text.contains("❯ ▾ plan"), "{text}");
+            assert!(text.contains("1 running"), "{text}");
+            assert!(text.contains("    book"), "{text}");
+        }
+        a.folded_families.insert(parent.id);
+        let text = joined(&render(&mut a, 90, 20));
+        assert!(text.contains("▸ planning") && !text.contains("book the train"), "{text}");
     }
 
     #[test]

@@ -151,7 +151,19 @@ pub fn approve(store: &Store, id: Id, edited: Option<&str>, by: &str) -> Result<
         return Err(format!("row {id} is {}, only proposed or failed rows are approved", item.status));
     }
     store.outbox_result(id, "approved", None, None, 0, 0).map_err(|e| e.0)?;
-    store.outbox_set_approver(id, by).map_err(|e| e.0)
+    store.outbox_set_approver(id, by).map_err(|e| e.0)?;
+    note(store, &item, &format!("released outbox row {id} ({}) for posting, by {by}", target(store, &item)));
+    Ok(())
+}
+
+fn target(store: &Store, item: &OutboxItem) -> String {
+    let project = store.project(item.project_id).map(|p| p.name).unwrap_or_default();
+    format!("{project} #{}, {}", item.number, item.kind)
+}
+
+fn note(store: &Store, item: &OutboxItem, line: &str) {
+    tracing::info!("{line}");
+    let _ = store.log_autopilot(Some(item.project_id), None, line);
 }
 
 pub fn approve_all(store: &Store, project: Id, by: &str) -> Result<Vec<Id>, String> {
@@ -246,6 +258,70 @@ fn run(gh: &str, args: &[&str]) -> Sent {
 
 fn login_of(stdout: &str, pointer: &str) -> Option<String> {
     serde_json::from_str::<Value>(stdout).ok()?.pointer(pointer)?.as_str().map(str::to_string)
+}
+
+fn listed(gh: &str, url: &str) -> Result<Vec<Value>, Sent> {
+    let r = super::sync::call(gh, &["api", "--paginate", url]);
+    if !r.ok {
+        return Err(failure(&r));
+    }
+    super::sync::json_values(&r.stdout).map_err(Sent::Retry)
+}
+
+fn already(store: &Store, gh: &str, repo: &str, item: &OutboxItem) -> Result<Option<String>, Sent> {
+    let (url, at) = match item.kind.as_str() {
+        "review" => (format!("repos/{repo}/pulls/{}/reviews", item.number), "submitted_at"),
+        "comment" => (format!("repos/{repo}/issues/{}/comments", item.number), "created_at"),
+        _ => return Ok(None),
+    };
+    let user = super::sync::call(gh, &["api", "user"]);
+    if !user.ok {
+        return Err(failure(&user));
+    }
+    let me = login_of(&user.stdout, "/login").ok_or_else(|| Sent::Retry("gh did not say which account it uses".into()))?;
+    let params: Value = serde_json::from_str(&item.payload).unwrap_or(Value::Null);
+    let drafted = item.created_at / 1000 * 1000;
+    let head = params.get("sha").and_then(Value::as_str).filter(|_| item.kind == "review");
+    let commit = params
+        .get("commit")
+        .and_then(Value::as_str)
+        .and_then(|c| c.split_whitespace().next())
+        .filter(|c| c.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|c| c.get(..7));
+    let text = item.text.trim();
+    let with_footer = format!("{}{}", item.text, footer(repo));
+    let ours: Vec<String> = store
+        .outbox(Some(item.project_id))
+        .map_err(|e| Sent::Retry(e.0))?
+        .into_iter()
+        .filter(|o| o.kind == item.kind && o.number == item.number)
+        .filter_map(|o| o.external_id)
+        .collect();
+    for v in listed(gh, &url)? {
+        let s = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default();
+        let by_me = v.pointer("/user/login").and_then(Value::as_str).is_some_and(|l| l.eq_ignore_ascii_case(&me));
+        if !by_me || s("state") == "PENDING" {
+            continue;
+        }
+        if let Some(head) = head {
+            if s("commit_id") == head {
+                return Ok(Some("this account already reviewed that head".into()));
+            }
+            continue;
+        }
+        let body = s("body").trim();
+        if !text.is_empty() && (body == text || body == with_footer.trim()) {
+            return Ok(Some("this account already posted the same text".into()));
+        }
+        if commit.is_some_and(|c| body.contains(c)) {
+            return Ok(Some("this account already named that commit".into()));
+        }
+        let posted_here = v.get("id").is_some_and(|id| ours.contains(&id.to_string()));
+        if !posted_here && super::map::parse_time(s(at)) >= drafted {
+            return Ok(Some("this account answered there after it was drafted".into()));
+        }
+    }
+    Ok(None)
 }
 
 fn is_own_pull_request(gh: &str, repo: &str, number: &str) -> bool {
@@ -422,7 +498,16 @@ pub fn drain(store: &Store, gh: &str, now: i64) -> usize {
             _ => continue,
         }
         let attempts = item.attempts + 1;
-        match send(gh, &repo, &item) {
+        let sent = match already(store, gh, &repo, &item) {
+            Ok(None) => send(gh, &repo, &item),
+            Ok(Some(why)) => {
+                let _ = store.outbox_result(item.id, "superseded", None, Some(&why), item.attempts, 0);
+                note(store, &item, &format!("posted nothing for outbox row {} ({}): {why}", item.id, target(store, &item)));
+                continue;
+            }
+            Err(failed) => failed,
+        };
+        match sent {
             Sent::Done(external) => {
                 let _ = store.outbox_result(item.id, "done", external.as_deref(), None, attempts, 0);
                 if item.kind == "issue_create" {
@@ -470,9 +555,10 @@ if [ -f "$D/failures" ] && [ "$(cat "$D/failures")" -gt 0 ]; then
   exit 1
 fi
 case "$*" in
+  "api --paginate "*) cat "$D/listed" 2>/dev/null || echo '[]'; exit 0 ;;
   "api user") echo '{"login": "me"}'; exit 0 ;;
   *pulls/7) if [ -f "$D/author" ]; then echo "{\"user\": {\"login\": \"$(cat "$D/author")\"}}"; else echo '{"user": {"login": "other"}}'; fi; exit 0 ;;
-  *pulls/9/reviews*) if [ -f "$D/own" ]; then echo '{"message":"Unprocessable Entity","errors":["Can not approve your own pull request"]}'; echo "gh: Unprocessable Entity (HTTP 422)" >&2; exit 1; fi ;;
+  *"--method POST repos/o/r/pulls/9/reviews"*) if [ -f "$D/own" ]; then echo '{"message":"Unprocessable Entity","errors":["Can not approve your own pull request"]}'; echo "gh: Unprocessable Entity (HTTP 422)" >&2; exit 1; fi ;;
 esac
 echo '{"id": 4242, "number": 4242}'
 "#;
@@ -487,6 +573,15 @@ echo '{"id": 4242, "number": 4242}'
 
         fn calls(&self) -> Vec<String> {
             std::fs::read_to_string(self.dir.path().join("calls")).map(|c| c.lines().map(str::to_string).collect()).unwrap_or_default()
+        }
+
+        fn posts(&self) -> Vec<String> {
+            self.calls().into_iter().filter(|c| c.contains("--method POST")).collect()
+        }
+
+        fn said(&self, body: &str, at: &str) {
+            let list = json!([{"id": 1, "user": {"login": "me"}, "body": body, "created_at": at}]);
+            std::fs::write(self.dir.path().join("listed"), list.to_string()).unwrap();
         }
 
         fn bodies(&self) -> String {
@@ -546,7 +641,7 @@ echo '{"id": 4242, "number": 4242}'
         assert!(stub.calls().is_empty());
         approve(&store, id, None, "user").unwrap();
         assert_eq!(drain(&store, &stub.gh, 2_000), 1);
-        assert_eq!(stub.calls().len(), 1);
+        assert_eq!(stub.posts().len(), 1);
     }
 
     #[test]
@@ -556,7 +651,7 @@ echo '{"id": 4242, "number": 4242}'
         approve(&store, id, Some("final words"), "user").unwrap();
         drain(&store, &stub.gh, 1_000);
         drain(&store, &stub.gh, 2_000);
-        assert_eq!(stub.calls().len(), 1, "posted once");
+        assert_eq!(stub.posts().len(), 1, "posted once");
         let bodies = stub.bodies();
         assert!(bodies.contains("final words") && !bodies.contains("first draft"), "{bodies}");
         assert!(bodies.contains("posted by agentbench for o"), "{bodies}");
@@ -576,7 +671,7 @@ echo '{"id": 4242, "number": 4242}'
         drain(&store, &stub.gh, 1_000);
         assert_eq!(store.outbox_item(trusted).unwrap().status, "done");
         assert_eq!(store.outbox_item(untrusted).unwrap().status, "proposed");
-        assert_eq!(stub.calls().len(), 1);
+        assert_eq!(stub.posts().len(), 1);
     }
 
     #[test]
@@ -652,7 +747,7 @@ echo '{"id": 4242, "number": 4242}'
         assert!(approve(&store, id, Some("password: hunter2hunter2"), "user").is_err());
         assert!(store.outbox(Some(p)).unwrap().iter().all(|o| !o.text.contains("ghp_")));
         drain(&store, &stub.gh, 1_000);
-        assert_eq!(stub.calls().len(), 1);
+        assert_eq!(stub.posts().len(), 1);
     }
 
     #[test]
@@ -688,6 +783,48 @@ echo '{"id": 4242, "number": 4242}'
         let bodies = stub.bodies();
         assert!(bodies.contains("\"event\":\"COMMENT\"") && !bodies.contains("REQUEST_CHANGES"), "{bodies}");
         assert!(bodies.contains("agentbench reviewed this"), "{bodies}");
+    }
+
+    #[test]
+    fn a_comment_already_said_or_answered_on_github_is_not_posted() {
+        let footer = footer("o/r");
+        for (name, body, at, params) in [
+            ("same text long ago", format!("hello{footer}"), "2001-01-01T00:00:00Z", json!({})),
+            ("answered since drafted", "I looked at it".to_string(), "2999-01-01T00:00:00Z", json!({})),
+            ("the commit is named already", "Fixed in abc123456.".to_string(), "2001-01-01T00:00:00Z", json!({"commit": "abc123456"})),
+        ] {
+            let (store, p, stub) = setup(PostMode::Auto);
+            stub.said(&body, at);
+            let (row, _) = propose(&store, Ask { params, ..comment(p, "hello", true) }).unwrap();
+            assert_eq!(drain(&store, &stub.gh, 1_000), 0, "{name}");
+            assert_eq!(stub.posts(), Vec::<String>::new(), "{name}");
+            assert_eq!(store.outbox_item(row).unwrap().status, "superseded", "{name}");
+        }
+        let (store, p, stub) = setup(PostMode::Auto);
+        stub.said("an older remark", "2001-01-01T00:00:00Z");
+        propose(&store, comment(p, "hello", true)).unwrap();
+        assert_eq!(drain(&store, &stub.gh, 1_000), 1);
+        let (store, p, stub) = setup(PostMode::Auto);
+        propose(&store, comment(p, "one", true)).unwrap();
+        assert_eq!(drain(&store, &stub.gh, 1_000), 1);
+        stub.said("posted by the row above", "2999-01-01T00:00:00Z");
+        let list = std::fs::read_to_string(stub.dir.path().join("listed")).unwrap().replace("\"id\":1", "\"id\":4242");
+        std::fs::write(stub.dir.path().join("listed"), list).unwrap();
+        propose(&store, comment(p, "two", true)).unwrap();
+        assert_eq!(drain(&store, &stub.gh, 2_000), 1, "a row of ours is not an answer");
+    }
+
+    #[test]
+    fn releasing_waiting_rows_logs_each_one() {
+        let (store, p, _) = setup(PostMode::Draft);
+        let a = propose(&store, comment(p, "one", true)).unwrap().0;
+        let b = propose(&store, comment(p, "two", true)).unwrap().0;
+        approve_all(&store, p, "user").unwrap();
+        let log: Vec<String> = store.autopilot_log(10).unwrap().into_iter().map(|a| a.text).collect();
+        for row in [a, b] {
+            let want = format!("released outbox row {row} (demo #7, comment) for posting, by user");
+            assert!(log.contains(&want), "{want} in {log:?}");
+        }
     }
 
     #[test]

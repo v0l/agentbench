@@ -1,4 +1,5 @@
 use super::editor::Editor;
+use agentbench_core::nest::{Row, nest};
 use agentbench_core::{
     AgentInfo, ChatFilter, Entry, Id, Message, Project, Question, SLASH, Session, SessionId,
     SessionStatus, view,
@@ -97,6 +98,17 @@ pub enum Overlay {
     Pressure,
 }
 
+pub fn session_rows<'a>(
+    items: &'a [Session],
+    folded: &std::collections::HashSet<SessionId>,
+    flat: bool,
+) -> Vec<Row<&'a Session>> {
+    if flat {
+        return items.iter().map(|item| Row { item, depth: 0, kids: Default::default(), open: true }).collect();
+    }
+    nest(items.iter().collect(), |s| s, folded)
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pick {
     pub question_id: String,
@@ -126,6 +138,7 @@ pub struct App {
     pub scroll: usize,
     pub expanded: bool,
     pub overlay: Overlay,
+    pub folded_families: std::collections::HashSet<SessionId>,
     pub pick: Pick,
     pub menu_at: usize,
     pub flash: Option<(Tone, String, Instant)>,
@@ -200,6 +213,7 @@ impl App {
             dirty: true,
             lines_stale: true,
             opening: false,
+            folded_families: Default::default(),
             rewind_at: None,
             reply_to: None,
             report: None,
@@ -843,26 +857,43 @@ impl App {
                 self.overlay = Overlay::None;
                 None
             }
-            Overlay::Sessions { items, at } => match k.code {
-                KeyCode::Esc | KeyCode::Char('q') => {
-                    self.overlay = Overlay::None;
-                    None
+            Overlay::Sessions { items, at } => {
+                let rows = session_rows(items, &self.folded_families, self.project.supervisor);
+                match k.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        self.overlay = Overlay::None;
+                        None
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        *at = at.saturating_sub(1);
+                        None
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        *at = (*at + 1).min(rows.len().saturating_sub(1));
+                        None
+                    }
+                    KeyCode::Left | KeyCode::Char('h') => {
+                        let row = rows.get(*at)?;
+                        if row.open && row.kids.total() > 0 {
+                            self.folded_families.insert(row.item.id);
+                        } else if let Some(up) = rows[..*at].iter().rposition(|r| r.depth < row.depth) {
+                            *at = up;
+                        }
+                        None
+                    }
+                    KeyCode::Right | KeyCode::Char('l') => {
+                        let id = rows.get(*at)?.item.id;
+                        self.folded_families.remove(&id);
+                        None
+                    }
+                    KeyCode::Enter => {
+                        let id = rows.get(*at)?.item.id;
+                        self.opening = true;
+                        Some(Cmd::Open(id))
+                    }
+                    _ => None,
                 }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    *at = at.saturating_sub(1);
-                    None
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    *at = (*at + 1).min(items.len().saturating_sub(1));
-                    None
-                }
-                KeyCode::Enter => {
-                    let id = items.get(*at).map(|s| s.id)?;
-                    self.opening = true;
-                    Some(Cmd::Open(id))
-                }
-                _ => None,
-            },
+            }
             Overlay::Rewind { rows, at, edit } => match k.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
                     self.overlay = Overlay::None;
@@ -1554,6 +1585,29 @@ pub mod tests {
         assert_eq!(items.iter().map(|s| s.id).collect::<Vec<_>>(), [new.id, old.id]);
         a.key(press(KeyCode::Down), 10);
         assert_eq!(a.key(press(KeyCode::Enter), 10), Some(Cmd::Open(old.id)));
+    }
+
+    #[test]
+    fn resume_nests_children_and_left_and_right_fold_them() {
+        let mut a = app();
+        a.overlay = Overlay::Sessions { items: Vec::new(), at: 0 };
+        let numbered = |n: u128, parent: Option<u128>| {
+            let mut s = session(SessionStatus::Idle);
+            s.id = SessionId(uuid::Uuid::from_u128(n));
+            s.parent = parent.map(|p| SessionId(uuid::Uuid::from_u128(p)));
+            s.updated_at = 10 - n as i64;
+            s
+        };
+        a.reply(Reply::Sessions(vec![numbered(1, Some(2)), numbered(2, None), numbered(3, None)]));
+        a.key(press(KeyCode::Down), 10);
+        a.key(press(KeyCode::Left), 10);
+        a.key(press(KeyCode::Left), 10);
+        a.key(press(KeyCode::Down), 10);
+        assert_eq!(a.key(press(KeyCode::Enter), 10), Some(Cmd::Open(numbered(3, None).id)), "folded");
+        a.overlay = Overlay::Sessions { items: vec![numbered(1, Some(2)), numbered(2, None)], at: 0 };
+        a.key(press(KeyCode::Right), 10);
+        a.key(press(KeyCode::Down), 10);
+        assert_eq!(a.key(press(KeyCode::Enter), 10), Some(Cmd::Open(numbered(1, None).id)), "unfolded");
     }
 
     #[test]

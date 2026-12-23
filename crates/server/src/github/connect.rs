@@ -1,4 +1,4 @@
-use super::{ship::ships, webhook};
+use super::{ship::since, webhook};
 use crate::store::Store;
 use agentbench_core::{MergeMode, Project, ProjectPatch, Tracker, repo_from_remote};
 
@@ -84,7 +84,7 @@ fn may_attach(store: &Store, gh: &str, now: i64) -> bool {
 pub fn run(store: &Store, gh: &str, now: i64) {
     let mut checked = None;
     for p in store.projects().unwrap_or_default() {
-        if p.builtin() || !ships(store, p.id) || repo_from_remote(p.remote.as_deref(), None).is_none() {
+        if since(store, p.id).is_none() || p.builtin() || repo_from_remote(p.remote.as_deref(), None).is_none() {
             continue;
         }
         if !p.tracker.is_github() {
