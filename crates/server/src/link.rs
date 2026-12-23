@@ -10,7 +10,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 pub type Link<S> = WebSocketStream<S>;
 
-pub const MAX_FRAME: usize = 256 * 1024 * 1024;
+pub use agentbench_core::nodes::MAX_FRAME;
 
 type Updates = Arc<Mutex<HashMap<Id, tokio::sync::oneshot::Sender<(bool, String)>>>>;
 

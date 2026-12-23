@@ -318,6 +318,16 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn stdin_of_many_megabytes_reaches_the_primary_whole() {
+        let r = rig().await;
+        script(&r.bin, "ssh", "wc -c");
+        let file = vec![b'x'; 7 * 1024 * 1024];
+        let got = agent_native::proxy::ask(&r.sock, &r.session.to_string(), "ssh", vec!["mac".into(), "wc -c".into()], &r.tree.to_string_lossy(), file).await.unwrap();
+        assert_eq!(got.exit, 0, "{}", got.err);
+        assert_eq!(String::from_utf8_lossy(&got.out).trim(), (7 * 1024 * 1024).to_string());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_command_off_the_allowlist_is_refused_with_the_reason() {
         let r = rig().await;
         script(&r.bin, "curl", "echo ran");
