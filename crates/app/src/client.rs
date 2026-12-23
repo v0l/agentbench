@@ -914,6 +914,10 @@ impl Client {
         self.act::<()>(Method::POST, &format!("/api/triage/{id}/{verb}"), None, "");
     }
 
+    pub fn github_decide(&mut self, issue: Id, work: bool) {
+        self.act(Method::POST, &format!("/api/github/issues/{issue}"), Some(&serde_json::json!({ "work": work })), "");
+    }
+
     pub fn send_message(&mut self, session: SessionId, text: &str) {
         self.send_with(session, text, Vec::new());
     }

@@ -263,15 +263,13 @@ pub(crate) fn forget(store: &Store, id: SessionId) {
     let _ = store.delete_setting(&key(id));
 }
 
-fn mine(store: &Store, me: &Session, args: &Value) -> Result<Session, String> {
+fn mine(api: &StoreApi, me: &Session, args: &Value) -> Result<Session, String> {
     let id: SessionId = args
         .get("id")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .ok_or("give the child's session `id`")?;
-    let child = store.session(id).map_err(|e| e.0)?;
-    if child.parent != Some(me.id) {
-        return Err(format!("session {id} is not a child of this session"));
-    }
+    let child = api.store.session(id).map_err(|e| e.0)?;
+    api.own_child(me, &child)?;
     Ok(child)
 }
 
@@ -310,7 +308,7 @@ fn merge_into(runner: &Runner, project: &Project, into: &Worktree, from: &Worktr
 pub(crate) fn merge(api: &StoreApi, me: &Session, args: &Value) -> Result<Value, String> {
     let runner = api.runner.get()?;
     let store = runner.store();
-    let child = mine(store, me, args)?;
+    let child = mine(api, me, args)?;
     if busy(&runner, &child) {
         return Err(format!("session {} is still busy; wait_for_children first", child.id));
     }

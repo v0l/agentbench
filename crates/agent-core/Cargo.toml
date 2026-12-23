@@ -12,6 +12,7 @@ default = ["mcp", "web"]
 mcp = []
 web = ["dep:scraper"]
 sandbox = ["dep:nono"]
+testing = []
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 nono = { version = "0.80", default-features = false, optional = true }
