@@ -92,6 +92,31 @@ fn assert_sent_back(entries: Vec<Entry>, why: &str) {
 }
 
 #[test]
+fn an_edit_that_changed_no_repo_file_is_not_an_edit_after_the_tests() {
+    let outside = tempfile::tempdir().unwrap();
+    let script = outside.path().join("gate.sh").display().to_string();
+    let green = || bash("cargo test", OK, false);
+    for name in agentbench_core::commands::EDIT_TOOLS {
+        let key = if name == "save_file" { "to" } else { "file_path" };
+        assert_passed(vec![green(), tool(name, serde_json::json!({key: script}), "written", false)]);
+        assert_passed(vec![green(), tool(name, serde_json::json!({key: "a.rs"}), "no match for oldText", true)]);
+        assert_sent_back(vec![green(), tool(name, serde_json::json!({key: "a.rs"}), "ok", false)], "edited after");
+    }
+    for output in ["would replace 1 match in 1 file\na.rs: 1 replacement", "no match for \"x\" (3 files searched), nothing changed"] {
+        assert_passed(vec![green(), tool("replace_in_files", serde_json::json!({"pattern": "x"}), output, false)]);
+    }
+    assert_passed(vec![green(), tool("edit_file", serde_json::json!({"files": [{"path": script}]}), "ok", false)]);
+
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join(".git"), "gitdir: elsewhere").unwrap();
+    let other = repo.path().join("src/new.rs").display().to_string();
+    assert_sent_back(vec![green(), tool("write_file", serde_json::json!({"path": other}), "ok", false)], "edited after");
+    assert_sent_back(vec![green(), tool("edit_file", serde_json::json!({"files": [{"path": script}, {"path": "a.rs"}]}), "ok", false)], "edited after");
+    let then_failed = tool("edit_file", serde_json::json!({"path": "a.rs", "then": "false"}), "-a\n+b\n\n$ false\n[exit 1]", true);
+    assert_sent_back(vec![green(), then_failed], "edited after");
+}
+
+#[test]
 fn a_background_run_read_with_bash_output_counts_from_its_start() {
     let gate = "cargo test && cargo clippy";
     assert_passed(vec![

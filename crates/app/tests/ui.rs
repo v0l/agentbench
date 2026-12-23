@@ -2367,7 +2367,7 @@ fn a_dropped_picture_is_sent_with_the_message_and_shown_in_the_chat() {
     shot(&mut h, "composer-attachment");
     type_in_composer(&mut h, 800.0, 330.0, "what is this");
     h.key_press(egui::Key::Enter);
-    until(&mut h, "a chat", |h| h.state().open().is_some());
+    until(&mut h, "the sent message", |h| h.state().open().is_some_and(|id| !rig.store.messages(id, 0).unwrap().is_empty()));
     assert_eq!(h.state().pending_files(), 0, "sent files leave the composer");
     let id = h.state().open().unwrap();
     let first = rig.store.messages(id, 0).unwrap();
@@ -2816,7 +2816,7 @@ fn the_speak_key_sits_in_the_composer_and_says_what_is_missing() {
     drop(_build);
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     open_home_row(&mut h);
-    h.run_steps(3);
+    until_label(&mut h, "speak");
     shot(&mut h, "composer-speak");
     let speak = h.get_by_label("speak");
     let attach = h.get_by_label("attach");
@@ -5321,6 +5321,7 @@ fn the_needs_you_question_fits_a_phone() {
             prompt: Some("pick".into()),
             ..Default::default()
         });
+        until_label(&mut h, "projects");
         h.get_by_label("projects").click();
         h.run_steps(3);
         until(&mut h, "the card", |h| h.query_by_label("Apache-2.0").is_some());
