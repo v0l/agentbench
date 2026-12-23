@@ -522,6 +522,20 @@ const WAIT_MAX: u64 = 540;
 const OUTPUT_WAIT: u64 = 0;
 const OUTPUT_WAIT_MAX: u64 = 60;
 const OUTPUT_UNTIL_MAX: u64 = 1800;
+const WAIT_GRACE: Duration = Duration::from_secs(30);
+
+fn tool_limit(name: &str, input: &Value, patience: Duration) -> Duration {
+    if waits_for_the_user(name) {
+        return Duration::MAX;
+    }
+    if name == "bash_output" {
+        let until = input.get("until").and_then(Value::as_str).is_some_and(|u| !u.trim().is_empty());
+        let cap = if until { OUTPUT_UNTIL_MAX } else { OUTPUT_WAIT_MAX };
+        let wait = files::number(input, &["wait_s", "wait"]).map_or(OUTPUT_WAIT, |n| n as u64).min(cap);
+        return patience.max(Duration::from_secs(wait) + WAIT_GRACE);
+    }
+    patience
+}
 
 fn agentbench_specs() -> Vec<Spec> {
     let depends_on_schema = |about: &str| json!({ "type": "array", "items": { "type": "integer" }, "description": about });
@@ -2637,11 +2651,7 @@ impl Agent for Native {
                 });
                 let name = files::canonical(&call.name);
                 let session_key = turn.context.session.to_string();
-                let limit = if waits_for_the_user(name) {
-                    Duration::MAX
-                } else {
-                    self.patience.tool
-                };
+                let limit = tool_limit(name, &input, self.patience.tool);
                 let key = call_key(name, &input);
                 let blocked = if io.parking() {
                     Some(PARKED_CALL.to_string())
@@ -6755,6 +6765,56 @@ for line in sys.stdin:
         assert!(!again.contains("[slow"), "{again}");
         let done = native.tool("bash_output", &json!({"handle": "job-1", "until": "exit", "wait_s": 30}), &ws, &c, &io).await.unwrap();
         assert!(done.contains("exited 0") && !done.contains("[slow"), "{done}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_long_bash_output_wait_is_not_cut_off_by_the_plain_tool_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, _) = stub(vec![
+            vec![call("c1", "bash", json!({"command": "sleep 1; echo b", "background": true}))],
+            vec![call("c2", "bash_output", json!({"handle": "job-1", "until": "exit", "wait_s": 1800}))],
+            vec![say("moved on")],
+        ]);
+        let native = Native {
+            patience: Patience {
+                tool: Duration::from_millis(300),
+                ..impatient(url.clone()).patience
+            },
+            ..Native::new(Model { url, model: "m".into(), ..Model::default() })
+        };
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let ended: Vec<(String, bool)> = io
+            .events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::ToolEnd { name, output, error, .. } if name == "bash_output" => Some((output, error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert!(!ended[0].1 && ended[0].0.contains("exited 0"), "{}", ended[0].0);
+    }
+
+    #[test]
+    fn a_bash_output_wait_sets_the_tool_limit() {
+        let plain = Duration::from_secs(630);
+        assert_eq!(tool_limit("bash", &json!({"command": "x"}), plain), plain);
+        assert_eq!(tool_limit("bash_output", &json!({"handle": "job-1"}), plain), plain);
+        assert_eq!(
+            tool_limit("bash_output", &json!({"handle": "job-1", "wait_s": 30}), plain),
+            plain
+        );
+        assert_eq!(
+            tool_limit("bash_output", &json!({"handle": "job-1", "until": "exit", "wait_s": 1800}), plain),
+            Duration::from_secs(OUTPUT_UNTIL_MAX) + WAIT_GRACE
+        );
+        assert_eq!(
+            tool_limit("bash_output", &json!({"handle": "job-1", "wait_s": 1800}), plain),
+            plain
+        );
+        assert_eq!(tool_limit("ask_user", &json!({"question": "?"}), plain), Duration::MAX);
     }
 
     #[cfg(unix)]

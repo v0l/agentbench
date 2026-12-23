@@ -615,6 +615,9 @@ impl Runner {
             });
         let session =
             store.add_session(worktree.id, agent.name(), title.trim(), model.as_deref(), new.issue_id)?;
+        if let Some(model) = model.as_deref() {
+            self.take_level_effort(session.id, agent.name(), project.id, model)?;
+        }
         if let Some(parent) = new.parent {
             store.set_parent(session.id, Some(parent))?;
         }
@@ -813,6 +816,8 @@ impl Runner {
         let choice = self.choice(&session.agent, session.project_id, asked)?;
         let before = session.model.clone().unwrap_or_default();
         self.store.set_model(id, Some(choice.model.as_str())).map_err(|e| e.0)?;
+        let asked_level = if choice.level.is_empty() { choice.model.as_str() } else { choice.level.as_str() };
+        self.take_level_effort(id, &session.agent, session.project_id, asked_level).map_err(|e| e.0)?;
         self.changed.notify_waiters();
         let after = choice.model.clone();
         let was = if before.is_empty() { "(the agent default)".to_string() } else { before };
@@ -822,6 +827,35 @@ impl Runner {
         tracing::info!(session = %id, before = %was, after = %after, "session model changed");
         let session = self.store.session(id).map_err(|e| e.0)?;
         Ok((session, choice))
+    }
+
+    fn take_level_effort(&self, id: SessionId, agent: &str, project: Id, model: &str) -> Result<(), StoreError> {
+        if let Some(effort) = self.level_effort(agent, project, model) {
+            self.store.set_effort(id, effort.as_deref())?;
+        }
+        Ok(())
+    }
+
+    fn level_effort(&self, agent: &str, project: Id, model: &str) -> Option<Option<String>> {
+        if crate::providers::subscription_kind(agent).is_some() {
+            return None;
+        }
+        let level = ["low", "medium", "high"]
+            .into_iter()
+            .find(|l| model.eq_ignore_ascii_case(l))
+            .or_else(|| {
+                ["low", "medium", "high"]
+                    .into_iter()
+                    .find(|l| self.choice(agent, project, l).is_ok_and(|c| c.model == model))
+            })?;
+        let base = self.base.lock().unwrap_or_else(|e| e.into_inner());
+        let base = base.model.as_ref()?;
+        let set = match level {
+            "low" => &base.low,
+            "medium" => &base.medium,
+            _ => &base.high,
+        };
+        Some(Some(set.effort.trim().to_string()).filter(|e| !e.is_empty()))
     }
 
     pub fn start_worker(&self, mut new: NewSession, force: bool) -> Result<Claim, StoreError> {
@@ -1793,6 +1827,9 @@ impl Runner {
                     return note(format!("the supervisor stays on {pinned}"));
                 }
                 self.store.set_model(session.id, model)?;
+                if let Some(m) = model {
+                    self.take_level_effort(session.id, &session.agent, session.project_id, m)?;
+                }
                 note(match model {
                     Some(m) => format!("this chat now uses {m}"),
                     None => "this chat now uses the agent's default model".into(),
@@ -5196,6 +5233,35 @@ mod tests {
             })
             .collect();
         assert!(notes.iter().any(|n| n == "nothing to stop"));
+    }
+
+    #[tokio::test]
+    async fn a_level_stores_its_thinking_effort_on_the_session() {
+        let (runner, s) = setup(script_agent("echo", "true"));
+        {
+            let mut base = runner.base.lock().unwrap_or_else(|e| e.into_inner());
+            let model = base.model.as_mut().unwrap();
+            model.low.effort = "low".into();
+            model.high.effort = "high".into();
+        }
+        let store = runner.store().clone();
+        for asked in ["low", "code-low"] {
+            let started = runner
+                .start_session(NewSession {
+                    project_id: s.project_id,
+                    agent: "echo".into(),
+                    model: Some(asked.into()),
+                    place: Place::Main,
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(started.effort.as_deref(), Some("low"), "started on {asked}");
+        }
+        for (asked, effort) in [("high", Some("high")), ("medium", None), ("low", Some("low")), ("code-x-high", Some("high"))] {
+            let (changed, _) = runner.set_session_model(s.id, asked).unwrap();
+            assert_eq!(changed.effort.as_deref(), effort, "moved to {asked}");
+            assert_eq!(store.session(s.id).unwrap().effort.as_deref(), effort, "moved to {asked}");
+        }
     }
 
     #[tokio::test]

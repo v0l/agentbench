@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Mutex;
 
 const DEFAULT_ROOT_SLICE: &str = "agentbench-workers";
@@ -96,43 +96,108 @@ pub fn server_slice_names() -> Vec<String> {
     [MERGE_GATE_SLICE].iter().map(|s| slice_name(s)).collect()
 }
 
-pub fn capped_slices(control: &Path, root: &str) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(control) else { return Vec::new() };
+const MEMORY_DROP_INS: [&str; 2] = ["50-MemoryMax.conf", "50-MemorySwapMax.conf"];
+
+#[derive(Debug, Default, PartialEq)]
+pub struct OldCaps {
+    pub looked: usize,
+    pub capped: usize,
+    pub lift: Vec<String>,
+    pub removed: usize,
+    pub failed: Vec<String>,
+}
+
+pub fn sweep_old_caps(control: &Path, root: &str, loaded: Option<&HashSet<String>>) -> std::io::Result<OldCaps> {
+    let top = format!("{root}.slice");
     let own = format!("{root}-");
-    let limited = |dir: PathBuf| {
-        ["50-MemoryMax.conf", "50-MemorySwapMax.conf"].iter().any(|file| {
-            std::fs::read_to_string(dir.join(file))
+    let mut found = OldCaps::default();
+    for entry in std::fs::read_dir(control)?.flatten() {
+        let file_name = entry.file_name();
+        let Some(unit) = file_name.to_str().and_then(|n| n.strip_suffix(".d")) else { continue };
+        if !unit.ends_with(".slice") || (unit != top && !unit.starts_with(&own)) {
+            continue;
+        }
+        found.looked += 1;
+        let dir = entry.path();
+        let files = MEMORY_DROP_INS.map(|f| dir.join(f));
+        let limited = files.iter().any(|f| {
+            std::fs::read_to_string(f)
                 .is_ok_and(|t| t.lines().any(|l| l.starts_with("Memory") && !l.ends_with("=infinity")))
-        })
-    };
-    let mut out: Vec<String> = entries
-        .flatten()
-        .filter_map(|e| {
-            let unit = e.file_name().to_str()?.strip_suffix(".d")?.to_string();
-            let name = unit.strip_suffix(".slice")?;
-            ((name == root || name.starts_with(&own)) && limited(e.path())).then_some(unit)
-        })
-        .collect();
-    out.sort();
-    out
+        });
+        found.capped += usize::from(limited);
+        if unit == top || loaded.is_none_or(|l| l.contains(unit)) {
+            if limited {
+                found.lift.push(unit.to_string());
+            }
+            continue;
+        }
+        for file in files {
+            match std::fs::remove_file(&file) {
+                Ok(()) => found.removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => found.failed.push(format!("{}: {e}", file.display())),
+            }
+        }
+        let _ = std::fs::remove_dir(&dir);
+    }
+    found.lift.sort_by_key(|unit| (*unit != top, unit.clone()));
+    Ok(found)
+}
+
+#[cfg(target_os = "linux")]
+fn loaded_slices() -> Option<HashSet<String>> {
+    let out = std::process::Command::new("systemctl")
+        .args(["--user", "list-units", "--all", "--type=slice", "--plain", "--no-legend", "--full"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.split_whitespace().next()).map(str::to_string).collect())
 }
 
 #[cfg(target_os = "linux")]
 pub fn lift_old_caps() {
-    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else { return };
-    let capped = capped_slices(&Path::new(&runtime).join("systemd/user.control"), root_slice());
-    for slice in &capped {
+    let started = std::time::Instant::now();
+    let root = root_slice();
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        tracing::info!(root, "no XDG_RUNTIME_DIR, so no old memory caps to look for");
+        return;
+    };
+    let control = Path::new(&runtime).join("systemd/user.control");
+    let loaded = loaded_slices();
+    let found = match sweep_old_caps(&control, root, loaded.as_ref()) {
+        Ok(found) => found,
+        Err(e) => {
+            tracing::info!(root, path = %control.display(), why = %e, "looked for old memory caps, none readable");
+            return;
+        }
+    };
+    if !found.failed.is_empty() {
+        tracing::warn!(count = found.failed.len(), first = %found.failed[0], "could not remove old memory cap drop-ins");
+    }
+    let mut lifted = 0;
+    for slice in &found.lift {
         let done = std::process::Command::new("systemctl")
             .args(["--user", "set-property", "--runtime", slice, "MemoryMax=infinity", "MemorySwapMax=infinity"])
             .stdin(std::process::Stdio::null())
             .output();
-        if !done.as_ref().is_ok_and(|o| o.status.success()) {
+        if done.as_ref().is_ok_and(|o| o.status.success()) {
+            lifted += 1;
+        } else {
             tracing::warn!(slice = %slice, why = ?done, "could not lift an old memory cap");
         }
     }
-    if !capped.is_empty() {
-        tracing::info!(count = capped.len(), "lifted the memory caps an older build left on worker slices");
-    }
+    tracing::info!(
+        root,
+        path = %control.display(),
+        looked = found.looked,
+        capped = found.capped,
+        lifted,
+        removed = found.removed,
+        listed = loaded.is_some(),
+        ms = started.elapsed().as_millis() as u64,
+        "looked for old memory caps on worker slices"
+    );
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -281,6 +346,14 @@ mod tests {
         drop_in("w-c.slice", "50-CPUWeight.conf", "CPUWeight=30");
         drop_in("other.slice", "50-MemoryMax.conf", "MemoryMax=1");
         drop_in("w-d.scope", "50-MemoryMax.conf", "MemoryMax=1");
-        assert_eq!(capped_slices(d.path(), "w"), ["w-a.slice", "w.slice"]);
+        let loaded = HashSet::from(["w-a.slice".to_string()]);
+        drop_in("w-e.slice", "50-MemoryMax.conf", "MemoryMax=2");
+        let found = sweep_old_caps(d.path(), "w", Some(&loaded)).unwrap();
+        assert_eq!(found.lift, ["w.slice", "w-a.slice"]);
+        assert_eq!((found.looked, found.capped, found.removed, found.failed.len()), (5, 3, 2, 0));
+        let mut left: Vec<_> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["other.slice.d", "w-a.slice.d", "w-c.slice.d", "w-d.scope.d", "w.slice.d"]);
+        assert_eq!(sweep_old_caps(d.path(), "w", None).unwrap().lift, ["w.slice", "w-a.slice"]);
     }
 }
