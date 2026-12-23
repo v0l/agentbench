@@ -185,16 +185,25 @@ pub fn login_command(cli: &str) -> Option<(PathBuf, Vec<&'static str>)> {
     }
 }
 
+fn guard_keys(list: &[Provider]) {
+    for p in list {
+        agent_native::secrets::guard(agent_native::secrets::Guarded::ProviderKey, &p.key);
+    }
+}
+
 pub fn saved(store: &Store) -> Vec<Provider> {
-    store
+    let list: Vec<Provider> = store
         .setting(PROVIDERS)
         .ok()
         .flatten()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    guard_keys(&list);
+    list
 }
 
 pub fn save(store: &Store, list: &[Provider]) -> Result<(), StoreError> {
+    guard_keys(list);
     let text = serde_json::to_string(list).map_err(|e| StoreError(e.to_string()))?;
     store.set_setting(PROVIDERS, &text)
 }

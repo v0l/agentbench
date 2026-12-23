@@ -122,6 +122,7 @@ impl agent_core::web::Reader for Titles {
 
 impl Titles {
     pub fn new(config: TitleModel, main: Shared) -> Titles {
+        agent_native::secrets::guard(agent_native::secrets::Guarded::TitleKey, &config.key);
         Titles { config: Arc::new(RwLock::new(config)), main }
     }
 
@@ -130,6 +131,7 @@ impl Titles {
     }
 
     pub fn set_config(&self, config: TitleModel) {
+        agent_native::secrets::guard(agent_native::secrets::Guarded::TitleKey, &config.key);
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = config;
     }
 

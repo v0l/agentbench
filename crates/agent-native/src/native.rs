@@ -255,11 +255,20 @@ impl Model {
     }
 }
 
+impl Model {
+    fn guard_keys(&self) {
+        for key in [&self.key, &self.low.key, &self.medium.key, &self.high.key] {
+            crate::secrets::guard(crate::secrets::Guarded::ModelKey, key);
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Shared(std::sync::Arc<std::sync::RwLock<Model>>);
 
 impl Shared {
     pub fn new(model: Model) -> Shared {
+        model.guard_keys();
         Shared(std::sync::Arc::new(std::sync::RwLock::new(model)))
     }
 
@@ -272,6 +281,7 @@ impl Shared {
     }
 
     pub fn set(&self, model: Model) {
+        model.guard_keys();
         *self.0.write().unwrap_or_else(|e| e.into_inner()) = model;
     }
 }

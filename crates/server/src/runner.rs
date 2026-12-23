@@ -3,6 +3,7 @@ use crate::agent::{
 };
 use crate::store::{Deferred, Store, StoreError};
 use crate::titles::Titles;
+use agent_native::secrets::redact;
 use agentbench_core::{
     Attachment, Entry, Id, NewSession, Place, Question, Session, SessionId, SessionStatus, Upload,
     branch_slug, issue_prompt,
@@ -3306,6 +3307,10 @@ impl Drop for OpenGuard {
     }
 }
 
+fn redacted(input: serde_json::Value) -> serde_json::Value {
+    serde_json::from_str(&redact(&input.to_string())).unwrap_or(input)
+}
+
 #[async_trait]
 impl Io for Sink {
     fn emit(&self, event: Event) {
@@ -3319,6 +3324,7 @@ impl Io for Sink {
                 if self.lock().raw => {}
             Event::ToolStart { call_id, name, input } => {
                 self.watch_progress(&name);
+                let input = redacted(input);
                 let entry = Entry::Tool {
                     call_id: call_id.clone(),
                     name,
@@ -3331,6 +3337,7 @@ impl Io for Sink {
                 }
             }
             Event::ToolEnd { call_id, name, output, error } => {
+                let output = redact(&output);
                 if error
                     && let Ok(me) = self.store.session(self.session)
                 {
@@ -5949,6 +5956,85 @@ mod tests {
         assert!(last[0]["content"].as_str().unwrap().contains("Use spaces now."));
         assert!(last[1]["content"].as_str().unwrap().ends_with("We ran echo."));
         assert_eq!(last[2], json!({"role": "user", "content": "three"}));
+    }
+
+    #[tokio::test]
+    async fn a_tool_result_holding_the_server_token_is_stored_and_sent_masked() {
+        use crate::agent::native::{Model, Native};
+        use crate::titles::fake::{server, streamed};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::memory().unwrap();
+        let token = crate::token(&store).unwrap();
+        std::fs::write(dir.path().join("env.txt"), format!("AGENTBENCH_TOKEN={token}\n")).unwrap();
+        let call = json!({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "read_file", "arguments": json!({"path": "env.txt"}).to_string()}}]});
+        let (url, seen) = server(vec![(200, streamed(call)), (200, streamed(json!({"content": "done"})))]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let (_, main) = crate::store::testing::project(&store, dir.path().to_str().unwrap());
+        let s = store.add_session(main.id, "native", "t", None, None).unwrap();
+        let runner = Runner::new(store, vec![Box::new(native)]);
+        runner.send(&s, "read it").unwrap();
+        wait_idle(&runner, s.id).await;
+        let rows = format!("{:?}", runner.store().messages(s.id, 0).unwrap());
+        assert!(rows.contains("AGENTBENCH_TOKEN=[redacted server token]"), "{rows}");
+        assert!(!rows.contains(&token), "the token was stored");
+        let asked = format!("{:?}", seen.lock().unwrap());
+        assert!(!asked.contains(&token), "the model was sent the token");
+    }
+
+    #[test]
+    fn every_kind_of_secret_is_masked_where_the_server_takes_it_in() {
+        use agent_native::secrets::{Guarded, redact};
+        let store = Store::memory().unwrap();
+        let seen = crate::nodes::Seen { version: "1".into(), api_version: 27, os: "linux".into(), arch: "x86_64".into() };
+        for kind in Guarded::ALL {
+            let fake = format!("Fake-{kind:?}-0123456789");
+            let values = match kind {
+                Guarded::ServerToken => vec![crate::token(&store).unwrap()],
+                Guarded::SessionToken => {
+                    vec![crate::scope::mint("server-token-for-minting", agent_native::test_session())]
+                }
+                Guarded::NodeToken => {
+                    let (link, _) = store.new_node_link("box").unwrap();
+                    let crate::nodes::Pair::Paired { secret, .. } = store.pair_node(&link, "box", &seen).unwrap() else {
+                        panic!("not paired")
+                    };
+                    vec![link, secret]
+                }
+                Guarded::ModelKey => {
+                    let low = crate::agent::native::Level { key: format!("{fake}-low"), ..Default::default() };
+                    let model = crate::agent::native::Model { key: fake.clone(), low, ..Default::default() };
+                    crate::agent::native::Shared::new(model);
+                    vec![fake.clone(), format!("{fake}-low")]
+                }
+                Guarded::ProviderKey => {
+                    let provider = agentbench_core::Provider { key: fake.clone(), ..Default::default() };
+                    crate::providers::save(&store, &[provider]).unwrap();
+                    vec![fake]
+                }
+                Guarded::TitleKey => {
+                    let config = crate::titles::TitleModel { key: fake.clone(), ..Default::default() };
+                    Titles::new(config, Default::default());
+                    vec![fake]
+                }
+                Guarded::WebSearchKey => {
+                    let dir = tempfile::tempdir().unwrap();
+                    let file = dir.path().join("key");
+                    std::fs::write(&file, &fake).unwrap();
+                    let provider = crate::web_search::ProviderConfig {
+                        kind: "brave".into(),
+                        key_env: "AGENTBENCH_NO_SUCH_KEY".into(),
+                        key_file: file.to_string_lossy().into_owned(),
+                        ..Default::default()
+                    };
+                    crate::web_search::configure(crate::web_search::Settings { providers: vec![provider], ..Default::default() });
+                    vec![fake]
+                }
+            };
+            for value in values {
+                assert_eq!(redact(&format!("X={value};")), format!("X=[redacted {}];", kind.label()), "{kind:?}");
+            }
+        }
     }
 
     fn titled(url: String, agent: Box<dyn Agent>, auto: bool) -> (Runner, Session) {

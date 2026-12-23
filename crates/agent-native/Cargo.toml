@@ -16,6 +16,7 @@ agent-core = { workspace = true, features = ["mcp", "web"] }
 serde.workspace = true
 serde_json.workspace = true
 async-trait = "0.1"
+aho-corasick = "1"
 base64 = "0.23"
 dirs = "6"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
