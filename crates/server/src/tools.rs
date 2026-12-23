@@ -1712,6 +1712,7 @@ impl Api for StoreApi {
                     crate::finish::waive_gate(s, other.id, waived).map_err(|e| e.0)?;
                 }
                 runner.tell(&other, &line, origin).map_err(|e| e.0)?;
+                crate::ledger::child_handled(s, session, other.id);
                 if sup && other.parent.is_none() {
                     s.add_watch(other.id, session).map_err(|e| e.0)?;
                 }
@@ -1845,6 +1846,10 @@ impl Api for StoreApi {
                 {
                     r.send(&worker, f.trim()).map_err(|e| e.0)?;
                     let _ = s.settle_verdicts(worker.id);
+                    crate::ledger::child_handled(s, session, worker.id);
+                }
+                if !tracked && verdict == crate::autopilot::Verdict::ConcludedFail {
+                    crate::ledger::child_stopped(s, session, worker.id, &format!("you judged \"{}\" concluded_fail", worker.title));
                 }
                 if !tracked
                     && let Some(i) = worker.issue_id
