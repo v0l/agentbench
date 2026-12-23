@@ -2964,13 +2964,52 @@ impl Shipped {
 }
 
 pub fn ship(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
+    let subjects = landing_subjects(store, session);
     let done = ship_now(store, session);
+    if let Ok(s) = &done {
+        announce_landed(store, session, s, subjects);
+    }
     let line = match &done {
         Ok(s) => s.describe(),
         Err(un) => format!("not merged: {}", clip(&un.why(), 300)),
     };
     let _ = store.set_log_merge(session.id, &line);
     done
+}
+
+fn landing_subjects(store: &Store, session: &Session) -> Vec<String> {
+    let (Ok(project), Ok(tree)) = (store.project(session.project_id), store.worktree(session.worktree_id)) else {
+        return Vec::new();
+    };
+    let main = Path::new(&project.path);
+    let (Some(branch), Some(base)) = (tree.branch, crate::git::default_branch(main, project.default_branch.as_deref())) else {
+        return Vec::new();
+    };
+    crate::github::landed::subjects(main, &base, &crate::node_git::tip_ref(main, &branch))
+}
+
+fn announce_landed(store: &Store, session: &Session, shipped: &Shipped, mut what: Vec<String>) {
+    if shipped.pr.is_some() || !matches!(shipped.pushed, Some(Ok(_))) {
+        return;
+    }
+    let Some(issue) = session.issue_id else { return };
+    let Ok(project) = store.project(session.project_id) else { return };
+    let main = Path::new(&project.path);
+    let source = crate::node_git::tip_ref(main, &shipped.branch);
+    let Some(tip) = crate::git::log_one(main, &["rev-parse", "--short=9", &source]).filter(|t| !t.is_empty()) else {
+        return;
+    };
+    if what.is_empty() {
+        what.extend(crate::git::log_one(main, &["log", "-1", "--format=%s", &tip]));
+    }
+    let landing = crate::github::landed::Landing {
+        key: tip.clone(),
+        released: crate::github::landed::released(main, &tip, matches!(shipped.deployed, Some(Ok(_)))),
+        commit: tip,
+        what,
+        untried: crate::github::landed::untried(&last_reply(store, session.id)),
+    };
+    crate::github::landed::comment(store, issue, &landing);
 }
 
 fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
@@ -7458,6 +7497,137 @@ mod tests {
 
     fn merge_tool(r: &Rig, sid: agentbench_core::SessionId) -> Result<serde_json::Value, String> {
         r.ap.runner.tools().call("merge_branch", &serde_json::json!({"id": sid.to_string()}), r.boss.unwrap())
+    }
+
+    fn from_github(r: &Rig, issue: Id) {
+        r.store
+            .update_project(
+                r.project,
+                &ProjectPatch {
+                    tracker: Some(agentbench_core::Tracker::Github { repo: "o/r".into() }),
+                    merge_mode: Some(agentbench_core::MergeMode::Direct),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        r.store.link_external(issue, 7, "https://github.com/o/r/issues/7", "kieran").unwrap();
+    }
+
+    fn landed_rows(r: &Rig) -> Vec<agentbench_core::OutboxItem> {
+        r.store.outbox(Some(r.project)).unwrap().into_iter().filter(|o| o.text.starts_with("This has landed.")).collect()
+    }
+
+    fn assert_landed(r: &Rig, path: &str) {
+        let rows = landed_rows(r);
+        assert_eq!(rows.len(), 1, "{path}: {rows:?}");
+        let (row, head) = (&rows[0], git_out(&r.repo, &["rev-parse", "--short=9", "main"]));
+        assert_eq!((row.status.as_str(), row.number), ("approved", 7), "{path}");
+        assert!(!row.approved_by.is_empty(), "{path}: posted without an outbox approval");
+        for part in ["- work", &format!("Commit: {head}"), "Not released yet.", "Not tried:"] {
+            assert!(row.text.contains(part), "{path}: {part} in {}", row.text);
+        }
+        assert_closes(&r.store, r.project, 7, path);
+    }
+
+    fn assert_closes(store: &Store, project: Id, number: i64, path: &str) {
+        let closes: Vec<_> = store.outbox(Some(project)).unwrap().into_iter().filter(|o| o.kind == "issue_state" && o.number == number).collect();
+        assert_eq!(closes.len(), 1, "{path}: {closes:?}");
+        assert_eq!(closes[0].status, "approved", "{path}: closed without an outbox approval");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn projects_without_github_run_a_worker_with_nothing_said_about_it() {
+        for case in ["not a git repo", "no remote", "another host"] {
+            let r = rig(DONE);
+            let gh = r._dir.path().join("gh");
+            crate::testing_stub::write_script(&gh, "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/gh-calls\"\n");
+            let project = match case {
+                "not a git repo" => {
+                    let folder = r._dir.path().join("folder");
+                    std::fs::create_dir_all(&folder).unwrap();
+                    crate::projects::add_folder(&r.store, &folder, None).unwrap().id
+                }
+                "another host" => {
+                    let other = r._dir.path().join("other");
+                    crate::git::testing::repo(&other);
+                    git_in(&other, &["remote", "add", "origin", "https://gitlab.com/o/r.git"]);
+                    crate::projects::add(&r.store, &other, None, false).unwrap().id
+                }
+                _ => r.project,
+            };
+            let r = Rig { project, ..r };
+            set_level(&r.store, project, Some(Automation::Ship));
+            let issue = r.store.add_issue(&agentbench_core::NewIssue { project_id: project, title: "a".into(), ..Default::default() }).unwrap().id;
+            let tree = r.store.main_worktree(project).unwrap();
+            let session = r.store.add_session(tree.id, "echo", "work", None, Some(issue)).unwrap();
+            r.ap.runner.send(&session, "do it").unwrap();
+            idle(&r, session.id).await;
+            assert!(last_reply(&r.store, session.id).contains("DONE"), "{case}");
+            r.store.update_issue(issue, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+            let now = crate::store::now();
+            crate::github::connect::run(&r.store, &gh.to_string_lossy(), now);
+            assert!(crate::github::sync_due(&r.store, &gh.to_string_lossy(), now).is_empty(), "{case}");
+            r.ap.tick();
+            assert!(!r._dir.path().join("gh-calls").exists(), "{case}: gh was called");
+            assert!(r.store.outbox(None).unwrap().is_empty(), "{case}");
+            let after = r.store.project(project).unwrap();
+            assert!(!after.tracker.is_github(), "{case}");
+            assert!(crate::github::connect::describe(&r.store, &after, None, 60, now).is_empty(), "{case}");
+            let said = format!("{:?}{:?}", r.store.messages(r.boss.unwrap(), 0).unwrap(), crate::autopilot::state_for(&r.ap.runner).activity);
+            assert!(!said.to_ascii_lowercase().contains("github"), "{case}: {said}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_merge_branch_tool_comments_on_the_github_issue() {
+        let r = rig(DONE);
+        let _bare = bare_remote(&r);
+        let (a, sid, _tree) = judged_feature(&r).await;
+        from_github(&r, a);
+        merge_tool(&r, sid).unwrap();
+        assert_landed(&r, "merge_branch");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_autopilot_merge_comments_on_the_github_issue() {
+        let r = rig(DONE);
+        let _bare = bare_remote(&r);
+        let (a, _, _) = judged_feature(&r).await;
+        from_github(&r, a);
+        for _ in 0..2 {
+            r.ap.tick();
+            settle(&r).await;
+        }
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Done);
+        assert_landed(&r, "autopilot merge");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shipping_an_untracked_session_comments_on_the_github_issue() {
+        let r = rig(DONE);
+        let _bare = bare_remote(&r);
+        let (a, sid, _tree) = judged_feature(&r).await;
+        from_github(&r, a);
+        r.store.remove_worker(sid).unwrap();
+        r.ap.tick();
+        settle(&r).await;
+        assert_landed(&r, "untracked session");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn below_ship_level_a_merge_posts_no_landed_comment() {
+        let r = rig(DONE);
+        let _bare = bare_remote(&r);
+        let (a, sid, _tree) = judged_feature(&r).await;
+        from_github(&r, a);
+        set_level(&r.store, r.project, Some(Automation::Autowork));
+        let _ = ship(&r.store, &r.store.session(sid).unwrap());
+        assert!(landed_rows(&r).is_empty());
     }
 
     #[tokio::test]

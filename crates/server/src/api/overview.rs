@@ -26,7 +26,8 @@ pub(super) fn pending_cards(store: &crate::store::Store) -> agentbench_core::Tri
             )
         })
         .collect();
-    agentbench_core::TriageState { proposals, ..Default::default() }
+    let outside = crate::github::outside::rows(store, None).unwrap_or_default().into_iter().filter(|r| r.waiting).collect();
+    agentbench_core::TriageState { proposals, outside, ..Default::default() }
 }
 
 #[derive(Deserialize, Default)]

@@ -170,6 +170,25 @@ pub(super) async fn github_status(State(api): State<Api>, Path(id): Path<Id>) ->
     Ok(Json(status))
 }
 
+async fn github_issues(State(api): State<Api>, Query(q): Query<OutboxQuery>) -> Reply<agentbench_core::GithubIssueList> {
+    let items = crate::github::outside::rows(api.runner.store(), q.project)?;
+    Ok(Json(agentbench_core::GithubIssueList { items }))
+}
+
+#[derive(serde::Deserialize)]
+struct Decision {
+    #[serde(default)]
+    work: bool,
+}
+
+async fn github_issue_decide(State(api): State<Api>, Path(id): Path<Id>, Json(d): Json<Decision>) -> Reply<agentbench_core::GithubIssueList> {
+    let store = api.runner.store();
+    crate::github::outside::decide(store, id, d.work).map_err(bad)?;
+    let project = store.issue(id)?.project_id;
+    changed(&api);
+    Ok(Json(agentbench_core::GithubIssueList { items: crate::github::outside::rows(store, Some(project))? }))
+}
+
 pub(super) fn routes() -> Router<Api> {
     Router::new()
         .route("/api/projects/{id}/github", get(github_status))
@@ -185,4 +204,6 @@ pub(super) fn routes() -> Router<Api> {
         .route("/api/outbox/{id}/approve", post(outbox_approve))
         .route("/api/outbox/{id}/reject", post(outbox_reject))
         .route("/api/github/pause", post(github_pause))
+        .route("/api/github/issues", get(github_issues))
+        .route("/api/github/issues/{id}", post(github_issue_decide))
 }
