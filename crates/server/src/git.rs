@@ -913,6 +913,14 @@ pub fn operation_in_progress(main: &Path) -> Option<&'static str> {
     }
 }
 
+pub fn touched_files(dir: &Path, base: &str) -> Vec<String> {
+    [vec!["diff", "--name-only", base], vec!["ls-files", "--others", "--exclude-standard"]]
+        .iter()
+        .filter_map(|args| git(dir, args).ok())
+        .flat_map(|o| o.lines().map(str::to_string).collect::<Vec<_>>())
+        .collect()
+}
+
 pub fn changed_files(main: &Path, branch: &str) -> Vec<String> {
     git(main, &["diff", "--name-only", &format!("HEAD...{branch}")])
         .map(|o| o.lines().map(str::to_string).collect())

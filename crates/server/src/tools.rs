@@ -937,6 +937,7 @@ impl StoreApi {
             runner.end(other.id);
         }
         self.store.delete_session(other.id).map_err(|e| e.0)?;
+        crate::swarm::forget(&self.store, other.id);
         let tree = self.store.worktree(other.worktree_id).map_err(|e| e.0)?;
         let mut out = if tree.main || tree.id == me.worktree_id {
             json!({ "worktree_removed": null, "branch_deleted": false, "worktree_kept": null })

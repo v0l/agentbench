@@ -5,6 +5,7 @@ use crate::tools::StoreApi;
 use agentbench_core::{Id, PressureState, Project, Session, SessionId, Worktree};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 
@@ -258,7 +259,7 @@ fn mark_of(store: &Store, s: &Session) -> u64 {
     h.finish().max(1)
 }
 
-fn forget(store: &Store, id: SessionId) {
+pub(crate) fn forget(store: &Store, id: SessionId) {
     let _ = store.delete_setting(&key(id));
 }
 
@@ -317,6 +318,9 @@ pub(crate) fn merge(api: &StoreApi, me: &Session, args: &Value) -> Result<Value,
         return Err(format!("session {} still has children of its own", child.id));
     }
     let project = store.project(child.project_id).map_err(|e| e.0)?;
+    if child.project_id != me.project_id {
+        return Err(format!("session {} is in another project, so its branch does not merge into yours", child.id));
+    }
     let into = store.worktree(me.worktree_id).map_err(|e| e.0)?;
     let from = store.worktree(child.worktree_id).map_err(|e| e.0)?;
     if from.id == into.id || from.main {
@@ -352,7 +356,82 @@ pub(crate) fn merge(api: &StoreApi, me: &Session, args: &Value) -> Result<Value,
     }))
 }
 
-fn row(store: &Store, s: &Session, c: &Child) -> Value {
+fn warned_key(parent: SessionId) -> String {
+    format!("swarm_warned_{parent}")
+}
+
+fn overlaps(store: &Store, all: &[(Session, Child)]) -> Vec<(SessionId, SessionId, Vec<String>)> {
+    if all.len() < 2 {
+        return Vec::new();
+    }
+    let files: Vec<(SessionId, BTreeSet<String>)> = all
+        .iter()
+        .filter_map(|(s, c)| {
+            let tree = store.worktree(s.worktree_id).ok()?;
+            Some((s.id, crate::git::touched_files(Path::new(&tree.path), &c.base).into_iter().collect()))
+        })
+        .collect();
+    let mut found = Vec::new();
+    for (i, (a, mine)) in files.iter().enumerate() {
+        for (b, theirs) in &files[i + 1..] {
+            let both: Vec<String> = mine.intersection(theirs).cloned().collect();
+            if !both.is_empty() {
+                found.push((*a, *b, both));
+            }
+        }
+    }
+    found
+}
+
+pub(crate) fn warn_overlaps(runner: &Runner) {
+    let parents: BTreeSet<String> = runner
+        .store()
+        .sessions()
+        .unwrap_or_default()
+        .iter()
+        .filter(|s| busy(runner, s))
+        .filter_map(|s| s.parent.map(|p| p.to_string()))
+        .collect();
+    for parent in parents.iter().filter_map(|p| serde_json::from_value::<SessionId>(json!(p)).ok()) {
+        warn(runner, parent);
+    }
+}
+
+fn warn(runner: &Runner, parent: SessionId) {
+    let store = runner.store();
+    let all = children(store, parent);
+    let found = overlaps(store, &all);
+    if found.is_empty() {
+        return;
+    }
+    let _lock = runner.claims.lock().unwrap_or_else(|e| e.into_inner());
+    let mut told: BTreeSet<String> =
+        store.setting(&warned_key(parent)).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    for (a, b, files) in found {
+        for (me, other) in [(a, b), (b, a)] {
+            let Some((s, _)) = all.iter().find(|(s, _)| s.id == me && busy(runner, s)) else { continue };
+            let fresh: Vec<&str> = files.iter().filter(|f| told.insert(format!("{me} {other} {f}"))).map(String::as_str).collect();
+            if fresh.is_empty() {
+                continue;
+            }
+            let text = format!(
+                "You and session {other}, a child of the same parent, have both changed: {}. Keep your edits there as small as you can and say so in your final reply.",
+                fresh.join(", ")
+            );
+            let _ = runner.tell(s, &text, Origin::new("watch", Some(other)));
+        }
+    }
+    if let Ok(v) = serde_json::to_string(&told) {
+        let _ = store.set_setting(&warned_key(parent), &v);
+    }
+}
+
+fn row(store: &Store, s: &Session, c: &Child, shared: &[(SessionId, SessionId, Vec<String>)]) -> Value {
+    let same: Vec<Value> = shared
+        .iter()
+        .filter(|(a, b, _)| *a == s.id || *b == s.id)
+        .map(|(a, b, files)| json!({ "with": if *a == s.id { b } else { a }, "files": files }))
+        .collect();
     let tree = store.worktree(s.worktree_id).ok();
     let at = tree.as_ref().map(|t| Path::new(t.path.as_str()));
     let stat = at.and_then(|at| crate::git::diff_stat(at, &c.base).ok()).unwrap_or_default();
@@ -364,6 +443,7 @@ fn row(store: &Store, s: &Session, c: &Child) -> Value {
         "last_reply": crate::autopilot::last_reply(store, s.id),
         "diff_stat": stat,
         "uncommitted": at.is_some_and(|at| crate::git::is_dirty(at).unwrap_or(false)),
+        "same_files": same,
     })
 }
 
@@ -399,6 +479,10 @@ fn describe(row: &Value) -> String {
         out.push_str(" It has uncommitted changes.");
     }
     let stat = text("diff_stat");
+    for same in row["same_files"].as_array().into_iter().flatten() {
+        let files: Vec<&str> = same["files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        out.push_str(&format!("\nSame files as {}: {}", same["with"].as_str().unwrap_or_default(), files.join(", ")));
+    }
     out.push_str(&format!("\nDiff:\n{}", if stat.is_empty() { "no commits" } else { &stat }));
     let reply: String = text("last_reply").chars().take(REPLY_MAX).collect();
     out.push_str(&format!("\nLast reply:\n{reply}"));
@@ -409,6 +493,7 @@ pub(crate) fn finished(runner: &Runner, done: &Session) -> bool {
     let store = runner.store();
     let Some((parent, mine)) = done.parent.zip(child(store, done.id)) else { return false };
     let Ok(parent) = store.session(parent) else { return false };
+    warn(runner, parent.id);
     let report = {
         let _lock = runner.claims.lock().unwrap_or_else(|e| e.into_inner());
         if is_waiting(store, parent.id) {
@@ -426,7 +511,8 @@ pub(crate) fn finished(runner: &Runner, done: &Session) -> bool {
             return true;
         }
         told(store, &fresh);
-        let rows: Vec<String> = fresh.iter().map(|(s, c)| describe(&row(store, s, c))).collect();
+        let shared = overlaps(store, &all);
+        let rows: Vec<String> = fresh.iter().map(|(s, c)| describe(&row(store, s, c, &shared))).collect();
         let left = all.iter().filter(|(s, _)| busy(runner, s)).count();
         let head = if left == 0 {
             "Your child sessions have finished.".to_string()
@@ -472,7 +558,8 @@ pub(crate) fn wait(api: &StoreApi, me: &Session, args: &Value) -> Result<Value, 
         store.set_setting(&waiting_key(me.id), &until.to_string()).map_err(|e| e.0)?;
     }
     told(store, &ready);
-    let rows: Vec<Value> = ready.iter().map(|(s, c)| row(store, s, c)).collect();
+    let shared = overlaps(store, &all);
+    let rows: Vec<Value> = ready.iter().map(|(s, c)| row(store, s, c, &shared)).collect();
     Ok(json!({ "ready": done, "children": rows, "running": running }))
 }
 
@@ -670,6 +757,33 @@ mod tests {
         assert_eq!(got["conflicts"], json!(["parent.txt"]), "{got}");
         assert!(r.store.session(id).is_ok());
         assert!(!crate::git::is_dirty(Path::new(&parent.path)).unwrap());
+    }
+
+    #[tokio::test]
+    async fn children_that_change_the_same_file_are_warned_once() {
+        let r = rig(r#"p=$(cat); case "$p" in one*|two*) echo "$p" > shared.txt; sleep 3;; esac; echo '{"text":"done"}'"#);
+        let out = r.call("start_children", json!({"children": [{"prompt": "one"}, {"prompt": "two"}]})).unwrap();
+        let ids = ids(&out);
+        for _ in 0..500 {
+            if ids.iter().all(|id| Path::new(&r.tree(*id).path).join("shared.txt").is_file()) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        warn_overlaps(&r.runner);
+        warn_overlaps(&r.runner);
+        r.settled().await;
+        let warnings = |id: SessionId| {
+            r.store
+                .messages(id, 0)
+                .unwrap()
+                .iter()
+                .filter(|m| serde_json::to_string(&m.entry).unwrap().contains("have both changed: shared.txt"))
+                .count()
+        };
+        assert_eq!((warnings(ids[0]), warnings(ids[1])), (1, 1));
+        let got = r.call("wait_for_children", json!({})).unwrap();
+        assert_eq!(got["children"][0]["same_files"][0]["files"], json!(["shared.txt"]), "{got}");
     }
 
     #[tokio::test]
