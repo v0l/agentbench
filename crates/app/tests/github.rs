@@ -18,6 +18,8 @@ case "$1 $2" in
   "api rate_limit") echo 4321; exit 0 ;;
   "api repos/o/r") echo true; exit 0 ;;
   "api --method") echo '{"id": 99}'; exit 0 ;;
+  "api user") echo '{"login": "me"}'; exit 0 ;;
+  "api --paginate") echo '[]'; exit 0 ;;
   "pr merge") exit 0 ;;
 esac
 echo "gh: Service Unavailable (HTTP 503)" >&2
@@ -68,12 +70,17 @@ fn ask(project: i64, kind: &str, number: i64, text: &str, params: serde_json::Va
 }
 
 fn gh_rig() -> Gh {
+    gh_rig_at(None)
+}
+
+fn gh_rig_at(level: Option<agentbench_core::Automation>) -> Gh {
     stub_gh();
     let rig = rig();
     let p = rig.store.projects().unwrap().into_iter().find(|p| !p.builtin()).unwrap();
     rig.store
-        .update_project(p.id, &ProjectPatch { tracker: Some(Tracker::Github { repo: "o/r".into() }), post_mode: Some(PostMode::Draft), ..Default::default() })
+        .update_project(p.id, &ProjectPatch { tracker: Some(Tracker::Github { repo: "o/r".into() }), post_mode: Some(PostMode::Draft), automation: Some(level), ..Default::default() })
         .unwrap();
+    agentbench_server::github::ship::since(&rig.store, p.id);
     mirror(&rig, p.id, 41, "Crash when the config file is empty", "alice", Trust::Trusted, &["bug", "priority:high"]);
     mirror(&rig, p.id, 42, "Please add a dark mode toggle to the settings page with a very long title that must wrap on a phone", "stranger-with-a-long-login", Trust::Untrusted, &["enhancement"]);
     let linked = mirror(&rig, p.id, 43, "Sync drops comments", "kieran", Trust::Trusted, &["ready"]);
@@ -399,11 +406,7 @@ fn the_project_page_holds_the_github_settings_and_sync_status() {
 #[test]
 fn an_outside_issue_asks_in_the_supervisor_chat_and_work_on_it_queues_it() {
     for size in [[1280.0, 800.0], [390.0, 844.0], [412.0, 900.0]] {
-        let g = gh_rig();
-        g.rig
-            .store
-            .update_project(g.project, &ProjectPatch { automation: Some(Some(agentbench_core::Automation::Ship)), ..Default::default() })
-            .unwrap();
+        let g = gh_rig_at(Some(agentbench_core::Automation::Ship));
         agentbench_server::github::outside::raise(&g.rig.store, g.project);
         let mut h = harness_at(g.rig.url.clone(), size);
         until(&mut h, "the overview", |h| h.state().overview().is_some());
