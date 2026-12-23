@@ -1,17 +1,23 @@
 use crate::agent::Api;
-use crate::runner::Runner;
+use crate::runner::{Origin, Runner};
 use crate::store::Store;
 use crate::tools::StoreApi;
 use agentbench_core::{Id, PressureState, Project, Session, SessionId, Worktree};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::hash::{Hash, Hasher};
 use std::path::Path;
+
+const REPLY_MAX: usize = 1500;
+const WAIT_HOLD_MS: i64 = 10_000;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Child {
     pub base: String,
     #[serde(default)]
     pub each: bool,
+    #[serde(default)]
+    pub told: u64,
 }
 
 fn key(id: SessionId) -> String {
@@ -196,7 +202,7 @@ pub(crate) fn start(api: &StoreApi, me: &Session, args: &Value) -> Result<Value,
         match done {
             Ok((tree, v)) => {
                 let id: SessionId = serde_json::from_value(v["session"].clone()).map_err(|e| e.to_string())?;
-                remember(store, id, &Child { base: parent.head.clone(), each })?;
+                remember(store, id, &Child { base: parent.head.clone(), each, told: 0 })?;
                 if node.is_none() {
                     running += 1;
                 }
@@ -224,6 +230,153 @@ pub(crate) fn start(api: &StoreApi, me: &Session, args: &Value) -> Result<Value,
         out["note"] = json!("children start from your last commit; your uncommitted changes are not in their worktrees");
     }
     Ok(out)
+}
+
+fn children(store: &Store, parent: SessionId) -> Vec<(Session, Child)> {
+    let mut found: Vec<(Session, Child)> = store
+        .sessions()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.parent == Some(parent))
+        .filter_map(|s| child(store, s.id).map(|c| (s, c)))
+        .collect();
+    found.sort_by_key(|(s, _)| (s.created_at, s.id.to_string()));
+    found
+}
+
+fn busy(runner: &Runner, s: &Session) -> bool {
+    s.status.busy() || runner.is_running(s.id)
+}
+
+fn mark_of(store: &Store, s: &Session) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.status.as_str().hash(&mut h);
+    crate::autopilot::last_reply(store, s.id).hash(&mut h);
+    h.finish().max(1)
+}
+
+fn row(store: &Store, s: &Session, c: &Child) -> Value {
+    let tree = store.worktree(s.worktree_id).ok();
+    let at = tree.as_ref().map(|t| Path::new(t.path.as_str()));
+    let stat = at.and_then(|at| crate::git::diff_stat(at, &c.base).ok()).unwrap_or_default();
+    json!({
+        "session": s.id,
+        "title": s.title,
+        "state": s.status.as_str(),
+        "branch": tree.as_ref().and_then(|t| t.branch.clone()),
+        "last_reply": crate::autopilot::last_reply(store, s.id),
+        "diff_stat": stat,
+        "uncommitted": at.is_some_and(|at| crate::git::is_dirty(at).unwrap_or(false)),
+    })
+}
+
+fn told(store: &Store, rows: &[&(Session, Child)]) {
+    for (s, c) in rows {
+        let _ = remember(store, s.id, &Child { told: mark_of(store, s), ..c.clone() });
+    }
+}
+
+fn waiting_key(parent: SessionId) -> String {
+    format!("swarm_waiting_{parent}")
+}
+
+fn is_waiting(store: &Store, parent: SessionId) -> bool {
+    store
+        .setting(&waiting_key(parent))
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok())
+        .is_some_and(|until| crate::store::now() < until)
+}
+
+fn describe(row: &Value) -> String {
+    let text = |name: &str| row[name].as_str().unwrap_or_default().trim().to_string();
+    let mut out = format!(
+        "Child {} (\"{}\", branch {}) is {}.",
+        text("session"),
+        text("title"),
+        text("branch"),
+        text("state")
+    );
+    if row["uncommitted"] == json!(true) {
+        out.push_str(" It has uncommitted changes.");
+    }
+    let stat = text("diff_stat");
+    out.push_str(&format!("\nDiff:\n{}", if stat.is_empty() { "no commits" } else { &stat }));
+    let reply: String = text("last_reply").chars().take(REPLY_MAX).collect();
+    out.push_str(&format!("\nLast reply:\n{reply}"));
+    out
+}
+
+pub(crate) fn finished(runner: &Runner, done: &Session) -> bool {
+    let store = runner.store();
+    let Some((parent, mine)) = done.parent.zip(child(store, done.id)) else { return false };
+    let Ok(parent) = store.session(parent) else { return false };
+    let report = {
+        let _lock = runner.claims.lock().unwrap_or_else(|e| e.into_inner());
+        if is_waiting(store, parent.id) {
+            return true;
+        }
+        let all = children(store, parent.id);
+        if !mine.each && all.iter().any(|(s, _)| busy(runner, s)) {
+            return true;
+        }
+        let fresh: Vec<&(Session, Child)> = all
+            .iter()
+            .filter(|(s, c)| (!mine.each || s.id == done.id) && c.told != mark_of(store, s))
+            .collect();
+        if fresh.is_empty() {
+            return true;
+        }
+        told(store, &fresh);
+        let rows: Vec<String> = fresh.iter().map(|(s, c)| describe(&row(store, s, c))).collect();
+        let left = all.iter().filter(|(s, _)| busy(runner, s)).count();
+        let head = if left == 0 {
+            "Your child sessions have finished.".to_string()
+        } else {
+            format!("A child session finished, {left} still running.")
+        };
+        format!("{head} Merge with merge_child.\n\n{}", rows.join("\n\n"))
+    };
+    let _ = runner.tell(&parent, &report, Origin::new("watch", Some(done.id)));
+    true
+}
+
+pub(crate) fn wait(api: &StoreApi, me: &Session, args: &Value) -> Result<Value, String> {
+    let runner = api.runner.get()?;
+    let store = runner.store();
+    let each = match text(args, "until") {
+        None | Some("all") => false,
+        Some("next") => true,
+        Some(other) => return Err(format!("`until` is all or next, not {other}")),
+    };
+    let last = args.get("last").and_then(Value::as_bool).unwrap_or(false);
+    let _lock = runner.claims.lock().unwrap_or_else(|e| e.into_inner());
+    let all = children(store, me.id);
+    if all.is_empty() {
+        return Err("this session has no children; start_children makes them".into());
+    }
+    let running: Vec<SessionId> = all.iter().filter(|(s, _)| busy(&runner, s)).map(|(s, _)| s.id).collect();
+    let ready: Vec<&(Session, Child)> = if each {
+        all.iter()
+            .filter(|(s, c)| !busy(&runner, s) && c.told != mark_of(store, s))
+            .take(1)
+            .collect()
+    } else if running.is_empty() {
+        all.iter().collect()
+    } else {
+        Vec::new()
+    };
+    let done = !ready.is_empty() || running.is_empty();
+    if done || last {
+        store.delete_setting(&waiting_key(me.id)).map_err(|e| e.0)?;
+    } else {
+        let until = crate::store::now() + WAIT_HOLD_MS;
+        store.set_setting(&waiting_key(me.id), &until.to_string()).map_err(|e| e.0)?;
+    }
+    told(store, &ready);
+    let rows: Vec<Value> = ready.iter().map(|(s, c)| row(store, s, c)).collect();
+    Ok(json!({ "ready": done, "children": rows, "running": running }))
 }
 
 #[cfg(all(test, unix))]
@@ -334,6 +487,53 @@ mod tests {
         for id in ids(&out) {
             r.runner.end(id);
         }
+    }
+
+    fn heard(r: &Rig) -> Vec<String> {
+        agentbench_core::shown(&r.store.messages(r.parent.id, 0).unwrap())
+            .into_iter()
+            .filter_map(|m| match m.entry {
+                agentbench_core::Entry::User { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_parent_hears_once_when_all_children_have_finished() {
+        let r = rig(r#"p=$(cat); case "$p" in *three*) sleep 1;; esac; echo '{"text":"done"}'"#);
+        let out = r.call("start_children", three()).unwrap();
+        r.settled().await;
+        let told = heard(&r);
+        let reports: Vec<&String> = told.iter().filter(|t| t.contains("child sessions have finished")).collect();
+        assert_eq!(reports.len(), 1, "{told:?}");
+        for id in ids(&out) {
+            assert!(reports[0].contains(&id.to_string()), "{reports:?}");
+        }
+        assert!(!told.iter().any(|t| t.contains("changed state to")), "{told:?}");
+    }
+
+    #[tokio::test]
+    async fn waiting_returns_the_next_then_all_with_reply_and_diff() {
+        let r = rig(r#"p=$(cat); case "$p" in one*) echo x > one.txt; git add one.txt; git commit -qm one;; *) sleep 2;; esac; echo '{"text":"done"}'"#);
+        let out = r.call("start_children", three()).unwrap();
+        let first = ids(&out)[0];
+        let poll = |until: &str| r.call("wait_for_children", json!({"until": until})).unwrap();
+        let got = loop {
+            let got = poll("next");
+            if got["ready"] == true {
+                break got;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert_eq!(got["children"][0]["session"], json!(first), "{got}");
+        assert!(got["children"][0]["diff_stat"].as_str().unwrap().contains("one.txt"), "{got}");
+        assert!(got["children"][0]["last_reply"].as_str().unwrap().contains("done"), "{got}");
+        assert_eq!(got["running"].as_array().unwrap().len(), 2);
+        assert_eq!(poll("all")["ready"], false);
+        r.settled().await;
+        let all = poll("all");
+        assert_eq!(all["children"].as_array().unwrap().len(), 3, "{all}");
     }
 
     #[tokio::test]

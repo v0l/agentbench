@@ -182,7 +182,7 @@ pub struct Runner {
     pub lsp: Arc<agent_core::pool::Pool>,
     /// This runner, as the tracker tools see it, for starting and messaging sessions.
     me: crate::tools::Handle,
-    claims: Arc<Mutex<()>>,
+    pub(crate) claims: Arc<Mutex<()>>,
     draining: Arc<std::sync::atomic::AtomicBool>,
     held: Arc<Mutex<()>>,
     started_at: i64,
@@ -2315,12 +2315,15 @@ impl Runner {
     fn tell_watchers(&self, finished: SessionId) {
         let Ok(mut watchers) = self.store.take_watchers(finished) else { return };
         let Ok(done) = self.store.session(finished) else { return };
+        let grouped = crate::swarm::finished(self, &done);
         let quiet = matches!(done.stopped_by.as_deref(), Some("user") | Some("supervisor"));
         if quiet {
             return;
         }
         if let Some(parent) = done.parent {
-            if self.store.session(parent).is_ok() && !watchers.contains(&parent) {
+            if grouped {
+                watchers.retain(|w| *w != parent);
+            } else if self.store.session(parent).is_ok() && !watchers.contains(&parent) {
                 watchers.push(parent);
             }
             let asked_by_autopilot = done.status == SessionStatus::Idle

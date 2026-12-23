@@ -319,7 +319,7 @@ impl Scope {
 
     pub fn allows(&self, name: &str) -> bool {
         if !self.tracked
-            && (AGENTBENCH_TOOLS.contains(&name) || matches!(name, "wait_for_session" | "switch_model"))
+            && (AGENTBENCH_TOOLS.contains(&name) || matches!(name, "wait_for_session" | "wait_for_children" | "switch_model"))
         {
             return false;
         }
@@ -916,6 +916,17 @@ fn agentbench_specs() -> Vec<Spec> {
                     "timeout_s": id("Seconds to wait, default 300, at most 540; call it again to keep waiting"),
                 }),
                 &["id"],
+            ),
+        ),
+        Spec::new(
+            "wait_for_children",
+            "Wait for the sessions you started with start_children, then answer with each one's state, last reply and diff stat. until=all (default) waits for every child, until=next for the next one to finish. If you do not wait, the same report arrives as a message.",
+            object(
+                json!({
+                    "until": string("all (default) or next"),
+                    "timeout_s": id("Seconds to wait, default 300, at most 540; call it again to keep waiting"),
+                }),
+                &[],
             ),
         ),
         Spec::new(
@@ -1789,7 +1800,7 @@ fn result_hash(text: &str) -> u64 {
 
 fn waits_for_change(name: &str, input: &Value) -> bool {
     match name {
-        "wait_for_session" => true,
+        "wait_for_session" | "wait_for_children" => true,
         "bash_output" => input.get("until").is_some() || input.get("wait_s").is_some(),
         _ => false,
     }
@@ -3835,6 +3846,10 @@ impl Native {
                 let wait = number(&["timeout_s", "timeout"]).map_or(WAIT_DEFAULT, |n| n as u64);
                 wait_for_session(args, Duration::from_secs(wait.clamp(1, WAIT_MAX)), cx, io).await
             }
+            "wait_for_children" => {
+                let wait = number(&["timeout_s", "timeout"]).map_or(WAIT_DEFAULT, |n| n as u64);
+                wait_for_children(args, Duration::from_secs(wait.clamp(1, WAIT_MAX)), cx, io).await
+            }
             "todo_write" => agent_core::todo::write(args),
             "bash" => {
                 let command = files::text(args, &["command", "cmd"]).ok_or("missing `command`")?;
@@ -4120,6 +4135,28 @@ pub async fn confirm_project(args: &Value, cx: &Context, io: &dyn Io) -> Result<
     };
     api.call("grant_project", &json!({ "project": target, "scope": scope }), cx.session)?;
     Ok(())
+}
+
+async fn wait_for_children(
+    args: &Value,
+    limit: Duration,
+    cx: &Context,
+    io: &dyn Io,
+) -> Result<String, String> {
+    let started = Instant::now();
+    let poll = if cfg!(any(test, feature = "testing")) { Duration::from_millis(20) } else { Duration::from_secs(2) };
+    loop {
+        let last = started.elapsed() >= limit || io.stop().is_cancelled();
+        let call = json!({ "until": args.get("until"), "last": last });
+        let out = io.api().call("wait_for_children", &call, cx.session)?;
+        if last || out["ready"] == true {
+            return Ok(serde_json::to_string_pretty(&out).unwrap_or_default());
+        }
+        tokio::select! {
+            _ = io.stop().cancelled() => {}
+            _ = tokio::time::sleep(poll) => {}
+        }
+    }
 }
 
 /// Wait for a session of this project to stop being busy.

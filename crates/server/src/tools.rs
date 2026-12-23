@@ -1475,6 +1475,7 @@ impl Api for StoreApi {
                 json!({ "granted": p.id })
             }
             "start_children" => crate::swarm::start(self, &me, args)?,
+            "wait_for_children" => crate::swarm::wait(self, &me, args)?,
             "start_session" => {
                 let runner = self.runner.get()?;
                 let (project, other_project) = match args.get("project") {
