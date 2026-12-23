@@ -218,6 +218,7 @@ mod tests {
         store.update_project(p, &ProjectPatch { automation: Some(Some(Automation::Autowork)), ..Default::default() }).unwrap();
         raise(&store, p);
         assert!(!rows(&store, Some(p)).unwrap()[0].waiting);
+        std::thread::sleep(std::time::Duration::from_millis(5));
         store.update_project(p, &ProjectPatch { automation: Some(Some(Automation::Ship)), ..Default::default() }).unwrap();
         raise(&store, p);
         assert!(!rows(&store, Some(p)).unwrap()[0].waiting, "an issue from before ship level is not asked about");
