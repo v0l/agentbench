@@ -2172,11 +2172,21 @@ impl Api for StoreApi {
                 if !sup {
                     return Err("only the supervisor chat can use groom_done".into());
                 }
-                let named = args.get("project").filter(|v| !v.is_null()).ok_or("groom_done needs `project`")?;
-                let p = self.find_project(named)?;
+                let one = args.get("project").filter(|v| !v.is_null());
+                let many = args.get("projects").and_then(Value::as_array);
+                let named: Vec<&Value> = one.into_iter().chain(many.into_iter().flatten()).collect();
+                if named.is_empty() {
+                    return Err("groom_done needs `project` or `projects`".into());
+                }
+                let found = named.into_iter().map(|n| self.find_project(n)).collect::<Result<Vec<_>, _>>()?;
                 let summary = text(args, "summary").unwrap_or_default();
-                crate::groom::done(s, &p, &summary, crate::store::now()).map_err(|e| e.0)?;
-                json!({ "groomed": p.name })
+                for p in &found {
+                    crate::groom::done(s, p, &summary, crate::store::now()).map_err(|e| e.0)?;
+                }
+                match (many, found.as_slice()) {
+                    (None, [p]) => json!({ "groomed": p.name }),
+                    _ => json!({ "groomed": found.iter().map(|p| p.name.as_str()).collect::<Vec<_>>() }),
+                }
             }
             "pause_project" | "resume_project" if !sup => {
                 return Err(format!("only the supervisor chat can use {tool}"));

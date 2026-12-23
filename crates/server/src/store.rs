@@ -2111,6 +2111,7 @@ impl Store {
             db.execute("UPDATE projects SET paused_reason = '', paused_at = 0, paused_by = '' WHERE id = ?1", [id])?;
             Store::changed(&db, "project", id)?;
         }
+        crate::groom::forget_groomed(self, id)?;
         self.log_autopilot(Some(id), None, &format!("resumed {}: {}", project.name, why.trim()))?;
         Ok(true)
     }

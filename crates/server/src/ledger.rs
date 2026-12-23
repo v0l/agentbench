@@ -450,6 +450,9 @@ pub fn closed_by(store: &Store, tool: &str, args: &Value, supervisor: SessionId,
         "groom_done" => {
             close_where(store, supervisor, &closing, |i| i.kind == "groom");
             close_idle(store, supervisor, &closing, named_project(store, args));
+            for project in args.get("projects").and_then(Value::as_array).into_iter().flatten() {
+                close_idle(store, supervisor, &closing, named_project(store, &serde_json::json!({ "project": project })));
+            }
         }
         "pause_project" => close_idle(store, supervisor, &closing, named_project(store, args)),
         "judge_issue" if crate::judging::all_answered(store) => {
