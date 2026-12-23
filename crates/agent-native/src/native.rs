@@ -2879,6 +2879,9 @@ impl Io for Silent<'_> {
     async fn approve(&self, approval: agentbench_core::Approval) -> Result<agentbench_core::ApprovalDecision, String> {
         self.0.approve(approval).await
     }
+    async fn permit(&self, question: Question) -> Result<String, String> {
+        self.0.permit(question).await
+    }
     async fn approve_then(&self, approval: agentbench_core::Approval, tool: &str, args: Value) -> Result<agentbench_core::ApprovalDecision, String> {
         self.0.approve_then(approval, tool, args).await
     }
@@ -3954,8 +3957,9 @@ async fn guard_bash(args: &Value, cx: &Context, io: &dyn Io) -> Result<(), Strin
         multiple: false,
         secret: false,
     };
-    match io.ask(question).await {
+    match io.permit(question).await {
         Ok(a) if a.trim() == ALLOW_ONCE => Ok(()),
+        Err(why) if why.starts_with(crate::gate::STILL_OPEN) => Err(why),
         _ => Err(format!("{refusal} The user did not allow it.")),
     }
 }
@@ -4028,10 +4032,11 @@ pub async fn gated(tool: &str, args: &Value, cx: &Context, io: &dyn Io) -> Resul
         multiple: false,
         secret: false,
     };
-    let scope = match io.ask(question).await {
+    let scope = match io.permit(question).await {
         Ok(a) if a.trim() == DO_ONCE => "once",
         Ok(a) if raise.as_deref() == Some(a.trim()) => "raise",
         Ok(_) => return Err(format!("{e}\nThe user said no to it; do not try it again unless they ask.")),
+        Err(why) if why.starts_with(crate::gate::STILL_OPEN) => return Err(why),
         Err(_) => return Err(e),
     };
     api.call("approve_action", &json!({ "tool": key, "project": project, "scope": scope }), cx.session)?;
@@ -4080,7 +4085,7 @@ pub async fn confirm_project(args: &Value, cx: &Context, io: &dyn Io) -> Result<
         multiple: false,
         secret: false,
     };
-    let answer = io.ask(question).await?;
+    let answer = io.permit(question).await?;
     let scope = match answer.trim() {
         a if a == ALLOW_ONCE => "once",
         a if a == always => "project",
@@ -4568,6 +4573,61 @@ mod tests {
     use crate::{Api, TestIo, context};
     use std::io::{Read, Write};
     use std::sync::Arc;
+
+    struct Gates;
+
+    impl Api for Gates {
+        fn call(&self, tool: &str, args: &Value, _session: agentbench_core::SessionId) -> Result<Value, String> {
+            let approval = agentbench_core::Approval {
+                choices: agentbench_core::Approval::standard_choices(),
+                ..Default::default()
+            };
+            match tool {
+                "check_guard" => Ok(json!({ "hit": "g", "message": "m", "ask": true })),
+                "risky_action" => Err(format!("{} held\n{}", crate::gate::PROPOSAL, json!({ "approval": approval }))),
+                "merge_branch" => Err(format!("{} held", crate::gate::PROPOSAL)),
+                "check_project" => Ok(json!({ "allowed": false, "name": "other", "path": "/x", "approval": (args["project"] == "carded").then_some(approval) })),
+                _ => Ok(Value::Null),
+            }
+        }
+    }
+
+    struct Unanswered;
+
+    #[async_trait]
+    impl Io for Unanswered {
+        fn emit(&self, _event: Event) {}
+        fn stop(&self) -> &crate::CancellationToken {
+            unreachable!()
+        }
+        fn steer(&self) -> Option<crate::Steer> {
+            None
+        }
+        async fn ask(&self, _question: Question) -> Result<String, String> {
+            Err(format!("{} later", crate::gate::STILL_OPEN))
+        }
+        async fn ask_many(&self, _questions: Vec<Question>) -> Result<Vec<String>, String> {
+            unreachable!()
+        }
+        fn api(&self) -> &dyn Api {
+            &Gates
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_card_is_never_reported_as_a_refusal() {
+        let cx = context();
+        let still = format!("{} later", crate::gate::STILL_OPEN);
+        let args = json!({ "command": "x", "project": "other" });
+        assert_eq!(guard_bash(&args, &cx, &Unanswered).await.unwrap_err(), still);
+        for tool in ["risky_action", "merge_branch"] {
+            assert_eq!(gated(tool, &args, &cx, &Unanswered).await.unwrap_err(), still, "{tool}");
+        }
+        for project in ["other", "carded"] {
+            let args = json!({ "project": project });
+            assert_eq!(confirm_project(&args, &cx, &Unanswered).await.unwrap_err(), still, "{project}");
+        }
+    }
 
     struct FakeApi;
 

@@ -29,6 +29,8 @@ struct Detached {
     answer: oneshot::Sender<Vec<String>>,
 }
 
+type Permits = HashMap<(SessionId, String), Option<String>>;
+
 type Pauses = Arc<Mutex<HashMap<SessionId, (String, Arc<Notify>)>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,6 +164,7 @@ pub struct Runner {
     live: Arc<Mutex<HashMap<SessionId, Live>>>,
     routed: Arc<Mutex<HashMap<SessionId, Routed>>>,
     detached: Arc<Mutex<HashMap<String, Detached>>>,
+    permits: Arc<Mutex<Permits>>,
     approvals: Arc<Mutex<HashMap<String, agentbench_core::OpenApproval>>>,
     folded: Arc<Mutex<HashMap<SessionId, i64>>>,
     pauses: Pauses,
@@ -300,6 +303,7 @@ impl Runner {
             live: Arc::new(Mutex::new(HashMap::new())),
             routed: Arc::new(Mutex::new(HashMap::new())),
             detached: Default::default(),
+            permits: Default::default(),
             approvals: Arc::new(Mutex::new(HashMap::new())),
             folded: Arc::new(Mutex::new(HashMap::new())),
             pauses: Arc::new(Mutex::new(HashMap::new())),
@@ -1454,6 +1458,10 @@ impl Runner {
 
     fn detached(&self) -> std::sync::MutexGuard<'_, HashMap<String, Detached>> {
         self.detached.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn permits(&self) -> std::sync::MutexGuard<'_, Permits> {
+        self.permits.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn close_detached_cards(&self) {
@@ -3127,6 +3135,9 @@ impl Sink {
                 runner.detached().remove(&id);
                 return;
             };
+            if let Some(late) = runner.permits().get_mut(&(session, asked.clone())) {
+                *late = Some(answers.join(", "));
+            }
             let entry = answered(&answers);
             if let Some(row) = row {
                 let _ = runner.store.update_message(row, &entry);
@@ -3410,6 +3421,20 @@ impl Io for Sink {
         };
         let answers = self.wait(&id, open, answered, None, None).await?;
         Ok(answers.join(", "))
+    }
+
+    async fn permit(&self, question: Question) -> Result<String, String> {
+        let open = Entry::Question { id: String::new(), question: question.clone(), answer: None };
+        let key = (self.session, describe_question(&open));
+        if let Some(late) = self.runner.permits().remove(&key).flatten() {
+            return Ok(late);
+        }
+        self.runner.permits().insert(key.clone(), None);
+        let answer = self.ask(question).await;
+        if !matches!(&answer, Err(why) if why.starts_with(agent_native::gate::STILL_OPEN)) {
+            self.runner.permits().remove(&key);
+        }
+        answer
     }
 
     async fn approve(&self, approval: agentbench_core::Approval) -> Result<agentbench_core::ApprovalDecision, String> {
@@ -6137,6 +6162,16 @@ mod tests {
         async fn run(&self, turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
             self.0.lock().unwrap().push(turn.prompt.to_string());
             io.emit(Event::Text { delta: "ok".into() });
+            if turn.prompt.contains("guarded") {
+                let question = Question {
+                    text: "run it?".into(),
+                    options: vec!["Allow once".into(), "Deny".into()],
+                    multiple: false,
+                    secret: false,
+                };
+                let said = io.permit(question).await.unwrap_or_else(|e| e);
+                self.0.lock().unwrap().push(format!("permit: {said}"));
+            }
             if turn.prompt.ends_with("restart") {
                 let approval = agentbench_core::Approval {
                     kind: agentbench_core::ApprovalKind::RestartServer,
@@ -6182,6 +6217,55 @@ mod tests {
         assert!(until(|| listed(SessionStatus::Idle)).await);
         let rows = r.store.messages(boss.id, 0).unwrap();
         assert!(rows.iter().any(|m| matches!(&m.entry, Entry::Approval { decision: Some(d), .. } if d.choice.kind.allows())));
+    }
+
+    #[tokio::test]
+    async fn a_late_allow_once_lets_the_same_call_through_one_time() {
+        let seen: Arc<Mutex<Vec<String>>> = Default::default();
+        let r = rig(Box::new(Carder(seen.clone())), false);
+        let tree = r.store.main_worktree(r.boss.project_id).unwrap();
+        let boss = r.store.add_session(tree.id, "carder", "sup", None, None).unwrap();
+        let count = |what: &str| seen.lock().unwrap().iter().filter(|p| p.starts_with(what)).count();
+        r.runner.send(&boss, "guarded").unwrap();
+        assert!(until(|| r.runner.is_running(boss.id) && r.store.session(boss.id).unwrap().status == SessionStatus::Waiting).await);
+        let question = r
+            .store
+            .messages(boss.id, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|m| match m.entry {
+                Entry::Question { id, .. } => Some(id),
+                _ => None,
+            })
+            .unwrap();
+        r.runner.tell(&boss, "check_in about a worker", Origin::new("check_in", Some(r.worker.id))).unwrap();
+        assert!(until(|| count("permit: still open") == 1).await, "{:?}", seen.lock().unwrap());
+        assert!(until(|| !r.runner.is_running(boss.id)).await);
+        r.runner.answer(boss.id, &question, vec!["Allow once".into()]).unwrap();
+        assert!(until(|| seen.lock().unwrap().iter().any(|p| p.contains("The user answered your question"))).await);
+        assert!(until(|| !r.runner.is_running(boss.id)).await);
+        r.runner.send(&r.store.session(boss.id).unwrap(), "guarded again").unwrap();
+        assert!(until(|| count("permit: Allow once") == 1).await, "{:?}", seen.lock().unwrap());
+        assert!(until(|| !r.runner.is_running(boss.id)).await);
+        r.runner.send(&r.store.session(boss.id).unwrap(), "guarded once more").unwrap();
+        assert!(until(|| r.store.session(boss.id).unwrap().status == SessionStatus::Waiting).await, "the yes was used twice");
+    }
+
+    #[tokio::test]
+    async fn a_restart_closes_a_detached_card_and_tells_the_supervisor() {
+        let seen: Arc<Mutex<Vec<String>>> = Default::default();
+        let r = rig(Box::new(Carder(seen.clone())), false);
+        let tree = r.store.main_worktree(r.boss.project_id).unwrap();
+        let boss = r.store.add_session(tree.id, "carder", "sup", None, None).unwrap();
+        r.runner.send(&boss, "restart").unwrap();
+        assert!(until(|| !r.runner.open_approvals().is_empty()).await, "no card");
+        r.runner.tell(&boss, "check_in about a worker", Origin::new("check_in", Some(r.worker.id))).unwrap();
+        assert!(until(|| seen.lock().unwrap().iter().any(|p| p.contains("still open"))).await);
+        assert!(until(|| !r.runner.is_running(boss.id)).await);
+        r.runner.drain(Duration::from_secs(5), None).await;
+        assert!(until(|| r.runner.open_approvals().is_empty()).await, "the card outlived the drain");
+        let told = r.store.deferred(boss.id).unwrap();
+        assert!(told.iter().any(|d| format!("{d:?}").contains("closed this card")), "{told:?}");
     }
 
     fn boss_was_told(r: &Rig) -> Vec<String> {
