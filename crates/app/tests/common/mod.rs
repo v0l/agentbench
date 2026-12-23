@@ -317,7 +317,10 @@ fn rig_model_full(
             .await;
         });
     }
-    Rig { url: addr.to_string(), store, _dir: dir, _rt: rt }
+    let url = addr.to_string();
+    let (status, _) = http(&url, "GET", "/api/health", "");
+    assert!(status > 0, "the server never answered");
+    Rig { url, store, _dir: dir, _rt: rt }
 }
 
 static UI_LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();

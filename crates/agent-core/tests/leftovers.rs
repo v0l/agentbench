@@ -12,11 +12,19 @@ static OTHER: LazyLock<String> = LazyLock::new(|| format!("ableftB{}", std::proc
 
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn guard() -> Option<(std::sync::MutexGuard<'static, ()>, scope::TrackedUnits)> {
+struct Slices;
+
+impl Drop for Slices {
+    fn drop(&mut self) {
+        let _ = Command::new("systemctl").args(["--user", "stop", &format!("{}.slice", *ROOT), &format!("{}.slice", *OTHER)]).status();
+    }
+}
+
+fn guard() -> Option<(std::sync::MutexGuard<'static, ()>, scope::TrackedUnits, Slices)> {
     if !scope::available() {
         return None;
     }
-    Some((SERIAL.lock().unwrap_or_else(|e| e.into_inner()), scope::tracked_units()))
+    Some((SERIAL.lock().unwrap_or_else(|e| e.into_inner()), scope::tracked_units(), Slices))
 }
 
 fn alive(pid: u32) -> bool {

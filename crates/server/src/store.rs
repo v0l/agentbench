@@ -5637,13 +5637,13 @@ mod tests {
         let id = s
             .outbox_insert(&NewOutbox {
                 project_id: p.id,
-                kind: "comment".into(),
-                payload: "{}".into(),
-                status: "pending".into(),
-                asked_by: "user".into(),
+                kind: "comment",
+                payload: "{}",
+                status: "pending",
+                asked_by: "user",
                 trusted: true,
                 number: 1,
-                text: "hi".into(),
+                text: "hi",
             })
             .unwrap();
         moved("a new row");
