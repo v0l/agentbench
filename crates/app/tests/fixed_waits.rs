@@ -237,6 +237,14 @@ fn no_poll_runs_to_the_ceiling_without_a_way_out() {
 }
 
 #[test]
+fn a_hang_guard_fires_before_nextest_kills_the_test() {
+    use agent_core::testing::{NEXTEST_PERIOD_SECS, NEXTEST_PERIODS};
+    let config = include_str!("../../../.config/nextest.toml");
+    let kill = format!("slow-timeout = {{ period = \"{NEXTEST_PERIOD_SECS}s\", terminate-after = {NEXTEST_PERIODS},");
+    assert_eq!(config.matches(&kill).count(), config.matches("slow-timeout").count(), "{config}");
+}
+
+#[test]
 fn the_scan_flags_sleeps_and_counted_polls() {
     let slept = "sleep(Duration::from_millis(100)).await;\nassert_eq!(title, \"t\");\nsleep(Duration::from_millis(100));\nassert!(!done);\nsleep(Duration::from_millis(100));\nassert!(seen.is_empty());\n";
     assert_eq!(fixed_sleep_then_expect(slept), vec![2]);

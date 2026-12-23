@@ -1394,9 +1394,8 @@ mod tests {
     fn merge_branch_finishes_unsigned_when_the_signing_program_waits() {
         let dir = tempfile::tempdir().unwrap();
         let repo = signing_repo(dir.path());
-        let started = std::time::Instant::now();
         merge_branch(&repo, "feat").unwrap();
-        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
+        assert!(!dir.path().join("gpg-started").exists(), "the merge asked for a signature");
         assert!(is_merged(&repo, "feat"));
     }
 
@@ -1407,11 +1406,10 @@ mod tests {
         let repo = signing_repo(dir.path());
         let absent = dir.path().join("no-such-gpg-connect-agent");
         unsafe { std::env::set_var("AGENTBENCH_GPG_CONNECT_AGENT", &absent) };
-        let started = std::time::Instant::now();
         let merged = merge_branch_signing(&repo, "feat", true);
         unsafe { std::env::remove_var("AGENTBENCH_GPG_CONNECT_AGENT") };
         merged.unwrap();
-        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
+        assert!(!dir.path().join("gpg-started").exists(), "signing was tried with no cached key");
     }
 
     #[cfg(unix)]
@@ -1421,6 +1419,7 @@ mod tests {
         let repo = signing_repo(dir.path());
         std::fs::write(repo.join("c"), "x").unwrap();
         commit_paths(&repo, "add c", &[], false).unwrap();
+        assert!(!dir.path().join("gpg-started").exists(), "the commit asked for a signature");
     }
 
     #[test]

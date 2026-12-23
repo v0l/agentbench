@@ -88,14 +88,14 @@ fn client(url: String) -> (Client, Receiver<()>) {
     (c, rx)
 }
 
-fn replies(c: &mut Client, woke: &Receiver<()>, within: Duration) -> Vec<Reply> {
+fn replies(c: &mut Client, woke: &Receiver<()>) -> Vec<Reply> {
     let start = Instant::now();
     loop {
         let got = c.poll();
         if !got.is_empty() {
             return got;
         }
-        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "no reply at all in {within:?}");
+        assert!(start.elapsed() < agent_core::testing::LOADED_CEILING, "no reply at all");
         let _ = woke.recv_timeout(Duration::from_millis(50));
     }
 }
@@ -114,7 +114,7 @@ fn a_reply_slower_than_any_patience_is_delivered_not_offline() {
     let (c, woke) = client(serve(Behaviour::Delay(Duration::from_millis(1500))));
     let mut c = c.with_watch_wait(0);
     ask(&mut c);
-    let got = replies(&mut c, &woke, Duration::from_secs(10));
+    let got = replies(&mut c, &woke);
     assert!(matches!(got.as_slice(), [Reply::Messages(_, rows)] if rows.is_empty()), "{}", describe(&got));
     let lines = CAPTURE.0.lock().unwrap().clone();
     let line = lines.iter().find(|l| l.contains("slow reply")).expect("a slow reply line");
@@ -126,7 +126,7 @@ fn a_reply_slower_than_any_patience_is_delivered_not_offline() {
 fn a_body_that_arrives_slowly_in_chunks_is_delivered_whole() {
     let (mut c, woke) = client(serve(Behaviour::Chunks(Duration::from_millis(400))));
     ask(&mut c);
-    let got = replies(&mut c, &woke, Duration::from_secs(10));
+    let got = replies(&mut c, &woke);
     assert!(matches!(got.as_slice(), [Reply::Messages(_, rows)] if rows.is_empty()), "{}", describe(&got));
 }
 
@@ -156,7 +156,7 @@ fn every_real_transport_failure_is_still_offline() {
     for (name, url) in cases {
         let (mut c, woke) = client(url);
         ask(&mut c);
-        let got = replies(&mut c, &woke, Duration::from_secs(10));
+        let got = replies(&mut c, &woke);
         assert!(got.iter().all(is_offline), "{name}: {}", describe(&got));
     }
 }
@@ -165,7 +165,7 @@ fn every_real_transport_failure_is_still_offline() {
 fn a_refused_token_still_says_so() {
     let (mut c, woke) = client(serve(Behaviour::Unauthorized));
     ask(&mut c);
-    let got = replies(&mut c, &woke, Duration::from_secs(10));
+    let got = replies(&mut c, &woke);
     assert!(
         matches!(got.as_slice(), [Reply::LoadFailed(_, _, e, true)] if e == "the server refused the token"),
         "{}",
@@ -182,7 +182,7 @@ fn a_send_to_a_dead_server_is_flagged_offline_and_a_401_is_not_a_reset() {
     let (mut c, woke) = client(refused);
     let body = agentbench_core::SendMessage { text: "hi".into(), attachments: Vec::new(), voice: false, reply_to: None, client_id: Some("c1".into()) };
     c.submit(agentbench_core::SessionId::default(), &body);
-    let got = replies(&mut c, &woke, Duration::from_secs(10));
+    let got = replies(&mut c, &woke);
     assert!(matches!(got.as_slice(), [Reply::SendFailed(_, _, _, true)]), "{}", describe(&got));
 }
 
@@ -243,7 +243,7 @@ fn a_peer_that_vanishes_is_reported_dead_by_the_os() {
     assert!(c.poll().is_empty());
     let started = Instant::now();
     assert!(std::process::Command::new("ip").args(["link", "set", "lo", "down"]).status().unwrap().success());
-    let got = replies(&mut c, &woke, Duration::from_secs(300));
+    let got = replies(&mut c, &woke);
     println!("the OS reported the dead peer after {:?}: {}", started.elapsed(), describe(&got));
     assert!(got.iter().all(is_offline), "{}", describe(&got));
 }

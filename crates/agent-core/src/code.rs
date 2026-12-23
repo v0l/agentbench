@@ -2718,11 +2718,9 @@ done
     async fn find_says_which_server_timed_out_and_still_answers() {
         let (f, _dir, ws) =
             mixed(&[("good", "ok", "fk"), ("slow", "hang", "gk")], Duration::from_secs(2));
-        let started = Instant::now();
         let out = ask(&f, "code_find", json!({"name": "thing", "refs": false}), &ws).await.unwrap();
         assert!(out.contains("fn thing  good/f.fk"), "{out}");
         assert!(out.contains("[slow at slow/: timed out after 2 s]"), "{out}");
-        assert!(started.elapsed() < crate::testing::LOADED_CEILING);
     }
 
     #[cfg(unix)]

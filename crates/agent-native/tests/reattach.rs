@@ -154,7 +154,7 @@ async fn a_node_kills_what_it_kept_when_nobody_comes_back_within_the_hold() {
         async move { node.link(far).await }
     });
     let host = RemoteHost::new("loopback", primary);
-    let handle = host.job_start(&place(dir.path()), "sleep 30", Limits::default(), Shell::Posix).await.unwrap();
+    let handle = host.job_start(&place(dir.path()), "sleep 600", Limits::default(), Shell::Posix).await.unwrap();
     assert!(handle.starts_with("job-"));
     assert_eq!(node.kept(), 1);
     host.drop_link();

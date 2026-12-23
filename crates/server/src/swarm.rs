@@ -666,7 +666,7 @@ mod tests {
 
     #[tokio::test]
     async fn children_past_the_worker_cap_are_refused_and_leave_no_worktree() {
-        let r = rig("cat >/dev/null; sleep 30");
+        let r = rig("cat >/dev/null; sleep 600");
         r.store.set_setting("autopilot_cap", "2").unwrap();
         let out = r.call("start_children", three()).unwrap();
         assert_eq!(ids(&out).len(), 2, "{out}");

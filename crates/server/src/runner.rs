@@ -3967,7 +3967,7 @@ mod tests {
     async fn interrupt_kills_the_whole_process_group() {
         let marker = format!("/tmp/agentbench-test-{}", uuid::Uuid::new_v4());
         let script =
-            format!(r#"echo '{{"text":"working"}}'; (sleep 30; touch {marker}) & sleep 30"#);
+            format!(r#"echo '{{"text":"working"}}'; (sleep 600; touch {marker}) & sleep 600"#);
         let (runner, s) = setup(script_agent("slow", &script));
         runner.send(&s, "x").unwrap();
         assert!(until(|| !runner.store().messages(s.id, 0).unwrap().iter().all(|m| matches!(m.entry, Entry::User { .. }))).await);
@@ -3982,7 +3982,7 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_hands_back_the_queued_messages_instead_of_dropping_them() {
-        let (runner, s) = setup(script_agent("slow", r#"echo '{"text":"working"}'; sleep 30"#));
+        let (runner, s) = setup(script_agent("slow", r#"echo '{"text":"working"}'; sleep 600"#));
         runner.send(&s, "go").unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         runner.send(&s, "then this").unwrap();
@@ -4008,7 +4008,7 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_gives_back_the_client_ids_of_the_dropped_messages_and_links_them_to_a_row() {
-        let (runner, s) = setup(script_agent("slow", r#"echo '{"text":"working"}'; sleep 30"#));
+        let (runner, s) = setup(script_agent("slow", r#"echo '{"text":"working"}'; sleep 600"#));
         runner.send(&s, "go").unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         runner.send_reply(&s, "that pve node is hot", &[], false, None, Some("c-1")).unwrap();
@@ -4028,7 +4028,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_queued_message_the_turn_never_read_is_reported_not_sent_under_its_id() {
-        let (runner, s) = setup(script_agent("slow", r#"echo '{"text":"working"}'; sleep 30"#));
+        let (runner, s) = setup(script_agent("slow", r#"echo '{"text":"working"}'; sleep 600"#));
         runner.send(&s, "go").unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         runner.send_reply(&s, "that pve node is hot", &[], false, None, Some("c-1")).unwrap();
@@ -6258,7 +6258,7 @@ mod tests {
         if parented {
             store.set_parent(worker.id, Some(boss.id)).unwrap();
         }
-        let runner = Runner::new(store.clone(), vec![agent, script_agent("idle", "read p; sleep 30")]);
+        let runner = Runner::new(store.clone(), vec![agent, script_agent("idle", "read p; sleep 600")]);
         Rig { runner, store, boss, worker, _dir: dir }
     }
 

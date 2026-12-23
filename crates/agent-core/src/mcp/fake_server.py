@@ -20,7 +20,7 @@ PAGE_ONE = [
 PAGE_TWO = [
     {"name": "shot", "description": "A tiny picture.", "inputSchema": {"type": "object"}},
     {"name": "fail", "description": "Always fails.", "inputSchema": {"type": "object"}},
-    {"name": "slow", "description": "Takes a minute.", "inputSchema": {"type": "object"}},
+    {"name": "slow", "description": "Takes ten minutes.", "inputSchema": {"type": "object"}},
     {"name": "die", "description": "Exits at once.", "inputSchema": {"type": "object"}},
     {"name": "env", "description": "Says FAKE_MCP_VAR.", "inputSchema": {"type": "object"}},
 ]
@@ -84,7 +84,7 @@ while True:
         elif name == "fail":
             answer(id, {"content": [{"type": "text", "text": "the board is missing"}], "isError": True})
         elif name == "slow":
-            time.sleep(60)
+            time.sleep(600)
             answer(id, text("late"))
         elif name == "die":
             sys.stderr.write("fake: out of memory\n")

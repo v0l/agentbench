@@ -779,7 +779,7 @@ mod tests {
         let jobs = Jobs::default();
         let dir = tempfile::tempdir().unwrap();
         let stop = CancellationToken::new();
-        let cmd = "python3 -c 'b = bytearray(300 << 20); import time; time.sleep(3)'; sleep 30";
+        let cmd = "python3 -c 'b = bytearray(300 << 20); import time; time.sleep(3)'; sleep 600";
         let limits = Limits { memory_mb: Some(64) };
         let h = jobs.start_limited(SID, dir.path(), cmd, &open(), limits).unwrap();
         let out = jobs
@@ -812,7 +812,7 @@ mod tests {
         let jobs = Jobs::default();
         let dir = tempfile::tempdir().unwrap();
         let stop = CancellationToken::new();
-        let cmd = "sleep 30 >/dev/null 2>&1 & echo pid=$!; kill -TERM $$";
+        let cmd = "sleep 600 >/dev/null 2>&1 & echo pid=$!; kill -TERM $$";
         let h = jobs.start(SID, dir.path(), cmd, &open()).unwrap();
         let out = jobs
             .output_until(SID, &h, Duration::from_secs(30), Some(&Until::Exit), &stop)
@@ -873,7 +873,7 @@ mod tests {
         let jobs = Jobs::default();
         let dir = tempfile::tempdir().unwrap();
         let stop = CancellationToken::new();
-        let h = jobs.start(SID, dir.path(), "echo up; sleep 30", &open()).unwrap();
+        let h = jobs.start(SID, dir.path(), "echo up; sleep 600", &open()).unwrap();
         assert_eq!(h, "job-1");
         let first = jobs.output(SID, &h, Duration::from_secs(5), &stop).await.unwrap();
         assert!(first.contains("up") && first.contains("still running"), "{first}");
@@ -906,12 +906,12 @@ mod tests {
         let jobs = Jobs::default();
         let dir = tempfile::tempdir().unwrap();
         let stop = CancellationToken::new();
-        let cmd = "echo compiling; sleep 1; echo more; sleep 1; echo 'test result: FAILED'; sleep 30";
+        let cmd = "echo compiling; sleep 1; echo more; sleep 1; echo 'test result: FAILED'; sleep 600";
         let h = jobs.start(SID, dir.path(), cmd, &open()).unwrap();
         let until = Until::pattern("test result:|panicked").unwrap();
         let began = Instant::now();
         let out = jobs
-            .output_until(SID, &h, Duration::from_secs(60), Some(&until), &stop)
+            .output_until(SID, &h, Duration::from_secs(600), Some(&until), &stop)
             .await
             .unwrap();
         assert!(out.contains("test result: FAILED") && out.contains("still running"), "{out}");
@@ -940,7 +940,7 @@ mod tests {
         let jobs = Jobs::default();
         let dir = tempfile::tempdir().unwrap();
         let stop = CancellationToken::new();
-        let h = jobs.start(SID, dir.path(), "sleep 30", &open()).unwrap();
+        let h = jobs.start(SID, dir.path(), "sleep 600", &open()).unwrap();
         let canceller = stop.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -977,7 +977,7 @@ mod tests {
         let jobs = Jobs::default();
         let dir = tempfile::tempdir().unwrap();
         let stop = CancellationToken::new();
-        let h = jobs.start(SID, dir.path(), "echo up; sleep 30", &open()).unwrap();
+        let h = jobs.start(SID, dir.path(), "echo up; sleep 600", &open()).unwrap();
         jobs.output(SID, &h, Duration::from_secs(5), &stop).await.unwrap();
         let seen = jobs.snapshot(SID);
         assert_eq!(seen.len(), 1);
@@ -1010,8 +1010,8 @@ mod tests {
         let jobs = Jobs::default();
         let dir = tempfile::tempdir().unwrap();
         let stop = CancellationToken::new();
-        let a = jobs.start(SID, dir.path(), "sleep 30", &open()).unwrap();
-        let b = jobs.start(SID, dir.path(), "sleep 30", &open()).unwrap();
+        let a = jobs.start(SID, dir.path(), "sleep 600", &open()).unwrap();
+        let b = jobs.start(SID, dir.path(), "sleep 600", &open()).unwrap();
         jobs.kill_all(SID).await;
         for h in [a, b] {
             let out = jobs.output(SID, &h, Duration::from_secs(2), &stop).await.unwrap();
@@ -1023,7 +1023,7 @@ mod tests {
     async fn jobs_belong_to_their_session() {
         let jobs = Jobs::default();
         let dir = tempfile::tempdir().unwrap();
-        let h = jobs.start(SID, dir.path(), "sleep 30", &open()).unwrap();
+        let h = jobs.start(SID, dir.path(), "sleep 600", &open()).unwrap();
         let other = "chat-2";
         let stop = CancellationToken::new();
         assert!(jobs.output(other, &h, Duration::ZERO, &stop).await.is_err());

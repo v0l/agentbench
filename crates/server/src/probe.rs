@@ -430,7 +430,7 @@ mod tests {
     fn a_probe_that_runs_past_its_deadline_falls_back_without_blocking() {
         let started = Instant::now();
         let got = within(Duration::from_millis(100), || {
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(Duration::from_secs(600));
             1
         });
         assert_eq!(got, None);

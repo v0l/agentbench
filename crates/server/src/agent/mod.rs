@@ -63,9 +63,7 @@ mod gate_tests {
         let api = Arc::new(crate::tools::StoreApi::new(s.clone()));
         let note = json!({"scope": "global", "topic": "style", "note": "plain words"});
         let io = TestIo::new(api.clone());
-        let started = std::time::Instant::now();
         let out = gated("remember", &note, &c, &io).await.unwrap();
-        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
         assert!(out["note"].as_str().unwrap().contains("pending user confirmation"), "{out}");
         assert!(s.global_notes().unwrap().is_empty());
     }

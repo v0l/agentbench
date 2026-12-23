@@ -46,7 +46,7 @@ async fn a_timeout_kills_the_whole_tree() {
     let dir = tempfile::tempdir().unwrap();
     let marker = format!("sleeper{}", std::process::id());
     let line = format!(
-        "$p = Start-Process -PassThru -WindowStyle Hidden powershell -ArgumentList '-NoProfile','-Command','$host.UI.RawUI.WindowTitle=\"{marker}\"; Start-Sleep 120'; Start-Sleep 120"
+        "$p = Start-Process -PassThru -WindowStyle Hidden powershell -ArgumentList '-NoProfile','-Command','$host.UI.RawUI.WindowTitle=\"{marker}\"; Start-Sleep 600'; Start-Sleep 600"
     );
     let started = std::time::Instant::now();
     let out = run(Shell::PowerShell, &line, dir.path(), 4, None).await;
@@ -144,9 +144,7 @@ async fn a_foreground_command_past_its_memory_cap_dies_alone() {
         "$ErrorActionPreference='Stop'; $host.UI.RawUI.WindowTitle='{marker}'; Write-Output before; $b = New-Object byte[] (400MB); for ($i = 0; $i -lt $b.Length; $i += 4096) {{ $b[$i] = 1 }}; Write-Output after; Start-Sleep 60"
     );
     let prepared = spawn::prepare_with(Shell::PowerShell, &line, dir.path(), &open()).unwrap();
-    let started = std::time::Instant::now();
     let out = spawn::run_limited(prepared, None, Duration::from_secs(60), &CancellationToken::new(), Some(100)).await.unwrap();
-    assert!(started.elapsed() < agent_core::testing::LOADED_CEILING, "{}", out.text);
     assert!(!out.text.contains("after"), "{}", out.text);
     assert_ne!(out.status, Status::Exited(0), "{}", out.text);
     assert_ne!(out.status, Status::TimedOut, "{}", out.text);

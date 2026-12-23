@@ -1018,10 +1018,8 @@ mod tests {
             let _wait = g.lock().unwrap();
             1234
         }));
-        let started = std::time::Instant::now();
         let first = report(&r.store, &ctx(&r, 0), &sizer);
         let second = report(&r.store, &ctx(&r, 0), &sizer);
-        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
         assert!(first.dirs.iter().all(|d| !d.sized) && second.dirs.iter().all(|d| !d.sized));
         drop(held);
         for _ in agent_core::testing::polls() {

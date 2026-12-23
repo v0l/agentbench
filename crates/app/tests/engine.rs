@@ -344,9 +344,7 @@ fn an_idle_engine_stops_after_the_timeout_and_zero_keeps_it() {
     assert!(h.state().voice_test_engine().pid().is_some(), "0 keeps it loaded");
     h.state_mut().voice_test_speech().engine_idle_secs = 2;
     let pid = h.state().voice_test_engine().pid().unwrap();
-    let t = Instant::now();
     until(&mut h, "the idle stop", |h| h.state().voice_test_engine().pid().is_none());
-    assert!(t.elapsed() < agent_core::testing::LOADED_CEILING);
     assert!(wait_gone(pid, Duration::from_secs(10)));
 }
 

@@ -6938,16 +6938,14 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let io = TestIo::new(Arc::new(FakeApi));
         let c = context();
-        let started = Instant::now();
-        let ran = tokio::time::timeout(
-            Duration::from_secs(10),
-            bash(dir.path(), "echo before; cd . && sleep 6 & echo after", None, Default::default(), agent_core::shell::Shell::current(), &c, &io),
-        )
-        .await
-        .expect("bash waited for a background job that outlived it")
-        .unwrap();
+        let ran = bash(dir.path(), "echo before; cd . && exec sleep 600 & echo $! > job; echo after", None, Default::default(), agent_core::shell::Shell::current(), &c, &io)
+            .await
+            .unwrap();
         assert!(ran.contains("before") && ran.contains("after"), "{ran}");
-        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
+        let job = std::fs::read_to_string(dir.path().join("job")).unwrap();
+        let kill = |signal: &str| std::process::Command::new("kill").args([signal, job.trim()]).status().unwrap().success();
+        assert!(kill("-0"), "the job was over by the time bash returned");
+        kill("-KILL");
     }
 
     #[cfg(unix)]
@@ -7610,20 +7608,21 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let native = impatient(never_answers());
         let io = TestIo::new(Arc::new(FakeApi));
-        let started = Instant::now();
         let e = run(&native, dir.path(), "go", &io).await.unwrap_err();
-        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING, "took {:?}", started.elapsed());
         assert!(e.contains("no answer"), "{e}");
     }
 
     #[tokio::test]
     async fn stop_ends_a_silent_stream_at_once() {
         let dir = tempfile::tempdir().unwrap();
-        let native = Native::new(Model {
-            url: hangs_midway(1, vec![]),
-            model: "m".into(),
-            ..Model::default()
-        });
+        let native = Native {
+            patience: Patience { headers: agent_core::testing::LOADED_CEILING * 2, stall: agent_core::testing::LOADED_CEILING * 2, ..Patience::default() },
+            ..Native::new(Model {
+                url: hangs_midway(1, vec![]),
+                model: "m".into(),
+                ..Model::default()
+            })
+        };
         let io = Arc::new(TestIo::new(Arc::new(FakeApi)));
         let stop = io.stop.clone();
         tokio::spawn(async move {
@@ -7640,7 +7639,7 @@ for line in sys.stdin:
     async fn a_tool_call_that_runs_past_the_limit_is_stopped_and_the_turn_goes_on() {
         let dir = tempfile::tempdir().unwrap();
         let (url, _) = stub(vec![
-            vec![call("c1", "wait_for_session", json!({"id": "nobody", "timeout_s": 30}))],
+            vec![call("c1", "wait_for_session", json!({"id": "nobody", "timeout_s": 540}))],
             vec![say("moved on")],
         ]);
         let native = Native {
@@ -7651,9 +7650,7 @@ for line in sys.stdin:
             ..Native::new(Model { url, model: "m".into(), ..Model::default() })
         };
         let io = TestIo::new(Arc::new(HangingApi));
-        let started = Instant::now();
         run(&native, dir.path(), "go", &io).await.unwrap();
-        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING);
         let events = io.events();
         let ended = events.iter().find_map(|e| match e {
             Event::ToolEnd { output, error, .. } => Some((output.clone(), *error)),

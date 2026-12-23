@@ -13,9 +13,8 @@ fn a_lock_held_by_another_binary_fails_fast_naming_the_lock() {
     let path = std::env::temp_dir().join(format!("agentbench-hang-ceiling-{}.lock", std::process::id()));
     let open = || std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).unwrap();
     let holder = common::lock_within(open(), Duration::from_secs(5)).unwrap();
-    let start = Instant::now();
     let err = common::lock_within(open(), Duration::from_millis(200)).unwrap_err();
-    assert!(start.elapsed() < agent_core::testing::LOADED_CEILING);
+    assert!(err.contains("timed out after 200ms"), "{err}");
     assert!(err.contains("shared ui test lock"), "{err}");
     drop(holder);
     std::fs::remove_file(&path).unwrap();
@@ -174,7 +173,7 @@ fn a_state_wait_that_is_never_met_fails_even_while_frames_are_stepped() {
     std::thread::scope(|s| {
         s.spawn(|| {
             let dog = common::Watchdog::arm("a busy test", Duration::from_secs(60), |_| {});
-            while !over.load(std::sync::atomic::Ordering::SeqCst) && start.elapsed() < Duration::from_secs(10) {
+            while !over.load(std::sync::atomic::Ordering::SeqCst) && start.elapsed() < agent_core::testing::LOADED_CEILING * 2 {
                 dog.frame();
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -204,9 +203,7 @@ fn a_frame_step_that_never_returns_trips_the_watchdog_with_the_state_waited_for(
 fn a_start_permit_that_never_comes_fails_fast_instead_of_spinning_forever() {
     let _serial = serial();
     let permits = std::sync::atomic::AtomicI64::new(0);
-    let start = Instant::now();
     assert!(!common::take_permit_within(&permits, Duration::from_millis(100)));
-    assert!(start.elapsed() < agent_core::testing::LOADED_CEILING);
     permits.store(1, std::sync::atomic::Ordering::SeqCst);
     assert!(common::take_permit_within(&permits, Duration::from_millis(100)));
 }

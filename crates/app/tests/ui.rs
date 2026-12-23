@@ -2618,7 +2618,7 @@ fn escape_stops_the_agent_working_in_the_open_chat() {
         name: "slow".into(),
         label: None,
         program: PathBuf::from("sh"),
-        args: vec!["-c".into(), "read p; sleep 60".into()],
+        args: vec!["-c".into(), "read p; sleep 600".into()],
         resume_args: vec![],
         model_args: vec![],
         prompt_on_stdin: true,

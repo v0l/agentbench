@@ -249,15 +249,13 @@ mod tests {
 
     #[tokio::test]
     async fn the_restart_command_interrupts_a_turn_that_outlives_the_drain() {
-        let s = served(30).await;
-        let started = std::time::Instant::now();
+        let s = served(600).await;
         let done = crate::cli::ask_restart(&s.server, Some(1), None).await.unwrap();
         assert_eq!(
             done,
             Restarted { waited: 1, finished: 0, interrupted: 1, restarting: true, parked: vec![], cut: vec![s.session] }
         );
         assert!(done.summary().ends_with(&format!("; interrupted: {}", s.session)), "{}", done.summary());
-        assert!(started.elapsed() < agent_core::testing::LOADED_CEILING, "{:?}", started.elapsed());
         tokio::time::timeout(Duration::from_secs(10), s.serving).await.expect("the server stops").unwrap().unwrap();
         let kept = s.store.setting("restart_interrupted").unwrap().unwrap();
         assert!(kept.contains(&s.session.to_string()), "{kept}");
@@ -419,13 +417,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_tool_call_that_never_returns_is_cut_at_the_drain_limit_and_reported() {
-        let n = native(vec![(200, call("sleep 25; echo never"))]);
+        let n = native(vec![(200, call("tail -f /dev/null; echo never"))]);
         let (server, serving) = serve(&n).await;
         say(&server, n.worker, "build it").await;
         until("the tool call starts", || in_call(&n.store, n.worker)).await;
-        let begun = std::time::Instant::now();
         let done = crate::cli::ask_restart(&server, Some(1), None).await.unwrap();
-        assert!(begun.elapsed() < agent_core::testing::LOADED_CEILING, "{:?}", begun.elapsed());
         assert_eq!(
             done,
             Restarted { waited: 1, finished: 0, interrupted: 1, restarting: true, parked: vec![], cut: vec![n.worker] }

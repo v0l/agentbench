@@ -270,7 +270,7 @@ async fn cancel_leaves_no_process_in_the_group() {
         .bash(
             &at(dir.path()),
             "echo $$; sleep 1000 & sleep 1000 & sleep 1000",
-            Duration::from_secs(60),
+            Duration::from_secs(1200),
             Limits::default(),
             Shell::Posix,
             &move |c: Chunk| {

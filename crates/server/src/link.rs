@@ -728,7 +728,7 @@ pub(crate) mod tests {
         assert!(until(|| links.remote(w.node_id).is_some()).await);
         let at = agent_native::Place { session: Default::default(), root: dir.path().to_path_buf(), env: Vec::new() };
         let remote = links.remote(w.node_id).unwrap();
-        let handle = remote.job_start(&at, "echo started; sleep 30", Default::default(), shell()).await.unwrap();
+        let handle = remote.job_start(&at, "echo started; sleep 600", Default::default(), shell()).await.unwrap();
 
         first.abort();
         let ended = tokio::time::timeout(Duration::from_secs(5), beating).await.expect("the node noticed").unwrap();
@@ -785,7 +785,7 @@ pub(crate) mod tests {
         assert!(until(|| links.remote(w.node_id).is_some()).await);
         let at = agent_native::Place { session: "00000000-0000-4000-8000-0000000000cc".parse().unwrap(), root: dir.path().to_path_buf(), env: Vec::new() };
         let remote = links.remote(w.node_id).unwrap();
-        let handle = remote.job_start(&at, "sleep 30", Default::default(), shell()).await.unwrap();
+        let handle = remote.job_start(&at, "sleep 600", Default::default(), shell()).await.unwrap();
         assert!(until(|| futures_util::FutureExt::now_or_never(remote.jobs(at.session)).is_some_and(|j| j.iter().any(|j| j.running))).await);
         first.abort();
         let _ = tokio::time::timeout(Duration::from_secs(5), beating).await;

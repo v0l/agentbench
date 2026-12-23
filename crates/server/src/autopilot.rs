@@ -3796,7 +3796,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_session_waiting_on_the_provider_is_neither_nudged_nor_stopped_and_is_resumed_when_it_answers() {
-        let r = rig(r#"read p; sleep 30"#);
+        let r = rig(r#"read p; sleep 600"#);
         let a = todo(&r, "a", 0, &[]);
         on(&r);
         r.ap.tick();
@@ -6169,7 +6169,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_running_session_and_an_answer_comment_start_and_send_nothing_extra() {
-        let (r, a, sid) = finished_worker(r#"read p; case "$p" in *hold*) sleep 30;; *) echo '{"text":"Which vendor key should I use?"}';; esac"#).await;
+        let (r, a, sid) = finished_worker(r#"read p; case "$p" in *hold*) sleep 600;; *) echo '{"text":"Which vendor key should I use?"}';; esac"#).await;
         r.ap.tick();
         judge(&r, sid, "waiting_on_user", None).unwrap();
         r.ap.tick();
@@ -6586,7 +6586,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_session_that_only_reads_is_stuck_even_though_it_is_not_silent() {
-        let r = rig(r#"read p; sleep 30"#);
+        let r = rig(r#"read p; sleep 600"#);
         let a = todo(&r, "a", 0, &[]);
         on(&r);
         r.ap.tick();
@@ -6602,7 +6602,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_released_session_is_neither_nudged_nor_stopped_and_keeps_its_issue_state() {
-        let r = rig(r#"read p; sleep 30"#);
+        let r = rig(r#"read p; sleep 600"#);
         let a = todo(&r, "a", 0, &[]);
         on(&r);
         r.ap.tick();
@@ -6662,7 +6662,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_silent_session_is_nudged_then_stopped_and_the_issue_returns_to_todo() {
-        let r = rig(r#"read p; sleep 30"#);
+        let r = rig(r#"read p; sleep 600"#);
         let a = todo(&r, "a", 0, &[]);
         on(&r);
         r.ap.tick();
@@ -7259,7 +7259,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn start_session_on_an_issue_the_autopilot_already_took_names_that_worker() {
-        let r = rig(r#"read p; sleep 30"#);
+        let r = rig(r#"read p; sleep 600"#);
         let a = todo(&r, "a", 0, &[]);
         on(&r);
         r.ap.tick();
@@ -7275,7 +7275,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_autopilot_does_not_start_a_second_worker_on_an_issue_the_supervisor_took() {
-        let r = rig(r#"read p; sleep 30"#);
+        let r = rig(r#"read p; sleep 600"#);
         let a = todo(&r, "a", 0, &[]);
         let sid = started_by_boss(&r, a).await;
         r.store.update_issue(a, &agentbench_core::IssuePatch { state: Some(IssueState::Todo), ..Default::default() }).unwrap();
@@ -7295,7 +7295,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_autopilot_does_not_start_a_worker_beside_a_user_session_on_the_issue() {
-        let r = rig(r#"read p; sleep 30"#);
+        let r = rig(r#"read p; sleep 600"#);
         let a = todo(&r, "a", 0, &[]);
         let mine = r
             .ap

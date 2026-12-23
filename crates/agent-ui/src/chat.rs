@@ -1018,9 +1018,10 @@ mod tests {
     fn a_stopped_chat_ends_without_waiting_for_the_server() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let url = format!("http://{}/v1", listener.local_addr().expect("an address"));
+        let (release, released) = std::sync::mpsc::channel::<()>();
         let hold = std::thread::spawn(move || {
             let held = listener.incoming().next();
-            std::thread::sleep(Duration::from_secs(3));
+            let _ = released.recv_timeout(agent_core::testing::LOADED_CEILING * 2);
             drop(held);
         });
         let (w, updates, _asks) = worker(url);
@@ -1040,6 +1041,7 @@ mod tests {
             })
             .collect();
         assert_eq!(faults, ["stopped"]);
+        drop(release);
         let _ = hold.join();
     }
 

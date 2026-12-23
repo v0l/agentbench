@@ -493,7 +493,7 @@ mod tests {
     #[tokio::test]
     async fn a_slow_command_is_killed_with_what_it_started() {
         let dir = tempfile::tempdir().unwrap();
-        let p = prepare("sleep 30 & sleep 30", dir.path(), &open()).unwrap();
+        let p = prepare("sleep 600 & sleep 600", dir.path(), &open()).unwrap();
         let started = std::time::Instant::now();
         let out =
             run(p, None, Duration::from_millis(300), &CancellationToken::new()).await.unwrap();
@@ -504,7 +504,7 @@ mod tests {
     #[tokio::test]
     async fn stopping_ends_the_command() {
         let dir = tempfile::tempdir().unwrap();
-        let p = prepare("sleep 30", dir.path(), &open()).unwrap();
+        let p = prepare("sleep 600", dir.path(), &open()).unwrap();
         let stop = CancellationToken::new();
         let later = stop.clone();
         tokio::spawn(async move {

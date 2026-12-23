@@ -470,6 +470,7 @@ struct Live {
     _child: Option<Child>,
     dir: Option<PathBuf>,
     used: Instant,
+    settle_max: Duration,
 }
 
 impl Drop for Live {
@@ -526,6 +527,7 @@ async fn attach(url: &str) -> Result<Live, String> {
         _child: None,
         dir: None,
         used: Instant::now(),
+        settle_max: SETTLE_MAX,
     })
 }
 
@@ -724,6 +726,7 @@ async fn start(chrome: &std::path::Path, dir: &std::path::Path) -> Result<Live, 
         _child: Some(child),
         dir: Some(dir.to_path_buf()),
         used: Instant::now(),
+        settle_max: SETTLE_MAX,
     })
 }
 
@@ -842,7 +845,7 @@ impl Live {
         tokio::time::sleep(Duration::from_millis(120)).await;
         let started = Instant::now();
         let mut calm: Option<Instant> = None;
-        while started.elapsed() < SETTLE_MAX {
+        while started.elapsed() < self.settle_max {
             let state = match self.eval(QUIET).await {
                 Ok(s) => s,
                 Err(e) if lost(&e) => return,
@@ -2027,6 +2030,8 @@ function later() { setTimeout(() => { document.body.insertAdjacentHTML('beforeen
         let (_dir, ws) = workspace_with(&[("clock.html", clock)]);
         let b = Browsers::default();
         act(&b, &ws, json!({"action": "goto", "url": "clock.html"})).await.unwrap();
+        let slot = b.slots.lock().unwrap().get("s1").unwrap().clone();
+        slot.lock().await.as_mut().unwrap().settle_max = agent_core::testing::LOADED_CEILING * 2;
         let started = Instant::now();
         act(&b, &ws, json!({"action": "snapshot"})).await.unwrap();
         assert!(started.elapsed() < agent_core::testing::LOADED_CEILING, "{:?}", started.elapsed());

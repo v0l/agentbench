@@ -25,7 +25,9 @@ pub mod skillset;
 pub mod spawn;
 pub mod todo;
 pub mod testing {
-    pub const LOADED_CEILING: std::time::Duration = std::time::Duration::from_secs(367);
+    pub const NEXTEST_PERIOD_SECS: u64 = 60;
+    pub const NEXTEST_PERIODS: u64 = 5;
+    pub const LOADED_CEILING: std::time::Duration = std::time::Duration::from_secs(NEXTEST_PERIOD_SECS * (NEXTEST_PERIODS - 1));
 
     pub fn polls() -> impl Iterator<Item = ()> {
         let began = std::time::Instant::now();
