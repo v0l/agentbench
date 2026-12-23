@@ -27,29 +27,9 @@ pub(super) async fn accept_proposal(
         return Ok(Json(decide_add_project(&api, id, true).await?));
     }
     for change in &proposal.changes {
-        match change {
-            agentbench_core::Change::Update { issue_id, patch } => {
-                let before = store.issue(*issue_id)?;
-                let mut issue = store.update_issue(*issue_id, patch)?;
-                if issue.state != before.state {
-                    issue = moved(&api, issue).await?;
-                }
-                let _ = issue;
-            }
-            agentbench_core::Change::Comment { issue_id, body } => {
-                store.add_comment(
-                    *issue_id,
-                    &NewComment { author: Some("triage".into()), body: body.clone() },
-                )?;
-            }
-            agentbench_core::Change::Create { issue } => {
-                store.add_issue(issue)?;
-            }
-            agentbench_core::Change::AddProject { .. } => {}
-            agentbench_core::Change::GlobalNote { topic, note } => {
-                store.set_global_note(topic, note)?;
-                crate::compact::after_write(&api.runner, crate::memory::Scope::Global);
-            }
+        if let agentbench_core::Change::GlobalNote { topic, note } = change {
+            store.set_global_note(topic, note)?;
+            crate::compact::after_write(&api.runner, crate::memory::Scope::Global);
         }
     }
     let decided = store.decide_proposal(id, agentbench_core::ProposalState::Accepted)?;

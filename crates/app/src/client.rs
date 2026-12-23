@@ -909,7 +909,7 @@ impl Client {
         self.act(Method::PATCH, "/api/autopilot", Some(patch), "");
     }
 
-    pub fn triage_decide(&mut self, id: Id, accept: bool) {
+    pub fn card_decide(&mut self, id: Id, accept: bool) {
         let verb = if accept { "accept" } else { "reject" };
         self.act::<()>(Method::POST, &format!("/api/triage/{id}/{verb}"), None, "");
     }
