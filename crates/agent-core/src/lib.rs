@@ -9,6 +9,7 @@ pub mod fds;
 pub mod grants;
 pub mod http;
 pub mod jobs;
+pub mod kill_reason;
 pub mod limits;
 pub mod local;
 pub mod lsp;
