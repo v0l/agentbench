@@ -4,6 +4,7 @@ use crate::agent::{
 use crate::store::{Deferred, Store, StoreError};
 use crate::titles::Titles;
 use agent_native::secrets::redact;
+use agentbench_core::notice::{COMPACT_PROMPT, SUMMARY_NOT_A_REPLY, compaction_dump};
 use agentbench_core::{
     Attachment, Entry, Id, NewSession, Place, Question, Session, SessionId, SessionStatus, Upload,
     branch_slug, issue_prompt,
@@ -2666,6 +2667,10 @@ impl Runner {
             self.changed.notify_waiters();
             return SessionStatus::Idle;
         }
+        if mode == Mode::Chat && result.is_ok() && !errored && sink.ends_with_a_summary() {
+            sink.entry(Entry::Error { text: SUMMARY_NOT_A_REPLY.into() });
+            return SessionStatus::Failed;
+        }
         match result {
             Ok(()) if !errored => SessionStatus::Idle,
             Ok(()) if misbehaving => SessionStatus::Idle,
@@ -2756,10 +2761,6 @@ fn file_name(name: &str) -> String {
 fn restart_note(at: i64) -> String {
     format!("{}{} UTC; continue where you left off.", agentbench_core::notice::RESTART_NOTE, &clock(at)[..5])
 }
-
-const COMPACT_PROMPT: &str = "Summarise this conversation so another agent can carry on from it without the transcript. \
-Keep: what the user asked for, decisions made and why, files changed, what is done, what is left, and anything you were about to do. \
-Be specific with file paths and names. Reply with the summary only, as markdown, no preamble.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -2879,6 +2880,10 @@ impl Sink {
             }
         }
         self.changed.notify_waiters();
+    }
+
+    fn ends_with_a_summary(&self) -> bool {
+        self.lock().text.as_ref().is_some_and(|(_, text)| compaction_dump(text))
     }
 
     fn flush(&self) {
@@ -6035,6 +6040,59 @@ mod tests {
                 assert_eq!(redact(&format!("X={value};")), format!("X=[redacted {}];", kind.label()), "{kind:?}");
             }
         }
+    }
+
+    struct Says(&'static str);
+
+    #[async_trait]
+    impl Agent for Says {
+        fn name(&self) -> &str {
+            "says"
+        }
+        fn label(&self) -> &str {
+            "Says"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            "test".into()
+        }
+        fn resumable(&self) -> bool {
+            false
+        }
+        async fn run(&self, _turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
+            io.emit(Event::Text { delta: self.0.into() });
+            io.emit(Event::Done);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cli_turn_whose_reply_is_compaction_text_is_failed() {
+        let (runner, s) = setup(Box::new(Says("<analysis>\nx\n</analysis>\n<summary>\ny\n</summary>")));
+        runner.send(&s, "go").unwrap();
+        assert_eq!(wait_idle(&runner, s.id).await.status, SessionStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_summary_asked_for_by_compact_may_be_wrapped_in_tags() {
+        use crate::agent::native::{Model, Native};
+        use crate::titles::fake::{server, streamed};
+        use serde_json::json;
+        let (url, seen) = server(vec![
+            (200, streamed(json!({"content": "done"}))),
+            (200, streamed(json!({"content": "<summary>\nwe fixed login\n</summary>"}))),
+        ]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let (runner, s) = setup(Box::new(native));
+        runner.send(&s, "one").unwrap();
+        wait_idle(&runner, s.id).await;
+        runner.send(&fresh_session(&runner, s.id), "/compact").unwrap();
+        assert_eq!(wait_idle(&runner, s.id).await.status, SessionStatus::Idle);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        let rows = runner.store().messages(s.id, 0).unwrap();
+        assert!(rows.iter().any(|m| matches!(&m.entry, Entry::Summary { text } if text.contains("we fixed login"))));
     }
 
     fn titled(url: String, agent: Box<dyn Agent>, auto: bool) -> (Runner, Session) {

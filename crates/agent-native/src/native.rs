@@ -2436,6 +2436,8 @@ impl Agent for Native {
         let mut degenerate = 0usize;
         let mut empty_completions = 0usize;
         let mut last_text = String::new();
+        let mut dumps = 0usize;
+        let summary_asked = turn.prompt == agentbench_core::notice::COMPACT_PROMPT;
         if !turn.prompt.is_empty() || !turn.files.is_empty() {
             messages.prompt(Some(user_message(turn.prompt, turn.files).await));
         } else {
@@ -2871,6 +2873,16 @@ impl Agent for Native {
                     Said::Typed { attachments: Vec::new(), from: Vec::new() },
                 );
                 steered = true;
+            }
+            if reply.calls.is_empty() && !steered && !summary_asked && agentbench_core::notice::compaction_dump(&last_text) {
+                dumps += 1;
+                if dumps >= base.degenerate_completions as usize {
+                    return Err(agentbench_core::notice::SUMMARY_NOT_A_REPLY.into());
+                }
+                let ask = agentbench_core::notice::SUMMARY_AS_REPLY;
+                io.emit(Event::Warning("the reply was a summary of the conversation; asking the model to carry on".into()));
+                messages.push(json!({ "role": "user", "content": ask }));
+                continue;
             }
             if reply.calls.is_empty() && !steered {
                 io.emit(Event::Done);
@@ -4772,6 +4784,31 @@ mod tests {
 
     fn say(text: &str) -> Value {
         json!({"choices":[{"delta":{"content":text}}]})
+    }
+
+    const DUMP: &str = "<analysis>\nthe user asked for a fix\n</analysis>\n\n<summary>\n1. fixed login\n</summary>";
+
+    #[tokio::test]
+    async fn a_reply_that_is_compaction_text_does_not_finish_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, asked) = stub(vec![vec![say(DUMP)], vec![say("the login is fixed")]]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "fix it", &io).await.unwrap();
+        let requests: Vec<Value> = asked.try_iter().collect();
+        assert_eq!(requests.len(), 2, "the turn ended on the dump");
+        let last = requests[1]["messages"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last, json!({"role": "user", "content": agentbench_core::notice::SUMMARY_AS_REPLY}));
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_keeps_replying_with_compaction_text_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, _asked) = stub(vec![vec![say(DUMP)], vec![say(DUMP)], vec![say(DUMP)]]);
+        let model = Model { url, model: "m".into(), degenerate_completions: 3, ..Model::default() };
+        let io = TestIo::new(Arc::new(FakeApi));
+        let err = run(&Native::new(model), dir.path(), "fix it", &io).await.unwrap_err();
+        assert_eq!(err, agentbench_core::notice::SUMMARY_NOT_A_REPLY);
     }
 
     async fn run(native: &Native, dir: &Path, prompt: &str, io: &TestIo) -> Result<(), String> {
