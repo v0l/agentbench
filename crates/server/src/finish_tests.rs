@@ -219,6 +219,56 @@ fn a_bug_fix_needs_the_same_test_red_then_green() {
     assert!(matches!(evaluate(&i).red_then_green, Check::NotRequired(_)));
 }
 
+const NEXTEST: &str = "cargo nextest run -p tv-store --test guard";
+const NEXTEST_RED: &str = "        FAIL [   0.010s] (1/2) tv-store::guard marks_root\n     Summary [   0.020s] 2 tests run: 1 passed, 1 failed, 0 skipped";
+const NEXTEST_GREEN: &str = "        PASS [   0.010s] (2/2) tv-store::guard marks_root\n     Summary [   0.020s] 2 tests run: 2 passed, 0 skipped";
+const QUIET_RED: &str = "     Summary [   0.020s] 2 tests run: 0 passed, 2 failed, 0 skipped";
+const QUIET_GREEN: &str = "     Summary [   0.020s] 5 tests run: 5 passed, 0 skipped";
+
+fn bug_fix_check(runs: &[Run]) -> Check {
+    let mut i = input(runs, "DONE #1");
+    i.bug_fix = true;
+    evaluate(&i).red_then_green
+}
+
+#[test]
+fn red_then_green_is_seen_however_the_two_runs_were_typed() {
+    let both = format!("{NEXTEST} 2>&1 | head -30; git stash pop; {NEXTEST} 2>&1 | head -30");
+    let piped = format!("cd /tmp/w && {NEXTEST} 2>&1 | head -30");
+    let cases = [
+        ("redirect and pipe added", vec![run(NEXTEST, QUIET_RED, true), run(&piped, QUIET_GREEN, false)]),
+        ("one call, names shown", vec![run(&both, &format!("{NEXTEST_RED}\n{NEXTEST_GREEN}"), true)]),
+        ("one call, summaries only", vec![run(&both, &format!("{QUIET_RED}\n{QUIET_GREEN}"), true)]),
+        ("test number differs", vec![run("cargo nextest run -p tv-store", NEXTEST_RED, true), run(NEXTEST, NEXTEST_GREEN, false)]),
+    ];
+    for (name, runs) in cases {
+        assert!(bug_fix_check(&runs).missing().is_none(), "{name}");
+    }
+}
+
+#[test]
+fn one_call_that_never_went_green_is_not_red_then_green() {
+    let both = format!("{NEXTEST}; {NEXTEST}");
+    let cases = [
+        ("both red", run(&both, &format!("{QUIET_RED}\n{QUIET_RED}"), true)),
+        ("green then red", run(&both, &format!("{QUIET_GREEN}\n{QUIET_RED}"), true)),
+        ("two different commands", run(&format!("{NEXTEST}; cargo nextest run -p other"), &format!("{QUIET_RED}\n{QUIET_GREEN}"), true)),
+    ];
+    for (name, r) in cases {
+        assert!(bug_fix_check(&[r]).missing().is_some(), "{name}");
+    }
+}
+
+#[test]
+fn a_missing_red_green_pair_names_the_runs_it_saw() {
+    let runs = [run("cargo test a", "test result: FAILED. 0 passed; 1 failed", true), run("cargo test b", "test result: ok. 1 passed", false), run("cargo test c", "cut", false)];
+    let check = bug_fix_check(&runs);
+    let message = check.missing().unwrap();
+    for seen in ["`cargo test a` (red)", "`cargo test b` (green)", "`cargo test c` (no summary line in its output)", "same test command"] {
+        assert!(message.contains(seen), "{seen}: {message}");
+    }
+}
+
 #[test]
 fn big_new_files_need_the_duplicate_check_when_the_repo_has_one() {
     let runs = [green()];

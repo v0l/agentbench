@@ -151,28 +151,26 @@ fn summary_check(gate: Option<&str>, waived: bool, runs: &[Run]) -> Check {
     }
 }
 
-fn looked_at(runs: &[Run]) -> String {
-    if runs.is_empty() {
+fn listed<'a>(runs: impl DoubleEndedIterator<Item = &'a Run>, why: impl Fn(&Run) -> &'static str) -> String {
+    let seen: Vec<String> = runs.rev().filter(|r| !r.edit).take(6).map(|r| format!("`{}` ({})", r.command.chars().take(80).collect::<String>(), why(r))).collect();
+    if seen.is_empty() {
         return "none".into();
     }
-    runs.iter()
-        .rev()
-        .filter(|r| !r.edit)
-        .take(6)
-        .map(|r| {
-            let why = if weight(r) != Weight::Broad {
-                "not a whole project run"
-            } else if r.running {
-                "still running or its result was never read"
-            } else if summary_of(r).is_none() {
-                "no summary line in its output"
-            } else {
-                "ok"
-            };
-            format!("`{}` ({why})", r.command.chars().take(80).collect::<String>())
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+    seen.join(", ")
+}
+
+fn unusable(run: &Run) -> Option<&'static str> {
+    if run.running {
+        Some("still running or its result was never read")
+    } else if summary_of(run).is_none() {
+        Some("no summary line in its output")
+    } else {
+        None
+    }
+}
+
+fn looked_at(runs: &[Run]) -> String {
+    listed(runs.iter(), |r| if weight(r) != Weight::Broad { "not a whole project run" } else { unusable(r).unwrap_or("ok") })
 }
 
 fn failed_test_names(output: &str) -> Vec<String> {
@@ -183,18 +181,52 @@ fn failed_test_names(output: &str) -> Vec<String> {
             if let Some(rest) = l.strip_prefix("test ") {
                 return rest.strip_suffix(" ... FAILED").map(str::to_string);
             }
-            let rest = l.strip_prefix("FAIL ")?;
-            rest.split_once(']').map(|(_, n)| n.trim().to_string())
+            nextest_name(l, "FAIL ").map(str::to_string)
         })
         .collect()
+}
+
+fn nextest_name<'a>(line: &'a str, status: &str) -> Option<&'a str> {
+    let name = line.strip_prefix(status)?.split_once(']')?.1.trim();
+    let counted = name.strip_prefix('(').and_then(|r| r.split_once(')'));
+    Some(counted.map_or(name, |(_, n)| n.trim()))
 }
 
 fn passes_test(output: &str, name: &str) -> bool {
     output.lines().any(|l| {
         let l = l.trim();
         l.strip_prefix("test ").and_then(|r| r.strip_suffix(" ... ok")) == Some(name)
-            || l.strip_prefix("PASS ").and_then(|r| r.split_once(']')).is_some_and(|(_, n)| n.trim() == name)
+            || nextest_name(l, "PASS ") == Some(name)
     })
+}
+
+fn distinct(mut segments: Vec<String>) -> Vec<String> {
+    segments.sort();
+    segments.dedup();
+    segments
+}
+
+fn same_test_command(a: &str, b: &str) -> bool {
+    let tests = distinct(commands::test_segments(a));
+    a == b || !tests.is_empty() && tests == distinct(commands::test_segments(b))
+}
+
+fn red_then_green_in_one_call(run: &Run) -> bool {
+    let segments = commands::test_segments(&run.command);
+    let invocations = segments.len();
+    if invocations < 2 {
+        return false;
+    }
+    let lines: Vec<&str> = run.output.lines().collect();
+    let by_name = lines.iter().enumerate().any(|(i, l)| {
+        let rest = lines[i + 1..].join("\n");
+        failed_test_names(l).iter().any(|n| passes_test(&rest, n))
+    });
+    if by_name {
+        return true;
+    }
+    let summaries: Vec<bool> = lines.iter().map(|l| l.trim_start()).filter(|l| l.starts_with("test result:") || l.starts_with("Summary [")).map(is_red).collect();
+    distinct(segments).len() == 1 && summaries.len() == invocations && summaries.last() == Some(&false) && summaries.contains(&true)
 }
 
 fn red_then_green_check(bug_fix: bool, runs: &[Run]) -> Check {
@@ -203,14 +235,17 @@ fn red_then_green_check(bug_fix: bool, runs: &[Run]) -> Check {
     }
     let tests: Vec<&Run> = runs.iter().filter(|r| is_test_run(r)).collect();
     for (i, red) in tests.iter().enumerate().filter(|(_, r)| r.failed) {
-        if tests.iter().skip(i + 1).any(|g| !g.failed && g.command == red.command) {
+        if red_then_green_in_one_call(red) || tests.iter().skip(i + 1).any(|g| !g.failed && same_test_command(&red.command, &g.command)) {
             return Check::Passed(format!("`{}` failed first, then passed", red.command.chars().take(120).collect::<String>()));
         }
         if let Some(name) = failed_test_names(&red.output).into_iter().find(|n| tests.iter().skip(i + 1).any(|g| passes_test(&g.output, n))) {
             return Check::Passed(format!("test {name} failed first, then passed"));
         }
     }
-    Check::Missing("a bug fix needs a test that you ran failing first and then passing with the same command; show that red run and the green run".into())
+    let seen = listed(runs.iter().filter(|r| weight(r) >= Weight::Narrow), |r| unusable(r).unwrap_or(if r.failed { "red" } else { "green" }));
+    Check::Missing(format!(
+        "a bug fix needs a test that you ran failing first and then passing with the same command; show that red run and the green run. None counted: no red run is followed by a green run of the same test command (redirects, pipes and `cd` are ignored) or by a passing line for a test it failed. Runs seen, latest first: {seen}"
+    ))
 }
 
 fn skipped_check(gate: Option<&str>, reply: &str) -> Check {
