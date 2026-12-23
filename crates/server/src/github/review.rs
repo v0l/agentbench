@@ -14,7 +14,7 @@ const COMMANDS_SETTING: &str = "github_review_commands";
 const COMMAND_LIMIT_SETTING: &str = "github_review_command_secs";
 const DEFAULT_COMMAND_SECS: u64 = 900;
 const MAX_COMMANDS: usize = 8;
-const DIFF_CLIP: usize = 60_000;
+const DIFF_PART: usize = 60_000;
 const RULES_CLIP: usize = 6_000;
 const OUTPUT_CLIP: usize = 1_500;
 const PATIENCE: Duration = Duration::from_secs(600);
@@ -117,6 +117,95 @@ fn clip_head(text: &str, max: usize) -> String {
         return t.to_string();
     }
     format!("{}\n[clipped]", &t[..t.floor_char_boundary(max)])
+}
+
+static HUNK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@").unwrap());
+
+#[derive(serde::Deserialize, Debug)]
+struct Size {
+    changed_files: usize,
+    additions: usize,
+    deletions: usize,
+}
+
+fn read_size(gh: &str, repo: &str, number: i64) -> Result<Size, String> {
+    let r = super::sync::call(gh, &["api", &format!("repos/{repo}/pulls/{number}"), "--jq", "{changed_files, additions, deletions}"]);
+    if !r.ok {
+        return Err(format!("could not read the size of the diff: {}", r.stderr.trim()));
+    }
+    serde_json::from_str(&r.stdout).map_err(|e| format!("could not read the size of the diff: {e}"))
+}
+
+fn whole_diff(diff: &str, size: &Size) -> Result<(), String> {
+    let (mut files, mut added, mut deleted, mut in_hunk) = (0, 0, 0, false);
+    for l in diff.lines() {
+        if l.starts_with("diff --git ") {
+            files += 1;
+            in_hunk = false;
+        } else if l.starts_with("@@ ") {
+            in_hunk = true;
+        } else if in_hunk && l.starts_with('+') {
+            added += 1;
+        } else if in_hunk && l.starts_with('-') {
+            deleted += 1;
+        }
+    }
+    if files >= size.changed_files && added >= size.additions && deleted >= size.deletions {
+        return Ok(());
+    }
+    Err(format!(
+        "the diff was not read whole, so nothing is posted: it has {files} of {} files, {added} of {} added lines and {deleted} of {} deleted lines",
+        size.changed_files, size.additions, size.deletions
+    ))
+}
+
+fn diff_parts(diff: &str, max: usize) -> Vec<String> {
+    let mut files: Vec<Vec<&str>> = Vec::new();
+    for l in diff.split_inclusive('\n') {
+        match files.last_mut() {
+            Some(file) if !l.starts_with("diff --git ") => file.push(l),
+            _ => files.push(vec![l]),
+        }
+    }
+    let mut parts = Vec::new();
+    let mut part = String::new();
+    for file in files {
+        let len: usize = file.iter().map(|l| l.len()).sum();
+        if !part.is_empty() && part.len() + len > max {
+            parts.push(std::mem::take(&mut part));
+        }
+        if part.len() + len <= max {
+            file.iter().for_each(|l| part.push_str(l));
+            continue;
+        }
+        let header: String = file.iter().take_while(|l| !l.starts_with("@@ ")).copied().collect();
+        let (mut old, mut new, mut in_hunk, mut fresh) = (0u64, 0u64, false, true);
+        for l in file {
+            let hunk = HUNK.captures(l);
+            if !fresh && part.len() + l.len() > max {
+                parts.push(std::mem::take(&mut part));
+                part.push_str(&header);
+                if in_hunk && hunk.is_none() {
+                    part.push_str(&format!("@@ -{old} +{new} @@\n"));
+                }
+                fresh = true;
+            }
+            part.push_str(l);
+            if let Some(c) = hunk {
+                old = c[1].parse().unwrap_or(0);
+                new = c[2].parse().unwrap_or(0);
+                in_hunk = true;
+            } else if in_hunk {
+                old += u64::from(!l.starts_with('+'));
+                new += u64::from(!l.starts_with('-'));
+                fresh = false;
+            }
+        }
+    }
+    if !part.is_empty() || parts.is_empty() {
+        parts.push(part);
+    }
+    parts
 }
 
 fn repo_rules(project_dir: &Path) -> String {
@@ -282,6 +371,7 @@ pub fn gather(store: &Store, gh: &str, project: Id, pr: &PullRequest) -> Result<
     if !diff.ok {
         return Err(format!("gh pr diff failed: {}", diff.stderr.trim()));
     }
+    whole_diff(&diff.stdout, &read_size(gh, &repo, pr.number)?)?;
     let mut g = Gathered { diff: diff.stdout, rules: repo_rules(&main), checks_green: pr.checks_green(), ..Default::default() };
     if pr.trust.is_untrusted() {
         g.note = "Not run: the author is not a trusted maintainer, so nothing from this pull request was executed. Review by reading only.".into();
@@ -294,7 +384,7 @@ pub fn gather(store: &Store, gh: &str, project: Id, pr: &PullRequest) -> Result<
     Ok(g)
 }
 
-pub fn prompt(store: &Store, pr: &PullRequest, g: &Gathered) -> String {
+pub fn prompt(store: &Store, pr: &PullRequest, g: &Gathered, part: &str, of: (usize, usize)) -> String {
     let who = if pr.trust.is_untrusted() { "an outside contributor" } else { "a trusted maintainer" };
     let mut out = format!(
         "Pull request #{} by {} ({who}), head {}.\nTitle:\n{}\nBody:\n{}\n",
@@ -336,7 +426,10 @@ pub fn prompt(store: &Store, pr: &PullRequest, g: &Gathered) -> String {
     if g.checks_green {
         out.push_str("\nGitHub's own checks for this exact head commit all passed, which is real evidence the tests pass. If a step above is INCONCLUSIVE you may approve; the code review still has to find no problem.\n");
     }
-    out.push_str(&format!("\nDiff:\n{}\n", untrusted_block(&pr.author, &clip_head(&g.diff, DIFF_CLIP))));
+    if of.1 > 1 {
+        out.push_str(&format!("\nThe diff is too large for one read. This is part {} of {}; the other parts are reviewed separately, so judge only what is shown.\n", of.0, of.1));
+    }
+    out.push_str(&format!("\nDiff:\n{}\n", untrusted_block(&pr.author, part)));
     out
 }
 
@@ -344,7 +437,6 @@ pub fn right_lines(diff: &str) -> std::collections::HashMap<String, Vec<(i64, St
     let mut map: std::collections::HashMap<String, Vec<(i64, String)>> = std::collections::HashMap::new();
     let mut file: Option<String> = None;
     let mut line = 0i64;
-    static HUNK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@").unwrap());
     for l in diff.lines() {
         if let Some(path) = l.strip_prefix("+++ ") {
             file = path.strip_prefix("b/").map(str::to_string).filter(|_| path != "/dev/null");
@@ -354,7 +446,7 @@ pub fn right_lines(diff: &str) -> std::collections::HashMap<String, Vec<(i64, St
             continue;
         }
         if let Some(c) = HUNK.captures(l) {
-            line = c[1].parse().unwrap_or(0);
+            line = c[2].parse().unwrap_or(0);
             continue;
         }
         let Some(f) = &file else { continue };
@@ -413,6 +505,35 @@ pub fn parse_review(raw: &str, diff: &str, may_approve: bool) -> Option<Review> 
     Some(Review { verdict: verdict.into(), summary, comments, merge, change })
 }
 
+fn combine(parts: Vec<Review>) -> Option<Review> {
+    let rank = |v: &str| match v {
+        "request_changes" => 2,
+        "comment" => 1,
+        _ => 0,
+    };
+    let join = |texts: Vec<&str>| {
+        let mut seen: Vec<&str> = Vec::new();
+        for t in texts {
+            if !t.is_empty() && !seen.contains(&t) {
+                seen.push(t);
+            }
+        }
+        seen.join("\n\n")
+    };
+    let mut comments: Vec<Value> = Vec::new();
+    for c in parts.iter().flat_map(|r| &r.comments) {
+        if !comments.contains(c) {
+            comments.push(c.clone());
+        }
+    }
+    Some(Review {.iter().map(|r| &r.verdict).max_by_key(|v| rank(v))?.clone(),
+        summary: join(parts.iter().map(|r| r.summary.as_str()).collect()),
+        comments,
+        merge: parts.iter().all(|r| r.merge),
+        change: join(parts.iter().map(|r| r.change.as_str()).collect()),
+    })
+}
+
 pub fn may_approve(pr: &PullRequest, g: &Gathered) -> bool {
     !pr.trust.is_untrusted()
         && g.ran.as_ref().is_some_and(|r| {
@@ -459,8 +580,18 @@ pub async fn review_pr(store: &Store, gh: &str, target: &Target, project: Id, nu
     let (s, g, p) = (store.clone(), gh.to_string(), pr.clone());
     let result = async {
         let g = tokio::task::spawn_blocking(move || gather(&s, &g, project, &p)).await.map_err(|e| e.to_string())??;
-        let raw = ask(target, INSTRUCTIONS, &prompt(store, &pr, &g), REPLY_TOKENS, PATIENCE).await?;
-        let mut review = parse_review(&raw, &g.diff, may_approve(&pr, &g)).ok_or("the reviewer gave no usable review")?;
+        let parts = diff_parts(&g.diff, DIFF_PART);
+        let mut reviews = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            let of = (i + 1, parts.len());
+            if i > 0 && pr.trust.is_untrusted() {
+                super::caps::count_turn(store, now);
+            }
+            let unread = |e: String| if of.1 > 1 { format!("part {} of {} of the diff was not reviewed, so nothing is posted: {e}", of.0, of.1) } else { e };
+            let raw = ask(target, INSTRUCTIONS, &prompt(store, &pr, &g, part, of), REPLY_TOKENS, PATIENCE).await.map_err(unread)?;
+            reviews.push(parse_review(&raw, &g.diff, may_approve(&pr, &g)).ok_or_else(|| unread("the reviewer gave no usable review".into()))?);
+        }
+        let mut review = combine(reviews).ok_or("the reviewer gave no usable review")?;
         review.merge &= !g.ran.iter().flatten().any(|r| !r.ok && !r.environment_failure());
         propose(store, project, &pr, &review)
     }
@@ -701,6 +832,77 @@ mod tests {
         assert!(due(&r.store.pull_request(r.project, 9).unwrap().unwrap()));
     }
 
+    fn big_diff() -> String {
+        let body: String = (0..3000).map(|i| format!("+pub const C{i}: u32 = {i};\n")).collect();
+        format!("{DIFF}diff --git a/src/big.rs b/src/big.rs\n--- /dev/null\n+++ b/src/big.rs\n@@ -0,0 +1,3001 @@\n{body}+pub const THE_LAST_LINE: u32 = 0;\n")
+    }
+
+    #[tokio::test]
+    async fn a_diff_larger_than_one_read_is_read_to_the_end_before_the_review_is_drafted() {
+        let r = Rig::new(PostMode::Draft, CI);
+        r.pr(11, "mallory", Trust::Untrusted, &r.head);
+        let diff = big_diff();
+        assert!(diff.len() > DIFF_PART);
+        r.put("diff", &diff);
+        r.put("size.json", r#"{"changed_files":2,"additions":3003,"deletions":1}"#);
+        let last = r#"{"verdict":"request_changes","summary":"The last constant is wrong.","comments":[{"path":"src/big.rs","line":3001,"code":"THE_LAST_LINE","body":"wrong value"}]}"#;
+        let (url, seen) = server(vec![(200, reply("approve")), (200, reply("approve")), (200, completion(last))]);
+        assert_eq!(review_due(&r.store, &r.gh, &target(url), 1).await, 1, "{:?}", r.store.pull_request(r.project, 11).unwrap().unwrap().review_error);
+        let prompts: Vec<String> = seen.lock().unwrap().iter().map(|b| b["messages"][1]["content"].as_str().unwrap().to_string()).collect();
+        assert_eq!(prompts.len(), 3);
+        assert!(!prompts.iter().any(|p| p.contains("[clipped]")));
+        for i in [0, 1500, 2999] {
+            assert!(prompts.iter().any(|p| p.contains(&format!("+pub const C{i}: u32"))), "line {i} was never read");
+        }
+        assert!(prompts[2].contains("THE_LAST_LINE"));
+        let rows = r.reviews();
+        assert_eq!(rows.len(), 1);
+        let payload: Value = serde_json::from_str(&rows[0].payload).unwrap();
+        assert_eq!(payload["event"], "request_changes", "the worst verdict of the parts wins");
+        assert_eq!(payload["comments"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn parts_of_a_split_file_keep_every_line_under_its_real_line_number() {
+        let diff = big_diff();
+        let whole = right_lines(&diff);
+        for max in [200, 1000, DIFF_PART, diff.len()] {
+            let mut read: std::collections::HashMap<String, Vec<(i64, String)>> = Default::default();
+            for part in diff_parts(&diff, max) {
+                assert!(part.len() <= max + 200, "{max}: {}", part.len());
+                for (file, lines) in right_lines(&part) {
+                    read.entry(file).or_default().extend(lines);
+                }
+            }
+            assert_eq!(read, whole, "{max}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_diff_shorter_than_the_reported_size_is_held_unposted_with_the_reason() {
+        let r = Rig::new(PostMode::Auto, CI);
+        r.pr(11, "mallory", Trust::Untrusted, &r.head);
+        r.put("size.json", r#"{"changed_files":3,"additions":900,"deletions":1}"#);
+        let (url, seen) = server(vec![(200, reply("comment"))]);
+        assert_eq!(review_due(&r.store, &r.gh, &target(url), 1).await, 0);
+        assert_eq!(seen.lock().unwrap().len(), 0);
+        assert!(r.reviews().is_empty() && r.posts().is_empty());
+        let error = r.store.pull_request(r.project, 11).unwrap().unwrap().review_error.unwrap();
+        assert!(error.contains("1 of 3 files") && error.contains("2 of 900 added lines"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_part_with_no_usable_review_holds_the_whole_review() {
+        let r = Rig::new(PostMode::Auto, CI);
+        r.pr(11, "mallory", Trust::Untrusted, &r.head);
+        r.put("diff", &big_diff());
+        let (url, _) = server(vec![(200, reply("comment")), (200, completion("no json"))]);
+        assert_eq!(review_due(&r.store, &r.gh, &target(url), 1).await, 0);
+        assert!(r.reviews().is_empty() && r.posts().is_empty());
+        let error = r.store.pull_request(r.project, 11).unwrap().unwrap().review_error.unwrap();
+        assert!(error.contains("part 2 of 3"), "{error}");
+    }
+
     #[tokio::test]
     async fn an_untrusted_fork_pr_is_reviewed_read_only_with_no_command_run() {
         let r = Rig::new(PostMode::Auto, CI);
@@ -708,7 +910,7 @@ mod tests {
         let (url, seen) = server(vec![(200, reply("approve"))]);
         assert_eq!(review_due(&r.store, &r.gh, &target(url), 1).await, 1);
         let calls = r.calls();
-        assert_eq!(calls, ["pr diff 11 -R o/r"], "only the diff is read");
+        assert_eq!(calls, ["pr diff 11 -R o/r", "api repos/o/r/pulls/11 --jq {changed_files, additions, deletions}"], "only the diff and its size are read");
         assert!(!r.path("ran").exists() && !r.path("env").exists(), "no command from the pull request ran");
         assert_eq!(worktrees(&r), 1, "nothing was checked out");
         let prompt = seen.lock().unwrap()[0]["messages"][1]["content"].as_str().unwrap().to_string();
@@ -889,7 +1091,7 @@ mod tests {
         assert!(!may_approve(&pr, &g), "a test whose output mentions not found is a real failure");
         g.ran = Some(vec![python]);
         let store = Store::memory().unwrap();
-        let text = prompt(&store, &pr, &g);
+        let text = prompt(&store, &pr, &g, "", (1, 1));
         assert!(text.contains("INCONCLUSIVE") && !text.contains("\nFAILED\n"), "{text}");
         assert!(text.contains("GitHub's own checks"), "the green checks are in the prompt");
     }
