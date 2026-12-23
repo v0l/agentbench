@@ -206,7 +206,8 @@ async fn the_memory_cap_message_is_the_local_one() {
         .bash(&at(there.path()), eat, Duration::from_secs(20), limits, Shell::Posix, &|_c: Chunk| {}, &CancellationToken::new())
         .await;
     let (a, b) = (a.unwrap_err(), b.unwrap_err());
-    assert_eq!(plain(&a, here.path()), plain(&b, there.path()));
+    let unmeasured = |s: &str| regex::Regex::new(r"used \d+ MB").unwrap().replace_all(s, "used N MB").into_owned();
+    assert_eq!(unmeasured(&plain(&a, here.path())), unmeasured(&plain(&b, there.path())));
     assert!(a.contains("over memory_mb 64") || a.contains("worker memory cap"), "{a}");
 }
 
