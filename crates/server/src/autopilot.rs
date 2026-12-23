@@ -45,8 +45,6 @@ pub const DEFAULT_CAP: u32 = 4;
 pub const DEFAULT_PROJECT_CAP: u32 = 2;
 pub const DEFAULT_STUCK_MINUTES: u64 = 15;
 pub const DEFAULT_MAX_NUDGES: u32 = 2;
-const GRACE_MINUTES: &str = "autopilot_grace_minutes";
-pub const DEFAULT_GRACE_MINUTES: u64 = 30;
 const MAX_REWORKS: u32 = 3;
 const MAX_STUCK_RESTARTS: u32 = 2;
 const TICK_EVERY: Duration = Duration::from_secs(30);
@@ -1488,7 +1486,8 @@ impl Autopilot {
             self.reconcile(w, now);
         }
         self.provider_stall(now);
-        self.sweep(now);
+        self.hand_up_orphans();
+        self.sweep();
         let low = self.low_disk();
         if low {
             self.sweep_target_dirs(now);
@@ -1672,7 +1671,29 @@ impl Autopilot {
         }
     }
 
-    fn sweep(&self, now: i64) {
+    fn hand_up_orphans(&self) {
+        let store = self.store();
+        let tracked: HashSet<_> = store.workers().unwrap_or_default().iter().map(|w| w.session).collect();
+        for child in store.sessions().unwrap_or_default() {
+            let Some(parent) = child.parent else { continue };
+            if tracked.contains(&child.id) || self.runner.is_running(child.id) {
+                continue;
+            }
+            let left = match store.session(parent) {
+                Err(e) => e.is_missing(),
+                Ok(p) => {
+                    matches!(p.status, SessionStatus::Failed | SessionStatus::Stopped)
+                        && !self.runner.is_running(p.id)
+                        && crate::ledger::open_children(store, p.id).contains(&child.id)
+                }
+            };
+            if left {
+                self.runner.hand_up(&child);
+            }
+        }
+    }
+
+    fn sweep(&self) {
         let store = self.store();
         if !flag(store, ENABLED) || !auto_close_on(store) {
             return;
@@ -1686,6 +1707,7 @@ impl Autopilot {
                 || tracked.contains(&s.id)
                 || self.runner.is_running(s.id)
                 || s.status != SessionStatus::Idle
+                || human_ahead_of_supervisor(store, s)
                 || level(store, s.project_id) < Automation::Ship
             {
                 continue;
@@ -1693,22 +1715,15 @@ impl Autopilot {
             let Some(v) = current_verdict(store, s).filter(|v| v.verdict == Verdict::ConcludedPass.as_str()) else {
                 continue;
             };
-            let why = match s.issue_id {
-                Some(i) => match store.issue(i) {
-                    Ok(issue) if issue.state == IssueState::Done && self.branch_is_merged(s) => {
-                        format!("#{i} is done and its branch is merged")
-                    }
-                    _ => continue,
-                },
-                None => {
-                    let grace = number(store, GRACE_MINUTES, DEFAULT_GRACE_MINUTES) as i64 * 60_000;
-                    if now - s.updated_at < grace || !self.branch_is_merged_or_none(s) {
-                        continue;
-                    }
-                    "it is idle past the grace period and nothing is pending".to_string()
-                }
-            };
-            self.close_finished(s, &format!("{why}; {}", verdict_line(&v)));
+            let ships_first = !v.acted
+                && !v.no_ship
+                && s.issue_id.is_some()
+                && level(store, s.project_id) >= Automation::Ship
+                && store.worktree(s.worktree_id).is_ok_and(|t| !t.main);
+            if ships_first || !self.branch_is_merged_or_none(s) {
+                continue;
+            }
+            self.close_finished(s, &format!("nothing is left to merge; {}", verdict_line(&v)));
         }
     }
     fn ship_untracked(&self, now: i64) {
@@ -4078,7 +4093,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_judged_session_with_no_issue_is_closed_only_after_the_grace_period() {
+    async fn a_judged_session_with_no_issue_and_nothing_to_merge_closes_itself() {
         let r = rig(DONE);
         let s = loose_session(&r, r.boss).await;
         let at = s.updated_at;
@@ -4087,10 +4102,22 @@ mod tests {
         assert!(r.store.session(s.id).is_ok(), "a DONE line alone closes nothing");
         judge(&r, s.id, "concluded_pass", None).unwrap();
         r.ap.tick_at(at + 60_000);
-        assert!(r.store.session(s.id).is_ok(), "within the grace period");
-        r.ap.tick_at(at + 31 * 60_000);
-        assert!(r.store.session(s.id).is_err(), "closed after it");
+        assert!(r.store.session(s.id).is_err(), "closed at once");
         assert!(feed(&r).iter().any(|l| l.contains("closed session") && l.contains("judged concluded_pass")));
+    }
+
+    #[tokio::test]
+    async fn a_judged_review_with_no_commits_closes_itself_while_its_issue_is_still_open() {
+        let r = rig(DONE);
+        let s = loose_session(&r, r.boss).await;
+        let issue = todo(&r, "review the parser", 0, &[]);
+        r.ap.set_state(issue, IssueState::Review);
+        let review = r.store.add_session(s.worktree_id, "echo", "review", None, Some(issue)).unwrap();
+        r.store.set_parent(review.id, r.boss).unwrap();
+        auto_close(&r);
+        judge(&r, review.id, "concluded_pass", None).unwrap();
+        r.ap.tick();
+        assert!(r.store.session(review.id).is_err(), "{:?}", feed(&r));
     }
 
     #[tokio::test]
