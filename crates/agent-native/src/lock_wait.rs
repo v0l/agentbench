@@ -71,7 +71,8 @@ pub fn watch(root: u32, every: Duration) -> (Noted, tokio::task::JoinHandle<()>)
 #[cfg(target_os = "linux")]
 pub fn cargo_lock_note(root: u32) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
-    let tree = descendants(root);
+    let mut tree: HashSet<u32> = agent_core::limits::descendants(root).into_iter().collect();
+    tree.insert(root);
     let entries = parse_locks(&std::fs::read_to_string("/proc/locks").ok()?);
     let (holder, inode) = contended(&entries, &tree)?;
     let holds_cargo_lock = std::fs::read_dir(format!("/proc/{holder}/fd"))
@@ -92,37 +93,6 @@ pub fn cargo_lock_note(root: u32) -> Option<String> {
 #[cfg(not(target_os = "linux"))]
 pub fn cargo_lock_note(_root: u32) -> Option<String> {
     None
-}
-
-#[cfg(target_os = "linux")]
-fn descendants(root: u32) -> HashSet<u32> {
-    let mut parents = Vec::new();
-    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
-            continue;
-        };
-        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
-            continue;
-        };
-        let Some(after) = stat.rfind(')').map(|i| &stat[i + 1..]) else {
-            continue;
-        };
-        if let Some(ppid) = after.split_whitespace().nth(1).and_then(|p| p.parse::<u32>().ok()) {
-            parents.push((pid, ppid));
-        }
-    }
-    let mut tree = HashSet::from([root]);
-    loop {
-        let before = tree.len();
-        for (pid, ppid) in &parents {
-            if tree.contains(ppid) {
-                tree.insert(*pid);
-            }
-        }
-        if tree.len() == before {
-            return tree;
-        }
-    }
 }
 
 #[cfg(test)]

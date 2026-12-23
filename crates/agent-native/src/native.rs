@@ -24,7 +24,7 @@ const STALL: Duration = Duration::from_secs(45);
 const BASH_DEFAULT: u64 = 120;
 const BASH_MAX: u64 = 600;
 /// The longest any one tool call may run before it is given up on.
-const TOOL_LIMIT: Duration = Duration::from_secs(600);
+const TOOL_LIMIT: Duration = Duration::from_secs(BASH_MAX + 30);
 
 fn waits_for_the_user(tool: &str) -> bool {
     matches!(
@@ -4456,7 +4456,7 @@ async fn bash_stream_slow(
     let started = Instant::now();
     let oom_before = capped.and_then(|_| agent_core::slicemem::oom_kills_now());
     let mut child = cmd.spawn().map_err(|e| format!("bash: {e}"))?;
-    agent_core::spawn::track(&child, if cfg!(windows) { limits.memory_mb } else { None });
+    let running = agent_core::spawn::Running::new(&child, if cfg!(windows) { limits.memory_mb } else { None });
     agent_core::spawn::feed(&mut child, input);
     let read = |pipe: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
         let buf = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -4494,17 +4494,12 @@ async fn bash_stream_slow(
         }
     };
     if status.is_none() {
-        #[cfg(unix)]
         if let Some(pid) = child.id() {
-            crate::tree::signal_group(pid, "-KILL").await;
-        }
-        #[cfg(windows)]
-        if let Some(pid) = child.id() {
-            agent_core::spawn::signal_group(pid, "-KILL").await;
+            agent_core::spawn::kill_now(pid);
         }
         let _ = child.kill().await;
     }
-    agent_core::spawn::untrack(root_pid);
+    running.finished();
     let lock_note = lock_watch.and_then(|(noted, task)| {
         task.abort();
         noted.lock().ok().and_then(|n| n.clone())
@@ -7466,7 +7461,7 @@ for line in sys.stdin:
     #[test]
     fn no_wait_can_outlast_the_tool_limit() {
         assert!(Duration::from_secs(WAIT_MAX) < TOOL_LIMIT);
-        assert!(Duration::from_secs(BASH_MAX) <= TOOL_LIMIT);
+        assert!(Duration::from_secs(BASH_MAX) < TOOL_LIMIT);
         assert_eq!(Patience::default().tool, TOOL_LIMIT);
     }
 

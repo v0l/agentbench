@@ -372,7 +372,7 @@ impl Jobs {
                 used = watchdog.exceeded(pid) => {
                     over = Some(used);
                     if let Some(pid) = pid {
-                        spawn::signal_group(pid, "-KILL").await;
+                        spawn::kill_now(pid);
                     }
                     child.wait().await.ok()
                 }
@@ -570,7 +570,7 @@ impl Jobs {
         }
         if let Some(pid) = job.pid {
             lock(&job.out).stopped = true;
-            spawn::signal_group(pid, "-KILL").await;
+            spawn::kill_now(pid);
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while lock(&job.out).exit.is_none() && tokio::time::Instant::now() < deadline {

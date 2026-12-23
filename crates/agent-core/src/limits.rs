@@ -63,6 +63,33 @@ fn ps_tree(root: u32) -> u64 {
     tree_memory(root, |p| kids.get(&p).cloned().unwrap_or_default(), |p| rss.get(&p).copied().unwrap_or(0))
 }
 
+pub fn descendants(root: u32) -> Vec<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        let (kids, _) = ps_table();
+        below(root, |p| kids.get(&p).cloned().unwrap_or_default())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        below(root, proc_children)
+    }
+}
+
+fn below(root: u32, children: impl Fn(u32) -> Vec<u32>) -> Vec<u32> {
+    let mut seen = std::collections::HashSet::from([root]);
+    let mut found = Vec::new();
+    let mut stack = vec![root];
+    while let Some(pid) = stack.pop() {
+        for child in children(pid) {
+            if seen.insert(child) {
+                found.push(child);
+                stack.push(child);
+            }
+        }
+    }
+    found
+}
+
 pub fn largest_child(root: u32) -> u64 {
     #[cfg(target_os = "macos")]
     {
