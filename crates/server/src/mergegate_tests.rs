@@ -22,6 +22,24 @@ fn finished(store: &Store, merge: &Merge, command: &str) -> Gate {
 
 #[test]
 fn the_gate_tests_only_the_crates_the_branch_changed() {
+    let members = [("low", ""), ("other", "")];
+    assert_eq!(gate_ran(&members, &[], "low/src/new.rs"), "test -p low\n");
+}
+
+#[test]
+fn the_gate_leaves_out_a_dependent_that_ci_never_tests() {
+    let members = [("lnvps_api", ""), ("lnvps_e2e", "lnvps_api = { path = \"../lnvps_api\" }\n")];
+    let ci = [
+        (".github/workflows/build.yml", "jobs:\n  t:\n    steps:\n      - run: cargo test --locked --package lnvps_api -- --test-threads=1\n"),
+        (".github/workflows/e2e.yml", "jobs:\n  t:\n    steps:\n      - run: ./scripts/run-e2e.sh\n"),
+    ];
+    assert_eq!(gate_ran(&members, &ci, "lnvps_api/src/new.rs"), "test -p lnvps_api\n");
+    assert_eq!(gate_ran(&members, &ci, "lnvps_e2e/src/new.rs"), "test -p lnvps_e2e\n");
+    assert_eq!(gate_ran(&members, &ci, "scripts/x.sh"), "test -p lnvps_api\n");
+    assert_eq!(gate_ran(&members, &[], "lnvps_api/src/new.rs"), "test -p lnvps_api -p lnvps_e2e\n");
+}
+
+fn gate_ran(members: &[(&str, &str)], files: &[(&str, &str)], change: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     let write = |file: &str, text: &str| {
@@ -29,10 +47,14 @@ fn the_gate_tests_only_the_crates_the_branch_changed() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     };
-    write("Cargo.toml", "[workspace]\nresolver = \"2\"\nmembers = [\"low\", \"other\"]\n");
-    for name in ["low", "other"] {
-        write(&format!("{name}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"));
+    let names: Vec<String> = members.iter().map(|(name, _)| format!("\"{name}\"")).collect();
+    write("Cargo.toml", &format!("[workspace]\nresolver = \"2\"\nmembers = [{}]\n", names.join(", ")));
+    for (name, deps) in members {
+        write(&format!("{name}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n{deps}"));
         write(&format!("{name}/src/lib.rs"), "");
+    }
+    for (file, text) in files {
+        write(file, text);
     }
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["config", "user.name", "t"]);
@@ -40,7 +62,7 @@ fn the_gate_tests_only_the_crates_the_branch_changed() {
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-qm", "base"]);
     git(&repo, &["checkout", "-qb", "work"]);
-    write("low/src/new.rs", "");
+    write(change, "");
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-qm", "new"]);
     git(&repo, &["checkout", "-q", "main"]);
@@ -53,7 +75,7 @@ fn the_gate_tests_only_the_crates_the_branch_changed() {
     let command = format!("cargo() {{ echo \"$*\" >> {}; }}; true && cargo test --workspace", ran.display());
 
     assert_eq!(finished(&store, &merge, &command), Gate::Green);
-    assert_eq!(std::fs::read_to_string(&ran).unwrap(), "test -p low\n");
+    std::fs::read_to_string(&ran).unwrap()
 }
 
 #[test]

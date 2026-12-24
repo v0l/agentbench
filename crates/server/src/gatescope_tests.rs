@@ -31,7 +31,7 @@ fn a_change_needs_its_crate_and_the_crates_that_depend_on_it() {
 #[test]
 fn the_scope_says_which_crates_and_why() {
     let crates = plan(&workspace(), &["crates/server/src/lib.rs".to_string()]);
-    let scope = Scope { crates, base: "abc".into(), changed: 1 };
+    let scope = Scope { crates, base: "abc".into(), changed: 1, ..Default::default() };
     assert_eq!(scope.describe(), "app (depends on server), server (changed crates/server/src/lib.rs)");
     assert_eq!(scope.command("cargo nextest run --workspace"), "cargo nextest run -p app -p server");
 }
@@ -42,7 +42,7 @@ fn the_merge_gate_tests_only_the_crates_in_scope() {
     let clippy = "cargo clippy --locked --workspace --all-targets -- -D warnings";
     let scope = |files: &[&str]| {
         let changed: Vec<String> = files.iter().map(|f| f.to_string()).collect();
-        Scope { crates: plan(&workspace(), &changed), base: String::new(), changed: changed.len() }
+        Scope { crates: plan(&workspace(), &changed), changed: changed.len(), ..Default::default() }
     };
     assert_eq!(
         scope(&["crates/server/src/lib.rs"]).gate(gate),
@@ -57,7 +57,7 @@ fn the_merge_gate_tests_only_the_crates_in_scope() {
 
 #[test]
 fn only_whole_crate_test_runs_cover_a_crate() {
-    let scope = Scope { crates: plan(&workspace(), &["crates/server/a.rs".to_string()]), base: String::new(), changed: 1 };
+    let scope = Scope { crates: plan(&workspace(), &["crates/server/a.rs".to_string()]), changed: 1, ..Default::default() };
     let table = [
         ("cargo test", true),
         ("cargo nextest run --workspace", true),
@@ -73,6 +73,27 @@ fn only_whole_crate_test_runs_cover_a_crate() {
     ];
     for (command, covered) in table {
         assert_eq!(scope.uncovered(&commands::test_coverage(command)).is_empty(), covered, "{command}");
+    }
+}
+
+#[test]
+fn a_dependent_is_left_out_only_when_ci_never_tests_it() {
+    let table: [(&str, &[&str]); 9] = [
+        ("cargo test -p core", &["app", "server"]),
+        ("cargo test -p core -p server --test one", &["app"]),
+        ("bash -c 'cargo nextest run -p core -p app some_filter'", &["server"]),
+        ("cargo test -p core\ncargo test -p app --no-run", &["app", "server"]),
+        ("cargo test --workspace --exclude app", &["app"]),
+        ("cargo test", &[]),
+        ("cargo test -p ${{ matrix.crate }}", &[]),
+        ("./scripts/run-e2e.sh", &[]),
+        ("cargo build --workspace", &[]),
+    ];
+    for (ci, left_out) in table {
+        let mut scope = Scope { crates: plan(&workspace(), &["crates/core/a.rs".to_string()]), ..Default::default() };
+        scope.leave_out_untested(&[ci.to_string()]);
+        assert_eq!(scope.left_out, left_out, "{ci}");
+        assert!(scope.crates.iter().any(|c| c.name == "core"), "{ci}");
     }
 }
 
