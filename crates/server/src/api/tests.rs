@@ -383,7 +383,7 @@ async fn a_gui_overview_does_not_wait_for_a_slow_full_overview_build() {
     let f = fixture();
     let pid = project(&f).await;
     file_issues(&f, pid, 5, agentbench_core::IssueState::Todo);
-    let (entered, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let (entered, release) = (std::sync::Arc::new(tokio::sync::Notify::new()), std::sync::Arc::new(tokio::sync::Notify::new()));
     f.api.overview.lock().await.hold_full_build = Some((entered.clone(), release.clone()));
     let full = {
         let app = f.app.clone();
