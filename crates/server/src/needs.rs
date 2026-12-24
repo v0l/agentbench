@@ -166,29 +166,59 @@ pub fn unplaceable(store: &Store, issue: Id, node: Id) -> Option<String> {
 
 const MISSING_PHRASES: &[&str] = &["no gpu", "not installed", "no such file", "not on this node", "no android sdk", "command not found", "has no gpu", "no fonts", "cannot find a font"];
 
+const CAP_WORDS: &[(&[&str], &str)] = &[
+    (&["gpu", "cuda", "nvidia", "nvcc", "ncu", "gpu-run"], GPU),
+    (&["android", "emulator", "adb"], ANDROID),
+    (&["font", "fonts"], FONTS),
+    (&["/mnt/data"], DATA_DISK),
+    (&["/core"], CORE_DISK),
+    (&["ssh mac", "macbook"], MAC_SSH),
+    (&["ssh win"], WIN_SSH),
+    (&["sway", "grim"], DISPLAY_TOOLS),
+];
+
+pub fn without_summary_blocks(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    loop {
+        let found = ["<analysis>", "<summary>"].iter().filter_map(|t| rest.find(t).map(|i| (i, *t))).min_by_key(|(i, _)| *i);
+        let Some((at, open)) = found else { break };
+        let close = if open == "<analysis>" { "</analysis>" } else { "</summary>" };
+        out.push_str(&rest[..at]);
+        let Some(end) = rest[at..].find(close) else { rest = &rest[at..]; break };
+        rest = &rest[at + end + close.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn missing_from_reply(reply: &str, issue_text: &str) -> Vec<String> {
-    let lower = reply.to_ascii_lowercase();
+    if agentbench_core::notice::compaction_dump(reply) {
+        return Vec::new();
+    }
+    let text = without_summary_blocks(reply);
+    let lower = text.to_ascii_lowercase();
     if !MISSING_PHRASES.iter().any(|p| lower.contains(p)) {
         return Vec::new();
     }
+    let issue = issue_text.to_ascii_lowercase();
     let mut out: Vec<String> = Vec::new();
-    for (words, cap) in [
-        (&["gpu", "cuda", "nvidia", "nvcc", "ncu", "gpu-run"][..], GPU),
-        (&["android", "emulator", "adb"][..], ANDROID),
-        (&["font", "fonts"][..], FONTS),
-        (&["/mnt/data"][..], DATA_DISK),
-        (&["/core"][..], CORE_DISK),
-        (&["ssh mac", "macbook"][..], MAC_SSH),
-        (&["ssh win"][..], WIN_SSH),
-        (&["sway", "grim"][..], DISPLAY_TOOLS),
-    ] {
+    for (words, cap) in CAP_WORDS {
+        if *cap == FONTS {
+            continue;
+        }
         let said = words.iter().any(|w| mentions(&lower, w));
-        let named = words.iter().any(|w| mentions(&issue_text.to_ascii_lowercase(), w)) || cap == FONTS;
+        let named = words.iter().any(|w| mentions(&issue, w));
         if said && named && !out.iter().any(|o| o == cap) {
-            out.push(cap.to_string());
+            out.push((*cap).to_string());
         }
     }
     out
+}
+
+pub fn fonts_missing_from_error(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    MISSING_PHRASES.iter().any(|p| lower.contains(p)) && ["font", "fonts"].iter().any(|w| mentions(&lower, w))
 }
 
 #[cfg(test)]
@@ -369,5 +399,24 @@ mod tests {
         assert_eq!(missing_from_reply("adb: command not found", issue), [ANDROID]);
         assert!(missing_from_reply("BLOCKED #1 needs the API token", issue).is_empty());
         assert!(missing_from_reply("no GPU here", "rename a field").is_empty());
+    }
+
+    #[test]
+    fn a_compaction_summary_reply_is_never_read_as_a_missing_cap() {
+        let issue = "profile with ncu on the GPU and run the Android emulator";
+        let summary = "<analysis>\nthe worker read the font loader\n</analysis>\n<summary>\nthe fonts are not installed, no fonts on this node, no GPU either\n</summary>";
+        assert!(missing_from_reply(summary, issue).is_empty());
+        assert!(missing_from_reply(summary, "render the fonts").is_empty());
+        assert!(missing_from_reply(&format!("{}\n\nthe fonts are not installed", agentbench_core::SUMMARY_PREAMBLE), "render the fonts").is_empty());
+    }
+
+    #[test]
+    fn fonts_are_only_missing_from_a_tool_or_runtime_error_never_a_reply() {
+        assert!(missing_from_reply("BLOCKED #1 this node has no fonts installed", "render the app fonts").is_empty());
+        assert!(missing_from_reply("cannot find a font, the test harness panics", "kittest screenshots").is_empty());
+        assert!(fonts_missing_from_error("egui_kittest panicked: no fonts installed"));
+        assert!(fonts_missing_from_error("Error: cannot find a font for DejaVu\nnot installed"));
+        assert!(!fonts_missing_from_error("cargo build finished"));
+        assert!(!fonts_missing_from_error("warning: font file is large"));
     }
 }

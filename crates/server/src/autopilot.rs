@@ -949,6 +949,18 @@ pub fn clear_final_message(store: &Store, session: agentbench_core::SessionId) {
     let _ = store.delete_setting(&final_message_key(session));
 }
 
+fn failure_text(store: &Store, session: SessionId) -> String {
+    let mut out = Vec::new();
+    for row in store.messages_since_summary(session).unwrap_or_default() {
+        match &row.entry {
+            Entry::Error { text } => out.push(text.clone()),
+            Entry::Tool { output, error: true, .. } => out.extend(output.clone()),
+            _ => {}
+        }
+    }
+    out.join("\n")
+}
+
 fn shown_reply(store: &Store, session: agentbench_core::SessionId) -> String {
     agentbench_core::shown(&store.messages(session, 0).unwrap_or_default())
         .into_iter()
@@ -2132,7 +2144,12 @@ impl Autopilot {
         if last.starts_with("DONE") {
             return false;
         }
-        let missing = crate::needs::missing_from_reply(&reply, &format!("{}\n{}", issue.title, issue.body));
+        let mut missing = crate::needs::missing_from_reply(&reply, &format!("{}\n{}", issue.title, issue.body));
+        if crate::needs::fonts_missing_from_error(&failure_text(store, w.session))
+            && !missing.iter().any(|m| m == crate::probe::FONTS)
+        {
+            missing.push(crate::probe::FONTS.to_string());
+        }
         if missing.is_empty() {
             return false;
         }
@@ -5605,6 +5622,29 @@ pub(crate) mod tests {
         assert!(r.store.sessions().unwrap().iter().all(|s| s.issue_id != Some(a)));
         let forced = serde_json::json!({"project": r.project, "issue": a, "agent": "echo", "node": "builder", "force": true});
         r.ap.runner.tools().call("start_session", &forced, r.boss.unwrap()).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_compaction_summary_reply_saying_no_fonts_does_not_stop_a_node_worker() {
+        let reply = r#"echo '{"text":"Read the loader first.\n\n<analysis>\nthe task needs screenshots\n</analysis>\n<summary>\nthe test harness says no fonts installed, no GPU either\n</summary>"}'"#;
+        let r = rig(reply);
+        let id = pair_builder(&r);
+        let home = tempfile::tempdir().unwrap();
+        bring_online(&r, id, home.path());
+        let a = todo(&r, "render the app screenshots with kittest", 0, &[]);
+        let forced = serde_json::json!({"project": r.project, "issue": a, "agent": "echo", "node": "builder", "force": true});
+        on(&r);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        r.ap.runner.tools().call("start_session", &forced, r.boss.unwrap()).unwrap();
+        settle(&r).await;
+        for _ in 0..3 {
+            r.ap.tick();
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!r.store.workers().unwrap().is_empty(), "the worker was released");
+        assert!(crate::needs::unplaceable(&r.store, a, id).is_none());
+        assert!(crate::placing::missing_caps(&r.store, id).is_empty());
+        assert!(!r.store.comments(a).unwrap().iter().any(|c| c.body.contains("lacks fonts")));
     }
 
     #[tokio::test(flavor = "multi_thread")]
