@@ -913,17 +913,42 @@ impl StoreApi {
 
     fn tidy_json(&self, tree: Id, force: bool, own: Option<Id>) -> Result<Value, String> {
         let t = crate::projects::tidy_worktree(&self.store, tree, force, own).map_err(|e| e.0)?;
-        let mut out = json!({
-            "worktree_removed": t.removed,
-            "branch_deleted": t.branch_deleted,
-            "worktree_kept": t.kept,
-        });
-        if let Some(k) = t.branch_kept {
-            out["branch_kept"] = json!(k);
-        }
-        Ok(out)
+        Ok(tidied_json(t))
     }
+}
 
+fn tidied_json(t: crate::projects::Tidied) -> Value {
+    let mut out = json!({
+        "worktree_removed": t.removed,
+        "branch_deleted": t.branch_deleted,
+        "worktree_kept": t.kept,
+    });
+    if let Some(k) = t.branch_kept {
+        out["branch_kept"] = json!(k);
+    }
+    out
+}
+
+pub(crate) fn close_chat(
+    store: &Store,
+    runner: Option<&crate::runner::Runner>,
+    session: &agentbench_core::Session,
+    force: bool,
+    own: Option<Id>,
+) -> Result<Option<crate::projects::Tidied>, String> {
+    if let Some(runner) = runner {
+        runner.end(session.id);
+    }
+    store.delete_session(session.id).map_err(|e| e.0)?;
+    crate::swarm::forget(store, session.id);
+    let tree = store.worktree(session.worktree_id).map_err(|e| e.0)?;
+    if tree.main || own == Some(tree.id) {
+        return Ok(None);
+    }
+    crate::projects::tidy_worktree(store, tree.id, force, own).map(Some).map_err(|e| e.0)
+}
+
+impl StoreApi {
     fn orphan_worktree(&self, args: &Value, scope: Option<Id>) -> Result<agentbench_core::Worktree, String> {
         let trees = self.store.worktrees(scope).map_err(|e| e.0)?;
         let found = match (args.get("worktree").and_then(Value::as_i64), text(args, "branch")) {
@@ -951,17 +976,13 @@ impl StoreApi {
             return Ok(out);
         }
         let other = self.managed(me, args)?;
-        if let Ok(runner) = self.runner.get() {
+        let runner = self.runner.get().ok();
+        if let Some(runner) = &runner {
             runner.interrupt_by(other.id, crate::runner::StopBy::Supervisor);
-            runner.end(other.id);
         }
-        self.store.delete_session(other.id).map_err(|e| e.0)?;
-        crate::swarm::forget(&self.store, other.id);
-        let tree = self.store.worktree(other.worktree_id).map_err(|e| e.0)?;
-        let mut out = if tree.main || tree.id == me.worktree_id {
-            json!({ "worktree_removed": null, "branch_deleted": false, "worktree_kept": null })
-        } else {
-            self.tidy_json(tree.id, force, Some(me.worktree_id))?
+        let mut out = match close_chat(&self.store, runner.as_ref(), &other, force, Some(me.worktree_id))? {
+            Some(t) => tidied_json(t),
+            None => json!({ "worktree_removed": null, "branch_deleted": false, "worktree_kept": null }),
         };
         out["closed"] = json!(other.id);
         out["title"] = json!(other.title);

@@ -1511,6 +1511,7 @@ impl Autopilot {
         self.provider_stall(now);
         self.hand_up_orphans();
         self.sweep();
+        self.close_unshipped();
         let low = self.low_disk();
         if low {
             self.sweep_target_dirs(now);
@@ -1717,6 +1718,46 @@ impl Autopilot {
             };
             if left {
                 self.runner.hand_up(&child);
+            }
+        }
+    }
+
+    fn close_unshipped(&self) {
+        let store = self.store();
+        if !flag(store, ENABLED) || !auto_close_on(store) {
+            return;
+        }
+        let supervisor = store.supervisor_project().ok().flatten().map(|p| p.id);
+        let workers = store.workers().unwrap_or_default();
+        for s in &store.sessions().unwrap_or_default() {
+            if Some(s.project_id) == supervisor
+                || s.parent.is_none()
+                || workers.iter().any(|w| w.session == s.id && w.state != "ready")
+                || self.runner.is_running(s.id)
+                || s.status != SessionStatus::Idle
+                || human_mark(store, s).is_some()
+            {
+                continue;
+            }
+            let Some(v) = current_verdict(store, s).filter(|v| {
+                v.verdict == Verdict::ConcludedFail.as_str() || v.verdict == Verdict::ConcludedPass.as_str() && v.no_ship
+            }) else {
+                continue;
+            };
+            let Ok(tree) = store.worktree(s.worktree_id) else { continue };
+            let tidied = crate::tools::close_chat(store, Some(&self.runner), s, false, None);
+            let _ = store.remove_worker(s.id);
+            let kept = match (&tidied, tree.branch.as_deref().filter(|_| !tree.main)) {
+                (Ok(Some(t)), Some(b)) if !t.branch_deleted => format!("; branch {b} is kept"),
+                _ => String::new(),
+            };
+            let line = format!("closed session {} ({}){kept}", s.id, verdict_line(&v));
+            if let Some(i) = s.issue_id {
+                self.comment(i, &format!("autopilot: {line}."));
+            }
+            self.log(Some(s.project_id), s.issue_id, &line);
+            if let Err(e) = tidied {
+                self.log(Some(s.project_id), s.issue_id, &format!("could not clean up {}: {}", tree.label(), clip(&e, 160)));
             }
         }
     }
@@ -5898,6 +5939,7 @@ pub(crate) mod tests {
 
     async fn held_then_released(title: Option<&str>, no_ship: Option<bool>) {
         let (r, a, sid) = finished_worker(DONE).await;
+        r.store.set_setting(AUTO_CLOSE, "0").unwrap();
         if let Some(title) = title {
             r.store.update_issue(a, &IssuePatch { title: Some(title.into()), ..Default::default() }).unwrap();
         }
@@ -5945,6 +5987,58 @@ pub(crate) mod tests {
         }
     }
 
+    async fn judged_held(verdict: &str, no_ship: bool, tracked: bool, dirty: bool, typed: bool) -> (Rig, Id, agentbench_core::SessionId, agentbench_core::Worktree) {
+        let (r, a, sid) = finished_worker(DONE).await;
+        let session = r.store.session(sid).unwrap();
+        let tree = r.store.worktree(session.worktree_id).unwrap();
+        commit_in(&tree.path, "feature.txt");
+        if dirty {
+            std::fs::write(Path::new(&tree.path).join("wip.txt"), "x").unwrap();
+        }
+        r.ap.tick();
+        if typed {
+            mark_human(&r.store, &session);
+        }
+        if !tracked {
+            r.store.remove_worker(sid).unwrap();
+        }
+        r.ap.runner.tools().call("judge_session", &serde_json::json!({"id": sid.to_string(), "verdict": verdict, "reason": "r", "no_ship": no_ship}), r.boss.unwrap()).unwrap();
+        for _ in 0..3 {
+            r.ap.tick();
+        }
+        (r, a, sid, tree)
+    }
+
+    #[tokio::test]
+    async fn a_failed_or_held_child_is_closed_and_its_branch_kept() {
+        for (verdict, no_ship) in [("concluded_fail", false), ("concluded_pass", true)] {
+            for (tracked, dirty) in [(true, false), (false, false), (true, true)] {
+                let case = format!("{verdict} no_ship={no_ship} tracked={tracked} dirty={dirty}");
+                let (r, a, sid, tree) = judged_held(verdict, no_ship, tracked, dirty, false).await;
+                let branch = tree.branch.clone().unwrap();
+                assert!(r.store.session(sid).is_err(), "{case}: closed");
+                assert!(r.store.workers().unwrap().iter().all(|w| w.session != sid), "{case}: no worker left");
+                let found = std::process::Command::new("git").arg("-C").arg(&r.repo).args(["rev-parse", "--verify", "-q", &branch]).status().unwrap();
+                assert!(found.success(), "{case}: branch kept");
+                assert_eq!(Path::new(&tree.path).exists(), dirty, "{case}: only a dirty tree stays");
+                assert!(!r.repo.join("feature.txt").exists(), "{case}: not merged");
+                let named = r.store.comments(a).unwrap().iter().filter(|c| c.body.contains("closed session") && c.body.contains(&branch)).count();
+                assert_eq!(named, 1, "{case}: the kept branch is named once");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_or_held_child_the_user_typed_into_stays() {
+        for (verdict, no_ship) in [("concluded_fail", false), ("concluded_pass", true)] {
+            for tracked in [true, false] {
+                let (r, _a, sid, tree) = judged_held(verdict, no_ship, tracked, false, true).await;
+                assert!(r.store.session(sid).is_ok(), "{verdict} tracked={tracked}");
+                assert!(Path::new(&tree.path).exists(), "{verdict} tracked={tracked}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn concluded_fail_goes_to_review_and_never_merges() {
         let (r, a, sid) = finished_worker(DONE).await;
@@ -5957,7 +6051,7 @@ pub(crate) mod tests {
         }
         assert_eq!(r.store.issue(a).unwrap().state, IssueState::Review);
         assert!(!r.repo.join("feature.txt").exists());
-        assert!(r.store.session(sid).is_ok());
+        assert!(r.store.session(sid).is_err());
     }
 
     #[tokio::test]
