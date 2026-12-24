@@ -827,8 +827,12 @@ pub fn free_bytes(dir: &Path) -> Option<u64> {
 }
 
 pub fn diff_patch(dir: &Path, base: &str, tip: &str) -> Result<String, String> {
-    let mb = git(dir, &["merge-base", base, tip])?;
-    git(dir, &["diff", "--no-color", "--no-ext-diff", "-U0", &format!("{}..{tip}", mb.trim())])
+    let mb = merge_base(dir, base, tip)?;
+    git(dir, &["diff", "--no-color", "--no-ext-diff", "-U0", &format!("{mb}..{tip}")])
+}
+
+pub fn merge_base(dir: &Path, base: &str, tip: &str) -> Result<String, String> {
+    Ok(git(dir, &["merge-base", base, tip])?.trim().to_string())
 }
 
 pub fn new_file_lines(dir: &Path, base: &str) -> Result<u64, String> {

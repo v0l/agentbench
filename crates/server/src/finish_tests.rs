@@ -14,7 +14,73 @@ fn green() -> Run {
 }
 
 fn input<'a>(runs: &'a [Run], reply: &'a str) -> Input<'a> {
-    Input { gate: Some("cargo test"), waived: false, bug_fix: false, runs, reply, duplicate_script: false, new_file_lines: 0, scope: None }
+    Input { gate: Some("cargo test"), waived: false, bug_fix: false, runs, reply, duplicate_script: false, new_file_lines: 0, scope: None, merge_base: None }
+}
+
+const BASE: &str = "fa6ac10c7e1d4b0e9a2f3c5d8e7b6a1f0c9d8e7f";
+
+fn red_output(names: &[&str]) -> String {
+    let lines: String = names.iter().map(|n| format!("test {n} ... FAILED\n")).collect();
+    format!("{lines}test result: FAILED. 5 passed; {} failed; 0 ignored\nerror: 1 target failed:\n    `--test e2e`", names.len())
+}
+
+fn branch_run(names: &[&str]) -> Entry {
+    bash("cargo test --no-fail-fast", &red_output(names), true)
+}
+
+fn base_run(names: &[&str]) -> Entry {
+    bash("git worktree add --detach /tmp/base fa6ac10 && cd /tmp/base && cargo test --no-fail-fast", &red_output(names), true)
+}
+
+fn judged(entries: Vec<Entry>, merge_base: Option<&str>) -> Finish {
+    let runs = runs_from(entries);
+    let mut i = input(&runs, "DONE #1");
+    i.merge_base = merge_base;
+    evaluate(&i)
+}
+
+#[test]
+fn failures_the_merge_base_has_too_let_the_worker_finish_and_are_named() {
+    for entries in [vec![base_run(&["pay", "bill"]), branch_run(&["pay", "bill"])], vec![branch_run(&["pay"]), base_run(&["pay", "bill"])]] {
+        let f = judged(entries, Some(BASE));
+        assert_eq!(f.missing(), Vec::<String>::new());
+        assert!(f.report().contains("also failing on merge base fa6ac10c7e1d: "), "{}", f.report());
+        assert!(f.report().contains("pay"), "{}", f.report());
+    }
+}
+
+#[test]
+fn a_nextest_failure_printed_twice_is_matched_against_the_base_once() {
+    let fail = "        FAIL [   0.1s] (1/5) server::e2e pay\n";
+    let output = format!("{fail}     Summary [  1.0s] 5 tests run: 4 passed, 1 failed, 0 skipped\n{fail}error: test run failed");
+    let base = bash("git checkout fa6ac10c7e1d && cargo nextest run --no-fail-fast", &output, true);
+    let mine = bash("git switch - && cargo nextest run --no-fail-fast", &output, true);
+    let f = judged(vec![base, mine], Some(BASE));
+    assert_eq!(f.missing(), Vec::<String>::new());
+    assert!(f.report().contains("server::e2e pay"), "{}", f.report());
+}
+
+#[test]
+fn a_failure_the_merge_base_does_not_have_is_sent_back() {
+    let short = bash("cargo test --no-fail-fast", "test pay ... FAILED\ntest result: FAILED. 5 passed; 2 failed", true);
+    let fail_fast = bash("cargo test", &red_output(&["pay"]), true);
+    let broken = bash("cargo test --no-fail-fast", &format!("{}\nerror[E0425]: nope", red_output(&["pay"])), true);
+    let on_branch = bash("git log fa6ac10..HEAD && cargo test --no-fail-fast", &red_output(&["pay"]), true);
+    let cases = [
+        ("new failure", vec![base_run(&["pay"]), branch_run(&["pay", "mine"])]),
+        ("no base run", vec![branch_run(&["pay"])]),
+        ("base run is not on the base", vec![on_branch, branch_run(&["pay"])]),
+        ("a name is not shown", vec![base_run(&["pay"]), short]),
+        ("stopped at the first failing binary", vec![base_run(&["pay"]), fail_fast]),
+        ("does not compile", vec![base_run(&["pay"]), broken]),
+        ("edited after", vec![base_run(&["pay"]), branch_run(&["pay"]), tool("edit_file", serde_json::json!({"path": "src/a.rs"}), "ok", false)]),
+    ];
+    for (case, entries) in cases {
+        assert_eq!(judged(entries, Some(BASE)).missing().len(), 1, "{case}");
+    }
+    assert_eq!(judged(vec![base_run(&["pay"]), branch_run(&["pay"])], None).missing().len(), 1);
+    let hint = judged(vec![branch_run(&["pay"])], Some(BASE)).missing().remove(0);
+    assert!(hint.contains("git worktree add --detach") && hint.contains("fa6ac10c7e1d"), "{hint}");
 }
 
 #[test]
@@ -386,7 +452,7 @@ fn replay_recorded_issues() {
         let runs = runs_of(&store, s.id);
         let bug = store.issue(id).map(|i| is_bug_fix(&i)).unwrap_or(false);
         let gate = store.project(s.project_id).ok().and_then(|p| gate_command(&store, p.id, std::path::Path::new(&p.path)));
-        let f = evaluate(&Input { gate: gate.as_deref(), waived: false, bug_fix: bug, runs: &runs, reply: &reply, duplicate_script: false, new_file_lines: 0, scope: None });
+        let f = evaluate(&Input { gate: gate.as_deref(), waived: false, bug_fix: bug, runs: &runs, reply: &reply, duplicate_script: false, new_file_lines: 0, scope: None, merge_base: None });
         seen += 1;
         if !ends_with_done(&reply) {
             println!("REPLAY #{id} nodone runs={}", runs.len());
