@@ -1321,10 +1321,10 @@ mod tests {
     fn signing_repo(dir: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         testing::repo(dir);
-        let fake = dir.join("fake-gpg");
+        let fake = dir.join(".git/fake-gpg");
         std::fs::write(
             &fake,
-            format!("#!/bin/sh\ntouch '{}'\nsleep 20\n", dir.join("gpg-started").display()),
+            format!("#!/bin/sh\ntouch '{}'\nsleep 20\n", dir.join(".git/gpg-started").display()),
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1373,7 +1373,7 @@ mod tests {
             .args(["merge", "--no-edit", "feat"])
             .spawn()
             .unwrap();
-        let marker = repo.join("gpg-started");
+        let marker = repo.join(".git/gpg-started");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !marker.exists() {
             assert!(
@@ -1395,7 +1395,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = signing_repo(dir.path());
         merge_branch(&repo, "feat").unwrap();
-        assert!(!dir.path().join("gpg-started").exists(), "the merge asked for a signature");
+        assert!(!dir.path().join(".git/gpg-started").exists(), "the merge asked for a signature");
         assert!(is_merged(&repo, "feat"));
     }
 
@@ -1409,7 +1409,7 @@ mod tests {
         let merged = merge_branch_signing(&repo, "feat", true);
         unsafe { std::env::remove_var("AGENTBENCH_GPG_CONNECT_AGENT") };
         merged.unwrap();
-        assert!(!dir.path().join("gpg-started").exists(), "signing was tried with no cached key");
+        assert!(!dir.path().join(".git/gpg-started").exists(), "signing was tried with no cached key");
     }
 
     #[cfg(unix)]
@@ -1419,7 +1419,7 @@ mod tests {
         let repo = signing_repo(dir.path());
         std::fs::write(repo.join("c"), "x").unwrap();
         commit_paths(&repo, "add c", &[], false).unwrap();
-        assert!(!dir.path().join("gpg-started").exists(), "the commit asked for a signature");
+        assert!(!dir.path().join(".git/gpg-started").exists(), "the commit asked for a signature");
     }
 
     #[test]
