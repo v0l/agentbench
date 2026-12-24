@@ -5,7 +5,7 @@ use agent_native::{CancellationToken, Chunk, LocalHost, Place, ToolHost};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn session() -> agentbench_core::SessionId {
     "00000000-0000-4000-8000-0000000000aa".parse().unwrap()
