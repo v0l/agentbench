@@ -542,17 +542,12 @@ impl Runner {
             },
             None => None,
         };
-        let reused = if matches!(new.place, Place::New { .. }) {
-            issue.as_ref().and_then(|i| {
-                store
-                    .worktrees(Some(project.id))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .find(|t| t.branch.as_deref() == Some(issue_branch(i).as_str()) && !t.missing)
-                    .filter(|t| !self.worktree_busy(t.id))
-            })
-        } else {
-            None
+        let (own_branch, reused) = match (&new.place, issue.as_ref()) {
+            (Place::New { branch }, Some(i)) if branch.trim().is_empty() || branch.trim() == issue_branch(i) => {
+                let (name, tree) = self.issue_tree(i);
+                (Some(name), tree)
+            }
+            _ => (None, None),
         };
         let worktree = match (new.place.clone(), reused) {
             (Place::New { .. }, Some(t)) => t,
@@ -570,12 +565,10 @@ impl Runner {
                 );
             }
             (Place::New { branch }, None) => {
-                let branch = match branch.trim() {
-                    "" => issue
-                        .as_ref()
-                        .map(issue_branch)
-                        .ok_or_else(|| bad("name the branch for the new worktree".into()))?,
-                    b => b.to_string(),
+                let branch = match own_branch {
+                    Some(name) => name,
+                    None if branch.trim().is_empty() => return Err(bad("name the branch for the new worktree".into())),
+                    None => branch.trim().to_string(),
                 };
                 crate::projects::add_worktree(store, project.id, &branch, None)?
             }
@@ -894,10 +887,43 @@ impl Runner {
         if !force && let Some(other) = self.issue_worker(issue) {
             return Ok(Claim::Taken(other));
         }
+        if let Place::Existing { worktree_id } = new.place
+            && let Some(other) = self.issue_holder(issue, worktree_id)
+        {
+            return Err(StoreError(format!(
+                "session {other} is working issue #{issue} in that worktree; leave `worktree` out to get a new one"
+            )));
+        }
         let project = new.project_id;
         let started = self.start_session(new)?;
         self.store.add_worker(started.id, issue, project)?;
         Ok(Claim::Started(started))
+    }
+
+    fn issue_holder(&self, issue: Id, worktree: Id) -> Option<SessionId> {
+        self.store
+            .sessions()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|s| s.worktree_id == worktree && s.issue_id == Some(issue) && (self.is_busy(s.id) || holds_the_issue(s)))
+            .map(|s| s.id)
+    }
+
+    pub fn issue_tree(&self, issue: &agentbench_core::Issue) -> (String, Option<agentbench_core::Worktree>) {
+        let trees = self.store.worktrees(Some(issue.project_id)).unwrap_or_default();
+        let base = issue_branch(issue);
+        let mut name = base.clone();
+        let mut next = 2;
+        loop {
+            let tree = trees.iter().find(|t| t.branch.as_deref() == Some(name.as_str()) && !t.missing);
+            match tree {
+                Some(t) if self.worktree_busy(t.id) || self.issue_holder(issue.id, t.id).is_some() => {
+                    name = format!("{base}-{next}");
+                    next += 1;
+                }
+                _ => return (name, tree.cloned()),
+            }
+        }
     }
 
     pub fn link_worker(&self, session: SessionId, issue: Id, project: Id) {

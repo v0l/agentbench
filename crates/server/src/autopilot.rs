@@ -6215,6 +6215,48 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_second_start_on_a_worked_issue_is_refused_unless_forced_and_then_gets_its_own_worktree() {
+        let r = rig(r#"read p; echo '{"text":"ok"}'"#);
+        let a = todo(&r, "a", 0, &[]);
+        let tools = r.ap.runner.tools();
+        let parent = |branch: &str| {
+            r.ap.runner
+                .start_session(NewSession { project_id: r.project, agent: "echo".into(), place: Place::New { branch: branch.into() }, ..Default::default() })
+                .unwrap()
+                .id
+        };
+        let (one, two) = (parent("one"), parent("two"));
+        let started = tools.call("start_session", &serde_json::json!({"issue": a}), one).unwrap();
+        let first: SessionId = serde_json::from_value(started["session"].clone()).unwrap();
+        for _ in agent_core::testing::polls() {
+            if !r.ap.runner.is_running(first) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let theirs = r.store.session(first).unwrap().worktree_id;
+        let trees = || r.store.worktrees(Some(r.project)).unwrap().len();
+        let before = trees();
+
+        let refused = tools.call("start_session", &serde_json::json!({"issue": a}), two).unwrap_err();
+        assert!(refused.contains(&first.to_string()), "{refused}");
+        let refused = tools.call("start_children", &serde_json::json!({"children": [{"issue": a}]}), two).unwrap_err();
+        assert!(refused.contains(&first.to_string()), "{refused}");
+        assert_eq!(trees(), before);
+        let refused = tools.call("start_session", &serde_json::json!({"issue": a, "force": true, "worktree": theirs}), two).unwrap_err();
+        assert!(refused.contains(&first.to_string()), "{refused}");
+
+        let mut seen = vec![theirs];
+        for args in [serde_json::json!({"issue": a, "force": true}), serde_json::json!({"issue": a, "force": true, "branch": "mine"})] {
+            let started = tools.call("start_session", &args, two).unwrap();
+            let id: SessionId = serde_json::from_value(started["session"].clone()).unwrap();
+            let tree = r.store.session(id).unwrap().worktree_id;
+            assert!(!seen.contains(&tree), "{args} shares worktree {tree}");
+            seen.push(tree);
+        }
+    }
+
+    #[tokio::test]
     async fn a_running_session_and_an_answer_comment_start_and_send_nothing_extra() {
         let (r, a, sid) = finished_worker(r#"read p; case "$p" in *hold*) sleep 600;; *) echo '{"text":"Which vendor key should I use?"}';; esac"#).await;
         r.ap.tick();

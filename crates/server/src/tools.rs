@@ -1568,7 +1568,7 @@ impl Api for StoreApi {
                                     .into_iter()
                                     .find(|n| n.id == id)
                                     .ok_or_else(|| format!("node {id} is gone"))?;
-                                let tree = self.place_on_node(&runner, &node, project, &crate::runner::issue_branch(&issue))?;
+                                let tree = self.place_on_node(&runner, &node, project, &runner.issue_tree(&issue).0)?;
                                 crate::placing::record_placed(s, id);
                                 Place::Existing { worktree_id: tree.id }
                             }
@@ -1596,7 +1596,7 @@ impl Api for StoreApi {
                             let branch = match &place {
                                 Place::New { branch } if !branch.trim().is_empty() => branch.clone(),
                                 _ => match issue {
-                                    Some(i) => crate::runner::issue_branch(&own(i)?),
+                                    Some(i) => runner.issue_tree(&own(i)?).0,
                                     None => return Err("name the `branch` for the worktree on the node, or give an `issue`".into()),
                                 },
                             };
