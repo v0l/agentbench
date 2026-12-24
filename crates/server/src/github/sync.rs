@@ -398,6 +398,7 @@ fn refresh_checks(store: &Store, gh: &str, repo: &str, project: Id, pr: &MirrorP
     }
     if let Some(known) = store.pull_request(project, pr.number)?
         && known.checks_known()
+        && !known.checks.is_empty()
         && known.checks.iter().all(agentbench_core::PrCheck::done)
     {
         return Ok(());
@@ -610,6 +611,24 @@ esac
         assert_eq!(store.pull_request(p, 9).unwrap().unwrap().review_asked, 1, "a comment seen again does not ask again");
         let args = std::fs::read_to_string(stub.path("calls")).unwrap();
         assert_eq!(args.matches("commits/abc/check-runs").count(), 1, "finished checks are not fetched again");
+    }
+
+    #[test]
+    fn a_head_with_no_checks_is_fetched_again_until_a_check_appears() {
+        let (store, p, stub) = setup();
+        stub.put(
+            "pulls.json",
+            r#"[{"number":9,"title":"Fix","body":"x","user":{"login":"douglaz"},"author_association":"NONE","head":{"ref":"f","sha":"abc"},"base":{"ref":"main"},"html_url":"u"}]"#,
+        );
+        assert_eq!(sync(&store, p, &stub, 1_000), Outcome::Synced);
+        let pr = store.pull_request(p, 9).unwrap().unwrap();
+        assert!(pr.checks.is_empty() && !pr.checks_green(), "no check is not green");
+        stub.probe("200 OK", "\"e2\"", 4000, 4_000_000_000);
+        stub.put("checks.json", r#"{"check_runs":[{"name":"test","status":"completed","conclusion":"success","html_url":"h","details_url":"https://github.com/o/r/actions/runs/42/job/1"}]}"#);
+        assert_eq!(sync(&store, p, &stub, 2_000), Outcome::Synced);
+        let pr = store.pull_request(p, 9).unwrap().unwrap();
+        assert_eq!(pr.checks.len(), 1, "the runs that start later are picked up");
+        assert!(pr.checks_green());
     }
 
     #[test]
