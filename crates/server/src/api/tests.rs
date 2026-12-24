@@ -49,25 +49,23 @@ async fn the_overview_answers_while_the_writer_is_busy_with_a_long_chat_job() {
         }
         tx.commit().unwrap();
     }
-    let started = std::time::Instant::now();
     let kept = store.messages_since_summary(chat.id).unwrap();
-    let job = started.elapsed();
     assert_eq!(kept.len(), LIVE_ROWS_AFTER_LAST_SUMMARY);
-    let (held, release) = std::sync::mpsc::channel::<()>();
+    let (held, holding) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
     let writer = store.clone();
     let holder = std::thread::spawn(move || {
         let guard = writer.db_for_test();
         held.send(()).unwrap();
-        std::thread::sleep(job.max(std::time::Duration::from_millis(200)) * 4);
+        let asked_to = released.recv_timeout(agent_core::testing::LOADED_CEILING * 2);
         drop(guard);
+        asked_to
     });
-    release.recv().unwrap();
-    let asked = std::time::Instant::now();
+    holding.recv().unwrap();
     let (status, _) = call(&f.app, "GET", "/api/overview", None, T).await;
-    let answered = asked.elapsed();
-    holder.join().unwrap();
+    release.send(()).unwrap();
+    assert_eq!(holder.join().unwrap(), Ok(()), "the writer was let go before the overview answered");
     assert_eq!(status, StatusCode::OK);
-    assert!(answered < job.max(std::time::Duration::from_millis(200)) * 2, "the overview waited {answered:?} on the writer, the job costs {job:?}");
 }
 
 #[tokio::test]
@@ -384,22 +382,19 @@ async fn thirteen_concurrent_overview_calls_build_once() {
 async fn a_gui_overview_does_not_wait_for_a_slow_full_overview_build() {
     let f = fixture();
     let pid = project(&f).await;
-    file_issues(&f, pid, 1500, agentbench_core::IssueState::Todo);
+    file_issues(&f, pid, 5, agentbench_core::IssueState::Todo);
+    let (entered, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    f.api.overview.lock().await.hold_full_build = Some((entered.clone(), release.clone()));
     let full = {
         let app = f.app.clone();
-        tokio::spawn(async move {
-            let started = std::time::Instant::now();
-            call(&app, "GET", "/api/overview?bodies=1", None, T).await;
-            started.elapsed()
-        })
+        tokio::spawn(async move { call(&app, "GET", "/api/overview?bodies=1", None, T).await.0 })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    let started = std::time::Instant::now();
-    call(&f.app, "GET", &agentbench_core::overview_list_path(), None, T).await;
-    let gui = started.elapsed();
-    let full = full.await.unwrap();
-    eprintln!("gui overview {gui:?} while the full build took {full:?}");
-    assert!(gui < full, "the GUI overview took {gui:?}, as long as the full build {full:?}");
+    entered.notified().await;
+    let (status, _) = call(&f.app, "GET", &agentbench_core::overview_list_path(), None, T).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!full.is_finished(), "the full build was not held");
+    release.notify_one();
+    assert_eq!(full.await.unwrap(), StatusCode::OK);
 }
 
 #[tokio::test]

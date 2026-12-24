@@ -82,7 +82,17 @@ fn condition(line: &str) -> Option<&str> {
     Some(rest)
 }
 
+fn bound_to_elapsed(source: &str) -> Vec<&str> {
+    source
+        .lines()
+        .filter(|l| l.trim_end().ends_with(".elapsed();"))
+        .filter_map(|l| l.trim_start().strip_prefix("let ")?.split_once(" = "))
+        .map(|(name, _)| name)
+        .collect()
+}
+
 fn measured_duration_bounds(source: &str) -> Vec<usize> {
+    let durations = bound_to_elapsed(source);
     source
         .lines()
         .enumerate()
@@ -91,7 +101,7 @@ fn measured_duration_bounds(source: &str) -> Vec<usize> {
             let Some((measured, bound)) = condition.split_once(" < ").or_else(|| condition.split_once(" <= ")) else {
                 return false;
             };
-            let timed = measured.contains("elapsed()") || measured == "took" || measured == "median";
+            let timed = measured.contains("elapsed()") || durations.contains(&measured) || measured == "median";
             let generous = bound.contains("LOADED_CEILING") || bound.contains("wait_ceiling()");
             timed && !generous
         })
@@ -274,8 +284,8 @@ fn the_scan_flags_the_autoscroll_chip_test_as_it_was_before_the_fix() {
 
 #[test]
 fn the_scan_flags_upper_bounds_on_measured_time_only() {
-    let tight = "assert!(median < Duration::from_millis(5), \"{median:?}\");\nassert!(started.elapsed() < Duration::from_secs(2));\nassert!(took < LIMIT);\nassert!(start.elapsed().as_secs() < 30, \"no reply\");\n";
-    assert_eq!(measured_duration_bounds(tight), vec![1, 2, 3, 4]);
+    let tight = "assert!(median < Duration::from_millis(5), \"{median:?}\");\nassert!(started.elapsed() < Duration::from_secs(2));\nlet gui = started.elapsed();\nassert!(gui < full, \"{gui:?}\");\nassert!(start.elapsed().as_secs() < 30, \"no reply\");\n";
+    assert_eq!(measured_duration_bounds(tight), vec![1, 2, 4, 5]);
     let fine = "assert!(begun.elapsed() >= Duration::from_secs(3));\nassert!(start.elapsed() < wait_ceiling(), \"x\");\nassert!(began.elapsed() < LOADED_CEILING);\nassert!(a < b, \"{:?}\", t.elapsed());\n";
     assert!(measured_duration_bounds(fine).is_empty());
 }

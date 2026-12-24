@@ -79,6 +79,8 @@ type Building = Arc<tokio::sync::OnceCell<Arc<serde_json::Value>>>;
 pub struct OverviewCache {
     cached: Option<CachedOverview>,
     building: std::collections::HashMap<OverviewKey, Building>,
+    #[cfg(test)]
+    pub(super) hold_full_build: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 
 pub(super) async fn overview(
@@ -121,6 +123,14 @@ async fn overview_body(api: Api, q: OverviewQuery, cursor: Id) -> Result<SharedB
             tracing::debug!(?key, "overview build start");
             #[cfg(test)]
             BUILDS.with(|b| b.set(b.get() + 1));
+            #[cfg(test)]
+            {
+                let hold = api.overview.lock().await.hold_full_build.clone();
+                if let Some((entered, release)) = hold.filter(|_| key.bodies) {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+            }
             let body = build_overview(&api, store, &key)?;
             let value = Arc::new(serde_json::to_value(&body).map_err(|e| StoreError(e.to_string()))?);
             tracing::debug!(?key, ms = started.elapsed().as_millis() as u64, "overview build end");
