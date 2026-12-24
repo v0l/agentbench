@@ -1,6 +1,90 @@
 use serde_json::Value;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use aho_corasick::{AhoCorasick, MatchKind};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, RwLock};
+
+macro_rules! guarded {
+    ($($kind:ident => $label:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Guarded {
+            $($kind),+
+        }
+
+        impl Guarded {
+            pub const ALL: &[Guarded] = &[$(Guarded::$kind),+];
+
+            pub fn label(self) -> &'static str {
+                match self {
+                    $(Guarded::$kind => $label),+
+                }
+            }
+        }
+    };
+}
+
+guarded! {
+    ServerToken => "server token",
+    SessionToken => "session token",
+    NodeToken => "node token",
+    ModelKey => "model key",
+    ProviderKey => "provider key",
+    TitleKey => "title model key",
+    WebSearchKey => "web search key",
+}
+
+struct Matcher {
+    find: AhoCorasick,
+    masks: Vec<String>,
+}
+
+#[derive(Default)]
+struct Registry {
+    values: BTreeMap<String, Guarded>,
+    matcher: Option<Arc<Matcher>>,
+}
+
+static GUARDED: RwLock<Registry> = RwLock::new(Registry { values: BTreeMap::new(), matcher: None });
+
+pub fn guard(kind: Guarded, value: &str) {
+    let value = value.trim();
+    if value.len() < SCRUB_MIN || GUARDED.read().unwrap_or_else(|e| e.into_inner()).values.contains_key(value) {
+        return;
+    }
+    let mut all = GUARDED.write().unwrap_or_else(|e| e.into_inner());
+    all.values.insert(value.to_string(), kind);
+    all.matcher = None;
+}
+
+fn matcher() -> Option<Arc<Matcher>> {
+    {
+        let all = GUARDED.read().unwrap_or_else(|e| e.into_inner());
+        if all.values.is_empty() || all.matcher.is_some() {
+            return all.matcher.clone();
+        }
+    }
+    let mut all = GUARDED.write().unwrap_or_else(|e| e.into_inner());
+    let (forms, masks): (Vec<String>, Vec<String>) = all
+        .values
+        .iter()
+        .flat_map(|(value, kind)| {
+            let shown = format!("[redacted {}]", kind.label());
+            spellings(value).into_iter().map(move |form| (form, shown.clone()))
+        })
+        .unzip();
+    let find = AhoCorasick::builder()
+        .match_kind(MatchKind::LeftmostLongest)
+        .build(&forms)
+        .expect("secret spellings fit the matcher");
+    all.matcher = Some(Arc::new(Matcher { find, masks }));
+    all.matcher.clone()
+}
+
+pub fn redact(text: &str) -> String {
+    match matcher() {
+        Some(m) => m.find.replace_all(text, &m.masks),
+        None => text.to_string(),
+    }
+}
 
 const OPEN: &str = "{{secret:";
 const CLOSE: &str = "}}";
@@ -115,7 +199,7 @@ impl Secrets {
         for (form, mask) in forms {
             out = out.replace(&form, &mask);
         }
-        out
+        redact(&out)
     }
 }
 
