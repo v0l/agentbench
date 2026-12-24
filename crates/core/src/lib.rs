@@ -526,7 +526,7 @@ impl PullRequest {
     }
 
     pub fn checks_green(&self) -> bool {
-        self.checks_known() && self.checks.iter().all(|c| c.done() && !c.failed())
+        self.checks_known() && !self.checks.is_empty() && self.checks.iter().all(|c| c.done() && !c.failed())
     }
 
     pub fn checks_red(&self) -> bool {
@@ -4100,6 +4100,18 @@ mod tests {
         assert_eq!(w.label(), "feat");
         w.branch = None;
         assert_eq!(w.label(), "01234567");
+    }
+
+    #[test]
+    fn a_pull_request_with_no_checks_is_not_green() {
+        let pr = PullRequest { head_sha: "abc".into(), checks_sha: Some("abc".into()), ..Default::default() };
+        assert!(!pr.checks_green(), "an empty check list is not green");
+        assert!(!pr.checks_red());
+        assert!(!PullRequest { head_sha: "abc".into(), ..Default::default() }.checks_green(), "unknown checks are not green");
+        let ok = PrCheck { name: "test".into(), status: "completed".into(), conclusion: Some("success".into()), ..Default::default() };
+        assert!(PullRequest { checks: vec![ok], ..pr }.checks_green());
+        let running = PrCheck { name: "test".into(), status: "in_progress".into(), conclusion: None, ..Default::default() };
+        assert!(!PullRequest { checks: vec![running], head_sha: "abc".into(), checks_sha: Some("abc".into()), ..Default::default() }.checks_green());
     }
 
     #[test]

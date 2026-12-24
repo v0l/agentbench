@@ -41,6 +41,7 @@ case "$1 $2" in
     case "$last" in
       *changed_files*) cat "$D/size.json" 2>/dev/null || echo '{"changed_files": 0, "additions": 0, "deletions": 0}' ;;
       */check-runs*) cat "$D/checks.json" ;;
+      */check-suites*) cat "$D/suites.json" 2>/dev/null || echo '{"total_count":0,"check_suites":[]}' ;;
       user) echo '{"login": "me"}' ;;
       */reviews) cat "$D/reviews.json" 2>/dev/null || echo '[]' ;;
       */comments) cat "$D/comments.json" 2>/dev/null || echo '[]' ;;
