@@ -15,6 +15,7 @@ pub mod connect;
 pub mod devices;
 pub mod finish;
 pub mod gatescope;
+pub mod sccache;
 pub mod mergegate;
 pub mod git;
 pub mod gitfs;
@@ -322,6 +323,7 @@ pub async fn serve_config(
         None
     };
     std::thread::spawn(agent_core::cap::lift_old_caps);
+    sccache::start().await;
     serve_inner(
         store,
         agents,

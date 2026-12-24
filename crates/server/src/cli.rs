@@ -2065,6 +2065,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         let link = resolve_primary_link(primary.as_deref(), primary_file.as_deref())?;
         let worker = crate::worker::Worker::from_link(&home, &link, name.clone())?;
         tracing::info!("agentbench worker {} in {}", env!("CARGO_PKG_VERSION"), home.display());
+        crate::sccache::start().await;
         worker.run(crate::restart::terminated()).await;
         return Ok(());
     }
