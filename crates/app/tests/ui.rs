@@ -5103,17 +5103,16 @@ fn clicking_a_workspace_narrows_the_view_and_all_shows_both() {
     until(&mut h, "both overviews", both_loaded);
     h.get_by_label("workspace workstation").click();
     until(&mut h, "only the workstation", |h| {
-        h.state().overview().is_some_and(|o| {
-            !o.projects.is_empty() && o.projects.iter().all(|p| agentbench::hub::slot_of(p.id) == 1)
-        }) && h.state().view() == Some(1)
-            && h.state().issues_tagged().len() == 2
+        !h.state().issues_tagged().is_empty()
+            && h.state().overview().is_some_and(|o| {
+                !o.projects.is_empty() && o.projects.iter().all(|p| agentbench::hub::slot_of(p.id) == 1)
+            })
     });
     assert_eq!(h.state().view(), Some(1));
     let o = h.state().overview().unwrap();
     assert!(o.sessions.iter().all(|s| agentbench::hub::slot_of(s.project_id) == 1));
     let listed: Vec<String> = h.state().issues_tagged().into_iter().map(|i| format!("{} slot {}", i.title, agentbench::hub::slot_of(i.id))).collect();
-    assert_eq!(listed.len(), 2, "the narrowed view holds {listed:?}");
-    assert!(listed.iter().filter(|i| i.ends_with("slot 1")).count() >= 1, "{listed:?}");
+    assert_eq!(listed, ["Write a README slot 1"], "the narrowed view holds only the workstation");
     shot(&mut h, "workspace-narrowed");
     h.get_by_label("all workspaces").click();
     until(&mut h, "both again", both_loaded);
@@ -5379,6 +5378,20 @@ fn the_home_view_has_a_supervisor_switcher_that_defaults_to_the_first_workspace(
     until(&mut h, "the second supervisor", |h| {
         h.state().supervisor_chat().is_some_and(|s| second.store.session(s).is_ok())
     });
+}
+
+#[test]
+fn the_supervisor_chat_stays_open_when_an_older_overview_arrives() {
+    let rig = rig();
+    let mut h = harness(rig.url.clone());
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    let session = rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
+    let mut older = h.state().overview().unwrap().clone();
+    older.sessions.retain(|s| s.id != session.id);
+    h.state_mut().inject_reply(agentbench::client::Reply::Overview(older.clone()));
+    h.state_mut().inject_reply(agentbench::client::Reply::Supervisor(session.clone()));
+    h.state_mut().inject_reply(agentbench::client::Reply::Overview(older));
+    assert_eq!(h.state().tile_chat(0), Some(session.id), "the chat was closed again");
 }
 
 #[test]

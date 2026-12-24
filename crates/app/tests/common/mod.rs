@@ -604,7 +604,7 @@ pub fn until(h: &mut Harness<'_, App>, what: &str, ok: impl Fn(&Harness<'_, App>
     let mut frames = 0;
     let watch = watch_steps(what);
     let met = settled_within(wait_ceiling(), || {
-        if ok(h) {
+        if ok(h) && h.state().fonts_settled() {
             return Some(());
         }
         h.step();
@@ -622,7 +622,7 @@ pub fn until_quiet(h: &mut Harness<'_, App>, what: &str, ok: impl Fn(&Harness<'_
     let mut frames = 0;
     let watch = watch_steps(what);
     let met = settled_within(wait_ceiling(), || {
-        if ok(h) {
+        if ok(h) && h.state().fonts_settled() {
             return Some(());
         }
         h.step();
@@ -651,7 +651,7 @@ pub fn until_refreshing(
     let mut frames = 0;
     let watch = watch_steps(what);
     let met = settled_within(wait_ceiling(), || {
-        if ok(h) {
+        if ok(h) && h.state().fonts_settled() {
             return Some(());
         }
         frames += 1;

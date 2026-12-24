@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use agentbench_core::commands::{self, Coverage};
@@ -16,6 +16,7 @@ pub struct Needed {
     pub name: String,
     pub why: String,
     pub lib: bool,
+    pub own: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -23,6 +24,7 @@ pub struct Scope {
     pub crates: Vec<Needed>,
     pub base: String,
     pub changed: usize,
+    pub left_out: Vec<String>,
 }
 
 const WHOLE: [&str; 3] = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"];
@@ -33,6 +35,7 @@ fn skipped(file: &str) -> bool {
 
 pub fn plan(members: &[Member], changed: &[String]) -> Vec<Needed> {
     let mut why: BTreeMap<&str, String> = BTreeMap::new();
+    let mut own: BTreeSet<&str> = BTreeSet::new();
     for file in changed {
         let owner = members
             .iter()
@@ -41,6 +44,7 @@ pub fn plan(members: &[Member], changed: &[String]) -> Vec<Needed> {
             .or_else(|| members.iter().find(|m| m.dir.is_empty() && !WHOLE.contains(&file.as_str())));
         match owner {
             Some(m) => {
+                own.insert(&m.name);
                 why.entry(&m.name).or_insert_with(|| format!("changed {file}"));
             }
             None if skipped(file) => {}
@@ -62,7 +66,9 @@ pub fn plan(members: &[Member], changed: &[String]) -> Vec<Needed> {
         }
         why.extend(next);
     }
-    why.into_iter().map(|(name, why)| Needed { name: name.to_string(), lib: members.iter().any(|m| m.name == name && m.lib), why }).collect()
+    why.into_iter()
+        .map(|(name, why)| Needed { name: name.to_string(), lib: members.iter().any(|m| m.name == name && m.lib), own: own.contains(name), why })
+        .collect()
 }
 
 fn members(root: &Path) -> Result<Vec<Member>, String> {
@@ -113,10 +119,26 @@ pub fn applies(root: &Path, gate: &str) -> bool {
 pub fn of_tree(tree: &Path, main_branch: &str) -> Result<Scope, String> {
     let (base, files) = changed_files(tree, main_branch)?;
     let members = members(tree)?;
-    Ok(Scope { crates: plan(&members, &files), base, changed: files.len() })
+    let mut scope = Scope { crates: plan(&members, &files), base, changed: files.len(), left_out: Vec::new() };
+    scope.leave_out_untested(&crate::github::review::workflow_runs(tree));
+    if !scope.left_out.is_empty() {
+        tracing::info!("gate scope: {} left out, CI never tests them and {} changed none of their files", scope.left_out.join(", "), tree.display());
+    }
+    Ok(scope)
 }
 
 impl Scope {
+    fn leave_out_untested(&mut self, ci: &[String]) {
+        let tested: Vec<Coverage> = ci.iter().flat_map(|c| commands::tested_packages(c)).collect();
+        if tested.is_empty() {
+            return;
+        }
+        let (kept, out): (Vec<Needed>, Vec<Needed>) =
+            std::mem::take(&mut self.crates).into_iter().partition(|c| c.own || tested.iter().any(|t| t.covers(&c.name)));
+        self.crates = kept;
+        self.left_out = out.into_iter().map(|c| c.name).collect();
+    }
+
     pub fn command(&self, gate: &str) -> String {
         if self.crates.is_empty() {
             return "no test run".into();
@@ -150,10 +172,15 @@ impl Scope {
     }
 
     pub fn describe(&self) -> String {
-        if self.crates.is_empty() {
-            return format!("no crate is affected by the {} changed files", self.changed);
+        let mut out = if self.crates.is_empty() {
+            format!("no crate is affected by the {} changed files", self.changed)
+        } else {
+            self.crates.iter().map(|c| format!("{} ({})", c.name, c.why)).collect::<Vec<_>>().join(", ")
+        };
+        if !self.left_out.is_empty() {
+            out.push_str(&format!("; left out as CI never tests them: {}", self.left_out.join(", ")));
         }
-        self.crates.iter().map(|c| format!("{} ({})", c.name, c.why)).collect::<Vec<_>>().join(", ")
+        out
     }
 
     pub fn uncovered(&self, runs: &[Coverage]) -> Vec<&str> {

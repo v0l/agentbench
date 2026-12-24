@@ -255,6 +255,14 @@ impl Coverage {
 }
 
 pub fn test_coverage(command: &str) -> Vec<Coverage> {
+    test_runs(command, true)
+}
+
+pub fn tested_packages(command: &str) -> Vec<Coverage> {
+    test_runs(command, false)
+}
+
+fn test_runs(command: &str, whole_only: bool) -> Vec<Coverage> {
     let owned = |names: Vec<&str>| names.into_iter().map(str::to_string).collect();
     segments(command)
         .iter()
@@ -262,17 +270,19 @@ pub fn test_coverage(command: &str) -> Vec<Coverage> {
             let cleaned = clean(s);
             let w = bare(&cleaned);
             if let Some(script) = shell_script(w) {
-                return test_coverage(script);
+                return test_runs(script, whole_only);
             }
             if w.first().is_none_or(|p| base(p) != "cargo") {
                 return Vec::new();
             }
             let Some(c) = cargo_args(&w[1..]) else { return Vec::new() };
             let tests = matches!(c.sub, "test" | "t" | "nextest") && !w.contains(&"list");
-            if !tests || c.targeted || c.partial || c.filters > 0 {
+            let narrowed = whole_only && (c.targeted || c.partial || c.filters > 0);
+            if !tests || narrowed || w.contains(&"--no-run") {
                 return Vec::new();
             }
-            vec![if c.workspace || c.packages.is_empty() {
+            let unknown = c.packages.iter().any(|p| p.contains('$'));
+            vec![if c.workspace || c.packages.is_empty() || unknown {
                 Coverage::Workspace { excluded: owned(c.excluded) }
             } else {
                 Coverage::Packages(owned(c.packages))

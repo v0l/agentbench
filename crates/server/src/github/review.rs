@@ -223,6 +223,13 @@ fn repo_rules(project_dir: &Path) -> String {
 static RUN_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)(-\s+)?run:\s*(.*)$").unwrap());
 
 pub fn workflow_commands(dir: &Path) -> Vec<String> {
+    let mut out = workflow_runs(dir);
+    out.retain(|c| !c.contains("${{"));
+    out.truncate(MAX_COMMANDS);
+    out
+}
+
+pub fn workflow_runs(dir: &Path) -> Vec<String> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join(".github/workflows"))
         .map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).collect())
         .unwrap_or_default();
@@ -253,12 +260,11 @@ pub fn workflow_commands(dir: &Path) -> Vec<String> {
                 i += 1;
                 rest.trim_matches(|c| c == '"' || c == '\'').to_string()
             };
-            if !command.is_empty() && !command.contains("${{") && !out.contains(&command) {
+            if !command.is_empty() && !out.contains(&command) {
                 out.push(command);
             }
         }
     }
-    out.truncate(MAX_COMMANDS);
     out
 }
 
