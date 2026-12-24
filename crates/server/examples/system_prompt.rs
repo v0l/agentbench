@@ -46,6 +46,7 @@ fn main() -> Result<(), String> {
         vision: String::new(),
         on_node: false,
         command_heavy: false,
+        scratch_home: None,
     };
     let turn = Turn {
         prompt: "",
