@@ -111,7 +111,6 @@ pub fn auto_candidate(store: &Store, pr: &PullRequest) -> bool {
         && pr.reviewed_sha.as_deref() == Some(pr.head_sha.as_str())
         && pr.review_verdict.as_deref() == Some("approve")
         && pr.checks_green()
-        && !pr.checks.is_empty()
         && pr.issue_id.and_then(|i| store.issue(i).ok()).is_some_and(|i| i.ready_by.is_some() && !i.trust.is_untrusted())
 }
 
