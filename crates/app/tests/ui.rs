@@ -5380,6 +5380,20 @@ fn the_home_view_has_a_supervisor_switcher_that_defaults_to_the_first_workspace(
 }
 
 #[test]
+fn the_supervisor_chat_stays_open_when_an_older_overview_arrives() {
+    let rig = rig();
+    let mut h = harness(rig.url.clone());
+    until(&mut h, "the overview", |h| h.state().overview().is_some());
+    let session = rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
+    let mut older = h.state().overview().unwrap().clone();
+    older.sessions.retain(|s| s.id != session.id);
+    h.state_mut().inject_reply(agentbench::client::Reply::Overview(older.clone()));
+    h.state_mut().inject_reply(agentbench::client::Reply::Supervisor(session.clone()));
+    h.state_mut().inject_reply(agentbench::client::Reply::Overview(older));
+    assert_eq!(h.state().tile_chat(0), Some(session.id), "the chat was closed again");
+}
+
+#[test]
 fn a_proposal_card_from_the_second_workspace_is_answered_there() {
     let (first, second) = (rig(), rig());
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());

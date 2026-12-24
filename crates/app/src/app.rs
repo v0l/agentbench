@@ -3512,6 +3512,15 @@ impl App {
         }
     }
 
+    fn hold_until_listed(&mut self, session: &Session) {
+        if let Some(o) = &mut self.overview
+            && !o.sessions.iter().any(|s| s.id == session.id)
+        {
+            o.sessions.push(session.clone());
+            self.unconfirmed.push(session.clone());
+        }
+    }
+
     /// A chat is gone: drop what is kept for it. Its tile is left empty.
     fn forget(&mut self, sid: SessionId) {
         self.unconfirmed.retain(|s| s.id != sid);
@@ -3870,6 +3879,7 @@ impl App {
             }
             Reply::Supervisor(session) => {
                 self.transcripts.remove(&session.id);
+                self.hold_until_listed(&session);
                 self.open_supervisor_chat(session.id);
                 if let Some(c) = &mut self.client {
                     c.overview();
@@ -3882,12 +3892,7 @@ impl App {
                 });
                 if let Some(at) = wanted {
                     self.awaiting.remove(at);
-                    if let Some(o) = &mut self.overview
-                        && !o.sessions.iter().any(|s| s.id == session.id)
-                    {
-                        o.sessions.push(session.clone());
-                        self.unconfirmed.push(session.clone());
-                    }
+                    self.hold_until_listed(&session);
                     self.open_session(session.id, session.project_id);
                 }
                 if let Some(c) = &mut self.client {
