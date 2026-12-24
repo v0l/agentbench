@@ -22,6 +22,8 @@ pub struct Transcript {
     pub runs: Vec<Run>,
     pub compactions: u32,
     pub last_tool_at: i64,
+    pub reasoned: usize,
+    pub wrote: usize,
 }
 
 fn key(command: &str) -> String {
@@ -91,7 +93,20 @@ pub fn read(messages: &[Message], fallback: i64) -> Transcript {
     let mut compactions = 0;
     let mut last_tool_at = 0;
     let mut edits = 0;
+    let mut reasoned = 0;
+    let mut wrote = 0;
     for (i, m) in messages.iter().enumerate() {
+        if turn_at.is_none_or(|t| i > t) {
+            match &m.entry {
+                Entry::Thinking { text } => {
+                    reasoned += text.chars().count();
+                    wrote += text.chars().count();
+                }
+                Entry::Assistant { text } => wrote += text.chars().count(),
+                Entry::Tool { input, .. } => wrote += input.to_string().chars().count(),
+                _ => {}
+            }
+        }
         if let Entry::Tool { name, input, .. } = &m.entry
             && is_edit(name, input)
         {
@@ -113,12 +128,24 @@ pub fn read(messages: &[Message], fallback: i64) -> Transcript {
             _ => {}
         }
     }
-    Transcript { turn_started, runs, compactions, last_tool_at }
+    Transcript { turn_started, runs, compactions, last_tool_at, reasoned, wrote }
 }
 
 impl Transcript {
     pub fn last_runs(&self, n: usize) -> &[Run] {
         &self.runs[self.runs.len().saturating_sub(n)..]
+    }
+
+    pub fn reasoning_share(&self) -> String {
+        if self.wrote == 0 {
+            return "the model has written nothing".into();
+        }
+        format!(
+            "{:.0}% of what the model wrote ({} of {} characters)",
+            self.reasoned as f64 * 100.0 / self.wrote as f64,
+            self.reasoned,
+            self.wrote
+        )
     }
 
     pub fn last_results(&self, n: usize) -> Vec<String> {
@@ -269,6 +296,7 @@ fn report(
         f.dirty,
         t.compactions
     ));
+    out.push_str(&format!("Reasoning this turn: {}.\n", t.reasoning_share()));
     out.push_str("Last bash commands:\n");
     let runs = t.last_runs(3);
     if runs.is_empty() {
@@ -615,6 +643,33 @@ mod tests {
 
     fn passes(id: i64, command: &str) -> Message {
         bash(id, command, "test result: ok. 4 passed\n[exit 0 in 2.0s]", false)
+    }
+
+    #[test]
+    fn the_check_in_says_how_much_of_the_turn_was_reasoning() {
+        let thought = |id, text: &str| Message { entry: Entry::Thinking { text: text.into() }, ..said(id, &[]) };
+        let answer = |id, text: &str| Message { entry: Entry::Assistant { text: text.into() }, ..said(id, &[]) };
+        let session = Store::memory().map(|s| {
+            let dir = tempfile::tempdir().unwrap();
+            let main = dir.path().join("r");
+            crate::git::testing::repo(&main);
+            let p = crate::projects::add(&s, &main, None, false).unwrap();
+            let tree = s.main_worktree(p.id).unwrap();
+            s.add_session(tree.id, "w", "w", None, None).unwrap()
+        }).unwrap();
+        let line = |messages: &[Message]| {
+            let f = Facts { commits_this_turn: 0, last_commit: 0, dirty: 0, last_edit: 0 };
+            report(&session, 0, &read(messages, 0), &f, 0, &[], "")
+                .lines()
+                .find(|l| l.starts_with("Reasoning"))
+                .unwrap()
+                .to_string()
+        };
+        let old = "o".repeat(500);
+        let call = bash(5, "ls", &"not written by the model".repeat(100), false);
+        let turn = [thought(1, &old), said(2, &[]), thought(3, &"t".repeat(172)), answer(4, "done"), call];
+        assert_eq!(line(&turn), "Reasoning this turn: 90% of what the model wrote (172 of 192 characters).");
+        assert_eq!(line(&[said(1, &[])]), "Reasoning this turn: the model has written nothing.");
     }
 
     #[test]

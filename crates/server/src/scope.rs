@@ -1,3 +1,4 @@
+use agent_native::secrets::{Guarded, guard};
 use agentbench_core::{Id, SessionId};
 
 const PREFIX: &str = "abs.";
@@ -12,7 +13,10 @@ pub fn mint(server_token: &str, session: SessionId) -> String {
     if server_token.is_empty() {
         return String::new();
     }
-    format!("{PREFIX}{session}.{}", sign(server_token, session))
+    let token = format!("{PREFIX}{session}.{}", sign(server_token, session));
+    guard(Guarded::ServerToken, server_token);
+    guard(Guarded::SessionToken, &token);
+    token
 }
 
 pub fn verify(server_token: &str, given: &str) -> Option<SessionId> {
