@@ -5626,7 +5626,7 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_compaction_summary_reply_saying_no_fonts_does_not_stop_a_node_worker() {
-        let reply = r#"echo '{"text":"Read the loader first.\n\n<analysis>\nthe task needs screenshots\n</analysis>\n<summary>\nthe test harness says no fonts installed, no GPU either\n</summary>"}'"#;
+        let reply = r#"printf '%s\n' '{"text":"Read the loader first.\n<analysis>the task needs screenshots</analysis>\n<summary>the test harness says no fonts installed, no GPU either</summary>"}'"#;
         let r = rig(reply);
         let id = pair_builder(&r);
         let home = tempfile::tempdir().unwrap();
@@ -5636,12 +5636,20 @@ pub(crate) mod tests {
         on(&r);
         set_level(&r.store, r.project, Some(Automation::Ship));
         r.ap.runner.tools().call("start_session", &forced, r.boss.unwrap()).unwrap();
+        let sid = r.store.workers().unwrap()[0].session;
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while last_reply(&r.store, sid).is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the node worker never replied");
+            r.ap.tick();
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
         settle(&r).await;
         for _ in 0..3 {
             r.ap.tick();
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert!(!r.store.workers().unwrap().is_empty(), "the worker was released");
+        assert!(last_reply(&r.store, sid).contains("no fonts"));
         assert!(crate::needs::unplaceable(&r.store, a, id).is_none());
         assert!(crate::placing::missing_caps(&r.store, id).is_empty());
         assert!(!r.store.comments(a).unwrap().iter().any(|c| c.body.contains("lacks fonts")));
