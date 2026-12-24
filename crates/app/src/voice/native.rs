@@ -802,7 +802,8 @@ fn scores_of(v: &serde_json::Value) -> Option<Scores> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use super::super::tls_server::read_request;
+    use std::io::Write;
 
     /// A one request HTTP server that answers with `body` and hands back what it was sent.
     fn serve(body: &'static str) -> (String, std::thread::JoinHandle<String>) {
@@ -810,32 +811,7 @@ mod tests {
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         let h = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
-            let mut got = Vec::new();
-            let mut buf = [0u8; 8192];
-            loop {
-                let n = s.read(&mut buf).unwrap();
-                got.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&got).to_string();
-                // Headers, then as many body bytes as Content-Length promised.
-                if let Some((head, rest)) = text.split_once("\r\n\r\n") {
-                    let want = head
-                        .lines()
-                        .find_map(|l| {
-                            l.to_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if got.len() >= head.len() + 4 + want
-                        || (want == 0 && rest.is_empty() && n == 0)
-                    {
-                        break;
-                    }
-                }
-                if n == 0 {
-                    break;
-                }
-            }
+            let got = read_request(&mut s);
             let reply = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
@@ -877,39 +853,13 @@ mod tests {
         assert_eq!(scores, Some(Scores { no_speech: 0.9, avg_logprob: -1.8 }));
     }
 
-    fn read_whole_request(s: &mut std::net::TcpStream) {
-        let mut got = Vec::new();
-        let mut buf = [0u8; 8192];
-        loop {
-            let n = s.read(&mut buf).unwrap();
-            got.extend_from_slice(&buf[..n]);
-            let text = String::from_utf8_lossy(&got).to_string();
-            if let Some((head, _)) = text.split_once("\r\n\r\n") {
-                let want = head
-                    .lines()
-                    .find_map(|l| {
-                        l.to_lowercase()
-                            .strip_prefix("content-length:")
-                            .and_then(|v| v.trim().parse::<usize>().ok())
-                    })
-                    .unwrap_or(0);
-                if got.len() >= head.len() + 4 + want {
-                    break;
-                }
-            }
-            if n == 0 {
-                break;
-            }
-        }
-    }
-
     #[test]
     fn a_server_error_is_reported_with_its_words() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
-            read_whole_request(&mut s);
+            read_request(&mut s);
             let body = "no such model";
             let _ = s.write_all(
                 format!("HTTP/1.1 404 Not Found\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())

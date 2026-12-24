@@ -2027,7 +2027,7 @@ fn the_title_model_is_set_in_the_settings_and_saved_on_the_server() {
     h.state_mut().settings_set_title("http://127.0.0.1:1/v1", "tiny");
     h.run_steps(2);
     h.state_mut().settings_save();
-    until(&mut h, "the save", |h| h.state().settings_loaded().is_none());
+    until(&mut h, "the save", |_| rig.store.setting("title_model").unwrap().is_some_and(|s| s.contains("tiny")));
     let saved: serde_json::Value =
         serde_json::from_str(&rig.store.setting("title_model").unwrap().unwrap()).unwrap();
     assert_eq!(saved["model"], "tiny");
@@ -2046,7 +2046,7 @@ fn the_supervisor_model_is_set_in_the_settings_and_saved_on_the_server() {
     h.state_mut().settings_set_supervisor_model("medium");
     h.run_steps(2);
     h.state_mut().settings_save();
-    until(&mut h, "the save", |h| h.state().settings_loaded().is_none());
+    until(&mut h, "the save", |_| rig.store.setting("supervisor_model").unwrap().as_deref() == Some("medium"));
     assert_eq!(rig.store.setting("supervisor_model").unwrap().as_deref(), Some("medium"));
 }
 
@@ -2067,7 +2067,7 @@ fn the_model_levels_are_set_in_the_settings_and_saved_on_the_server() {
     h.run_steps(2);
     shot(&mut h, "model-levels-set");
     h.state_mut().settings_save();
-    until(&mut h, "the save", |h| h.state().settings_loaded().is_none());
+    until(&mut h, "the save", |_| rig.store.setting("model").unwrap().is_some_and(|s| s.contains("huge")));
     let saved: serde_json::Value =
         serde_json::from_str(&rig.store.setting("model").unwrap().unwrap()).unwrap();
     assert_eq!(saved["low"]["model"], "tiny");
@@ -4885,19 +4885,15 @@ fn two_servers(first: &Rig, second: &Rig) -> Harness<'static, App> {
 }
 
 fn two_servers_at(first: &Rig, second: &Rig, size: [f32; 2]) -> Harness<'static, App> {
-    let _build = build_lock();
-    let (a, b) = (first.url.clone(), second.url.clone());
-    Harness::builder().with_size(size).wgpu_setup(gpu_setup()).build_eframe(move |cc| {
-        let mut storage = Mem::default();
-        storage.0.insert("url".into(), a);
-        storage.0.insert("token".into(), TOKEN.into());
-        storage.0.insert("server_name".into(), "desktop".into());
-        let servers = serde_json::json!([
-            {"slot": 1, "name": "workstation", "url": b, "token": TOKEN}
-        ]);
-        storage.0.insert("servers".into(), servers.to_string());
-        App::new(&cc.egui_ctx, Some(&storage), None)
-    })
+    let servers = serde_json::json!([
+        {"slot": 1, "name": "workstation", "url": second.url, "token": TOKEN}
+    ]);
+    let storage = vec![
+        ("url".into(), first.url.clone()),
+        ("server_name".into(), "desktop".into()),
+        ("servers".into(), servers.to_string()),
+    ];
+    harness_cfg(storage, Cfg { size, ..Cfg::default() })
 }
 
 fn both_loaded(h: &Harness<'_, App>) -> bool {
@@ -5103,9 +5099,10 @@ fn clicking_a_workspace_narrows_the_view_and_all_shows_both() {
     until(&mut h, "both overviews", both_loaded);
     h.get_by_label("workspace workstation").click();
     until(&mut h, "only the workstation", |h| {
-        h.state().overview().is_some_and(|o| {
-            !o.projects.is_empty() && o.projects.iter().all(|p| agentbench::hub::slot_of(p.id) == 1)
-        })
+        h.state().issues_tagged().len() == 2
+            && h.state().overview().is_some_and(|o| {
+                !o.projects.is_empty() && o.projects.iter().all(|p| agentbench::hub::slot_of(p.id) == 1)
+            })
     });
     assert_eq!(h.state().view(), Some(1));
     let o = h.state().overview().unwrap();
@@ -5404,6 +5401,10 @@ fn a_proposal_card_from_the_second_workspace_is_answered_there() {
     let (before_first, before_second) = (first.store.projects().unwrap().len(), second.store.projects().unwrap().len());
     let mut h = two_servers(&first, &second);
     until(&mut h, "both overviews", both_loaded);
+    h.state_mut().open_supervisor();
+    until(&mut h, "the first supervisor", |h| {
+        h.state().supervisor_chat().is_some_and(|s| first.store.session(s).is_ok())
+    });
     until(&mut h, "the proposal card", |h| h.query_by_label_contains("needs you [workstation] proposal").is_some());
     h.get_by_label_contains("needs you [workstation] proposal");
     h.state_mut().open_proposals_of(1);

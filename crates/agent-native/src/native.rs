@@ -255,11 +255,20 @@ impl Model {
     }
 }
 
+impl Model {
+    fn guard_keys(&self) {
+        for key in [&self.key, &self.low.key, &self.medium.key, &self.high.key] {
+            crate::secrets::guard(crate::secrets::Guarded::ModelKey, key);
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Shared(std::sync::Arc<std::sync::RwLock<Model>>);
 
 impl Shared {
     pub fn new(model: Model) -> Shared {
+        model.guard_keys();
         Shared(std::sync::Arc::new(std::sync::RwLock::new(model)))
     }
 
@@ -272,6 +281,7 @@ impl Shared {
     }
 
     pub fn set(&self, model: Model) {
+        model.guard_keys();
         *self.0.write().unwrap_or_else(|e| e.into_inner()) = model;
     }
 }
@@ -2440,6 +2450,8 @@ impl Agent for Native {
         let mut degenerate = 0usize;
         let mut empty_completions = 0usize;
         let mut last_text = String::new();
+        let mut dumps = 0usize;
+        let summary_asked = turn.prompt == agentbench_core::notice::COMPACT_PROMPT;
         if !turn.prompt.is_empty() || !turn.files.is_empty() {
             messages.prompt(Some(user_message(turn.prompt, turn.files).await));
         } else {
@@ -2871,6 +2883,16 @@ impl Agent for Native {
                     Said::Typed { attachments: Vec::new(), from: Vec::new() },
                 );
                 steered = true;
+            }
+            if reply.calls.is_empty() && !steered && !summary_asked && agentbench_core::notice::compaction_dump(&last_text) {
+                dumps += 1;
+                if dumps >= base.degenerate_completions as usize {
+                    return Err(agentbench_core::notice::SUMMARY_NOT_A_REPLY.into());
+                }
+                let ask = agentbench_core::notice::SUMMARY_AS_REPLY;
+                io.emit(Event::Warning("the reply was a summary of the conversation; asking the model to carry on".into()));
+                messages.push(json!({ "role": "user", "content": ask }));
+                continue;
             }
             if reply.calls.is_empty() && !steered {
                 io.emit(Event::Done);
@@ -4772,6 +4794,31 @@ mod tests {
 
     fn say(text: &str) -> Value {
         json!({"choices":[{"delta":{"content":text}}]})
+    }
+
+    const DUMP: &str = "<analysis>\nthe user asked for a fix\n</analysis>\n\n<summary>\n1. fixed login\n</summary>";
+
+    #[tokio::test]
+    async fn a_reply_that_is_compaction_text_does_not_finish_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, asked) = stub(vec![vec![say(DUMP)], vec![say("the login is fixed")]]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "fix it", &io).await.unwrap();
+        let requests: Vec<Value> = asked.try_iter().collect();
+        assert_eq!(requests.len(), 2, "the turn ended on the dump");
+        let last = requests[1]["messages"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last, json!({"role": "user", "content": agentbench_core::notice::SUMMARY_AS_REPLY}));
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_keeps_replying_with_compaction_text_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, _asked) = stub(vec![vec![say(DUMP)], vec![say(DUMP)], vec![say(DUMP)]]);
+        let model = Model { url, model: "m".into(), degenerate_completions: 3, ..Model::default() };
+        let io = TestIo::new(Arc::new(FakeApi));
+        let err = run(&Native::new(model), dir.path(), "fix it", &io).await.unwrap_err();
+        assert_eq!(err, agentbench_core::notice::SUMMARY_NOT_A_REPLY);
     }
 
     async fn run(native: &Native, dir: &Path, prompt: &str, io: &TestIo) -> Result<(), String> {
@@ -7720,18 +7767,22 @@ for line in sys.stdin:
         assert!(outages[0].contains(&host) && outages[0].contains("502 Bad Gateway (nginx)"), "{outages:?}");
     }
 
-    fn closed_port() -> (std::net::SocketAddr, String) {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap();
-        (addr, format!("http://{addr}/v1"))
+    fn closed_port() -> (tokio::net::TcpSocket, String) {
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let url = format!("http://{}/v1", held.local_addr().unwrap());
+        (held, url)
     }
 
-    fn answers_after(addr: std::net::SocketAddr, clock: crate::quota::Clock, at: i64, replies: Vec<Vec<Value>>) {
+    fn answers_after(held: tokio::net::TcpSocket, clock: crate::quota::Clock, at: i64, replies: Vec<Vec<Value>>) {
+        let runtime = tokio::runtime::Handle::current();
         std::thread::spawn(move || {
             while clock.now() < at {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            let listener = std::net::TcpListener::bind(addr).unwrap();
+            let _runtime = runtime.enter();
+            let listener = held.listen(16).unwrap().into_std().unwrap();
+            listener.set_nonblocking(false).unwrap();
             let (_url, asked) = stub_on(listener, replies);
             std::mem::forget(asked);
         });
@@ -7750,9 +7801,9 @@ for line in sys.stdin:
     #[tokio::test]
     async fn a_provider_that_refuses_for_forty_seconds_is_waited_for() {
         let start = 1_900_000_000_000;
-        let (addr, url) = closed_port();
+        let (held, url) = closed_port();
         let clock = crate::quota::Clock::fake(start);
-        answers_after(addr, clock.clone(), start + 40_000, vec![vec![say("back")]]);
+        answers_after(held, clock.clone(), start + 40_000, vec![vec![say("back")]]);
         let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
         native.pace.clock = clock;
         let io = TestIo::new(Arc::new(FakeApi));
@@ -7769,7 +7820,7 @@ for line in sys.stdin:
     #[tokio::test]
     async fn a_provider_that_stays_down_ends_the_turn_unavailable() {
         let start = 1_900_000_000_000;
-        let (_addr, url) = closed_port();
+        let (_held, url) = closed_port();
         let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
         native.pace.clock = crate::quota::Clock::fake(start);
         let io = TestIo::new(Arc::new(FakeApi));
@@ -7816,7 +7867,7 @@ for line in sys.stdin:
         assert!(provider_answers(&url, "").await);
         let (url, _) = crate::testing::titles::server(vec![(503, "{}".into())]);
         assert!(!provider_answers(&url, "").await);
-        let (_, url) = closed_port();
+        let (_held, url) = closed_port();
         assert!(!provider_answers(&url, "").await);
     }
 

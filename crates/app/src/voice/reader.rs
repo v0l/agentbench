@@ -398,7 +398,7 @@ fn fill_from<T: cpal::SizedSample + cpal::FromSample<f32>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::Write;
 
     /// A one request HTTP server. It answers with `chunks`, each sent on its own with a pause
     /// between so they arrive apart, and hands back what it was sent.
@@ -420,26 +420,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let h = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
-            let mut got = Vec::new();
-            let mut buf = [0u8; 8192];
-            loop {
-                let n = s.read(&mut buf).unwrap();
-                got.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&got).to_string();
-                if let Some((head, rest)) = text.split_once("\r\n\r\n") {
-                    let want = head
-                        .lines()
-                        .find_map(|l| {
-                            l.to_lowercase()
-                                .strip_prefix("content-length:")
-                                .and_then(|v| v.trim().parse::<usize>().ok())
-                        })
-                        .unwrap_or(0);
-                    if rest.len() >= want {
-                        break;
-                    }
-                }
-            }
+            let got = super::super::tls_server::read_request(&mut s);
             let head = format!(
                 "HTTP/1.1 {status}\r\n{headers}transfer-encoding: chunked\r\nconnection: close\r\n\r\n"
             );

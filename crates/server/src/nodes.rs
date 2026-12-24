@@ -1,4 +1,5 @@
 use crate::store::{Result, Store, StoreError, now};
+use agent_native::secrets::{Guarded, guard};
 use agentbench_core::Id;
 use agentbench_core::nodes::Node;
 use rusqlite::{OptionalExtension, params};
@@ -113,6 +114,7 @@ const COLUMNS: &str = "id, name, created_at, last_seen, version, api_version, os
 impl Store {
     pub fn new_node_link(&self, name: &str) -> Result<(String, i64)> {
         let token = random_token()?;
+        guard(Guarded::NodeToken, &token);
         let expires = now() + LINK_TTL_MS;
         self.db().execute(
             "INSERT INTO node_links (token_hash, name, expires_at) VALUES (?1, ?2, ?3)",
@@ -142,6 +144,8 @@ impl Store {
         db.execute("UPDATE node_links SET used = 1 WHERE token_hash = ?1", [hash(token)])?;
         let name = if name.is_empty() { claimed.to_string() } else { name };
         let secret = random_token()?;
+        guard(Guarded::NodeToken, token);
+        guard(Guarded::NodeToken, &secret);
         db.execute(
             "INSERT INTO nodes (name, secret_hash, created_at, last_seen, version, api_version, os, arch)
              VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7)",
@@ -151,6 +155,7 @@ impl Store {
     }
 
     pub fn node_login(&self, id: Id, secret: &str, seen: &Seen) -> Result<std::result::Result<Node, String>> {
+        guard(Guarded::NodeToken, secret);
         let db = self.db();
         let row: Option<(String, bool)> = db
             .query_row("SELECT secret_hash, revoked FROM nodes WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)))
