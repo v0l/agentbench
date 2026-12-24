@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 const UNIT: &str = "agentbench-sccache";
 const DEFAULT_PORT: u16 = 4226;
 const TICK: Duration = Duration::from_secs(10);
-const STALL_AFTER: Duration = Duration::from_secs(60);
 const STOP_LIMIT_SECS: &str = "30";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,29 +61,34 @@ pub struct Sample {
     pub waiting: usize,
 }
 
-#[derive(Default)]
 pub struct Stall {
+    after: Duration,
     last: Option<(Sample, Instant)>,
     told: bool,
 }
 
 impl Stall {
+    pub fn new(after: Duration) -> Stall {
+        Stall { after, last: None, told: false }
+    }
+
     pub fn see(&mut self, now: Instant, sample: Option<Sample>) -> Option<Duration> {
         let Some(s) = sample.filter(|s| s.waiting > 0 && s.compilers == 0) else {
-            *self = Stall::default();
+            *self = Stall::new(self.after);
             return None;
         };
         match self.last {
             Some((was, since)) if was.server == s.server && was.cpu_ticks == s.cpu_ticks => {
                 let still = now.duration_since(since);
-                if self.told || still < STALL_AFTER {
+                if self.told || still < self.after {
                     return None;
                 }
                 self.told = true;
                 Some(still)
             }
             _ => {
-                *self = Stall { last: Some((s, now)), told: false };
+                self.last = Some((s, now));
+                self.told = false;
                 None
             }
         }
@@ -188,13 +192,13 @@ fn installed() -> Option<Setup> {
     setup(&env, &config)
 }
 
-pub async fn start() {
-    if let Err(e) = tokio::task::spawn_blocking(start_and_watch).await {
+pub async fn start(stuck_minutes: impl Fn() -> u64 + Send + 'static) {
+    if let Err(e) = tokio::task::spawn_blocking(move || start_and_watch(stuck_minutes)).await {
         tracing::warn!("sccache setup failed: {e}");
     }
 }
 
-fn start_and_watch() {
+fn start_and_watch(stuck_minutes: impl Fn() -> u64 + Send + 'static) {
     let host = agent_core::cap::owns_the_host(agent_core::cap::root_slice());
     if !host || !cfg!(target_os = "linux") || !agent_core::jobs::scope::available() {
         return;
@@ -202,7 +206,8 @@ fn start_and_watch() {
     let Some(setup) = installed() else { return };
     let mut failing = ensure(&setup).inspect_err(|e| tracing::warn!("sccache server unit: {e}")).is_err();
     std::thread::spawn(move || {
-        let mut stall = Stall::default();
+        let limit = || Duration::from_secs(stuck_minutes().saturating_mul(60));
+        let mut stall = Stall::new(limit());
         loop {
             std::thread::sleep(TICK);
             let made = ensure(&setup);
@@ -212,6 +217,7 @@ fn start_and_watch() {
                 tracing::warn!("sccache server unit: {why}");
             }
             failing = made.is_err();
+            stall.after = limit();
             let now = unit_property("MainPID").and_then(|p| p.parse().ok()).and_then(|pid| sample(Path::new("/proc"), pid));
             if let (Some(still), Some(s)) = (stall.see(Instant::now(), now), now) {
                 tracing::warn!(
@@ -265,15 +271,16 @@ mod tests {
         let start = Instant::now();
         let at = |secs| start + Duration::from_secs(secs);
         let frozen = Sample { server: 7, cpu_ticks: 100, compilers: 0, waiting: 90 };
-        let mut stall = Stall::default();
+        let after = Duration::from_secs(120);
+        let mut stall = Stall::new(after);
         assert_eq!(stall.see(at(0), Some(frozen)), None);
-        assert_eq!(stall.see(at(50), Some(frozen)), None);
-        assert_eq!(stall.see(at(60), Some(frozen)), Some(STALL_AFTER));
-        assert_eq!(stall.see(at(70), Some(frozen)), None);
+        assert_eq!(stall.see(at(110), Some(frozen)), None);
+        assert_eq!(stall.see(at(120), Some(frozen)), Some(after));
+        assert_eq!(stall.see(at(130), Some(frozen)), None);
         for busy in [Sample { cpu_ticks: 101, ..frozen }, Sample { compilers: 1, ..frozen }, Sample { waiting: 0, ..frozen }] {
-            let mut stall = Stall::default();
+            let mut stall = Stall::new(after);
             stall.see(at(0), Some(frozen));
-            assert_eq!(stall.see(at(90), Some(busy)), None, "{busy:?}");
+            assert_eq!(stall.see(at(180), Some(busy)), None, "{busy:?}");
         }
     }
 

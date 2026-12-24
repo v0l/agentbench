@@ -323,7 +323,8 @@ pub async fn serve_config(
         None
     };
     std::thread::spawn(agent_core::cap::lift_old_caps);
-    sccache::start().await;
+    let settings = store.clone();
+    sccache::start(move || autopilot::state(&settings).stuck_minutes).await;
     serve_inner(
         store,
         agents,
