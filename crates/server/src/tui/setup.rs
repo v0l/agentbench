@@ -116,6 +116,7 @@ pub fn load(home: &Path, cwd: &Path, model: Option<&str>, flags: Flags) -> Resul
         vision: String::new(),
         on_node: false,
         command_heavy: false,
+        scratch_home: None,
     };
     Ok(Loaded { native, context })
 }

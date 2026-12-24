@@ -61,6 +61,7 @@ pub struct Context {
     pub vision: String,
     pub on_node: bool,
     pub command_heavy: bool,
+    pub scratch_home: Option<PathBuf>,
 }
 
 /// A file the user sent with a message, written out where an agent can read it.
@@ -318,6 +319,9 @@ pub fn brief(c: &Context) -> String {
     if let Some(i) = c.issue {
         out.push_str(&format!(" You were started on issue #{i}."));
     }
+    if c.scratch_home.is_some() || c.on_node {
+        out.push_str(" Put logs and scratch files under $TMPDIR, which is yours alone, never under a fixed name in /tmp.");
+    }
     out.push_str(&format!(
         "\n\nThe agentbench REST API is at {url} and needs the header `Authorization: Bearer $AGENTBENCH_TOKEN` \
          (also in the environment as AGENTBENCH_URL, AGENTBENCH_TOKEN, AGENTBENCH_SESSION and AGENTBENCH_PROJECT). \
@@ -514,7 +518,10 @@ impl Context {
             .map(|(k, v)| (format!("AGENTBENCH_{k}"), v))
             .collect();
         env.extend(unsigned_git_env());
-        env
+        match &self.scratch_home {
+            Some(home) => node_area::prepare(home, &self.session.to_string(), true, env),
+            None => env,
+        }
     }
 }
 
@@ -613,6 +620,7 @@ pub fn context() -> Context {
         vision: String::new(),
         on_node: false,
         command_heavy: false,
+        scratch_home: None,
     }
 }
 
@@ -630,6 +638,23 @@ pub fn decode_all(agent: &dyn Cli, lines: &[&str]) -> Vec<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn two_sessions_get_private_tmpdirs_for_the_same_log_name() {
+        let home = tempfile::tempdir().unwrap();
+        let first = Context { scratch_home: Some(home.path().to_path_buf()), ..context() };
+        let second = Context { session: "00000000-0000-4000-8000-000000000002".parse().unwrap(), ..first.clone() };
+        let run = |c: &Context, script: &str| {
+            let out = std::process::Command::new("sh").args(["-c", script]).env_remove("TMPDIR").envs(c.env()).output().unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        run(&first, "echo one > \"$TMPDIR/test.log\"");
+        assert_eq!(run(&second, "cat \"$TMPDIR/test.log\" 2>/dev/null"), "");
+        assert_eq!(run(&first, "cat \"$TMPDIR/test.log\""), "one\n");
+        assert_ne!(run(&first, "echo \"$TMPDIR\""), run(&second, "echo \"$TMPDIR\""));
+        assert!(brief(&first).contains("under $TMPDIR"));
+    }
 
     #[test]
     fn content_text_reads_strings_and_blocks() {

@@ -474,6 +474,7 @@ async fn serve_inner(
     runner.prices = prices;
     runner.slice_dir = slice_dir;
     runner.sweeps_host = sweeps_host;
+    runner.scratch_home = dirs::home_dir();
     if let Some(why) = ownership.disabled() {
         runner.disable_agents(why);
     }

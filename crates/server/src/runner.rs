@@ -180,6 +180,7 @@ pub struct Runner {
     pub prices: crate::quota::Prices,
     pub slice_dir: Option<std::path::PathBuf>,
     pub sweeps_host: bool,
+    pub scratch_home: Option<std::path::PathBuf>,
     pub pressure: crate::pressure::Shared,
     pub links: crate::link::Links,
     pub lsp: Arc<agent_core::pool::Pool>,
@@ -320,6 +321,7 @@ impl Runner {
             prices: Default::default(),
             slice_dir: None,
             sweeps_host: false,
+            scratch_home: None,
             pressure: Default::default(),
             links: Default::default(),
             lsp: agent_core::pool::Pool::global(),
@@ -946,8 +948,12 @@ impl Runner {
         let id = session.to_string();
         let store = self.store.clone();
         crate::target_dirs::record_session_dirs(&store, session);
+        let tmp = self.scratch_home.as_deref().map(|home| agent_native::node_area::tmp_for(home, &id));
         std::thread::spawn(move || {
             agent_core::leftovers::stop_session(&id);
+            if let Some(tmp) = tmp {
+                let _ = std::fs::remove_dir_all(tmp);
+            }
         });
     }
 
@@ -2511,6 +2517,7 @@ impl Runner {
             .and_then(|i| self.store.issue(i).ok())
             .is_some_and(|i| i.labels.iter().any(|l| l.eq_ignore_ascii_case(agentbench_core::commands::COMMAND_HEAVY_LABEL)));
         Context {
+            scratch_home: self.scratch_home.clone().filter(|_| !on_node),
             on_node,
             command_heavy,
             session: session.id,

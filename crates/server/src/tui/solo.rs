@@ -800,6 +800,7 @@ mod tests {
             vision: String::new(),
             on_node: false,
             command_heavy: false,
+            scratch_home: None,
         };
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let solo = Solo::new(Arc::new(native), context, cwd.to_path_buf(), tx, save);

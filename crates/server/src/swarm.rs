@@ -677,6 +677,24 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn closing_a_session_removes_its_tmpdir() {
+        let r = rig("cat >/dev/null");
+        let home = tempfile::tempdir().unwrap();
+        let mut runner = r.runner.clone();
+        runner.scratch_home = Some(home.path().to_path_buf());
+        let tmp = agent_native::node_area::tmp_for(home.path(), &r.parent.id.to_string());
+        std::fs::create_dir_all(&tmp).unwrap();
+        runner.end(r.parent.id);
+        for _ in 0..500 {
+            if !tmp.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!tmp.exists());
+    }
+
     fn heard(r: &Rig) -> Vec<String> {
         agentbench_core::shown(&r.store.messages(r.parent.id, 0).unwrap())
             .into_iter()
