@@ -390,7 +390,10 @@ fn s_errors(r: &Rich, cfg: Cfg) -> Built {
 }
 
 fn s_files(r: &Rich, cfg: Cfg) -> Built {
-    built(chat_of(r, cfg, r.files, 3))
+    let mut h = chat_of(r, cfg, r.files, 3);
+    until(&mut h, "the file preview", |h| h.query_all_by_label("save").next().is_some());
+    h.run_steps(5);
+    built(h)
 }
 
 fn s_composer_files(r: &Rich, cfg: Cfg) -> Built {

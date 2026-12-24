@@ -7767,18 +7767,22 @@ for line in sys.stdin:
         assert!(outages[0].contains(&host) && outages[0].contains("502 Bad Gateway (nginx)"), "{outages:?}");
     }
 
-    fn closed_port() -> (std::net::SocketAddr, String) {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap();
-        (addr, format!("http://{addr}/v1"))
+    fn closed_port() -> (tokio::net::TcpSocket, String) {
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let url = format!("http://{}/v1", held.local_addr().unwrap());
+        (held, url)
     }
 
-    fn answers_after(addr: std::net::SocketAddr, clock: crate::quota::Clock, at: i64, replies: Vec<Vec<Value>>) {
+    fn answers_after(held: tokio::net::TcpSocket, clock: crate::quota::Clock, at: i64, replies: Vec<Vec<Value>>) {
+        let runtime = tokio::runtime::Handle::current();
         std::thread::spawn(move || {
             while clock.now() < at {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            let listener = std::net::TcpListener::bind(addr).unwrap();
+            let _runtime = runtime.enter();
+            let listener = held.listen(16).unwrap().into_std().unwrap();
+            listener.set_nonblocking(false).unwrap();
             let (_url, asked) = stub_on(listener, replies);
             std::mem::forget(asked);
         });
@@ -7797,9 +7801,9 @@ for line in sys.stdin:
     #[tokio::test]
     async fn a_provider_that_refuses_for_forty_seconds_is_waited_for() {
         let start = 1_900_000_000_000;
-        let (addr, url) = closed_port();
+        let (held, url) = closed_port();
         let clock = crate::quota::Clock::fake(start);
-        answers_after(addr, clock.clone(), start + 40_000, vec![vec![say("back")]]);
+        answers_after(held, clock.clone(), start + 40_000, vec![vec![say("back")]]);
         let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
         native.pace.clock = clock;
         let io = TestIo::new(Arc::new(FakeApi));
@@ -7816,7 +7820,7 @@ for line in sys.stdin:
     #[tokio::test]
     async fn a_provider_that_stays_down_ends_the_turn_unavailable() {
         let start = 1_900_000_000_000;
-        let (_addr, url) = closed_port();
+        let (_held, url) = closed_port();
         let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
         native.pace.clock = crate::quota::Clock::fake(start);
         let io = TestIo::new(Arc::new(FakeApi));
@@ -7863,7 +7867,7 @@ for line in sys.stdin:
         assert!(provider_answers(&url, "").await);
         let (url, _) = crate::testing::titles::server(vec![(503, "{}".into())]);
         assert!(!provider_answers(&url, "").await);
-        let (_, url) = closed_port();
+        let (_held, url) = closed_port();
         assert!(!provider_answers(&url, "").await);
     }
 

@@ -3239,7 +3239,16 @@ impl App {
         } else if self.view != Some(slot) {
             self.set_view(Some(slot));
         }
-        self.open_supervisor();
+        let theirs = self.client.as_ref().and_then(|c| c.supervisor_of(slot));
+        match theirs {
+            Some(sid) => self.open_supervisor_chat(sid),
+            None => {
+                let agent = self.default_agent();
+                if let Some(c) = &mut self.client {
+                    c.open_supervisor(&agent);
+                }
+            }
+        }
     }
 
     fn sync_servers(&mut self) {

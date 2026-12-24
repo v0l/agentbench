@@ -5387,6 +5387,10 @@ fn a_proposal_card_from_the_second_workspace_is_answered_there() {
     let (before_first, before_second) = (first.store.projects().unwrap().len(), second.store.projects().unwrap().len());
     let mut h = two_servers(&first, &second);
     until(&mut h, "both overviews", both_loaded);
+    h.state_mut().open_supervisor();
+    until(&mut h, "the first supervisor", |h| {
+        h.state().supervisor_chat().is_some_and(|s| first.store.session(s).is_ok())
+    });
     until(&mut h, "the proposal card", |h| h.query_by_label_contains("needs you [workstation] proposal").is_some());
     h.get_by_label_contains("needs you [workstation] proposal");
     h.state_mut().open_proposals_of(1);
