@@ -9,6 +9,7 @@ use agentbench_core::{Id, IssueState, NewIssue, Project};
 use crate::store::Store;
 
 const MINUTES_SETTING: &str = "merge_gate_minutes";
+const SETUP_SETTING_PREFIX: &str = "merge_gate_setup/";
 const DEFAULT_MINUTES: u64 = 60;
 const TAIL_LINES: usize = 40;
 
@@ -20,6 +21,8 @@ struct Record {
     base: String,
     red: Option<String>,
     #[serde(default)]
+    setup_failed: Option<String>,
+    #[serde(default)]
     old: Vec<String>,
 }
 
@@ -28,6 +31,26 @@ pub enum Gate {
     Green(Vec<String>),
     Running(String),
     Red(String),
+    SetupFailed(String),
+}
+
+pub fn setup_command(store: &Store, project: Id) -> Option<String> {
+    store
+        .setting(&format!("{SETUP_SETTING_PREFIX}{project}"))
+        .ok()
+        .flatten()
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+}
+
+pub fn set_setup_command(store: &Store, project: Id, command: &str) -> crate::store::Result<()> {
+    let key = format!("{SETUP_SETTING_PREFIX}{project}");
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        store.delete_setting(&key)
+    } else {
+        store.set_setting(&key, trimmed)
+    }
 }
 
 pub struct Merge<'a> {
@@ -52,6 +75,10 @@ pub fn check(store: &Store, merge: &Merge, command: &str) -> Result<Gate, String
         .and_then(|v| serde_json::from_str::<Record>(&v).ok())
         .filter(|r| r.tip == merge.tip && r.base == base);
     if let Some(record) = known {
+        if let Some(why) = record.setup_failed {
+            store.set_setting(&key, "").map_err(|e| e.0)?;
+            return Ok(Gate::SetupFailed(why));
+        }
         let Some(why) = record.red else { return Ok(Gate::Green(record.old)) };
         store.set_setting(&key, "").map_err(|e| e.0)?;
         return Ok(Gate::Red(why));
@@ -80,7 +107,8 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
     let store = store.clone();
     let main = merge.main.to_path_buf();
     let command = narrowed(&tree.path, &base, command);
-    let record = Record { tip: merge.tip.to_string(), base, red: None, old: Vec::new() };
+    let setup = setup_command(&store, merge.project.id);
+    let record = Record { tip: merge.tip.to_string(), base, red: None, setup_failed: None, old: Vec::new() };
     let (project, branch) = (merge.project.id, merge.branch.to_string());
     std::thread::Builder::new()
         .name("merge-gate".into())
@@ -88,7 +116,7 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
             let began = Instant::now();
             tracing::info!("merge gate: `{command}` started for {}, log {}", record.tip, log.display());
             let limit = Duration::from_secs(minutes * 60);
-            let ran = Run { main: &main, base: &record.base, dir: &tree.path, target: &target, log: &log, limit, deadline: began + limit }.gate(&command);
+            let ran = Run { main: &main, base: &record.base, dir: &tree.path, target: &target, log: &log, limit, deadline: began + limit, setup: setup.as_deref() }.gate(&command);
             for name in &ran.old {
                 if let Err(e) = file_once(&store, project, name, &record.base) {
                     tracing::error!("merge gate: no issue could be filed for {name}: {e}");
@@ -102,12 +130,14 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
                 }
             }
             let red = ran.red;
-            match &red {
-                Some(why) => tracing::warn!("merge gate: red for {} after {:?}: {why}", record.tip, began.elapsed()),
-                None => tracing::info!("merge gate: green for {} after {:?}", record.tip, began.elapsed()),
+            let setup_failed = ran.setup_failed;
+            match (&setup_failed, &red) {
+                (Some(why), _) => tracing::warn!("merge gate: setup failed for {} after {:?}: {why}", record.tip, began.elapsed()),
+                (None, Some(why)) => tracing::warn!("merge gate: red for {} after {:?}: {why}", record.tip, began.elapsed()),
+                (None, None) => tracing::info!("merge gate: green for {} after {:?}", record.tip, began.elapsed()),
             }
             drop(tree);
-            let saved = serde_json::to_string(&Record { red, old: ran.old, ..record }).map_err(|e| e.to_string());
+            let saved = serde_json::to_string(&Record { red, setup_failed, old: ran.old, ..record }).map_err(|e| e.to_string());
             if let Err(e) = saved.and_then(|v| store.set_setting(&key, &v).map_err(|e| e.0)) {
                 tracing::error!("merge gate: the result could not be saved: {e}");
             }
@@ -153,6 +183,7 @@ const NEXTEST_BAD: [&str; 6] = ["FAIL [", "TIMEOUT [", "SIGSEGV [", "SIGABRT [",
 #[derive(Default)]
 struct Ran {
     red: Option<String>,
+    setup_failed: Option<String>,
     flaky: Vec<String>,
     old: Vec<String>,
 }
@@ -244,16 +275,52 @@ struct Run<'a> {
     log: &'a Path,
     limit: Duration,
     deadline: Instant,
+    setup: Option<&'a str>,
+}
+
+fn parse_exports(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Some(rest) = line.trim().strip_prefix("export ") else { continue };
+        let Some((name, value)) = rest.split_once('=') else { continue };
+        let name = name.trim();
+        if name.is_empty() || !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') {
+            continue;
+        }
+        if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let value = value.trim();
+        let value = ["\"", "'"].into_iter().find_map(|q| value.strip_prefix(q).and_then(|v| v.strip_suffix(q))).unwrap_or(value);
+        out.push((name.to_string(), value.to_string()));
+    }
+    out
 }
 
 impl Run<'_> {
     fn gate(&self, command: &str) -> Ran {
         let mut ran = Ran::default();
+        let mut env: Vec<(String, String)> = Vec::new();
+        if let Some(setup) = self.setup {
+            let log = self.log.with_extension("setup.log");
+            let (status, text) = match self.shell(setup, &log, &env) {
+                Ok(done) => done,
+                Err(e) => {
+                    ran.setup_failed = Some(format!("the gate setup `{setup}` failed: {e}"));
+                    return ran;
+                }
+            };
+            if !status.success() {
+                ran.setup_failed = Some(format!("the gate setup `{setup}` exited with {status}; log {}:\n{}", log.display(), failures(&text)));
+                return ran;
+            }
+            env = parse_exports(&text);
+        }
         let mut parts: Vec<String> = command.split("&&").map(|p| keep_going(p.trim())).collect();
         let mut log = self.log.to_path_buf();
         loop {
             let script = parts.join(&format!(" && echo {STEP_PASSED} && "));
-            let (status, text) = match self.shell(&script, &log) {
+            let (status, text) = match self.shell(&script, &log, &env) {
                 Ok(done) => done,
                 Err(e) => {
                     ran.red = Some(e);
@@ -274,7 +341,7 @@ impl Run<'_> {
             let script = |test: &Failed| setup.iter().cloned().chain([alone(&parts[at], head, test)]).collect::<Vec<_>>().join(" && ");
             let mut failing = Vec::new();
             for test in tests {
-                match self.shell(&script(&test), &self.log.with_extension("alone.log")) {
+                match self.shell(&script(&test), &self.log.with_extension("alone.log"), &env) {
                     Ok((status, text)) if status.success() && passed(&text, &test) => ran.flaky.push(test.to_string()),
                     _ => failing.push(test),
                 }
@@ -285,7 +352,7 @@ impl Run<'_> {
                 for test in failing {
                     let there = tree.as_ref().is_ok_and(|t| {
                         let base = Run { dir: &t.path, ..*self };
-                        matches!(base.shell(&script(&test), &self.log.with_extension("base.log")), Ok((status, text)) if !status.success() && !broke_outside_a_test(&text) && failed_tests(&text).contains(&test))
+                        matches!(base.shell(&script(&test), &self.log.with_extension("base.log"), &env), Ok((status, text)) if !status.success() && !broke_outside_a_test(&text) && failed_tests(&text).contains(&test))
                     });
                     let list = if there { &mut ran.old } else { &mut real };
                     if !list.contains(&test.to_string()) {
@@ -312,7 +379,7 @@ impl Run<'_> {
         }
     }
 
-    fn shell(&self, command: &str, log: &Path) -> Result<(std::process::ExitStatus, String), String> {
+    fn shell(&self, command: &str, log: &Path, env: &[(String, String)]) -> Result<(std::process::ExitStatus, String), String> {
         let Run { dir, target, limit, deadline, .. } = *self;
         let out = std::fs::File::create(log).map_err(|e| format!("could not write {}: {e}", log.display()))?;
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
@@ -322,6 +389,9 @@ impl Run<'_> {
                 .arg(format!("exec 2>&1; unset AGENTBENCH_SESSION AGENTBENCH_TOKEN AGENTBENCH_URL AGENTBENCH_PROJECT; {command}"))
                 .current_dir(dir)
                 .env("CARGO_TARGET_DIR", target);
+            for (key, value) in env {
+                cmd.env(key, value);
+            }
             if agent_core::jobs::scope::available() {
                 cmd = agent_core::jobs::scope::wrap_in(cmd, None, agent_core::cap::slice_for(agent_core::cap::MERGE_GATE_SLICE).as_deref());
             }

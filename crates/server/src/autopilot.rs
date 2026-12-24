@@ -2458,6 +2458,13 @@ impl Autopilot {
             Err(Unshipped::Gating(why)) => {
                 self.log_once(Some(w.project), Some(w.issue), &format!("#{}: {why}", w.issue));
             }
+            Err(Unshipped::SetupFailed(why)) => {
+                let _ = store.set_worker(w.session, "merge_failed", true);
+                self.merge_failed_at(w.session, now, true);
+                self.comment_once(w.issue, &format!("autopilot: merge gate setup failed, the branch is left as it is: {why}"));
+                self.log_once(Some(w.project), Some(w.issue), &format!("#{}: merge gate setup failed: {why}", w.issue));
+                self.notify_capped(w.project, &format!("#{} merge gate setup failed: {}", w.issue, clip(&why, 160)), now);
+            }
             Err(un) => self.merge_refused(w, session, &un, now),
         }
     }
@@ -2838,6 +2845,7 @@ pub enum Unshipped {
     Held(String),
     Gating(String),
     Red(String),
+    SetupFailed(String),
 }
 
 impl Unshipped {
@@ -2852,7 +2860,8 @@ impl Unshipped {
             | Unshipped::ProtectedNoPr(why)
             | Unshipped::Held(why)
             | Unshipped::Gating(why)
-            | Unshipped::Red(why) => why.clone(),
+            | Unshipped::Red(why)
+            | Unshipped::SetupFailed(why) => why.clone(),
             Unshipped::MainDirty(kind, files) => {
                 format!("the main checkout has {kind}: {}", files.join("; "))
             }
@@ -2893,7 +2902,7 @@ fn explain(un: &Unshipped, branch: &str, main: &str) -> Option<Explained> {
         )
     };
     match un {
-        Unshipped::NoBranch | Unshipped::Conflict(_) | Unshipped::Held(_) | Unshipped::Gating(_) => None,
+        Unshipped::NoBranch | Unshipped::Conflict(_) | Unshipped::Held(_) | Unshipped::Gating(_) | Unshipped::SetupFailed(_) => None,
         Unshipped::Red(why) => Some(Explained {
             cause: "f, the whole test run failed",
             detail: why.clone(),
@@ -3131,6 +3140,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
             Ok(crate::mergegate::Gate::Green(old)) => old_failures = old,
             Ok(crate::mergegate::Gate::Running(why)) => return Err(Unshipped::Gating(why)),
             Ok(crate::mergegate::Gate::Red(why)) => return Err(Unshipped::Red(why)),
+            Ok(crate::mergegate::Gate::SetupFailed(why)) => return Err(Unshipped::SetupFailed(why)),
             Err(e) => {
                 if let Some(files) = crate::git::conflicts_with(main, &source) {
                     return Err(Unshipped::Conflict(files));
@@ -5372,6 +5382,33 @@ pub(crate) mod tests {
         }
         assert!(told(), "{:#?}", feed(&r));
         assert_ne!(r.store.issue(issue).unwrap().state, IssueState::Done);
+    }
+
+    #[tokio::test]
+    async fn a_gate_setup_failure_leaves_the_branch_as_it_is() {
+        let r = rig(DONE);
+        let (issue, sid) = worked_on(&r).await;
+        passed(&r, sid).await;
+        std::fs::write(r.repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        r.store.set_setting(&format!("{}{}", crate::finish::GATE_SETTING_PREFIX, r.project), "cargo test").unwrap();
+        crate::mergegate::set_setup_command(&r.store, r.project, "echo 'db did not start' >&2; exit 1").unwrap();
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let complained = || {
+            feed(&r).iter().any(|l| l.contains("merge gate setup failed"))
+                || r.store.comments(issue).unwrap().iter().any(|c| c.body.contains("merge gate setup failed"))
+        };
+        for _ in agent_core::testing::polls() {
+            r.ap.tick();
+            if complained() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(complained(), "{:#?}", feed(&r));
+        let told = r.store.messages(sid, 0).unwrap().iter().any(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("whole test run") || text.contains("Conclusion check")));
+        assert!(!told, "the worker is not sent back for rework: {:#?}", r.store.messages(sid, 0).unwrap());
+        assert_ne!(r.store.issue(issue).unwrap().state, IssueState::Done);
+        assert_eq!(crate::mergegate::setup_command(&r.store, r.project).as_deref(), Some("echo 'db did not start' >&2; exit 1"));
     }
 
     #[tokio::test]

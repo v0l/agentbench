@@ -833,6 +833,8 @@ pub enum ProjectsAction {
     SetShipRemote { project: String, remote: String },
     #[command(about = "When the main branch is protected on ship: never, protected_only or always")]
     SetOpenPullRequests { project: String, mode: String },
+    #[command(about = "Name the setup command the merge gate runs in its own shell before the tests; it prints export lines that are passed to the tests. An empty command clears it")]
+    SetGateSetup { project: String, command: String },
 }
 
 #[derive(Subcommand)]
@@ -2314,6 +2316,14 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                     let list = crate::needs::set_project_needs(&store, p.id, &needs)?;
                     println!("{} needs {}", project, if list.is_empty() { "nothing".to_string() } else { list.join(", ") });
                 }
+                ProjectsAction::SetGateSetup { project, command } => {
+                    let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;
+                    crate::mergegate::set_setup_command(&store, p.id, &command).map_err(|e| e.0)?;
+                    match crate::mergegate::setup_command(&store, p.id) {
+                        Some(c) => println!("{} merge gate setup: {c}", project),
+                        None => println!("{} merge gate setup: none", project),
+                    }
+                }
             }
             Ok(())
         }
@@ -2518,6 +2528,17 @@ mod tests {
         assert_eq!(store.project(p.id).unwrap().devices, list);
         let none = agentbench_core::ProjectPatch { devices: Some(crate::devices::parse_devices("none").unwrap()), ..Default::default() };
         assert!(crate::autopilot::set_project(&store, p.id, &none).unwrap().devices.is_empty());
+    }
+
+    #[test]
+    fn projects_set_gate_setup_parses_and_stores_and_clears_it() {
+        let parsed = Cli::try_parse_from(["agentbench", "projects", "set-gate-setup", "demo", "scripts/test-db.sh"]).unwrap();
+        assert!(matches!(parsed.command, Some(Command::Projects { action: ProjectsAction::SetGateSetup { .. } })));
+        let store = Store::memory().unwrap();
+        crate::mergegate::set_setup_command(&store, 1, " scripts/test-db.sh ").unwrap();
+        assert_eq!(crate::mergegate::setup_command(&store, 1).as_deref(), Some("scripts/test-db.sh"));
+        crate::mergegate::set_setup_command(&store, 1, "").unwrap();
+        assert_eq!(crate::mergegate::setup_command(&store, 1), None);
     }
 
     #[test]

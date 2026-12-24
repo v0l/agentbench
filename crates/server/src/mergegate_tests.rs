@@ -228,3 +228,35 @@ fn the_gate_runs_once_on_the_merged_result_and_reports_red() {
     let Gate::Red(why) = finished(&store, &merge, "echo 'FAIL [ 1.0s] demo it_breaks'; false") else { panic!("red") };
     assert!(why.contains("it_breaks"), "{why}");
 }
+
+#[test]
+fn a_gate_whose_setup_fails_is_a_setup_failure_and_the_tests_do_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, project, repo, tip) = branch_to_merge(dir.path());
+    let merge = Merge { project: &project, main: &repo, main_name: "main", branch: "work", source: "refs/heads/work", tip: &tip };
+    let ran = dir.path().join("ran");
+    set_setup_command(&store, project.id, "echo 'db did not start' >&2; exit 1").unwrap();
+    let gate = finished(&store, &merge, &format!("touch {}", ran.display()));
+    let Gate::SetupFailed(why) = gate else { panic!("{gate:?}") };
+    assert!(why.contains("db did not start") && why.contains("gate setup"), "{why}");
+    assert!(!ran.exists(), "the tests must not run when setup fails");
+}
+
+#[test]
+fn a_gate_setup_export_reaches_the_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, project, repo, tip) = branch_to_merge(dir.path());
+    let merge = Merge { project: &project, main: &repo, main_name: "main", branch: "work", source: "refs/heads/work", tip: &tip };
+    set_setup_command(&store, project.id, "echo 'export YALR_TEST_DATABASE_URL=mysql://root:root@127.0.0.1:3307'").unwrap();
+    let gate = finished(&store, &merge, "test \"$YALR_TEST_DATABASE_URL\" = mysql://root:root@127.0.0.1:3307");
+    assert_eq!(gate, Gate::Green(Vec::new()));
+}
+
+#[test]
+fn a_gate_setup_command_is_trimmed_and_cleared() {
+    let store = Store::memory().unwrap();
+    set_setup_command(&store, 1, "  scripts/test-db.sh  ").unwrap();
+    assert_eq!(setup_command(&store, 1).as_deref(), Some("scripts/test-db.sh"));
+    set_setup_command(&store, 1, "   ").unwrap();
+    assert_eq!(setup_command(&store, 1), None);
+}
