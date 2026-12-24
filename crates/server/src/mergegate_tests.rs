@@ -57,7 +57,7 @@ fn fake_cargo(full: &str, alone: &str) -> String {
 fn a_test_that_passes_alone_is_load_flaky_and_does_not_send_the_branch_back() {
     let cargo = fake_cargo("echo 'test a::slow ... FAILED'", "echo 'test a::slow ... ok'");
     let (gate, store, _) = gate_of(&format!("{cargo}cargo test"));
-    assert_eq!(gate, Gate::Green);
+    assert_eq!(gate, Gate::Green(Vec::new()));
     let feed = store.autopilot_log(10).unwrap();
     assert!(feed.iter().any(|l| l.text.contains("load flaky") && l.text.contains("a::slow")), "{feed:?}");
 }
@@ -69,19 +69,49 @@ fn a_nextest_timeout_that_passes_alone_is_load_flaky() {
         "case \"$*\" in *'binary_id(=demo::it) & test(=a::stuck)'*) echo ' PASS [ 0.1s] demo::it a::stuck';; *) false;; esac",
     );
     let (gate, ..) = gate_of(&format!("{cargo}cargo nextest run --workspace"));
-    assert_eq!(gate, Gate::Green);
+    assert_eq!(gate, Gate::Green(Vec::new()));
 }
 
 #[test]
 fn a_red_gate_names_the_real_failure_and_the_load_flaky_one() {
     let cargo = fake_cargo(
         "echo 'test a::broken ... FAILED'; echo 'test a::slow ... FAILED'",
-        "case \"$*\" in *a::slow*) echo 'test a::slow ... ok';; *) echo 'test a::broken ... FAILED'; false;; esac",
+        "case \"$*\" in *a::slow*) echo 'test a::slow ... ok';; *) if [ -f b ]; then echo 'test a::broken ... FAILED'; false; else echo 'test a::broken ... ok'; fi;; esac",
     );
     let (gate, ..) = gate_of(&format!("{cargo}cargo test"));
     let Gate::Red(why) = gate else { panic!("{gate:?}") };
     assert!(why.contains("real, failed alone too: a::broken"), "{why}");
     assert!(why.contains("load flaky, passed alone: a::slow"), "{why}");
+}
+
+#[test]
+fn a_test_that_already_fails_on_the_default_branch_merges_is_named_and_filed_once() {
+    let cargo = fake_cargo("echo 'test a::old ... FAILED'", "echo 'test a::old ... FAILED'; false");
+    let command = format!("{cargo}cargo test");
+    let dir = tempfile::tempdir().unwrap();
+    let (store, project, repo, tip) = branch_to_merge(dir.path());
+    let merge = Merge { project: &project, main: &repo, main_name: "main", branch: "work", source: "refs/heads/work", tip: &tip };
+    let old = Gate::Green(vec!["a::old".into()]);
+    assert_eq!(finished(&store, &merge, &command), old);
+    std::fs::write(repo.join("d"), "d").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "d"]);
+    assert_eq!(finished(&store, &merge, &command), old);
+    let filed: Vec<String> = store.issues().unwrap().into_iter().map(|i| i.title).collect();
+    assert_eq!(filed, ["Test fails on the default branch: a::old"]);
+}
+
+#[test]
+fn a_test_that_fails_only_with_the_branch_still_blocks() {
+    let cargo = fake_cargo(
+        "echo 'test a::old ... FAILED'; echo 'test a::new ... FAILED'",
+        "case \"$*\" in *a::old*) echo 'test a::old ... FAILED'; false;; *) if [ -f b ]; then echo 'test a::new ... FAILED'; false; else echo 'test a::new ... ok'; fi;; esac",
+    );
+    let (gate, store, _) = gate_of(&format!("{cargo}cargo test"));
+    let Gate::Red(why) = gate else { panic!("{gate:?}") };
+    assert!(why.contains("real, failed alone too: a::new\n"), "{why}");
+    assert!(why.contains("already failing on the default branch: a::old"), "{why}");
+    assert_eq!(store.issues().unwrap().len(), 1);
 }
 
 #[test]
@@ -156,7 +186,7 @@ fn gate_ran(members: &[(&str, &str)], files: &[(&str, &str)], change: &str) -> S
     let ran = dir.path().join("ran");
     let command = format!("cargo() {{ echo \"$*\" >> {}; }}; true && cargo test --workspace", ran.display());
 
-    assert_eq!(finished(&store, &merge, &command), Gate::Green);
+    assert_eq!(finished(&store, &merge, &command), Gate::Green(Vec::new()));
     std::fs::read_to_string(&ran).unwrap()
 }
 
@@ -188,8 +218,8 @@ fn the_gate_runs_once_on_the_merged_result_and_reports_red() {
     let command = format!("test -f b && test -f c && echo x >> {}", ran.display());
 
     assert!(matches!(check(&store, &merge, &command).unwrap(), Gate::Running(_)));
-    assert_eq!(finished(&store, &merge, &command), Gate::Green);
-    assert_eq!(finished(&store, &merge, &command), Gate::Green);
+    assert_eq!(finished(&store, &merge, &command), Gate::Green(Vec::new()));
+    assert_eq!(finished(&store, &merge, &command), Gate::Green(Vec::new()));
     assert_eq!(std::fs::read_to_string(&ran).unwrap(), "x\n");
 
     std::fs::write(repo.join("d"), "d").unwrap();

@@ -2951,6 +2951,7 @@ pub struct Shipped {
     pub deployed: Option<Result<String, String>>,
     pub pr: Option<PullRequestOpened>,
     pub already: Option<String>,
+    pub old_failures: Vec<String>,
 }
 
 pub fn after_pr(store: &Store, session: &Session, shipped: &Shipped, target: Option<crate::titles::Target>) {
@@ -2968,6 +2969,14 @@ pub(crate) fn after_protected_pull_request(store: &Store, session: &Session, bra
 
 impl Shipped {
     pub fn describe(&self) -> String {
+        let mut out = self.landing();
+        if !self.old_failures.is_empty() {
+            out.push_str(&format!("; already failing on the default branch: {}", self.old_failures.join(", ")));
+        }
+        out
+    }
+
+    fn landing(&self) -> String {
         if let Some(pr) = &self.pr {
             return format!("{} not merged, pull request opened: {}", self.branch, pr.url);
         }
@@ -3100,7 +3109,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         {
             let _ = crate::git::fast_forward(main, &format!("refs/remotes/{remote}/{main_name}"));
         }
-        Ok(Shipped { branch: branch.clone(), pushed: Some(Ok(at.clone())), deployed: None, pr: None, already: Some(at) })
+        Ok(Shipped { branch: branch.clone(), pushed: Some(Ok(at.clone())), deployed: None, pr: None, already: Some(at), old_failures: Vec::new() })
     };
     if let Some(at) = crate::git::in_origin(main, &tip, &main_name, ship_remote(&project, main).as_deref()) {
         return already(at);
@@ -3115,10 +3124,11 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         return Err(Unshipped::WorktreeDirty(format!("{branch} has uncommitted changes")));
     }
     let merged = crate::git::log_one(main, &["merge-base", "--is-ancestor", &tip, &main_name]).is_some();
+    let mut old_failures = Vec::new();
     if !merged && let Some(gate) = crate::finish::gate_command(store, project.id, main).filter(|g| crate::gatescope::applies(main, g)) {
         let merge = crate::mergegate::Merge { project: &project, main, main_name: &main_name, branch: &branch, source: &source, tip: &tip };
         match crate::mergegate::check(store, &merge, &gate) {
-            Ok(crate::mergegate::Gate::Green) => {}
+            Ok(crate::mergegate::Gate::Green(old)) => old_failures = old,
             Ok(crate::mergegate::Gate::Running(why)) => return Err(Unshipped::Gating(why)),
             Ok(crate::mergegate::Gate::Red(why)) => return Err(Unshipped::Red(why)),
             Err(e) => {
@@ -3143,7 +3153,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         let subject = crate::github::outbox::sanitize(&subject);
         let url = crate::git::open_pull_request(main, &branch, &main_name, &subject, "")
             .map_err(|e| fail(format!("no pull request could be opened: {}", clip(&e, 200))))?;
-        return Ok(Shipped { branch, pushed: None, deployed: None, pr: Some(PullRequestOpened { url, base: main_name }), already: None });
+        return Ok(Shipped { branch, pushed: None, deployed: None, pr: Some(PullRequestOpened { url, base: main_name }), already: None, old_failures });
     }
     if project.tracker.is_github() && project.merge_mode == agentbench_core::MergeMode::Pr {
         let Some(remote) = ship_remote(&project, main) else {
@@ -3154,7 +3164,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         let (title, body) = crate::github::flow::pr_title_and_body(issue.as_ref(), &branch);
         let url = crate::git::open_pull_request(main, &branch, &main_name, &title, &body)
             .map_err(|e| fail(format!("no pull request could be opened: {}", clip(&e, 200))))?;
-        return Ok(Shipped { branch, pushed: None, deployed: None, pr: Some(PullRequestOpened { url, base: main_name }), already: None });
+        return Ok(Shipped { branch, pushed: None, deployed: None, pr: Some(PullRequestOpened { url, base: main_name }), already: None, old_failures });
     }
     let temp = if on_default {
         None
@@ -3246,7 +3256,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         }
         _ => None,
     };
-    Ok(Shipped { branch, pushed, deployed, pr: None, already: None })
+    Ok(Shipped { branch, pushed, deployed, pr: None, already: None, old_failures })
 }
 
 pub const PROTECTED_PR: &str = "protected, PR opened";

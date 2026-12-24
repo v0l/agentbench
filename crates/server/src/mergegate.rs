@@ -4,7 +4,7 @@ use std::process::Stdio;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use agentbench_core::Project;
+use agentbench_core::{Id, IssueState, NewIssue, Project};
 
 use crate::store::Store;
 
@@ -19,11 +19,13 @@ struct Record {
     tip: String,
     base: String,
     red: Option<String>,
+    #[serde(default)]
+    old: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Gate {
-    Green,
+    Green(Vec<String>),
     Running(String),
     Red(String),
 }
@@ -50,7 +52,7 @@ pub fn check(store: &Store, merge: &Merge, command: &str) -> Result<Gate, String
         .and_then(|v| serde_json::from_str::<Record>(&v).ok())
         .filter(|r| r.tip == merge.tip && r.base == base);
     if let Some(record) = known {
-        let Some(why) = record.red else { return Ok(Gate::Green) };
+        let Some(why) = record.red else { return Ok(Gate::Green(record.old)) };
         store.set_setting(&key, "").map_err(|e| e.0)?;
         return Ok(Gate::Red(why));
     }
@@ -78,7 +80,7 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
     let store = store.clone();
     let main = merge.main.to_path_buf();
     let command = narrowed(&tree.path, &base, command);
-    let record = Record { tip: merge.tip.to_string(), base, red: None };
+    let record = Record { tip: merge.tip.to_string(), base, red: None, old: Vec::new() };
     let (project, branch) = (merge.project.id, merge.branch.to_string());
     std::thread::Builder::new()
         .name("merge-gate".into())
@@ -86,7 +88,12 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
             let began = Instant::now();
             tracing::info!("merge gate: `{command}` started for {}, log {}", record.tip, log.display());
             let limit = Duration::from_secs(minutes * 60);
-            let ran = Run { dir: &tree.path, target: &target, log: &log, limit, deadline: began + limit }.gate(&command);
+            let ran = Run { main: &main, base: &record.base, dir: &tree.path, target: &target, log: &log, limit, deadline: began + limit }.gate(&command);
+            for name in &ran.old {
+                if let Err(e) = file_once(&store, project, name, &record.base) {
+                    tracing::error!("merge gate: no issue could be filed for {name}: {e}");
+                }
+            }
             if !ran.flaky.is_empty() {
                 let text = format!("merge gate: load flaky on {branch}, passed alone: {}", ran.flaky.join(", "));
                 tracing::warn!("{text}");
@@ -100,7 +107,7 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
                 None => tracing::info!("merge gate: green for {} after {:?}", record.tip, began.elapsed()),
             }
             drop(tree);
-            let saved = serde_json::to_string(&Record { red, ..record }).map_err(|e| e.to_string());
+            let saved = serde_json::to_string(&Record { red, old: ran.old, ..record }).map_err(|e| e.to_string());
             if let Err(e) = saved.and_then(|v| store.set_setting(&key, &v).map_err(|e| e.0)) {
                 tracing::error!("merge gate: the result could not be saved: {e}");
             }
@@ -108,6 +115,22 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
         })
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+fn file_once(store: &Store, project: Id, name: &str, base: &str) -> Result<(), String> {
+    let title = format!("Test fails on the default branch: {name}");
+    if store.issues().map_err(|e| e.0)?.iter().any(|i| i.project_id == project && i.title == title) {
+        return Ok(());
+    }
+    let new = NewIssue {
+        project_id: project,
+        title,
+        body: format!("The merge gate ran `{name}` alone at {base} and it failed there too, so it did not block the merge."),
+        state: Some(IssueState::Backlog),
+        labels: vec!["bug".into()],
+        ..Default::default()
+    };
+    store.add_issue(&new).map(|_| ()).map_err(|e| e.0)
 }
 
 fn narrowed(tree: &Path, base: &str, command: &str) -> String {
@@ -131,6 +154,7 @@ const NEXTEST_BAD: [&str; 6] = ["FAIL [", "TIMEOUT [", "SIGSEGV [", "SIGABRT [",
 struct Ran {
     red: Option<String>,
     flaky: Vec<String>,
+    old: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -213,6 +237,8 @@ fn passed(text: &str, test: &Failed) -> bool {
 }
 
 struct Run<'a> {
+    main: &'a Path,
+    base: &'a str,
     dir: &'a Path,
     target: &'a Path,
     log: &'a Path,
@@ -245,20 +271,35 @@ impl Run<'_> {
                 ran.red = Some(red);
                 return ran;
             };
-            let mut real = Vec::new();
-            let mut flaky = Vec::new();
+            let script = |test: &Failed| setup.iter().cloned().chain([alone(&parts[at], head, test)]).collect::<Vec<_>>().join(" && ");
+            let mut failing = Vec::new();
             for test in tests {
-                let script = setup.iter().cloned().chain([alone(&parts[at], head, &test)]).collect::<Vec<_>>().join(" && ");
-                match self.shell(&script, &self.log.with_extension("alone.log")) {
-                    Ok((status, text)) if status.success() && passed(&text, &test) => flaky.push(test.to_string()),
-                    _ => real.push(test.to_string()),
+                match self.shell(&script(&test), &self.log.with_extension("alone.log")) {
+                    Ok((status, text)) if status.success() && passed(&text, &test) => ran.flaky.push(test.to_string()),
+                    _ => failing.push(test),
                 }
             }
-            ran.flaky.extend(flaky);
+            let mut real = Vec::new();
+            if !failing.is_empty() {
+                let tree = crate::git::TempTree::detached(self.main, self.base).inspect_err(|e| tracing::warn!("merge gate: no tree of {}: {e}", self.base));
+                for test in failing {
+                    let there = tree.as_ref().is_ok_and(|t| {
+                        let base = Run { dir: &t.path, ..*self };
+                        matches!(base.shell(&script(&test), &self.log.with_extension("base.log")), Ok((status, text)) if !status.success() && !broke_outside_a_test(&text) && failed_tests(&text).contains(&test))
+                    });
+                    let list = if there { &mut ran.old } else { &mut real };
+                    if !list.contains(&test.to_string()) {
+                        list.push(test.to_string());
+                    }
+                }
+            }
             if !real.is_empty() {
                 let mut why = format!("real, failed alone too: {}", real.join(", "));
                 if !ran.flaky.is_empty() {
                     why += &format!("\nload flaky, passed alone: {}", ran.flaky.join(", "));
+                }
+                if !ran.old.is_empty() {
+                    why += &format!("\nalready failing on the default branch: {}", ran.old.join(", "));
                 }
                 ran.red = Some(format!("{why}\n{red}"));
                 return ran;
