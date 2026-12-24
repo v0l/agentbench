@@ -2027,7 +2027,7 @@ fn the_title_model_is_set_in_the_settings_and_saved_on_the_server() {
     h.state_mut().settings_set_title("http://127.0.0.1:1/v1", "tiny");
     h.run_steps(2);
     h.state_mut().settings_save();
-    until(&mut h, "the save", |h| h.state().settings_loaded().is_none());
+    until(&mut h, "the save", |_| rig.store.setting("title_model").unwrap().is_some_and(|s| s.contains("tiny")));
     let saved: serde_json::Value =
         serde_json::from_str(&rig.store.setting("title_model").unwrap().unwrap()).unwrap();
     assert_eq!(saved["model"], "tiny");
@@ -2046,7 +2046,7 @@ fn the_supervisor_model_is_set_in_the_settings_and_saved_on_the_server() {
     h.state_mut().settings_set_supervisor_model("medium");
     h.run_steps(2);
     h.state_mut().settings_save();
-    until(&mut h, "the save", |h| h.state().settings_loaded().is_none());
+    until(&mut h, "the save", |_| rig.store.setting("supervisor_model").unwrap().as_deref() == Some("medium"));
     assert_eq!(rig.store.setting("supervisor_model").unwrap().as_deref(), Some("medium"));
 }
 
@@ -2067,7 +2067,7 @@ fn the_model_levels_are_set_in_the_settings_and_saved_on_the_server() {
     h.run_steps(2);
     shot(&mut h, "model-levels-set");
     h.state_mut().settings_save();
-    until(&mut h, "the save", |h| h.state().settings_loaded().is_none());
+    until(&mut h, "the save", |_| rig.store.setting("model").unwrap().is_some_and(|s| s.contains("huge")));
     let saved: serde_json::Value =
         serde_json::from_str(&rig.store.setting("model").unwrap().unwrap()).unwrap();
     assert_eq!(saved["low"]["model"], "tiny");
@@ -5099,9 +5099,10 @@ fn clicking_a_workspace_narrows_the_view_and_all_shows_both() {
     until(&mut h, "both overviews", both_loaded);
     h.get_by_label("workspace workstation").click();
     until(&mut h, "only the workstation", |h| {
-        h.state().overview().is_some_and(|o| {
-            !o.projects.is_empty() && o.projects.iter().all(|p| agentbench::hub::slot_of(p.id) == 1)
-        })
+        h.state().issues_tagged().len() == 2
+            && h.state().overview().is_some_and(|o| {
+                !o.projects.is_empty() && o.projects.iter().all(|p| agentbench::hub::slot_of(p.id) == 1)
+            })
     });
     assert_eq!(h.state().view(), Some(1));
     let o = h.state().overview().unwrap();
