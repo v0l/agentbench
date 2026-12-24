@@ -324,10 +324,12 @@ fn short(sha: &str) -> &str {
 }
 
 fn runs_on(run: &Run, base: &str) -> bool {
-    let words: Vec<&str> = run.command.split(|c: char| c.is_whitespace() || ";&|()'\"".contains(c)).collect();
-    words.contains(&"git")
-        && words.iter().any(|w| ["checkout", "switch", "worktree", "reset"].contains(w))
-        && words.iter().any(|w| w.len() >= 7 && base.starts_with(w))
+    run.command.split([';', '&', '|', '\n', '(', ')']).any(|segment| {
+        let words: Vec<&str> = segment.split(|c: char| c.is_whitespace() || "'\"".contains(c)).collect();
+        let added = words.windows(2).any(|w| w == ["worktree", "add"]);
+        let detached = words.iter().any(|w| ["checkout", "switch"].contains(w)) && words.contains(&"--detach") && !words.contains(&"--");
+        words.contains(&"git") && (added || detached) && words.iter().any(|w| w.len() >= 7 && base.starts_with(w))
+    })
 }
 
 fn counted_failures(output: &str) -> usize {

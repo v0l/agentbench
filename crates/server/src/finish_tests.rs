@@ -53,7 +53,7 @@ fn failures_the_merge_base_has_too_let_the_worker_finish_and_are_named() {
 fn a_nextest_failure_printed_twice_is_matched_against_the_base_once() {
     let fail = "        FAIL [   0.1s] (1/5) server::e2e pay\n";
     let output = format!("{fail}     Summary [  1.0s] 5 tests run: 4 passed, 1 failed, 0 skipped\n{fail}error: test run failed");
-    let base = bash("git checkout fa6ac10c7e1d && cargo nextest run --no-fail-fast", &output, true);
+    let base = bash("git checkout --detach fa6ac10c7e1d && cargo nextest run --no-fail-fast", &output, true);
     let mine = bash("git switch - && cargo nextest run --no-fail-fast", &output, true);
     let f = judged(vec![base, mine], Some(BASE));
     assert_eq!(f.missing(), Vec::<String>::new());
@@ -66,7 +66,11 @@ fn a_failure_the_merge_base_does_not_have_is_sent_back() {
     let fail_fast = bash("cargo test", &red_output(&["pay"]), true);
     let broken = bash("cargo test --no-fail-fast", &format!("{}\nerror[E0425]: nope", red_output(&["pay"])), true);
     let on_branch = bash("git log fa6ac10..HEAD && cargo test --no-fail-fast", &red_output(&["pay"]), true);
+    let on = |setup: &str| bash(&format!("{setup} && cargo test --no-fail-fast"), &red_output(&["pay"]), true);
     let cases = [
+        ("reset keeps the changes", vec![on("git reset fa6ac10"), branch_run(&["pay"])]),
+        ("only some paths are on the base", vec![on("git checkout fa6ac10 -- tests"), branch_run(&["pay"])]),
+        ("detached with a pathspec", vec![on("git checkout --detach fa6ac10 -- tests"), branch_run(&["pay"])]),
         ("new failure", vec![base_run(&["pay"]), branch_run(&["pay", "mine"])]),
         ("no base run", vec![branch_run(&["pay"])]),
         ("base run is not on the base", vec![on_branch, branch_run(&["pay"])]),
