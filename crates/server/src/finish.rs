@@ -80,6 +80,7 @@ pub struct Input<'a> {
     pub duplicate_script: bool,
     pub new_file_lines: u64,
     pub scope: Option<&'a Scope>,
+    pub merge_base: Option<&'a str>,
 }
 
 fn is_summary(line: &str) -> bool {
@@ -318,9 +319,74 @@ fn duplicate_check(script: bool, new_file_lines: u64, runs: &[Run]) -> Check {
     }
 }
 
+fn short(sha: &str) -> &str {
+    sha.get(..12).unwrap_or(sha)
+}
+
+fn runs_on(run: &Run, base: &str) -> bool {
+    run.command.split([';', '&', '|', '\n', '(', ')']).any(|segment| {
+        let words: Vec<&str> = segment.split(|c: char| c.is_whitespace() || "'\"".contains(c)).collect();
+        let added = words.windows(2).any(|w| w == ["worktree", "add"]);
+        let detached = words.iter().any(|w| ["checkout", "switch"].contains(w)) && words.contains(&"--detach") && !words.contains(&"--");
+        words.contains(&"git") && (added || detached) && words.iter().any(|w| w.len() >= 7 && base.starts_with(w))
+    })
+}
+
+fn counted_failures(output: &str) -> usize {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("test result:") || l.starts_with("Summary ["))
+        .flat_map(|l| l.split([';', ',']))
+        .filter_map(|part| {
+            let part = part.trim().strip_suffix(" failed").or_else(|| part.trim().strip_suffix(" timed out"))?;
+            part.rsplit(' ').next()?.parse::<usize>().ok()
+        })
+        .sum()
+}
+
+fn all_failures(run: &Run) -> Option<Vec<String>> {
+    let unfinished = run.running
+        || !run.command.contains("--no-fail-fast")
+        || run.command.contains("clippy")
+        || run.output.contains("process didn't exit successfully")
+        || run.output.lines().any(|l| l.trim_start().starts_with("error["));
+    let mut names = failed_test_names(&run.output);
+    if run.output.lines().any(|l| l.trim_start().starts_with("Summary [")) {
+        names = distinct(names);
+    }
+    (!unfinished && !names.is_empty() && names.len() == counted_failures(&run.output)).then_some(names)
+}
+
+fn without_base_failures(base: Option<&str>, runs: &[Run]) -> (Vec<Run>, Vec<String>) {
+    let Some(base) = base else { return (runs.to_vec(), Vec::new()) };
+    let (on_base, mut mine): (Vec<Run>, Vec<Run>) = runs.iter().cloned().partition(|r| !r.edit && runs_on(r, base));
+    let known: Vec<String> = on_base.iter().filter(|r| !r.running).flat_map(|r| failed_test_names(&r.output)).collect();
+    let mut excused = Vec::new();
+    for run in mine.iter_mut().filter(|r| r.failed) {
+        if let Some(names) = all_failures(run).filter(|names| names.iter().all(|n| known.contains(n))) {
+            run.failed = false;
+            excused.extend(names);
+        }
+    }
+    (mine, distinct(excused))
+}
+
+fn gate_check(i: &Input) -> Check {
+    let (runs, excused) = without_base_failures(i.merge_base, i.runs);
+    match (summary_check(i.gate, i.waived, i.scope, &runs), i.merge_base) {
+        (Check::Passed(s), Some(base)) if !excused.is_empty() => Check::Passed(format!("{s}; also failing on merge base {}: {}", short(base), excused.join(", "))),
+        (Check::Missing(m), Some(base)) if runs.iter().any(|r| r.failed && !failed_test_names(&r.output).is_empty()) => Check::Missing(format!(
+            "{m}. If the same tests fail without your change, show it in one call, `git worktree add --detach <dir> {} && cd <dir> && cargo test --no-fail-fast <tests>`, and run your own tests with `--no-fail-fast` and the failing names in the output",
+            short(base)
+        )),
+        (check, _) => check,
+    }
+}
+
 pub fn evaluate(i: &Input) -> Finish {
     Finish {
-        summary: summary_check(i.gate, i.waived, i.scope, i.runs),
+        summary: gate_check(i),
         red_then_green: red_then_green_check(i.bug_fix, i.runs),
         duplicates: duplicate_check(i.duplicate_script, i.new_file_lines, i.runs),
         no_skipped_gate: if i.waived {
@@ -466,7 +532,9 @@ pub fn for_session(store: &Store, session: &Session, reply: &str) -> Option<Fini
     let runs = runs_of(store, session.id);
     let (duplicate_script, new_file_lines) = new_file_facts(store, session, &project);
     let scope = gate.as_deref().and_then(|g| scope_of(store, session, &project, g));
+    let merge_base = merge_base_of(store, session, &project);
     Some(evaluate(&Input {
+        merge_base: merge_base.as_deref(),
         scope: scope.as_ref(),
         gate: gate.as_deref(),
         waived: gate_waived(store, session.id),
@@ -488,6 +556,12 @@ fn scope_of(store: &Store, session: &Session, project: &agentbench_core::Project
     gatescope::of_tree(path, &main)
         .inspect_err(|e| tracing::warn!("finish gate: session {} needs the whole run: {e}", session.id))
         .ok()
+}
+
+fn merge_base_of(store: &Store, session: &Session, project: &agentbench_core::Project) -> Option<String> {
+    let tree = store.worktree(session.worktree_id).ok().filter(|t| !t.main)?;
+    let base = crate::git::default_branch(Path::new(&project.path), project.default_branch.as_deref())?;
+    crate::git::merge_base(Path::new(&tree.path), &base, "HEAD").ok()
 }
 
 fn new_file_facts(store: &Store, session: &Session, project: &agentbench_core::Project) -> (bool, u64) {
