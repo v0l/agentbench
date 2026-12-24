@@ -686,7 +686,7 @@ mod tests {
         let tmp = agent_native::node_area::tmp_for(home.path(), &r.parent.id.to_string());
         std::fs::create_dir_all(&tmp).unwrap();
         runner.end(r.parent.id);
-        for _ in 0..500 {
+        for _ in agent_core::testing::polls() {
             if !tmp.exists() {
                 break;
             }
