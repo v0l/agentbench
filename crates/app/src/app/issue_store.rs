@@ -13,6 +13,10 @@ pub(super) struct IssueStore {
 
 const LOOKUP_WAIT: Duration = Duration::from_secs(15);
 
+fn shown(view: Option<u32>, id: Id) -> bool {
+    view.is_none_or(|v| crate::hub::slot_of(id) == v)
+}
+
 #[derive(Default)]
 struct DonePage {
     cursor: Option<Id>,
@@ -21,7 +25,7 @@ struct DonePage {
 }
 
 impl IssueStore {
-    pub(super) fn fill(&self, o: &mut Overview) {
+    pub(super) fn fill(&self, o: &mut Overview, view: Option<u32>) {
         for row in o.list_issues.iter_mut() {
             if let Some(full) = self.bodies.get(&row.id).filter(|f| f.updated_at == row.updated_at) {
                 row.body_length = Some(full.body.chars().count());
@@ -39,7 +43,7 @@ impl IssueStore {
         let mut done: Vec<Issue> = self
             .done
             .values()
-            .filter(|i| !listed.contains(&i.id))
+            .filter(|i| shown(view, i.id) && !listed.contains(&i.id))
             .map(|i| match self.bodies.get(&i.id).filter(|f| f.updated_at == i.updated_at) {
                 Some(full) => full.clone(),
                 None => i.clone(),
@@ -95,8 +99,8 @@ impl IssueStore {
         self.bodies.get(&id)
     }
 
-    pub(super) fn done_values(&self) -> Vec<Issue> {
-        let mut out: Vec<Issue> = self.done.values().cloned().collect();
+    pub(super) fn done_values(&self, view: Option<u32>) -> Vec<Issue> {
+        let mut out: Vec<Issue> = self.done.values().filter(|i| shown(view, i.id)).cloned().collect();
         out.sort_by_key(|i| std::cmp::Reverse(i.id));
         out
     }
@@ -107,8 +111,8 @@ impl IssueStore {
         }
     }
 
-    pub(super) fn extra_rows(&self) -> Vec<agentbench_core::IssueList> {
-        self.rows.values().cloned().collect()
+    pub(super) fn extra_rows(&self, view: Option<u32>) -> Vec<agentbench_core::IssueList> {
+        self.rows.values().filter(|r| shown(view, r.id)).cloned().collect()
     }
 
     pub(super) fn debug_rows(&self) -> Vec<String> {
@@ -129,7 +133,7 @@ impl App {
             _ => return,
         }
         if let Some(mut o) = self.overview.take() {
-            self.issue_store.fill(&mut o);
+            self.issue_store.fill(&mut o, self.view);
             self.overview = Some(o);
         }
     }
@@ -242,14 +246,32 @@ mod tests {
     }
 
     #[test]
+    fn a_narrowed_view_shows_no_cached_issue_of_another_server() {
+        let (here, there) = (crate::hub::tag(0, 1), crate::hub::tag(1, 2));
+        let mut s = IssueStore::default();
+        for id in [here, there] {
+            s.take_body(issue(id, IssueState::Done, "", 5));
+            s.take_rows(vec![agentbench_core::IssueList::from(&issue(id, IssueState::Todo, "", 5))]);
+        }
+        let mut o = slim(Vec::new());
+        o.issue_tally = agentbench_core::tally_issues(&[issue(there, IssueState::Done, "", 5)]);
+        s.fill(&mut o, Some(1));
+        assert_eq!(o.issues.iter().map(|i| i.id).collect::<Vec<_>>(), [there]);
+        assert_eq!(s.done_values(Some(1)).iter().map(|i| i.id).collect::<Vec<_>>(), [there]);
+        assert_eq!(s.extra_rows(Some(1)).iter().map(|r| r.id).collect::<Vec<_>>(), [there]);
+        assert_eq!(s.done_values(None).len(), 2);
+        assert_eq!(s.extra_rows(None).len(), 2);
+    }
+
+    #[test]
     fn a_fetched_body_fills_the_summary_until_the_issue_changes() {
         let mut s = IssueStore::default();
         s.take_body(issue(1, IssueState::Todo, "the details", 5));
         let mut o = slim(vec![issue(1, IssueState::Todo, "the details", 5)]);
-        s.fill(&mut o);
+        s.fill(&mut o, None);
         assert_eq!(o.issues[0].body, "the details");
         let mut later = slim(vec![issue(1, IssueState::Todo, "new details", 6)]);
-        s.fill(&mut later);
+        s.fill(&mut later, None);
         assert_eq!(later.issues[0].body, "", "a stale body is not shown");
     }
 
@@ -266,7 +288,7 @@ mod tests {
         let o = listed(vec![issue(1, IssueState::Todo, "the details", 5)]);
         assert!(o.list_issues[0].body_length.unwrap_or(0) > 0);
         s.take_body(issue(1, IssueState::Todo, "the details", 5));
-        s.fill(&mut o.clone());
+        s.fill(&mut o.clone(), None);
         let row = &o.list_issues[0];
         assert_eq!(s.body_of(row), Some("the details"));
         s.take_body(issue(1, IssueState::Todo, "new details", 6));
@@ -280,7 +302,7 @@ mod tests {
         s.take_page(key, vec![issue(3, IssueState::Done, "", 1), issue(2, IssueState::Done, "", 1)]);
         assert!(s.done_complete(&key));
         let mut o = slim(vec![issue(1, IssueState::Todo, "x", 1), issue(2, IssueState::Todo, "x", 2), issue(3, IssueState::Done, "x", 1)]);
-        s.fill(&mut o);
+        s.fill(&mut o, None);
         let ids: Vec<Id> = o.issues.iter().map(|i| i.id).collect();
         assert_eq!(ids, [1, 2, 3]);
         assert_eq!(o.issue_counts(1, None), [0, 2, 0, 0, 1]);

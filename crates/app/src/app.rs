@@ -3280,10 +3280,10 @@ impl App {
             let mut have: std::collections::HashSet<Id> = out.iter().map(|i| i.id).collect();
             let extra: Vec<Issue> = self
                 .issue_store
-                .extra_rows()
+                .extra_rows(self.view)
                 .into_iter()
                 .map(|r| r.into_issue())
-                .chain(self.issue_store.done_values())
+                .chain(self.issue_store.done_values(self.view))
                 .collect();
             out.extend(extra.into_iter().filter(|i| have.insert(i.id)));
         }
@@ -3592,7 +3592,7 @@ impl App {
                 self.transcripts.retain(|id, _| o.sessions.iter().any(|x| x.id == *id));
                 let done_before = self.overview.as_ref().map(done_tally);
                 let want = self.detail;
-                self.issue_store.fill(&mut o);
+                self.issue_store.fill(&mut o, self.view);
                 let done_now = done_tally(&o);
                 self.overview = Some(o);
                 if done_before.is_some_and(|d| d != done_now) {
