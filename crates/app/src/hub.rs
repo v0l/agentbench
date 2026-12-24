@@ -284,6 +284,10 @@ impl Hub {
         }
     }
 
+    pub fn supervisor_of(&self, slot: u32) -> Option<SessionId> {
+        self.links.iter().find(|l| l.slot == slot)?.overview.as_ref()?.supervisor
+    }
+
     pub fn supervisor_slot(&self) -> u32 {
         self.focus.unwrap_or(self.supervisor)
     }

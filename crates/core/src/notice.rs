@@ -4,6 +4,19 @@ pub const CONTEXT_AT: &str = "context at ";
 pub const RESTART_NOTE: &str = "The server restarted at ";
 pub const MEDIA_NOTE: &str = "The media from ";
 pub const OUTPUT_CUT: &str = "Your reply hit the output limit and was cut off. Continue exactly where you stopped, without repeating what you already wrote.";
+pub const COMPACT_PROMPT: &str = "Summarise this conversation so another agent can carry on from it without the transcript. \
+Keep: what the user asked for, decisions made and why, files changed, what is done, what is left, and anything you were about to do. \
+Be specific with file paths and names. Reply with the summary only, as markdown, no preamble.";
+pub const SUMMARY_AS_REPLY: &str = "Your reply was a summary of the conversation, not an answer, so the turn is not finished. Carry on with the work, then reply with the result.";
+pub const SUMMARY_NOT_A_REPLY: &str = "the turn ended with a summary of the conversation instead of a reply, so it is not finished";
+
+pub fn compaction_dump(text: &str) -> bool {
+    let text = text.trim();
+    (text.starts_with("<analysis>") && text.contains("<summary>"))
+        || (text.starts_with("<summary>") && text.ends_with("</summary>"))
+        || text.starts_with(crate::SUMMARY_PREAMBLE)
+}
+
 pub const OUTPUT_CUT_IN_CALL: &str = "Your reply hit the output limit in the middle of a tool call, so the call was not run. Do the work in smaller pieces: split it into several shorter tool calls, such as smaller files or fewer changes per call.";
 pub const TODO_CONTINUE: &str = "Your todo list still has items that are not done. Do not stop with items you can do yourself: do them now, then run the tests once and end with a conclusion. If an item cannot be done by you, say why in the list and end the turn.";
 pub const DIGEST_COUNT_MARK: &str = "messages for you, sent while you were busy";
@@ -80,6 +93,7 @@ pub const FIXED_NOTICES: &[(&str, &str)] = &[
     (MEDIA_NOTE, "media"),
     (OUTPUT_CUT, "output_cut"),
     (OUTPUT_CUT_IN_CALL, "output_cut"),
+    (SUMMARY_AS_REPLY, "summary_reply"),
     (TODO_CONTINUE, "todo_nudge"),
 ];
 

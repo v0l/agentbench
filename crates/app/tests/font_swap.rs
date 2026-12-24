@@ -30,7 +30,7 @@ fn the_header_does_not_move_when_the_slow_font_scan_finishes() {
     let mut h = harness_unsettled(vec![("url".into(), rig.url.clone())], Cfg::default());
     step_until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
+    step_until(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 3);
     let now = agentbench_core::now_ms();
     let mut o = h.state().overview().unwrap().clone();
     o.usage = Some(agentbench_core::UsageReport {

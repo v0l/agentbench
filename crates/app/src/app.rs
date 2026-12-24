@@ -3239,7 +3239,16 @@ impl App {
         } else if self.view != Some(slot) {
             self.set_view(Some(slot));
         }
-        self.open_supervisor();
+        let theirs = self.client.as_ref().and_then(|c| c.supervisor_of(slot));
+        match theirs {
+            Some(sid) => self.open_supervisor_chat(sid),
+            None => {
+                let agent = self.default_agent();
+                if let Some(c) = &mut self.client {
+                    c.open_supervisor(&agent);
+                }
+            }
+        }
     }
 
     fn sync_servers(&mut self) {
@@ -3509,6 +3518,15 @@ impl App {
             && let Some(p) = next.and_then(|s| self.session_by_id(s)).map(|s| s.project_id)
         {
             self.project = Some(p);
+        }
+    }
+
+    fn hold_until_listed(&mut self, session: &Session) {
+        if let Some(o) = &mut self.overview
+            && !o.sessions.iter().any(|s| s.id == session.id)
+        {
+            o.sessions.push(session.clone());
+            self.unconfirmed.push(session.clone());
         }
     }
 
@@ -3870,6 +3888,7 @@ impl App {
             }
             Reply::Supervisor(session) => {
                 self.transcripts.remove(&session.id);
+                self.hold_until_listed(&session);
                 self.open_supervisor_chat(session.id);
                 if let Some(c) = &mut self.client {
                     c.overview();
@@ -3882,12 +3901,7 @@ impl App {
                 });
                 if let Some(at) = wanted {
                     self.awaiting.remove(at);
-                    if let Some(o) = &mut self.overview
-                        && !o.sessions.iter().any(|s| s.id == session.id)
-                    {
-                        o.sessions.push(session.clone());
-                        self.unconfirmed.push(session.clone());
-                    }
+                    self.hold_until_listed(&session);
                     self.open_session(session.id, session.project_id);
                 }
                 if let Some(c) = &mut self.client {

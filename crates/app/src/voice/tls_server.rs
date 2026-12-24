@@ -21,15 +21,14 @@ fn config(id: &agentbench_server::tls::Identity) -> Arc<rustls::ServerConfig> {
     )
 }
 
-fn read_request(s: &mut impl Read) {
+pub(super) fn read_request(s: &mut impl Read) -> Vec<u8> {
     let mut got = Vec::new();
     let mut buf = [0u8; 8192];
     loop {
-        let Ok(n) = s.read(&mut buf) else { return };
+        let Ok(n) = s.read(&mut buf) else { return got };
         got.extend_from_slice(&buf[..n]);
-        let text = String::from_utf8_lossy(&got).to_string();
-        if let Some((head, rest)) = text.split_once("\r\n\r\n") {
-            let want = head
+        if let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+            let want = String::from_utf8_lossy(&got[..end])
                 .lines()
                 .find_map(|l| {
                     l.to_lowercase()
@@ -37,14 +36,30 @@ fn read_request(s: &mut impl Read) {
                         .and_then(|v| v.trim().parse::<usize>().ok())
                 })
                 .unwrap_or(0);
-            if rest.len() >= want {
-                return;
+            if got.len() >= end + 4 + want {
+                return got;
             }
         }
         if n == 0 {
-            return;
+            return got;
         }
     }
+}
+
+#[test]
+fn a_binary_request_body_is_read_to_its_last_byte() {
+    struct Chunks(std::io::Cursor<Vec<u8>>);
+    impl Read for Chunks {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(100);
+            self.0.read(&mut buf[..n])
+        }
+    }
+    let mut request = b"POST / HTTP/1.1\r\ncontent-length: 1000\r\n\r\n".to_vec();
+    request.extend([0xcd; 1000]);
+    let mut s = Chunks(std::io::Cursor::new(request.clone()));
+    read_request(&mut s);
+    assert_eq!(s.0.position(), request.len() as u64);
 }
 
 pub fn serve(headers: &'static str, body: Vec<u8>) -> Secure {

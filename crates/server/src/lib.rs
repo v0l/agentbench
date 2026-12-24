@@ -247,12 +247,14 @@ impl Config {
 
 pub fn token(store: &store::Store) -> Result<String, store::StoreError> {
     if let Some(t) = store.setting("token")? {
+        agent_native::secrets::guard(agent_native::secrets::Guarded::ServerToken, &t);
         return Ok(t);
     }
     let mut bytes = [0u8; 24];
     getrandom::fill(&mut bytes).map_err(|e| store::StoreError(e.to_string()))?;
     let t: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     store.set_setting("token", &t)?;
+    agent_native::secrets::guard(agent_native::secrets::Guarded::ServerToken, &t);
     Ok(t)
 }
 

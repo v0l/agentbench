@@ -5,6 +5,11 @@ use agentbench_core::{WebSearchProvider, WebSearchStatus, WebSearchTestResult, W
 use std::time::Duration;
 
 pub fn configure(settings: web::Settings) {
+    for provider in search::Plan::for_query(&settings, "", &[]).keyed {
+        if let Some(key) = &provider.key {
+            agent_native::secrets::guard(agent_native::secrets::Guarded::WebSearchKey, key);
+        }
+    }
     search::configure(settings);
 }
 
