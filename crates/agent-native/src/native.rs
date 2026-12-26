@@ -4873,7 +4873,7 @@ mod tests {
             let io = TestIo::new(Arc::new(HangingApi));
             let model = Model { url, model: "m".into(), ..Default::default() };
             let body = json!({"model":"m","messages":[]});
-            let _ = attempt_once(&model, &body, Patience::default(), &Pace::default(), &io).await;
+            let _ = attempt_once(&model, crate::test_session(), &body, Patience::default(), &Pace::default(), &io).await;
             assert_eq!(*io.waits.lock().unwrap(), [true, false]);
         }
     }
