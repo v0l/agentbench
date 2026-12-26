@@ -810,6 +810,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_child_started_on_a_level_runs_the_projects_model_for_it() {
+        let r = rig(DONE);
+        let level = crate::agent::native::Level { model: "base-med".into(), ..Default::default() };
+        r.runner.base.lock().unwrap().model = Some(crate::agent::native::Model { medium: level, ..Default::default() });
+        let levels = agentbench_core::ModelLevels { med: "own-med".into(), ..Default::default() };
+        let patch = agentbench_core::ProjectPatch { model_levels: Some(levels), ..Default::default() };
+        r.store.update_project(r.parent.project_id, &patch).unwrap();
+        for (word, model) in [("med", "own-med"), ("Medium", "own-med"), ("low", "low"), ("some-model", "some-model")] {
+            let out = r.call("start_children", json!({"children": [{"prompt": word, "model": word}]})).unwrap();
+            assert_eq!(r.store.session(ids(&out)[0]).unwrap().model.as_deref(), Some(model), "{word}");
+            r.settled().await;
+        }
+    }
+
+    #[tokio::test]
     async fn a_child_without_a_brief_starts_nothing() {
         let r = rig(DONE);
         let e = r.call("start_children", json!({"children": [{"prompt": "one"}, {"title": "no brief"}]})).unwrap_err();

@@ -76,14 +76,18 @@ pub fn price_of(input: f64, output: f64, cache_read: f64, cache_write: f64) -> M
     ModelPrice { input: Some(input), output: Some(output), cache_read: Some(cache_read), cache_write: Some(cache_write) }
 }
 
+pub fn level_word(text: &str) -> Option<&'static str> {
+    match ModelLevel::parse(text)? {
+        ModelLevel::Low => Some("low"),
+        ModelLevel::Med => Some("medium"),
+        ModelLevel::High => Some("high"),
+        ModelLevel::Unknown => None,
+    }
+}
+
 pub fn resolve_choice(table: &ModelLevels, agent_default: &str, choice: &str) -> ModelChoice {
     let asked = choice.trim();
-    let word = match ModelLevel::parse(asked) {
-        Some(ModelLevel::Low) => "low",
-        Some(ModelLevel::Med) => "medium",
-        Some(ModelLevel::High) => "high",
-        _ => "",
-    };
+    let word = level_word(asked).unwrap_or_default();
     let named = match word {
         "low" => &table.low,
         "medium" => &table.med,

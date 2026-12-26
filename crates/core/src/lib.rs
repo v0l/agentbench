@@ -25,7 +25,7 @@ pub use reply::{API_REPLY, MessageClosed, OpenMessage, Reply, ReplyStatus};
 pub use view::{API_SEARCH, ChatFilter, SearchHit, SearchResults};
 pub use supervisor_log::{LogItem, LogQuery, LogSettings, SupervisorLog};
 pub use models::{
-    ModelChoice, ModelPrice, ModelQuota, ModelRow, ModelTable, TOP_MODEL_SETTING, price_of, resolve_choice,
+    ModelChoice, ModelPrice, ModelQuota, ModelRow, ModelTable, TOP_MODEL_SETTING, level_word, price_of, resolve_choice,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

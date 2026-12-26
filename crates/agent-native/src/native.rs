@@ -209,11 +209,10 @@ impl Model {
     /// The model a level names, or None when `name` is not a level or the
     /// level has no model set.
     pub fn level(&self, name: &str) -> Option<Model> {
-        let level = match name.trim().to_lowercase().as_str() {
+        let level = match agentbench_core::level_word(name)? {
             "low" => &self.low,
             "medium" => &self.medium,
-            "high" => &self.high,
-            _ => return None,
+            _ => &self.high,
         };
         let own = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
         let model = own(&level.model)?;
@@ -239,7 +238,7 @@ impl Model {
         if let Some(m) = self.level(choice) {
             return m;
         }
-        if agentbench_core::LEVELS.contains(&choice.to_lowercase().as_str()) {
+        if agentbench_core::level_word(choice).is_some() {
             return self.clone();
         }
         Model { model: choice.to_string(), ..self.clone() }
@@ -8333,6 +8332,19 @@ for line in sys.stdin:
         let io = TestIo::new(Arc::new(FakeApi));
         run(&native, Path::new("."), "go", &io).await.unwrap();
         assert_eq!(usages(&io)[0].cost_usd, 0.0);
+    }
+
+    #[test]
+    fn every_word_for_a_level_names_that_levels_model() {
+        let level = |m: &str| Level { model: m.into(), ..Level::default() };
+        let base = Model { model: "base".into(), low: level("l"), medium: level("m"), high: level("h"), ..Model::default() };
+        let words = [("low", "l"), ("med", "m"), ("medium", "m"), (" Med ", "m"), ("high", "h")];
+        let named = agentbench_core::ModelLevel::ALL.map(agentbench_core::ModelLevel::as_str);
+        assert!(named.iter().chain(&agentbench_core::LEVELS).all(|n| words.iter().any(|(w, _)| w == n)));
+        for (word, model) in words {
+            assert_eq!(base.choose(word).model, model, "{word}");
+            assert_eq!(Model { model: "d".into(), ..Model::default() }.choose(word).model, "d", "unset {word}");
+        }
     }
 
     #[tokio::test]

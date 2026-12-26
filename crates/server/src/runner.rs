@@ -600,6 +600,10 @@ impl Runner {
                     format!("{} on {}", agent.label(), worktree.label())
                 }
             });
+        let asked = asked.map(|m| match agentbench_core::level_word(&m).map(|word| self.choice(agent.name(), project.id, word)) {
+            Some(Ok(choice)) if choice.set_here => choice.model,
+            _ => m,
+        });
         let model = asked
             .or(levelled)
             .or_else(|| {
@@ -673,11 +677,7 @@ impl Runner {
         project: Id,
         level: agentbench_core::ModelLevel,
     ) -> Result<LevelChoice, String> {
-        let word = match level {
-            agentbench_core::ModelLevel::Low => "low",
-            agentbench_core::ModelLevel::Med => "medium",
-            agentbench_core::ModelLevel::High | agentbench_core::ModelLevel::Unknown => "high",
-        };
+        let word = agentbench_core::level_word(level.as_str()).unwrap_or("high");
         let choice = self.choice(agent, project, word)?;
         let top = crate::models::top_model(&self.store, project);
         let note = crate::models::cost_note(&top, &choice.model);
@@ -835,9 +835,7 @@ impl Runner {
         if crate::providers::subscription_kind(agent).is_some() {
             return None;
         }
-        let level = ["low", "medium", "high"]
-            .into_iter()
-            .find(|l| model.eq_ignore_ascii_case(l))
+        let level = agentbench_core::level_word(model)
             .or_else(|| {
                 ["low", "medium", "high"]
                     .into_iter()
@@ -2520,10 +2518,10 @@ impl Runner {
 
     fn cli_model(&self, agent: &str, chosen: Option<&str>) -> Option<String> {
         let chosen = chosen.map(str::trim).filter(|m| !m.is_empty())?;
-        if !matches!(agent, "claude" | "codex") || !agentbench_core::LEVELS.contains(&chosen) {
-            return Some(chosen.to_string());
+        match agentbench_core::level_word(chosen).filter(|_| matches!(agent, "claude" | "codex")) {
+            Some(level) => crate::providers::level_model(&self.store, agent, level),
+            None => Some(chosen.to_string()),
         }
-        crate::providers::level_model(&self.store, agent, chosen)
     }
 
     fn pinned_model(&self, session: &Session) -> Option<Option<String>> {
@@ -4235,6 +4233,17 @@ mod tests {
     }
 
     struct Scripted(Vec<&'static str>, Mutex<Vec<String>>);
+
+    #[test]
+    fn every_word_for_the_middle_level_gets_its_model_and_effort() {
+        let runner = Runner::new(Store::memory().unwrap(), Vec::new());
+        let level = crate::agent::native::Level { model: "m".into(), effort: "high".into(), ..Default::default() };
+        runner.base.lock().unwrap().model = Some(crate::agent::native::Model { medium: level, ..Default::default() });
+        for word in ["med", "medium", "Med"] {
+            assert_eq!(runner.level_effort("agentbench", 1, word), Some(Some("high".into())), "{word}");
+            assert_eq!(runner.cli_model("claude", Some(word)), runner.cli_model("claude", Some("medium")), "{word}");
+        }
+    }
 
     struct SharedScripted(Arc<Scripted>);
 
