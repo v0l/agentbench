@@ -5553,6 +5553,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_native_worker_told_to_switch_to_a_barred_level_stays_where_it_is() {
+        use crate::agent::native::{Level, Model, Native};
+        use crate::titles::fake::{server, streamed};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let switch = json!({"tool_calls": [
+            {"index": 0, "id": "c1", "function": {"name": "switch_model", "arguments": "{\"level\":\"high\"}"}},
+        ]});
+        let (url, seen) = server(vec![(200, streamed(switch)), (200, streamed(json!({"content": "ok"})))]);
+        let store = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&store, dir.path().to_str().unwrap());
+        let s = store.add_session(main.id, "native", "t", None, None).unwrap();
+        store.set_model(s.id, Some("low")).unwrap();
+        let mut rules = crate::guards::load(&store).unwrap();
+        rules.rules.push(crate::guards::Rule {
+            id: "no-high".into(),
+            tools: vec!["switch_model".into()],
+            fields: vec!["level".into()],
+            pattern: "^high$".into(),
+            action: "refuse".into(),
+            message: "use med".into(),
+            ..Default::default()
+        });
+        crate::guards::save(&store, &rules).unwrap();
+        let level = |model: &str| Level { model: model.into(), ..Level::default() };
+        let model = Model {
+            url,
+            model: "code".into(),
+            low: level("code"),
+            medium: level("code-high"),
+            high: level("code-x-high"),
+            ..Model::default()
+        };
+        let runner = Runner::new(store.clone(), vec![Box::new(Native::new(model.clone()))]);
+        runner.shared_model().set(model);
+        runner.send(&s, "go").unwrap();
+        wait_idle(&runner, s.id).await;
+        let asked = seen.lock().unwrap().clone();
+        let turns: Vec<&serde_json::Value> = asked.iter().filter(|a| a["tools"].as_array().is_some_and(|t| !t.is_empty())).collect();
+        assert_eq!(turns.len(), 2, "{asked:?}");
+        assert!(turns.iter().all(|a| a["model"] == "code"), "the second step stayed on the low model");
+        let system = turns[0]["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("- medium: code-high") && !system.contains("code-x-high"), "{system}");
+        let reply = turns[1]["messages"].as_array().unwrap().iter().find(|m| m["role"] == "tool").unwrap();
+        assert!(reply["content"].as_str().unwrap().contains("not available") || reply["content"].as_str().unwrap().contains("no-high"), "{reply}");
+        assert_eq!(store.session(s.id).unwrap().model.as_deref(), Some("low"));
+    }
+
+    #[tokio::test]
     async fn a_rewind_past_nothing_is_accepted_and_a_rewind_after_a_summary_keeps_the_summary_hidden() {
         use crate::agent::native::{Model, Native};
         use crate::titles::fake::{server, streamed};

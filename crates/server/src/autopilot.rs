@@ -2733,6 +2733,12 @@ impl Autopilot {
         for issue in &picked.issues {
             let mut level = issue.start_level();
             let mut chosen_model: Option<String> = None;
+            if let Some(hit) = issue.wanted_level().and_then(|_| crate::models::rule_bar(&self.runner, &agent, issue.project_id, level.as_str())) {
+                let why = format!("the {} level is barred, {}", level.as_str(), hit.refusal());
+                self.log_once(Some(issue.project_id), Some(issue.id), &format!("cannot start #{}: {why}", issue.id));
+                self.comment_once(issue.id, &format!("autopilot: {why}; left in todo, not started on another model."));
+                continue;
+            }
             let moved_route = route_misbehaving(store, issue.id);
             if moved_route
                 && level == agentbench_core::ModelLevel::Low
@@ -9604,6 +9610,34 @@ pub(crate) mod tests {
 
     fn model_of(r: &Rig, issue: Id) -> Option<Option<String>> {
         r.store.sessions().unwrap().into_iter().find(|s| s.issue_id == Some(issue)).map(|s| s.model)
+    }
+
+    #[tokio::test]
+    async fn a_high_tag_does_not_start_a_worker_on_a_level_a_rule_bars() {
+        for barred in [false, true] {
+            let r = rig(LONG);
+            with_levels(&r);
+            if barred {
+                let mut rules = crate::guards::load(&r.store).unwrap();
+                rules.rules.push(crate::guards::Rule {
+                    id: "no-high".into(),
+                    tools: vec!["switch_model".into()],
+                    fields: vec!["level".into()],
+                    pattern: "^high$".into(),
+                    action: "refuse".into(),
+                    message: "use med".into(),
+                    ..Default::default()
+                });
+                crate::guards::save(&r.store, &rules).unwrap();
+            }
+            let a = todo(&r, "a", 0, &[]);
+            level_of_issue(&r, a, agentbench_core::ModelLevel::High);
+            on(&r);
+            r.ap.tick();
+            let want = (!barred).then(|| Some("code-x-high".to_string()));
+            assert_eq!(model_of(&r, a), want, "barred={barred} {:?}", feed(&r));
+            assert_eq!(feed(&r).iter().any(|l| l.contains("no-high")), barred, "{:?}", feed(&r));
+        }
     }
 
     #[tokio::test]
