@@ -3872,6 +3872,9 @@ impl Native {
         match name {
             "list_files" | "read_file" | "write_file" | "save_file" | "edit_file"
             | "search_files" | "replace_in_files" | "load_skill" => {
+                if matches!(name, "write_file" | "save_file" | "edit_file" | "replace_in_files") {
+                    guard_tool(name, args, cx, io).await?;
+                }
                 let done = host.file(&at, name, args).await.map(|ran| ran.text);
                 if matches!(name, "write_file" | "save_file" | "edit_file" | "replace_in_files") {
                     io.emit(Event::Usage(Usage { file_edits: 1, ..Usage::default() }));
@@ -4091,7 +4094,11 @@ fn lsp_out(io: &dyn Io) -> impl Fn(Chunk) + Send + Sync + '_ {
     }
 }
 async fn guard_bash(args: &Value, cx: &Context, io: &dyn Io) -> Result<(), String> {
-    let Ok(found) = io.api().call("check_guard", &json!({ "tool": "bash", "args": args }), cx.session) else {
+    guard_tool("bash", args, cx, io).await
+}
+
+async fn guard_tool(tool: &str, args: &Value, cx: &Context, io: &dyn Io) -> Result<(), String> {
+    let Ok(found) = io.api().call("check_guard", &json!({ "tool": tool, "args": args }), cx.session) else {
         return Ok(());
     };
     let Some(id) = found["hit"].as_str() else { return Ok(()) };
@@ -6998,6 +7005,34 @@ for line in sys.stdin:
         std::fs::write(dir.path().join("w.sh"), "sleep 0.1\necho scripted\n").unwrap();
         let ok = native.tool("bash", &json!({"command": "bash w.sh"}), &ws, &c, &io).await.unwrap();
         assert!(ok.contains("scripted"), "{ok}");
+    }
+
+    struct Refuses;
+
+    impl Api for Refuses {
+        fn call(&self, tool: &str, args: &Value, _session: agentbench_core::SessionId) -> Result<Value, String> {
+            let guards = args["args"].to_string().contains("guards.toml");
+            if tool == "check_guard" && guards {
+                return Ok(json!({ "hit": "no-guard-file-edits", "message": "ask the supervisor", "ask": false }));
+            }
+            Ok(json!({ "hit": null }))
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_guard_rule_refuses_a_file_tool_before_anything_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let io = TestIo::new(Arc::new(Refuses));
+        let native = Native::new(Model::default());
+        let ws = Workspace::open(dir.path()).unwrap();
+        let c = context();
+        let path = dir.path().join("guards.toml");
+        let args = json!({"path": path.to_str().unwrap(), "content": "x"});
+        let e = native.tool("write_file", &args, &ws, &c, &io).await.unwrap_err();
+        assert!(e.contains("refused by the guard rule `no-guard-file-edits`"), "{e}");
+        assert!(!path.exists(), "the refused write never touched the file");
+        native.tool("write_file", &json!({"path": dir.path().join("a.txt").to_str().unwrap(), "content": "x"}), &ws, &c, &io).await.unwrap();
     }
 
     #[cfg(unix)]

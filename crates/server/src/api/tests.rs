@@ -2716,6 +2716,47 @@ async fn a_session_token_cannot_tag_an_issue_with_a_level_a_switch_model_rule_ba
 }
 
 #[tokio::test]
+async fn a_session_token_cannot_move_a_session_onto_a_level_a_switch_model_rule_bars() {
+    let f = fixture();
+    f.api.runner.shared_model().set(crate::agent::native::Model {
+        model: "code".into(),
+        low: crate::agent::native::Level { model: "code-low".into(), ..Default::default() },
+        medium: crate::agent::native::Level { model: "code-med".into(), ..Default::default() },
+        high: crate::agent::native::Level { model: "code-x-high".into(), ..Default::default() },
+        ..Default::default()
+    });
+    let pid = project(&f).await;
+    let store = f.api.runner.store();
+    let tree = store.main_worktree(pid).unwrap();
+    let me = store.add_session(tree.id, "echo", "w", None, None).unwrap();
+    let mut rules = crate::guards::load(store).unwrap();
+    rules.rules.push(crate::guards::Rule {
+        id: "no-high".into(),
+        tools: vec!["switch_model".into()],
+        fields: vec!["level".into()],
+        pattern: "^high$".into(),
+        action: "refuse".into(),
+        message: "use med".into(),
+        ..Default::default()
+    });
+    crate::guards::save(store, &rules).unwrap();
+    let t = crate::scope::mint("secret", me.id);
+    let tok = Some(t.as_str());
+    let path = format!("/api/sessions/{}", me.id);
+    let (s, why) = call(&f.app, "PATCH", &path, Some(json!({"model": "high"})), tok).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{why}");
+    assert!(why.to_string().contains("no-high"), "{why}");
+    assert_eq!(store.session(me.id).unwrap().model, None);
+    let (s, why) = call(&f.app, "PATCH", &path, Some(json!({"model": "code-x-high"})), tok).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{why}");
+    assert_eq!(store.session(me.id).unwrap().model, None);
+    let (s, ok) = call(&f.app, "PATCH", &path, Some(json!({"model": "med"})), tok).await;
+    assert_eq!(s, StatusCode::OK, "{ok}");
+    assert_eq!(store.session(me.id).unwrap().model.as_deref(), Some("code-med"));
+    assert_eq!(call(&f.app, "PATCH", &path, Some(json!({"model": "high"})), T).await.0, StatusCode::OK, "the user may");
+}
+
+#[tokio::test]
 async fn a_session_token_lists_only_its_own_projects_rows() {
     let f = fixture();
     let pid = project(&f).await;

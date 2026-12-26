@@ -8,6 +8,8 @@ const TRUST_SEEDED: &str = "guards_trust_rules_seeded";
 const TRUST_RULES: [&str; 3] = ["worker-gh-writes", "untrusted-no-github-writes", "worker-git-push-main"];
 const OWNER_SEEDED: &str = "guards_owner_rules_seeded";
 const OWNER_RULES: [&str; 1] = ["owner-approves-and-merges"];
+const GUARD_FILE_SEEDED: &str = "guards_file_rule_seeded";
+const GUARD_FILE_RULES: [&str; 1] = ["no-guard-file-edits"];
 const OWNER_PATTERN_V1: &str = r"(?i)/api/outbox/[^/\s]+/approve|/api/projects/[^/\s]+/pulls/[^/\s]+/merge|\bagentbench(-server)?\s+github\s+(approve|merge)\b|\bgh\s+pr\s+merge\b";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -98,6 +100,14 @@ action = "refuse"
 message = "Workers never push to main or master, force push or delete remote branches: they commit on their branch and the supervisor or autopilot merges. Ask the supervisor to run merge_branch or push."
 
 [[rule]]
+id = "no-guard-file-edits"
+tools = ["bash", "write_file", "edit_file", "replace_in_files", "save_file"]
+pattern = '(?i)guards\.toml'
+require_field = "_brief"
+require = '^\(user chat\)$'
+action = "refuse"
+message = "Only the supervisor edits the guard rules, with the guard_rules tool. A worker may not edit guards.toml itself: ask the supervisor to change a rule."
+[[rule]]
 id = "no-bash-file-edits"
 tools = ["bash"]
 fields = ["command"]
@@ -138,7 +148,7 @@ pub fn load(store: &Store) -> Result<Rules, String> {
     }
     let text = std::fs::read_to_string(&p).unwrap_or_else(|_| DEFAULTS.to_string());
     let mut rules: Rules = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
-    for (key, ids) in [(TRUST_SEEDED, &TRUST_RULES[..]), (OWNER_SEEDED, &OWNER_RULES[..])] {
+    for (key, ids) in [(TRUST_SEEDED, &TRUST_RULES[..]), (OWNER_SEEDED, &OWNER_RULES[..]), (GUARD_FILE_SEEDED, &GUARD_FILE_RULES[..])] {
         if store.setting(key).ok().flatten().is_some() {
             continue;
         }
@@ -480,6 +490,23 @@ mod tests {
         kept.rules.retain(|r| r.id != "worker-git-push-main");
         save(&s, &kept).unwrap();
         assert!(!load(&s).unwrap().rules.iter().any(|r| r.id == "worker-git-push-main"), "a rule the supervisor removed stays removed");
+    }
+
+    #[test]
+    fn a_worker_may_not_edit_guards_toml_and_the_user_chat_still_may() {
+        let r = rules();
+        for (tool, args) in [
+            ("bash", json!({ "command": "vim ~/.agents/memory/guards.toml", "_brief": "Fix the bug" })),
+            ("write_file", json!({ "path": "/home/me/.agents/memory/guards.toml", "content": "x", "_brief": "Fix the bug" })),
+            ("edit_file", json!({ "path": "/home/me/.agents/memory/guards.toml", "oldText": "a", "newText": "b", "_brief": "Fix the bug" })),
+            ("replace_in_files", json!({ "pattern": "x", "replacement": "y", "path": "~/.agents/memory/guards.toml", "_brief": "Fix the bug" })),
+        ] {
+            let hit = matches(&r, tool, &args).expect(tool);
+            assert_eq!(hit.id, "no-guard-file-edits", "{tool}");
+            assert!(hit.message.contains("guard_rules"), "{}", hit.message);
+        }
+        assert!(matches(&r, "write_file", &json!({ "path": "src/main.rs", "_brief": "Fix the bug" })).is_none());
+        assert!(matches(&r, "write_file", &json!({ "path": "/home/me/.agents/memory/guards.toml", "_brief": "(user chat)" })).is_none());
     }
 
     #[test]
