@@ -6,6 +6,7 @@ use agent_core::mcp::Mcp;
 use agent_core::skillset;
 use agent_core::tools::{self, Spec, boolean, integer, object, string};
 use agent_core::workspace::Workspace;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -3923,9 +3924,18 @@ impl Native {
                 host.code(&at, n, args, &out, io.stop()).await
             }
             "web_search" => agent_core::web::search(args, io.stop()).await,
-            "web_fetch" => {
-                let reader = self.reader.as_deref();
-                agent_core::web::fetch(args, ws, reader, io.stop()).await
+            "web_fetch" => match agent_core::web::save_target(args) {
+                Some(save) if host.node().is_some() => fetch_for_node(args, save, &*host, &at, io.stop()).await,
+                _ => agent_core::web::fetch(args, ws, self.reader.as_deref(), io.stop()).await,
+            },
+            "send_file" if host.node().is_some() && files::text(args, &["path"]).is_some() => {
+                let path = files::text(args, &["path"]).unwrap_or_default();
+                let data = host.file(&at, "file_bytes", &json!({ "path": path })).await?.text;
+                let mut args = args.clone();
+                args["data"] = json!(data);
+                gated(name, &args, cx, io)
+                    .await
+                    .map(|v| serde_json::to_string_pretty(&v).unwrap_or_default())
             }
             "find_skills" => agent_core::skills::find(args, io.stop()).await,
             "start_session" if args.get("project").is_some_and(|p| !p.is_null()) => {
@@ -4265,6 +4275,8 @@ pub(crate) fn file_tool(name: &str, args: &Value, ws: &Workspace) -> Result<Stri
             ws.save(from, to, overwrite)
         }
         "edit_file" => files::edit(ws, args),
+        "file_bytes" => file_bytes(&need_path()?, ws),
+        "put_bytes" => put_bytes(&need_path()?, args, ws),
         "search_files" => super::search::search(ws, args),
         "replace_in_files" => super::replace::replace(ws, args),
         "load_skill" => {
@@ -4273,6 +4285,58 @@ pub(crate) fn file_tool(name: &str, args: &Value, ws: &Workspace) -> Result<Stri
         }
         other => Err(format!("{other} is not a file tool")),
     }
+}
+
+fn file_bytes(path: &str, ws: &Workspace) -> Result<String, String> {
+    let file = ws.resolve_for(path, agent_core::grants::Access::Read)?;
+    let meta = std::fs::metadata(&file).map_err(|e| format!("{path}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("{path} is not a file"));
+    }
+    if meta.len() > agentbench_core::ATTACHMENT_MAX as u64 {
+        return Err(format!("{path} is over {} MB", agentbench_core::ATTACHMENT_MAX >> 20));
+    }
+    std::fs::read(&file).map(|b| STANDARD.encode(b)).map_err(|e| format!("{path}: {e}"))
+}
+
+fn put_bytes(path: &str, args: &Value, ws: &Workspace) -> Result<String, String> {
+    let data = STANDARD.decode(args["data"].as_str().ok_or("missing `data`")?).map_err(|e| e.to_string())?;
+    let mut dest = ws.resolve_for(path, agent_core::grants::Access::Write)?;
+    if dest.is_dir() || path.ends_with('/') {
+        dest.push(args["name"].as_str().ok_or("missing `name`")?);
+    }
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(&dest, data).map_err(|e| format!("could not write {}: {e}", dest.display()))?;
+    Ok(ws.shown(&dest))
+}
+
+async fn fetch_for_node(
+    args: &Value,
+    save: &str,
+    host: &dyn ToolHost,
+    at: &Place,
+    stop: &crate::CancellationToken,
+) -> Result<String, String> {
+    let held = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let ws = Workspace::open(held.path())?;
+    let mut local = args.clone();
+    for key in agent_core::web::SAVE_KEYS {
+        local[key] = Value::Null;
+    }
+    local[agent_core::web::SAVE_KEYS[0]] = json!("./");
+    let saved = agent_core::web::fetch(&local, &ws, None, stop).await?;
+    let got = std::fs::read_dir(ws.root())
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .next()
+        .ok_or("nothing was downloaded")?;
+    let data = STANDARD.encode(std::fs::read(got.path()).map_err(|e| e.to_string())?);
+    let put = json!({ "path": save, "name": got.file_name().to_string_lossy(), "data": data });
+    let dest = host.file(at, "put_bytes", &put).await?.text;
+    let head = saved.rsplit_once(" to ").map_or(saved.as_str(), |(head, _)| head);
+    Ok(format!("{head} to {dest}"))
 }
 
 /// Read a server-sent event stream into a reply, giving up when no byte has come for `stall`.
@@ -8760,6 +8824,7 @@ for line in sys.stdin:
     struct Counting {
         inner: LocalHost,
         calls: std::sync::Mutex<Vec<&'static str>>,
+        far: Option<std::path::PathBuf>,
     }
 
     impl Counting {
@@ -8771,14 +8836,18 @@ for line in sys.stdin:
     #[async_trait]
     impl ToolHost for Counting {
         fn node(&self) -> Option<&str> {
-            self.inner.node()
+            self.far.as_ref().map(|_| "far")
         }
         async fn samples(&self, at: &Place, args: &Value) -> Result<(String, Vec<f32>), String> {
             self.inner.samples(at, args).await
         }
         async fn file(&self, at: &Place, tool: &str, args: &Value) -> Result<crate::host::Ran, String> {
             self.seen("file");
-            self.inner.file(at, tool, args).await
+            let mut at = at.clone();
+            if let Some(far) = &self.far {
+                at.root = far.clone();
+            }
+            self.inner.file(&at, tool, args).await
         }
         async fn bash(
             &self,
@@ -8912,6 +8981,7 @@ for line in sys.stdin:
                 mcp: native.mcp.clone(),
             },
             calls: Default::default(),
+            far: None,
         });
         if counted {
             native.host = Some(counting.clone());
@@ -8920,6 +8990,57 @@ for line in sys.stdin:
         run(&native, dir.path(), "go", &io).await.unwrap();
         let calls = counting.calls.lock().unwrap().clone();
         (transcript(&io, dir.path()), calls)
+    }
+
+    async fn on_a_far_node(tool: &str, args: Value, far: &Path, api: Arc<dyn Api>) -> String {
+        let here = tempfile::tempdir().unwrap();
+        let (url, asked) = stub(vec![vec![call("c1", tool, args)], vec![say("done")]]);
+        let mut native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        native.host = Some(Arc::new(Counting {
+            inner: LocalHost::default(),
+            calls: Default::default(),
+            far: Some(far.to_path_buf()),
+        }));
+        let io = TestIo::new(api);
+        run(&native, &here.path().join("only-on-the-node"), "go", &io).await.unwrap();
+        assert_eq!(std::fs::read_dir(here.path()).unwrap().count(), 0, "written on the primary");
+        all_results(&asked).pop().unwrap().pop().unwrap()
+    }
+
+    #[tokio::test]
+    async fn send_file_on_a_node_hands_the_primary_the_bytes_of_the_nodes_file() {
+        let far = tempfile::tempdir().unwrap();
+        std::fs::write(far.path().join("shot.png"), b"PNGDATA").unwrap();
+        for path in ["shot.png".to_string(), far.path().join("shot.png").display().to_string()] {
+            let keeper = Arc::new(Keeper(Default::default()));
+            on_a_far_node("send_file", json!({"path": path}), far.path(), keeper.clone()).await;
+            let seen = keeper.0.lock().unwrap().clone();
+            let sent = &seen.iter().find(|(t, _)| t == "send_file").expect("send_file").1;
+            assert_eq!(sent["data"], "UE5HREFUQQ==", "{sent}");
+            assert_eq!(sent["path"], path.as_str());
+        }
+        let keeper = Arc::new(Keeper(Default::default()));
+        let out = on_a_far_node("send_file", json!({"path": "nope.png"}), far.path(), keeper.clone()).await;
+        assert!(out.contains("nope.png"), "{out}");
+        assert!(keeper.0.lock().unwrap().iter().all(|(t, _)| t != "send_file"));
+    }
+
+    #[tokio::test]
+    async fn web_fetch_save_to_on_a_node_saves_on_the_node() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a.bin", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut peer in listener.incoming().flatten() {
+                let _ = peer.read(&mut [0; 4096]);
+                let _ = peer.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 4\r\nconnection: close\r\n\r\n\x00\xff\x01\x02");
+            }
+        });
+        let far = tempfile::tempdir().unwrap();
+        let api = Arc::new(FakeApi);
+        let out = on_a_far_node("web_fetch", json!({"url": url, "save_to": "got/a.bin"}), far.path(), api).await;
+        assert!(out.starts_with("saved 4 bytes"), "{out}");
+        assert_eq!(std::fs::read(far.path().join("got/a.bin")).unwrap(), [0, 255, 1, 2]);
     }
 
     #[tokio::test]
