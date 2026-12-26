@@ -529,7 +529,8 @@ impl Autopilot {
             let grown = c.baseline.is_some_and(|b| f.dirty > b.1);
             let quiet_since = f.last_commit.max(t.turn_started);
             let active_at = quiet_since.max(f.last_edit).max(t.last_tool_at);
-            let waited = waited_ms(store, session.id, now);
+            let queued = self.runner.model_wait(session.id).map_or(0, |since| (now - since).max(0));
+            let waited = waited_ms(store, session.id, now) + queued;
             if quiet_limit > 0 && grown && now - active_at - waited >= quiet_limit {
                 signals.push(("no_commit", format!("no commit for {} and no file edited or tool run for {} while the dirty files grew to {}", span((now - quiet_since - waited).max(0)), span((now - active_at - waited).max(0)), f.dirty)));
             }
@@ -565,7 +566,8 @@ impl Autopilot {
         if let Some(h) = model_route_wait(store, session.id) {
             hints.push(h);
         }
-        if let Some(h) = planning_hint(store, session) {
+        let queued = self.runner.model_wait(session.id).map(|since| now - since).filter(|waited| *waited >= 60_000);
+        if let Some(h) = queued.map(crate::phases::queued_text).or_else(|| planning_hint(store, session)) {
             hints.push(h);
         }
         let note = hints.iter().fold(note, |n, h| if n.is_empty() { format!("- {h}") } else { format!("{n}\n- {h}") });

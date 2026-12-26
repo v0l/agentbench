@@ -8341,6 +8341,17 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_check_in_on_a_queued_worker_says_how_long_it_has_been_queued() {
+        let r = rig(LONG);
+        let (sid, _) = running_worker(&r).await;
+        let now = crate::store::now();
+        r.ap.runner.model_waits().insert(sid, now);
+        r.ap.tick_at(now + 31 * 60_000);
+        let told = check_ins(&r).await;
+        assert!(told[0].contains("- queued on the model server for 31 minutes") && !told[0].contains("slow planning"), "{}", told[0]);
+    }
+
+    #[tokio::test]
     async fn a_lower_model_session_gets_a_check_in_each_interval_and_a_top_model_one_does_not() {
         let r = rig(LONG);
         let (sid, _) = running_worker(&r).await;

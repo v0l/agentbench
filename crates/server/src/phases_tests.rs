@@ -163,6 +163,19 @@ fn retry_next_at_reads_the_notice_time() {
 }
 
 #[test]
+fn a_queued_wait_that_is_over_is_not_a_current_provider_wait() {
+    let store = crate::store::Store::memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("demo");
+    crate::git::testing::repo(&repo);
+    let project = crate::projects::add(&store, &repo, None, false).unwrap();
+    let tree = store.main_worktree(project.id).unwrap();
+    let sid = store.add_session(tree.id, "echo", "echo", None, None).unwrap().id;
+    store.add_message(sid, &Entry::Notice { text: queued_text(120_000) }).unwrap();
+    assert_eq!(provider_wait(&store, sid), None);
+}
+
+#[test]
 fn provider_wait_reads_the_last_notice_only() {
     let store = crate::store::Store::memory().unwrap();
     let dir = tempfile::tempdir().unwrap();

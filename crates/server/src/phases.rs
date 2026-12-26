@@ -53,7 +53,7 @@ pub fn provider_wait(store: &crate::store::Store, id: agentbench_core::SessionId
     let rows = agentbench_core::shown(&store.messages(id, 0).unwrap_or_default());
     let last = rows.iter().rev().find(|m| !matches!(m.entry, Entry::Diagnostics { .. }))?;
     let (at, text) = match &last.entry {
-        Entry::Warning { text } | Entry::Notice { text } if is_provider_text(text) => (last.created_at, text.as_str()),
+        Entry::Warning { text } | Entry::Notice { text } if is_provider_text(text) && !text.starts_with(QUEUED_WORDS) => (last.created_at, text.as_str()),
         _ => return None,
     };
     let next = retry_next_at(text, at).filter(|n| *n > at).unwrap_or(at);

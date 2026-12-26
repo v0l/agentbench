@@ -3544,7 +3544,7 @@ impl Io for Sink {
             self.runner.model_waits().entry(self.session).or_insert(now);
             return;
         }
-        let since = self.runner.model_waits().remove(&self.session);
+        let since = self.runner.model_wait(self.session);
         if let Some(since) = since.filter(|since| now - since >= 60_000) {
             let text = crate::phases::queued_text(now - since);
             tracing::info!("session {} was {text}", self.session);
@@ -3555,7 +3555,10 @@ impl Io for Sink {
             drop(st);
             let _ = self.store.add_message_since(self.session, &Entry::Notice { text }, since);
             self.changed.notify_waiters();
+        } else if since.is_some() {
+            let _ = self.store.touch_session(self.session);
         }
+        self.runner.model_waits().remove(&self.session);
     }
 
     fn steer(&self) -> Option<Steer> {
