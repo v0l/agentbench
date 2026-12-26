@@ -831,9 +831,6 @@ impl StoreApi {
             return None;
         }
         let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
-        if tool == "bash" && command.contains("--dry-run") {
-            return None;
-        }
         let touched = if tool == "bash" {
             bash_touches_main(command, &own.path, &main.path)
         } else {
@@ -854,7 +851,7 @@ static RESTART: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| 
     regex::Regex::new(r"(?i)\bsystemctl\b[^\n;&|]*\b(restart|stop|kill|try-restart|reload-or-restart)\b[^\n;&|]*\bagentbench\b|\b(pkill|killall)\b[^\n;&|]*\bagentbench").unwrap()
 });
 
-const WRITE_TOOLS: [&str; 4] = ["write_file", "edit_file", "replace_in_files", "save_file"];
+const WRITE_TOOLS: [&str; 7] = ["write_file", "edit_file", "replace_in_files", "save_file", "web_fetch", "screenshot", "browser"];
 const PATH_KEYS: [&str; 4] = ["path", "file_path", "filePath", "file"];
 const DEST_KEYS: [&str; 3] = ["to", "dest", "destination"];
 
@@ -883,21 +880,37 @@ fn same(a: &Path, b: &Path) -> bool {
     canonical_prefix(a) == canonical_prefix(b)
 }
 
-fn inside_main(path: &str, base: &Path, main: &Path) -> bool {
-    if path.trim().is_empty() {
-        return false;
+struct Checkouts {
+    own: PathBuf,
+    main: PathBuf,
+}
+
+impl Checkouts {
+    fn new(own: &str, main: &str) -> Self {
+        let real = |p: &str| canonical_prefix(Path::new(p.trim_end_matches('/')));
+        Checkouts { own: real(own), main: real(main) }
     }
-    let raw = Path::new(path);
-    let full = if raw.is_absolute() { raw.to_path_buf() } else { base.join(raw) };
-    canonical_prefix(&full).starts_with(canonical_prefix(main))
+
+    fn holds(&self, path: &Path) -> bool {
+        let full = canonical_prefix(path);
+        full.starts_with(&self.main) && !(self.own.starts_with(&self.main) && full.starts_with(&self.own))
+    }
+
+    fn names(&self, target: &str, cwd: &Path) -> bool {
+        !target.trim().is_empty() && !target.starts_with("$TMPDIR") && !target.starts_with("${TMPDIR}") && self.holds(&resolve(target, cwd))
+    }
 }
 
 fn file_tool_touches_main(tool: &str, args: &Value, own: &str, main: &str) -> bool {
     if !WRITE_TOOLS.contains(&tool) {
         return false;
     }
-    let (own, main) = (Path::new(own), Path::new(main));
-    let keys: &[&str] = if tool == "save_file" { &DEST_KEYS } else { &PATH_KEYS };
+    let at = Checkouts::new(own, main);
+    let keys: Vec<&str> = match tool {
+        "save_file" => DEST_KEYS.to_vec(),
+        "web_fetch" | "screenshot" | "browser" => agent_core::web::SAVE_KEYS.iter().chain(&["to"]).copied().collect(),
+        _ => PATH_KEYS.to_vec(),
+    };
     let mut paths: Vec<String> = keys
         .iter()
         .filter_map(|k| args.get(*k).and_then(Value::as_str).map(str::to_string))
@@ -911,25 +924,30 @@ fn file_tool_touches_main(tool: &str, args: &Value, own: &str, main: &str) -> bo
             }
         }
     }
-    paths.iter().any(|p| inside_main(p, own, main))
+    paths.iter().any(|p| at.names(p, &at.own))
 }
 
 fn bash_touches_main(command: &str, own: &str, main: &str) -> bool {
-    let text = expand_home(command);
-    let main = canonical_prefix(Path::new(main.trim_end_matches('/')));
-    let own = canonical_prefix(Path::new(own.trim_end_matches('/')));
-    let mut cwd = own.clone();
-    for part in split_commands(&text) {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        if let Some(next) = cd_target(part, &cwd) {
-            cwd = next;
-            continue;
-        }
-        if command_writes_main(part, &cwd, &main) {
-            return true;
+    let at = Checkouts::new(own, main);
+    script_writes_main(&expand_home(command), at.own.clone(), &at)
+}
+
+fn script_writes_main(script: &str, mut cwd: PathBuf, at: &Checkouts) -> bool {
+    let mut outer = Vec::new();
+    for part in split_commands(script) {
+        match part.trim() {
+            "" => {}
+            "(" => outer.push(cwd.clone()),
+            ")" => cwd = outer.pop().unwrap_or(cwd),
+            part => {
+                let all = words(part);
+                let w = unwrapped(&all);
+                if let Some(next) = cd_target(w, &cwd) {
+                    cwd = next;
+                } else if command_writes_main(part, w, &cwd, at) {
+                    return true;
+                }
+            }
         }
     }
     false
@@ -940,6 +958,7 @@ fn split_commands(text: &str) -> Vec<String> {
     let mut cur = String::new();
     let mut chars = text.chars().peekable();
     let mut quote: Option<char> = None;
+    let mut nested = 0usize;
     while let Some(c) = chars.next() {
         if let Some(q) = quote {
             cur.push(c);
@@ -948,30 +967,101 @@ fn split_commands(text: &str) -> Vec<String> {
             }
             continue;
         }
-        if c == '\'' || c == '"' {
-            quote = Some(c);
-            cur.push(c);
-            continue;
-        }
-        let sep = matches!(c, ';' | '\n' | '|') || c == '&' && chars.peek() == Some(&'&');
-        if sep {
-            out.push(std::mem::take(&mut cur));
-            if c == '&' || (c == '|' && chars.peek() == Some(&'|')) {
-                chars.next();
+        match c {
+            '\\' => match chars.next() {
+                Some('\n') => cur.push(' '),
+                next => {
+                    cur.push(c);
+                    cur.extend(next);
+                }
+            },
+            '\'' | '"' => {
+                quote = Some(c);
+                cur.push(c);
             }
-            continue;
+            '(' if cur.trim().is_empty() => {
+                out.push("(".to_string());
+                cur.clear();
+            }
+            '(' => {
+                nested += 1;
+                cur.push(c);
+            }
+            ')' if nested > 0 => {
+                nested -= 1;
+                cur.push(c);
+            }
+            ')' => {
+                out.push(std::mem::take(&mut cur));
+                out.push(")".to_string());
+            }
+            '&' if cur.ends_with(['>', '<']) || chars.peek() == Some(&'>') => cur.push(c),
+            ';' | '\n' | '|' | '&' => {
+                out.push(std::mem::take(&mut cur));
+                if matches!(c, '|' | '&') && chars.peek() == Some(&c) {
+                    chars.next();
+                }
+            }
+            _ => cur.push(c),
         }
-        cur.push(c);
     }
     out.push(cur);
     out
 }
 
 fn words(part: &str) -> Vec<String> {
-    part.split_whitespace()
-        .map(|w| w.trim_matches(|c| c == '\'' || c == '"').trim_end_matches(&[';', ')'][..]).to_string())
-        .filter(|w| !w.is_empty())
-        .collect()
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for c in part.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => cur.push(c),
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c.is_whitespace() => out.push(std::mem::take(&mut cur)),
+            None => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out.iter().map(|w| w.trim_end_matches([';', ')']).to_string()).filter(|w| !w.is_empty()).collect()
+}
+
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+fn flags(wrapper: &str, w: &[String]) -> usize {
+    let mut n = 0;
+    while let Some(a) = w.get(n).filter(|a| a.starts_with('-')) {
+        let valued = matches!(a.as_str(), "-n" | "-c" | "-u" | "-k" | "-s") && !(wrapper == "sudo" && a == "-n");
+        n += if valued { 2 } else { 1 };
+    }
+    n
+}
+
+fn program(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+fn unwrapped(mut w: &[String]) -> &[String] {
+    while let Some(first) = w.first() {
+        let name = program(first);
+        let skip = match name {
+            "{" | "!" | "if" | "while" | "then" | "do" | "else" | "nohup" | "time" | "setsid" | "command" | "exec" | "sudo" | "env" | "stdbuf"
+            | "ionice" | "nice" => 1 + flags(name, &w[1..]),
+            "timeout" => 2 + flags(name, &w[1..]),
+            "gpu-run" => w.iter().position(|a| a == "--").map_or(0, |i| i + 1),
+            _ if is_assignment(first) => 1,
+            _ => 0,
+        };
+        if skip == 0 {
+            break;
+        }
+        w = &w[skip.min(w.len())..];
+    }
+    w
 }
 
 fn resolve(target: &str, cwd: &Path) -> PathBuf {
@@ -979,16 +1069,7 @@ fn resolve(target: &str, cwd: &Path) -> PathBuf {
     canonical_prefix(&if raw.is_absolute() { raw.to_path_buf() } else { cwd.join(raw) })
 }
 
-fn names_main(target: &str, cwd: &Path, main: &Path) -> bool {
-    if target.is_empty() {
-        return false;
-    }
-    let full = resolve(target, cwd);
-    full.starts_with(main)
-}
-
-fn cd_target(part: &str, cwd: &Path) -> Option<PathBuf> {
-    let w = words(part);
+fn cd_target(w: &[String], cwd: &Path) -> Option<PathBuf> {
     if w.first().map(String::as_str) != Some("cd") {
         return None;
     }
@@ -996,34 +1077,76 @@ fn cd_target(part: &str, cwd: &Path) -> Option<PathBuf> {
     Some(resolve(target, cwd))
 }
 
-fn command_writes_main(part: &str, cwd: &Path, main: &Path) -> bool {
-    let w = words(part);
-    let Some(prog) = w.first() else { return false };
-    if redirect_writes_main(part, cwd, main) {
+fn value_of<'a>(args: &'a [String], names: &[&str]) -> Option<&'a str> {
+    args.iter().enumerate().find_map(|(i, a)| {
+        names.iter().find_map(|name| match a.strip_prefix(name) {
+            Some("") => args.get(i + 1).map(String::as_str),
+            Some(v) if name.starts_with("--") => v.strip_prefix('='),
+            _ => None,
+        })
+    })
+}
+
+fn without_redirects(words: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        let operator = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
+        if !operator.starts_with(['>', '<']) {
+            out.push(word.clone());
+        } else if operator.trim_start_matches(['>', '<', '|', '&']).is_empty() && !operator.ends_with('&') {
+            words.next();
+        }
+    }
+    out
+}
+
+fn command_writes_main(part: &str, w: &[String], cwd: &Path, at: &Checkouts) -> bool {
+    if redirect_writes_main(part, cwd, at) {
         return true;
     }
-    match prog.as_str() {
-        "git" => git_writes_main(&w, cwd, main),
-        "sed" if w.iter().any(|a| a.starts_with("-i") || a == "--in-place") => {
-            w.iter().skip(1).filter(|a| !a.starts_with('-')).any(|a| names_main(a, cwd, main))
+    let Some((prog, args)) = w.split_first() else { return false };
+    let args = &without_redirects(args)[..];
+    if args.iter().any(|a| a == "--dry-run") {
+        return false;
+    }
+    let plain: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    let any = || plain.iter().any(|a| at.names(a, cwd));
+    let last = || plain.len() >= 2 && plain.last().is_some_and(|a| at.names(a, cwd));
+    let has = |names: &[&str]| args.iter().any(|a| names.iter().any(|n| a.starts_with(n)));
+    let goes_to = |names: &[&str]| value_of(args, names).is_some_and(|d| at.names(d, cwd));
+    let into = |names: &[&str]| value_of(args, names).map_or_else(|| at.holds(cwd), |d| at.names(d, cwd));
+    match program(prog) {
+        "bash" | "sh" | "zsh" => args
+            .iter()
+            .position(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('c'))
+            .and_then(|i| args.get(i + 1))
+            .is_some_and(|script| script_writes_main(script, cwd.to_path_buf(), at)),
+        "git" => git_writes_main(w, cwd, at),
+        "sed" if has(&["-i", "--in-place"]) => any(),
+        "perl" if has(&["-i", "-pi", "-ni"]) => any(),
+        "tee" | "touch" | "mkdir" | "rm" | "rmdir" | "truncate" | "chmod" | "mv" => any(),
+        "cp" | "install" | "ln" => last() || goes_to(&["-t", "--target-directory"]),
+        "rsync" => last(),
+        "dd" => args.iter().filter_map(|a| a.strip_prefix("of=")).any(|a| at.names(a, cwd)),
+        "rustfmt" => !has(&["--check"]) && any(),
+        "find" => has(&["-delete"]) && args.iter().take_while(|a| !a.starts_with('-')).any(|a| at.names(a, cwd)),
+        "curl" => goes_to(&["-o", "--output"]),
+        "wget" => goes_to(&["-O", "--output-document"]),
+        "tar" => {
+            let extracts = args.first().is_some_and(|a| !a.starts_with('-') && a.starts_with('x'))
+                || args.iter().any(|a| a == "--extract" || a.starts_with('-') && !a.starts_with("--") && a.contains('x'));
+            extracts && into(&["-C", "--directory"])
         }
-        "tee" => w.iter().skip(1).filter(|a| !a.starts_with('-')).any(|a| names_main(a, cwd, main)),
-        "touch" | "mkdir" | "rm" | "rmdir" => {
-            w.iter().skip(1).filter(|a| !a.starts_with('-')).any(|a| names_main(a, cwd, main))
-        }
-        "cp" | "mv" | "install" => {
-            let args: Vec<&String> = w.iter().skip(1).filter(|a| !a.starts_with('-')).collect();
-            args.len() >= 2 && names_main(args[args.len() - 1], cwd, main)
-        }
-        "make" | "cmake" | "ninja" | "gradle" | "gradlew" | "mvn" | "tsc" | "webpack" => {
-            canonical_prefix(cwd) == canonical_prefix(main) || w.iter().any(|a| names_main(a, cwd, main))
-        }
-        "cargo" | "bun" | "npm" | "pnpm" => build_in_main(&w, cwd, main),
+        "unzip" => !has(&["-l", "-p"]) && into(&["-d"]),
+        "patch" => at.holds(cwd) || any(),
+        "make" | "cmake" | "ninja" | "gradle" | "gradlew" | "mvn" | "tsc" | "webpack" => at.holds(cwd) || any(),
+        "cargo" | "bun" | "npm" | "pnpm" => build_in_main(w, cwd, at),
         _ => false,
     }
 }
 
-fn redirect_writes_main(part: &str, cwd: &Path, main: &Path) -> bool {
+fn redirect_writes_main(part: &str, cwd: &Path, at: &Checkouts) -> bool {
     let mut chars = part.chars().peekable();
     let mut quote: Option<char> = None;
     let mut index: Vec<usize> = Vec::new();
@@ -1041,30 +1164,41 @@ fn redirect_writes_main(part: &str, cwd: &Path, main: &Path) -> bool {
             continue;
         }
         if c == '>' {
-            index.push(bytes.len() - chars.clone().count());
+            index.push(bytes.len() - chars.clone().count() - 1);
         }
     }
-    for at in index {
-        let rest: String = bytes[at + 1..].iter().collect();
-        let trimmed = rest.trim_start_matches(['>', '|', '&']);
-        let target = words(trimmed).into_iter().next().unwrap_or_default();
-        if target.starts_with('&') {
+    for from in index {
+        let rest: String = bytes[from + 1..].iter().collect();
+        let trimmed = rest.trim_start_matches(['>', '|']);
+        if trimmed.strip_prefix('&').is_some_and(|d| d.starts_with(|c: char| c.is_ascii_digit() || c == '-')) {
             continue;
         }
-        if names_main(&target, cwd, main) {
+        let target = words(trimmed.trim_start_matches('&')).into_iter().next().unwrap_or_default();
+        if at.names(&target, cwd) {
             return true;
         }
     }
     false
 }
 
-fn git_writes_main(w: &[String], cwd: &Path, main: &Path) -> bool {
+fn git_writes_main(w: &[String], cwd: &Path, at: &Checkouts) -> bool {
     let Some(sub) = git_subcommand(w, cwd) else { return false };
-    if !git_runs_in_main(w, cwd, main) {
+    if !git_runs_in_main(w, cwd, at) {
+        return false;
+    }
+    let rest = git_args(w, &sub);
+    let first = rest.first().map(String::as_str);
+    let reads = match sub.as_str() {
+        "stash" => matches!(first, Some("list" | "show")),
+        "tag" => matches!(first, None | Some("-l" | "--list")),
+        "config" => rest.iter().any(|a| matches!(a.as_str(), "--get" | "--get-all" | "--get-regexp" | "--list" | "-l" | "get" | "list")),
+        _ => false,
+    };
+    if reads {
         return false;
     }
     if sub == "worktree" {
-        return git_args(w, "worktree").iter().any(|a| matches!(a.as_str(), "add" | "remove" | "prune" | "move" | "lock" | "unlock" | "repair"));
+        return rest.iter().any(|a| matches!(a.as_str(), "add" | "remove" | "prune" | "move" | "lock" | "unlock" | "repair"));
     }
     matches!(
         sub.as_str(),
@@ -1134,7 +1268,7 @@ fn git_subcommand(w: &[String], cwd: &Path) -> Option<String> {
     None
 }
 
-fn git_runs_in_main(w: &[String], cwd: &Path, main: &Path) -> bool {
+fn git_runs_in_main(w: &[String], cwd: &Path, at: &Checkouts) -> bool {
     let mut dir: Option<PathBuf> = None;
     let mut i = 0;
     while i < w.len() {
@@ -1155,41 +1289,44 @@ fn git_runs_in_main(w: &[String], cwd: &Path, main: &Path) -> bool {
         }
         i += 1;
     }
-    canonical_prefix(&dir.unwrap_or_else(|| cwd.to_path_buf())) == canonical_prefix(main)
+    at.holds(&dir.unwrap_or_else(|| cwd.to_path_buf()))
 }
 
-fn build_in_main(w: &[String], cwd: &Path, main: &Path) -> bool {
+fn build_in_main(w: &[String], cwd: &Path, at: &Checkouts) -> bool {
     let mut has_sub = false;
     let mut manifest = false;
     let mut i = 1;
     while i < w.len() {
         let a = &w[i];
-        if a == "--manifest-path" || a == "--manifest" {
+        if a == "--manifest-path" || a == "--manifest" || a == "--path" {
             if let Some(next) = w.get(i + 1) {
-                manifest |= names_main(next, cwd, main);
+                manifest |= at.names(next, cwd);
             }
             i += 2;
             continue;
         }
         if let Some(v) = a.strip_prefix("--manifest-path=").or_else(|| a.strip_prefix("--manifest=")) {
-            manifest |= names_main(v, cwd, main);
+            manifest |= at.names(v, cwd);
             i += 1;
             continue;
         }
         if !a.starts_with('-') && !has_sub {
             has_sub = matches!(
                 a.as_str(),
-                "build" | "test" | "install" | "run" | "check" | "clippy" | "fmt" | "doc" | "ci"
+                "build" | "test" | "install" | "run" | "check" | "clippy" | "fmt" | "doc" | "ci" | "add" | "remove" | "update" | "fix" | "bench" | "nextest"
             );
         }
         i += 1;
     }
-    manifest || (has_sub && canonical_prefix(cwd) == canonical_prefix(main))
+    manifest || (has_sub && at.holds(cwd))
 }
 
 fn expand_home(text: &str) -> String {
     let home = std::env::var("HOME").unwrap_or_default();
-    if home.is_empty() { text.to_string() } else { text.replace("~/", &format!("{home}/")) }
+    if home.is_empty() {
+        return text.to_string();
+    }
+    ["~/", "$HOME/", "${HOME}/"].iter().fold(text.to_string(), |t, short| t.replace(short, &format!("{home}/")))
 }
 fn describe(tool: &str, args: &Value) -> String {
     let verb = match tool {
@@ -3168,6 +3305,104 @@ mod tests {
         let found = t.api.call("check_guard", &json!({"tool": "edit_file", "args": {"path": sibling}}), t.worker).unwrap();
         assert!(found["hit"].is_null(), "a name that only starts the same: {found}");
         let _ = &t.s;
+    }
+
+    #[test]
+    fn every_route_that_writes_in_the_main_checkout_is_refused() {
+        let t = trees();
+        let m = &t.main;
+        std::fs::create_dir_all(format!("{m}/src")).unwrap();
+        let file = format!("{m}/src/new.rs");
+        let mut missed = Vec::new();
+        for (tool, args) in [
+            ("web_fetch", json!({"url": "u", "save_to": file})),
+            ("web_fetch", json!({"url": "u", "output_path": file})),
+            ("screenshot", json!({"url": "u", "save_to": file})),
+            ("browser", json!({"action": "download", "to": file})),
+        ] {
+            if t.api.call("check_guard", &json!({"tool": tool, "args": args}), t.worker).unwrap()["hit"] != "own-worktree" {
+                missed.push(format!("{tool} {args}"));
+            }
+        }
+        let worker = t.s.session(t.worker).unwrap();
+        for cmd in [
+            format!("cd {m} && CARGO_TARGET_DIR=/tmp/x cargo build"),
+            format!("cd {m} && nice -n 19 cargo test"),
+            format!("cd {m} && timeout 600 cargo test"),
+            format!("cd {m} && env A=1 cargo build"),
+            format!("(cd {m} && cargo build)"),
+            format!("cd {m}/src && cargo build"),
+            format!("cd {m}/src && git commit -am wip"),
+            format!("bash -c 'cd {m} && cargo build'"),
+            format!("sleep 1 & rm {m}/a.rs"),
+            format!("truncate -s 0 {m}/a.rs"),
+            format!("ln -s here {m}/link"),
+            format!("rsync -a here/ {m}/there/"),
+            format!("dd if=/dev/zero of={m}/a.rs count=1"),
+            format!("perl -pi -e 's/a/b/' {m}/a.rs"),
+            format!("rustfmt {m}/src/lib.rs"),
+            format!("find {m}/src -name x -delete"),
+            format!("cp -t {m}/src here.rs"),
+            format!("mv {m}/a.rs here.rs"),
+            format!("curl -sL u -o {m}/a.bin"),
+            format!("wget -O {m}/a.bin u"),
+            format!("tar -xzf a.tgz -C {m}"),
+            format!("cd {m} && unzip ../a.zip"),
+            format!("cd {m} && patch -p1 < x.diff"),
+            format!("cd {m} && RUSTFLAGS=\"-C target-cpu=native\" cargo build"),
+            format!("cargo install --path {m}"),
+            format!("cd {m} && ~/.agents/bin/gpu-run any -- cargo test"),
+            format!("cd {m} && cargo build & wait"),
+            format!("echo $(date) > {m}/a"),
+            format!("echo x >{m}/a.rs"),
+            format!("cargo build &>{m}/log"),
+            format!("cd {m} && rm $f"),
+            format!("cargo clean --manifest-path {m}/Cargo.toml"),
+            format!("cp here.rs {m}/here.rs 2>/dev/null"),
+            format!("cp here.rs {m}/here.rs > log 2>&1"),
+            format!("cp $(ls x) {m}/a"),
+            format!("rm {m}/a.rs; git clean --dry-run"),
+        ] {
+            if t.api.bash_hit(&worker, &cmd).is_none() {
+                missed.push(cmd);
+            }
+        }
+        assert!(missed.is_empty(), "not refused: {missed:#?}");
+        for cmd in [
+            format!("(cd {m} && git log -1); cargo build"),
+            format!("(cd {m}) && cargo build"),
+            format!("cd {m} && git log > $TMPDIR/l"),
+            format!("cd {m}/src && ls 2>&1"),
+            format!("rustfmt --check {m}/src/lib.rs"),
+            format!("rsync -a {m}/src/ ./copy/"),
+            format!("find {m}/src -name x"),
+            format!("timeout 60 git -C {m} status"),
+            format!("git -C {m} stash list"),
+            format!("touch copy.rs < {m}/a.rs"),
+            format!("patch -p1 < {m}/x.diff"),
+            format!("git -C {m} tag"),
+            format!("git -C {m} config --get remote.origin.url"),
+            format!("tar -tzf {m}/a.tgz"),
+            format!("git -C {m} clean --dry-run"),
+            format!("echo \"rm {m}/a.rs\""),
+        ] {
+            let hit = t.api.bash_hit(&worker, &cmd);
+            assert!(hit.is_none(), "{cmd} only reads or writes outside: {hit:?}");
+        }
+    }
+
+    #[test]
+    fn a_worktree_inside_the_main_checkout_still_writes_its_own_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path();
+        let own = main.join(".trees/w");
+        std::fs::create_dir_all(&own).unwrap();
+        let (main_s, own_s) = (main.to_str().unwrap(), own.to_str().unwrap());
+        let inside = json!({"path": format!("{own_s}/a.rs")});
+        assert!(!file_tool_touches_main("write_file", &inside, own_s, main_s));
+        assert!(file_tool_touches_main("write_file", &json!({"path": "../../a.rs"}), own_s, main_s));
+        assert!(!bash_touches_main("cargo build && git commit -am x && echo x > a", own_s, main_s));
+        assert!(bash_touches_main("cd ../.. && cargo build", own_s, main_s));
     }
 
     #[test]

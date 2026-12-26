@@ -2759,15 +2759,21 @@ impl Agent for Native {
                             args["action"] = json!("connect");
                             host.browser(&at, &args, io.stop()).await.map(|ran| ran.text)
                         }
-                        "browser" => host.browser(&at, &args, io.stop()).await.map(|ran| ran.text),
+                        "browser" => match guard_save(name, &args, turn.context, io).await {
+                            Ok(()) => host.browser(&at, &args, io.stop()).await.map(|ran| ran.text),
+                            Err(e) => Err(e),
+                        },
                         agent_core::mcp::NAME => host.mcp(&at, &args, io.stop()).await.map(|ran| {
                             attached.extend(ran.parts);
                             ran.text
                         }),
-                        "screenshot" => host.screenshot(&at, &args, io.stop()).await.map(|ran| {
-                            attached.extend(ran.parts);
-                            ran.text
-                        }),
+                        "screenshot" => match guard_save(name, &args, turn.context, io).await {
+                            Ok(()) => host.screenshot(&at, &args, io.stop()).await.map(|ran| {
+                                attached.extend(ran.parts);
+                                ran.text
+                            }),
+                            Err(e) => Err(e),
+                        },
                         "result_search" | "result_get" => {
                             let mut args = args.clone();
                             if args.get("budget").is_none_or(Value::is_null) {
@@ -3875,6 +3881,9 @@ impl Native {
                 if matches!(name, "write_file" | "save_file" | "edit_file" | "replace_in_files") {
                     guard_tool(name, args, cx, io).await?;
                 }
+                if let Some(then) = files::text(args, &["then"]).filter(|t| name == "edit_file" && !t.trim().is_empty()) {
+                    guard_command(then, &json!({}), cx, io).await?;
+                }
                 let done = host.file(&at, name, args).await.map(|ran| ran.text);
                 if matches!(name, "write_file" | "save_file" | "edit_file" | "replace_in_files") {
                     io.emit(Event::Usage(Usage { file_edits: 1, ..Usage::default() }));
@@ -3904,6 +3913,7 @@ impl Native {
             }
             "bash" if args.get("background").and_then(Value::as_bool).unwrap_or(false) => {
                 let command = files::text(args, &["command", "cmd"]).ok_or("missing `command`")?;
+                guard_command(command, args, cx, io).await?;
                 let handle = host
                     .job_start(
                         &at,
@@ -3960,7 +3970,7 @@ impl Native {
                     io.emit(Event::Usage(Usage { bash_sleeps: 1, ..Usage::default() }));
                     return Err(super::steer::sleep_refusal(seconds));
                 }
-                guard_bash(args, cx, io).await?;
+                guard_command(command, args, cx, io).await?;
                 let note = steer_note(command, io);
                 let began = Instant::now();
                 let ran = self
@@ -3986,10 +3996,13 @@ impl Native {
                 host.code(&at, n, args, &out, io.stop()).await
             }
             "web_search" => agent_core::web::search(args, io.stop()).await,
-            "web_fetch" => match agent_core::web::save_target(args) {
-                Some(save) if host.node().is_some() => fetch_for_node(args, save, &*host, &at, io.stop()).await,
-                _ => agent_core::web::fetch(args, ws, self.reader.as_deref(), io.stop()).await,
-            },
+            "web_fetch" => {
+                guard_save(name, args, cx, io).await?;
+                match agent_core::web::save_target(args) {
+                    Some(save) if host.node().is_some() => fetch_for_node(args, save, &*host, &at, io.stop()).await,
+                    _ => agent_core::web::fetch(args, ws, self.reader.as_deref(), io.stop()).await,
+                }
+            }
             "send_file" if host.node().is_some() && files::text(args, &["path"]).is_some() => {
                 let path = files::text(args, &["path"]).unwrap_or_default();
                 let data = host.file(&at, "file_bytes", &json!({ "path": path })).await?.text;
@@ -4095,6 +4108,17 @@ fn lsp_out(io: &dyn Io) -> impl Fn(Chunk) + Send + Sync + '_ {
 }
 async fn guard_bash(args: &Value, cx: &Context, io: &dyn Io) -> Result<(), String> {
     guard_tool("bash", args, cx, io).await
+}
+
+async fn guard_command(command: &str, args: &Value, cx: &Context, io: &dyn Io) -> Result<(), String> {
+    let mut call = args.clone();
+    call["command"] = json!(command);
+    guard_bash(&call, cx, io).await
+}
+
+async fn guard_save(tool: &str, args: &Value, cx: &Context, io: &dyn Io) -> Result<(), String> {
+    let saves = agent_core::web::SAVE_KEYS.iter().chain(&["to"]).any(|k| args.get(*k).is_some_and(Value::is_string));
+    if saves { guard_tool(tool, args, cx, io).await } else { Ok(()) }
 }
 
 async fn guard_tool(tool: &str, args: &Value, cx: &Context, io: &dyn Io) -> Result<(), String> {
@@ -7017,6 +7041,42 @@ for line in sys.stdin:
             }
             Ok(json!({ "hit": null }))
         }
+    }
+
+    struct RefusesShellWrites;
+
+    impl Api for RefusesShellWrites {
+        fn call(&self, tool: &str, args: &Value, _session: agentbench_core::SessionId) -> Result<Value, String> {
+            if tool == "check_guard" && args["args"]["command"].as_str().is_some_and(|c| c.contains("ran")) {
+                return Ok(json!({ "hit": "own-worktree", "message": "use your worktree", "ask": false }));
+            }
+            Ok(json!({ "hit": null }))
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn every_way_of_running_a_command_asks_the_guard_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let io = TestIo::new(Arc::new(RefusesShellWrites));
+        let native = Native::new(Model::default());
+        let ws = Workspace::open(dir.path()).unwrap();
+        let c = context();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "one").unwrap();
+        let edit = json!({"path": file.to_str().unwrap(), "edits": [{"oldText": "one", "newText": "two"}], "then": "touch ran"});
+        for (name, args) in [
+            ("bash", json!({"command": "touch ran"})),
+            ("bash", json!({"cmd": "touch ran"})),
+            ("bash", json!({"command": "touch ran", "background": true})),
+            ("edit_file", edit),
+        ] {
+            let out = native.tool(name, &args, &ws, &c, &io).await;
+            assert!(out.as_ref().is_err_and(|e| e.contains("own-worktree")), "{name} {args}: {out:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!dir.path().join("ran").exists(), "a refused command never ran");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "one", "a refused `then` leaves the file alone");
     }
 
     #[cfg(unix)]
