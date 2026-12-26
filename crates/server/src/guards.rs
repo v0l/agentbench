@@ -9,7 +9,7 @@ const TRUST_RULES: [&str; 3] = ["worker-gh-writes", "untrusted-no-github-writes"
 const OWNER_SEEDED: &str = "guards_owner_rules_seeded";
 const OWNER_RULES: [&str; 1] = ["owner-approves-and-merges"];
 const GUARD_FILE_SEEDED: &str = "guards_file_rule_seeded";
-const GUARD_FILE_RULES: [&str; 1] = ["no-guard-file-edits"];
+const GUARD_FILE_RULES: [&str; 2] = ["no-guard-file-edits", "no-guard-file-bash"];
 const OWNER_PATTERN_V1: &str = r"(?i)/api/outbox/[^/\s]+/approve|/api/projects/[^/\s]+/pulls/[^/\s]+/merge|\bagentbench(-server)?\s+github\s+(approve|merge)\b|\bgh\s+pr\s+merge\b";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -101,12 +101,23 @@ message = "Workers never push to main or master, force push or delete remote bra
 
 [[rule]]
 id = "no-guard-file-edits"
-tools = ["bash", "write_file", "edit_file", "replace_in_files", "save_file"]
+tools = ["write_file", "edit_file", "replace_in_files", "save_file"]
+fields = ["_paths"]
 pattern = '(?i)guards\.toml'
 require_field = "_brief"
 require = '^\(user chat\)$'
 action = "refuse"
 message = "Only the supervisor edits the guard rules, with the guard_rules tool. A worker may not edit guards.toml itself: ask the supervisor to change a rule."
+
+[[rule]]
+id = "no-guard-file-bash"
+tools = ["bash"]
+fields = ["command"]
+pattern = '''(?i)(\s|^)(>>?|[0-9]>>?)\s*["']?[^\s;&|]*guards\.toml|\btee\b[^\n;&|]*guards\.toml|\b(cp|install)\b[^\n;&|]*\s["']?[^\s;&|]*guards\.toml\s*($|[;&|])|\bmv\b[^\n;&|]*guards\.toml|\b(sed|perl|ruby)\b[^\n;&|]*\s(-\S*i\S*|--in-place)[^\n;&|]*guards\.toml|\brm\b[^\n;&|]*guards\.toml'''
+require_field = "_brief"
+require = '^\(user chat\)$'
+action = "refuse"
+message = "Only the supervisor edits the guard rules, with the guard_rules tool. A worker may not change guards.toml itself: ask the supervisor to change a rule."
 [[rule]]
 id = "no-bash-file-edits"
 tools = ["bash"]
@@ -169,6 +180,20 @@ pub fn load(store: &Store) -> Result<Rules, String> {
             upgraded = true;
         }
     }
+    let blanket = rules
+        .rules
+        .iter()
+        .any(|r| r.id == "no-guard-file-edits" && r.fields.is_empty() && !r.pattern.is_empty());
+    if blanket {
+        let defaults: Vec<&Rule> = current.rules.iter().filter(|r| GUARD_FILE_RULES.contains(&r.id.as_str())).collect();
+        for new in &defaults {
+            match rules.rules.iter_mut().find(|r| r.id == new.id) {
+                Some(r) => *r = (*new).clone(),
+                None => rules.rules.push((*new).clone()),
+            }
+        }
+        upgraded = true;
+    }
     if upgraded {
         let _ = save(store, &rules);
     }
@@ -221,6 +246,44 @@ fn field(args: &Value, name: &str) -> String {
     }
 }
 
+const PATH_KEYS: [&str; 4] = ["path", "file_path", "filePath", "file"];
+const DEST_KEYS: [&str; 3] = ["to", "dest", "destination"];
+
+fn paths(args: &Value, tool: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let keys: &[&str] = if tool == "save_file" { &DEST_KEYS } else { &PATH_KEYS };
+    for key in keys {
+        if let Some(s) = args.get(*key).and_then(Value::as_str) {
+            out.push(s.to_string());
+        }
+    }
+    if tool == "replace_in_files"
+        && let Some(s) = args.get("include").and_then(Value::as_str)
+    {
+        out.push(s.to_string());
+    }
+    if tool != "save_file"
+        && let Some(files) = args.get("files").and_then(Value::as_array)
+    {
+        for f in files {
+            for key in PATH_KEYS {
+                if let Some(s) = f.get(key).and_then(Value::as_str) {
+                    out.push(s.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn values(args: &Value, tool: &str, name: &str) -> Vec<String> {
+    if name == "_paths" {
+        let found = paths(args, tool);
+        return if found.is_empty() { vec![String::new()] } else { found };
+    }
+    vec![field(args, name)]
+}
+
 pub fn matches(rules: &Rules, tool: &str, args: &Value) -> Option<Hit> {
     rules.rules.iter().find_map(|r| {
         if !r.tools.iter().any(|t| t == tool) {
@@ -230,7 +293,7 @@ pub fn matches(rules: &Rules, tool: &str, args: &Value) -> Option<Hit> {
         let text: Vec<String> = if r.fields.is_empty() {
             vec![args.to_string()]
         } else {
-            r.fields.iter().map(|f| field(args, f)).collect()
+            r.fields.iter().flat_map(|f| values(args, tool, f)).collect()
         };
         if !text.iter().any(|t| pattern.is_match(t)) {
             return None;
@@ -495,18 +558,140 @@ mod tests {
     #[test]
     fn a_worker_may_not_edit_guards_toml_and_the_user_chat_still_may() {
         let r = rules();
+        let path = "/home/me/.agents/memory/guards.toml";
         for (tool, args) in [
-            ("bash", json!({ "command": "vim ~/.agents/memory/guards.toml", "_brief": "Fix the bug" })),
-            ("write_file", json!({ "path": "/home/me/.agents/memory/guards.toml", "content": "x", "_brief": "Fix the bug" })),
-            ("edit_file", json!({ "path": "/home/me/.agents/memory/guards.toml", "oldText": "a", "newText": "b", "_brief": "Fix the bug" })),
-            ("replace_in_files", json!({ "pattern": "x", "replacement": "y", "path": "~/.agents/memory/guards.toml", "_brief": "Fix the bug" })),
+            (
+                "write_file",
+                json!({ "path": path, "content": "x", "_brief": "Fix the bug" }),
+            ),
+            (
+                "edit_file",
+                json!({ "path": path, "oldText": "a", "newText": "b", "_brief": "Fix the bug" }),
+            ),
+            (
+                "edit_file",
+                json!({ "files": [{"path": "a.rs", "edits": []}, {"path": path, "edits": []}], "_brief": "Fix the bug" }),
+            ),
+            (
+                "save_file",
+                json!({ "from": "/tmp/x", "to": path, "_brief": "Fix the bug" }),
+            ),
+            (
+                "replace_in_files",
+                json!({ "pattern": "x", "replacement": "y", "path": path, "_brief": "Fix the bug" }),
+            ),
         ] {
             let hit = matches(&r, tool, &args).expect(tool);
-            assert_eq!(hit.id, "no-guard-file-edits", "{tool}");
+            assert_eq!(hit.id, "no-guard-file-edits", "{tool} {args}");
             assert!(hit.message.contains("guard_rules"), "{}", hit.message);
         }
-        assert!(matches(&r, "write_file", &json!({ "path": "src/main.rs", "_brief": "Fix the bug" })).is_none());
-        assert!(matches(&r, "write_file", &json!({ "path": "/home/me/.agents/memory/guards.toml", "_brief": "(user chat)" })).is_none());
+        assert!(
+            matches(&r, "write_file", &json!({ "path": path, "_brief": "(user chat)" })).is_none(),
+            "the user chat may"
+        );
+    }
+
+    #[test]
+    fn a_worker_tool_that_only_mentions_guards_toml_in_its_text_passes() {
+        let r = rules();
+        for (tool, args) in [
+            (
+                "edit_file",
+                json!({
+                    "path": "crates/server/src/guards.rs",
+                    "oldText": "pattern = '(?i)guards.toml'",
+                    "newText": "pattern = '(?i)guards\\.toml'",
+                    "_brief": "Fix the bug"
+                }),
+            ),
+            (
+                "write_file",
+                json!({
+                    "path": "crates/server/src/guards.rs",
+                    "content": "pub const FILE: &str = \"guards.toml\";",
+                    "_brief": "Fix the bug"
+                }),
+            ),
+            (
+                "replace_in_files",
+                json!({
+                    "pattern": "guards.toml",
+                    "replacement": "guards_file",
+                    "path": "crates/server/src",
+                    "_brief": "Fix the bug"
+                }),
+            ),
+            (
+                "save_file",
+                json!({
+                    "from": "/home/me/.agents/memory/guards.toml",
+                    "to": "/tmp/backup.toml",
+                    "_brief": "Fix the bug"
+                }),
+            ),
+        ] {
+            assert!(matches(&r, tool, &args).is_none(), "{tool} {args}");
+        }
+    }
+
+    #[test]
+    fn every_bash_write_to_the_guard_file_is_refused() {
+        let writes = [
+            "echo x > ~/.agents/memory/guards.toml",
+            "echo x >> ~/.agents/memory/guards.toml",
+            "cat x | tee ~/.agents/memory/guards.toml",
+            "cp /tmp/x ~/.agents/memory/guards.toml",
+            "mv /tmp/x ~/.agents/memory/guards.toml",
+            "mv ~/.agents/memory/guards.toml /tmp/x",
+            "sed -i 's/a/b/' ~/.agents/memory/guards.toml",
+            "sed --in-place 's/a/b/' ~/.agents/memory/guards.toml",
+            "perl -pi -e 's/a/b/' ~/.agents/memory/guards.toml",
+            "rm ~/.agents/memory/guards.toml",
+        ];
+        for cmd in writes {
+            let hit = bash(cmd, "Fix the bug", "no").unwrap_or_else(|| panic!("{cmd}"));
+            assert_eq!(hit, "no-guard-file-bash", "{cmd}");
+        }
+        assert!(bash("rm ~/.agents/memory/guards.toml", "(user chat)", "no").is_none(), "the user chat may");
+    }
+
+    #[test]
+    fn a_bash_command_that_only_reads_or_names_guards_toml_passes() {
+        for cmd in [
+            "grep -n guards.toml ~/.agents/memory/guards.toml",
+            "cat ~/.agents/memory/guards.toml",
+            "rg guards.toml crates/server/src/guards.rs",
+            "echo guards.toml",
+            "grep -rn guards.toml crates/",
+            "cp ~/.agents/memory/guards.toml /tmp/backup.toml",
+            "head -5 ~/.agents/memory/guards.toml",
+        ] {
+            assert!(bash(cmd, "Fix the bug", "no").is_none(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn the_old_guard_file_rule_is_upgraded_to_the_path_only_one() {
+        let s = Store::memory().unwrap();
+        assert!(load(&s).is_ok());
+        let mut r = load(&s).unwrap();
+        r.rules.retain(|x| !GUARD_FILE_RULES.contains(&x.id.as_str()));
+        r.rules.push(Rule {
+            id: "no-guard-file-edits".into(),
+            tools: vec!["bash".into(), "write_file".into(), "edit_file".into(), "replace_in_files".into(), "save_file".into()],
+            pattern: r"(?i)guards\.toml".into(),
+            require_field: Some("_brief".into()),
+            require: Some(r"^\(user chat\)$".into()),
+            action: "refuse".into(),
+            message: "Only the supervisor edits the guard rules".into(),
+            ..Default::default()
+        });
+        save(&s, &r).unwrap();
+        let back = load(&s).unwrap();
+        let old = back.rules.iter().find(|x| x.id == "no-guard-file-edits").unwrap();
+        assert!(!old.fields.is_empty(), "the old blanket rule is replaced");
+        assert!(back.rules.iter().any(|x| x.id == "no-guard-file-bash"), "the bash rule was added");
+        assert!(matches(&back, "write_file", &json!({"path": "crates/server/src/guards.rs", "_brief": "Fix the bug"})).is_none());
     }
 
     #[test]
