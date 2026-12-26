@@ -1,7 +1,7 @@
 use super::{Agent, Context, Event, Io, Turn, async_trait, brief, files, media};
 use crate::audio::SPEECH_RATE;
 use crate::host::{Chunk, LocalHost, Place, PromptFiles, ToolHost};
-use agentbench_core::{Entry, Question, SUMMARY_PREAMBLE, Said, Sent, Usage};
+use agentbench_core::{Entry, Question, SUMMARY_PREAMBLE, Said, Sent, SessionId, Usage};
 use agent_core::mcp::Mcp;
 use agent_core::skillset;
 use agent_core::tools::{self, Spec, boolean, integer, object, string};
@@ -2361,6 +2361,7 @@ impl Agent for Native {
 
     async fn fold(
         &self,
+        session: SessionId,
         entries: &[Entry],
         model: Option<&str>,
         stop: &super::CancellationToken,
@@ -2382,7 +2383,7 @@ impl Agent for Native {
             agentbench_core::remove_pictures(m);
         });
         ask.push(json!({ "role": "user", "content": crate::fold::FOLD_PROMPT }));
-        let reply = complete(&model, &ask, &json!([]), self.patience, &self.pace, &Quiet(stop)).await?;
+        let reply = complete(&model, session, &ask, &json!([]), self.patience, &self.pace, &Quiet(stop)).await?;
         let (topic, text) = crate::fold::split_topic(&reply.text);
         if text.is_empty() {
             return Err("the model gave no summary".into());
@@ -2491,7 +2492,7 @@ impl Agent for Native {
                 crowded.past(base.compact_at)
             } {
                 rolled_in_turn = true;
-                match roll(&model, &mut messages, window, self.patience, &self.pace, io).await {
+                match roll(&model, turn.context.session, &mut messages, window, self.patience, &self.pace, io).await {
                     Ok(()) => crowded.context = 0,
                     Err(e) if io.stopped() => return Err(e),
                     Err(e) => {
@@ -2509,7 +2510,7 @@ impl Agent for Native {
                 )));
             }
             if fitted.size > budget && messages.len() > ROLLING_MIN {
-                match roll(&model, &mut messages, window, self.patience, &self.pace, io).await {
+                match roll(&model, turn.context.session, &mut messages, window, self.patience, &self.pace, io).await {
                     Ok(()) => crowded.context = 0,
                     Err(e) if io.stopped() => return Err(e),
                     Err(e) => io.emit(Event::Warning(format!("could not compact the conversation: {e}"))),
@@ -2517,7 +2518,7 @@ impl Agent for Native {
             }
             let mut shrunk = false;
             let reply = loop {
-                match complete(&model, &messages, &tools, self.patience, &self.pace, io).await {
+                match complete(&model, turn.context.session, &messages, &tools, self.patience, &self.pace, io).await {
                     Ok(reply) => break reply,
                     Err(e) if refused_picture(&e) && messages.strip_pictures() => {
                         io.emit(Event::Warning(
@@ -3033,6 +3034,7 @@ fn tail_start(messages: &[Value], window: u64) -> Option<usize> {
 /// and both are kept in the transcript, so the next turn starts from them as well.
 async fn roll(
     model: &Model,
+    session: SessionId,
     messages: &mut Log<'_>,
     window: u64,
     patience: Patience,
@@ -3045,7 +3047,7 @@ async fn roll(
         agentbench_core::remove_pictures(m);
     });
     ask.push(json!({ "role": "user", "content": ROLLING_PROMPT }));
-    let reply = complete(model, &ask, &json!([]), patience, pace, &Silent(io)).await?;
+    let reply = complete(model, session, &ask, &json!([]), patience, pace, &Silent(io)).await?;
     let text = reply.text.trim().to_string();
     if text.is_empty() {
         return Err("the model gave no summary".into());
@@ -3341,6 +3343,7 @@ pub async fn models(url: &str, key: &str) -> Result<Vec<String>, String> {
 
 async fn complete(
     model: &Model,
+    session: SessionId,
     messages: &[Value],
     tools: &Value,
     patience: Patience,
@@ -3368,7 +3371,7 @@ async fn complete(
     let mut outages = 0u32;
     let mut waited = Duration::ZERO;
     loop {
-        let failure = match attempt_once(model, &body, patience, pace, io).await {
+        let failure = match attempt_once(model, session, &body, patience, pace, io).await {
             Ok(reply) => {
                 if reply.markup {
                     tracing::warn!(model = %model.model, "unparsed tool call markup dropped from a reply that also made a call");
@@ -3666,12 +3669,16 @@ impl Drop for ModelWait<'_> {
 
 async fn attempt_once(
     model: &Model,
+    session: SessionId,
     body: &Value,
     patience: Patience,
     pace: &Pace,
     io: &dyn Io,
 ) -> Result<Reply, Failure> {
-    let mut req = crate::http::client().post(model.endpoint()).json(body);
+    let mut req = crate::http::client()
+        .post(model.endpoint())
+        .header("x-session-id", session.to_string())
+        .json(body);
     if !model.key.trim().is_empty() {
         req = req.bearer_auth(model.key.trim());
     }
@@ -4777,8 +4784,17 @@ mod tests {
         listener: std::net::TcpListener,
         replies: Vec<Vec<Value>>,
     ) -> (String, std::sync::mpsc::Receiver<Value>) {
+        let (url, asked, _) = stub_heads(listener, replies);
+        (url, asked)
+    }
+
+    fn stub_heads(
+        listener: std::net::TcpListener,
+        replies: Vec<Vec<Value>>,
+    ) -> (String, std::sync::mpsc::Receiver<Value>, std::sync::mpsc::Receiver<String>) {
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         let (seen, asked) = std::sync::mpsc::channel();
+        let (head_seen, heads) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for (stream, events) in listener.incoming().zip(replies) {
                 let Ok(mut s) = stream else { return };
@@ -4800,6 +4816,9 @@ mod tests {
                     .unwrap_or(0);
                 let mut body = vec![0u8; len];
                 let _ = s.read_exact(&mut body);
+                if text.starts_with("post ") {
+                    let _ = head_seen.send(text.clone());
+                }
                 let _ = seen.send(serde_json::from_slice(&body).unwrap_or(Value::Null));
                 let mut sse = String::new();
                 for e in events {
@@ -4815,7 +4834,7 @@ mod tests {
                 );
             }
         });
-        (url, asked)
+        (url, asked, heads)
     }
 
     fn call(id: &str, name: &str, args: Value) -> Value {
@@ -6515,6 +6534,41 @@ for line in sys.stdin:
         );
     }
 
+    fn session_header(head: &str) -> Option<&str> {
+        head.lines().find_map(|l| l.strip_prefix("x-session-id:")).map(str::trim)
+    }
+
+    #[tokio::test]
+    async fn every_model_request_of_a_session_carries_its_id_in_x_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "alpha").unwrap();
+        let read = |id: &str| crowded(call(id, "read_file", json!({"path": "a.txt"})));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (url, _asked, heads) = stub_heads(
+            listener,
+            vec![
+                vec![read("c1")],
+                vec![read("c2")],
+                vec![say("Summary one.")],
+                vec![say("done")],
+                vec![say("again")],
+                vec![say("other")],
+            ],
+        );
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let first = context();
+        let second = crate::Context { session: "00000000-0000-4000-8000-000000000002".parse().unwrap(), ..context() };
+        for (c, prompt) in [(&first, "read a.txt"), (&first, "and again"), (&second, "hello")] {
+            let io = TestIo::new(Arc::new(FakeApi));
+            native.run(&history_turn(dir.path(), c, prompt, &[]), &io).await.unwrap();
+        }
+        let sent: Vec<String> = heads.try_iter().collect();
+        let ids: Vec<Option<&str>> = sent.iter().map(|h| session_header(h)).collect();
+        let (a, b) = (first.session.to_string(), second.session.to_string());
+        let (a, b) = (Some(a.as_str()), Some(b.as_str()));
+        assert_eq!(ids, [a, a, a, a, a, b], "two tool steps, the compaction, the reply, the next turn, the other chat");
+    }
+
     #[tokio::test]
     async fn the_next_turn_replays_the_summary_and_the_part_kept_word_for_word() {
         let dir = tempfile::tempdir().unwrap();
@@ -6567,7 +6621,8 @@ for line in sys.stdin:
 
     #[tokio::test]
     async fn the_oldest_section_is_folded_and_replayed_ahead_of_the_rest() {
-        let (url, asked) = stub(vec![vec![say("Topic: login\n\nWe fixed login.")]]);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (url, asked, heads) = stub_heads(listener, vec![vec![say("Topic: login\n\nWe fixed login.")]]);
         let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
         let plain = |message: Value| Sent { message, said: Said::Plain };
         let filler = "x".repeat(400);
@@ -6583,11 +6638,12 @@ for line in sys.stdin:
             });
         }
         let stop = crate::CancellationToken::new();
-        let folded = native.fold(&entries, None, &stop).await.unwrap().unwrap();
+        let folded = native.fold(context().session, &entries, None, &stop).await.unwrap().unwrap();
         assert_eq!((folded.covers, folded.topic.as_str()), (2, "login"));
         assert!(folded.text.ends_with("We fixed login."));
         assert!(folded.text.starts_with("What the user asked:\n- about login"));
         assert!(folded.after < folded.before);
+        assert_eq!(session_header(&heads.recv().unwrap()), Some(context().session.to_string().as_str()));
         let sent = asked.recv().unwrap();
         let ask = sent["messages"].as_array().unwrap();
         assert_eq!(ask.len(), 4, "system, the oldest section, the prompt: {ask:?}");

@@ -226,6 +226,7 @@ pub trait Agent: Send + Sync {
 
     async fn fold(
         &self,
+        _session: SessionId,
         _entries: &[Entry],
         _model: Option<&str>,
         _stop: &CancellationToken,

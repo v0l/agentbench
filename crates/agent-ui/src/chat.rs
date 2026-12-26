@@ -148,6 +148,7 @@ pub struct Chat {
     pub services: Arc<Services>,
     picked: (Sender<Attached>, Receiver<Attached>),
     history: Vec<Value>,
+    conversation: uuid::Uuid,
     remembered: usize,
     updates: Option<Receiver<Update>>,
     stop: CancellationToken,
@@ -169,6 +170,7 @@ impl Chat {
             services: Arc::new(Services::default()),
             picked: channel(),
             history: Vec::new(),
+            conversation: uuid::Uuid::new_v4(),
             remembered: 0,
             updates: None,
             stop: CancellationToken::new(),
@@ -240,6 +242,7 @@ impl Chat {
         }
         self.turns.clear();
         self.history.clear();
+        self.conversation = uuid::Uuid::new_v4();
         self.remembered = 0;
         let (services, owner) =
             (self.services.clone(), self.workspace_path().display().to_string());
@@ -315,6 +318,7 @@ impl Chat {
             config: self.config.clone(),
             cx: Cx { workspace, desk, stop: self.stop.clone(), services: self.services.clone() },
             history: self.history.clone(),
+            conversation: self.conversation,
             out,
         };
         super::runtime().spawn(worker.run());
@@ -431,6 +435,7 @@ struct Worker {
     config: Config,
     cx: Cx,
     history: Vec<Value>,
+    conversation: uuid::Uuid,
     out: Sender<Update>,
 }
 
@@ -570,6 +575,7 @@ impl Worker {
             .post(self.config.endpoint())
             .header("content-type", "application/json")
             .header("user-agent", self.backend.user_agent())
+            .header("x-session-id", self.conversation.to_string())
             .timeout(PATIENCE)
             .body(body.to_string());
         if !self.config.key.trim().is_empty() {
@@ -722,28 +728,41 @@ mod tests {
             config: Config { url, model: "stub".into(), ..Config::default() },
             cx: Cx::new(Workspace::open(&dir).unwrap(), desk),
             history: vec![json!({ "role": "user", "content": "what things are there" })],
+            conversation: uuid::Uuid::new_v4(),
             out,
         };
         (w, updates, asks)
     }
 
     fn stub_server(replies: Vec<Vec<Value>>) -> (String, Receiver<Value>) {
+        let (url, asked, _) = stub_heads(replies);
+        (url, asked)
+    }
+
+    fn stub_heads(replies: Vec<Vec<Value>>) -> (String, Receiver<Value>, Receiver<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let url = format!("http://{}/v1", listener.local_addr().expect("an address"));
         let (seen, asked) = channel();
+        let (head_seen, heads) = channel();
         std::thread::spawn(move || {
             let mut left = replies.into_iter();
-            if let Some(Ok(mut s)) = listener.incoming().next() {
+            for s in listener.incoming() {
+                let Ok(mut s) = s else { return };
                 loop {
                     let mut head = Vec::new();
                     let mut byte = [0u8; 1];
                     while !head.ends_with(b"\r\n\r\n") {
                         match s.read(&mut byte) {
                             Ok(1) => head.push(byte[0]),
+                            _ if head.is_empty() => break,
                             _ => return,
                         }
                     }
+                    if head.is_empty() {
+                        break;
+                    }
                     let text = String::from_utf8_lossy(&head).to_string();
+                    let _ = head_seen.send(text.to_ascii_lowercase());
                     let len = text
                         .lines()
                         .find_map(|l| {
@@ -775,7 +794,41 @@ mod tests {
                 }
             }
         });
-        (url, asked)
+        (url, asked, heads)
+    }
+
+    #[test]
+    fn a_conversation_keeps_one_x_session_id_until_it_is_cleared() {
+        let say = || vec![json!({"choices":[{"delta":{"content":"hi"}}]})];
+        let (url, _asked, heads) = stub_heads(vec![say(), say(), say(), say()]);
+        let dir = tempfile::tempdir().expect("a workspace");
+        let open = || {
+            let mut c = chat();
+            c.config.url = url.clone();
+            c.config.model = "stub".into();
+            c.config.workspace = dir.path().display().to_string();
+            c
+        };
+        let turn = |c: &mut Chat| {
+            let (desk, _asks) = crate::desk(&egui::Context::default());
+            c.ask("hello", desk);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while c.busy() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                c.poll();
+            }
+            let head = heads.recv_timeout(std::time::Duration::from_secs(30)).expect("a request");
+            head.lines()
+                .find_map(|l| l.strip_prefix("x-session-id:"))
+                .map(|v| v.trim().to_string())
+                .expect("an x-session-id header")
+        };
+        let (mut a, mut b) = (open(), open());
+        let first = turn(&mut a);
+        assert_eq!(turn(&mut a), first, "stable across turns");
+        assert_ne!(turn(&mut b), first, "another conversation");
+        a.clear();
+        assert_ne!(turn(&mut a), first, "a cleared chat is a new conversation");
     }
 
     #[test]

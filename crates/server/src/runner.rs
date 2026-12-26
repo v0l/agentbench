@@ -2396,7 +2396,7 @@ impl Runner {
         let model = self.cli_model(&session.agent, chosen.as_deref());
         let folded = tokio::select! {
             _ = stop.cancelled() => return false,
-            done = agent.fold(&entries, model.as_deref(), stop) => done,
+            done = agent.fold(id, &entries, model.as_deref(), stop) => done,
         };
         if stop.is_cancelled() {
             return false;
@@ -4980,6 +4980,7 @@ mod tests {
         }
         async fn fold(
             &self,
+            _session: SessionId,
             _entries: &[Entry],
             _model: Option<&str>,
             _stop: &CancellationToken,
