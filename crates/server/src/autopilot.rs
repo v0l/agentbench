@@ -1442,9 +1442,17 @@ impl Autopilot {
         let areas = if host == 0 { Some(self.pressure_areas()) } else { None };
         let intentional = crate::pressure::intentional(self.store());
         for s in self.pressure_targets(host) {
-            let fresh = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).messaged.insert(s.id);
-            if !fresh {
-                continue;
+            {
+                let mut m = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner());
+                if m.muted.contains(&s.id) {
+                    if self.runner.is_running(s.id) {
+                        continue;
+                    }
+                    m.muted.remove(&s.id);
+                }
+                if !m.messaged.insert(s.id) {
+                    continue;
+                }
             }
             let text = match &areas {
                 Some(a) => format!("{} {text}", crate::pressure::advice_for_with(a, s.id, &intentional)).trim_start().to_string(),
@@ -1488,6 +1496,7 @@ impl Autopilot {
             return;
         }
         if self.runner.is_running(id) && !is_pressure_pause(&last_reply(self.store(), id)) {
+            self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).muted.insert(id);
             return;
         }
         if self.runner.tell(&s, crate::pressure::RESUME_TEXT, Origin::new("autopilot", Some(s.id))).is_ok() {
@@ -4605,6 +4614,21 @@ pub(crate) mod tests {
         r.ap.runner.mark_live(h.primary);
         load_hosts(&r, &h, &calm(), &calm(), 110 * S, 900 * S);
         assert_eq!(resume_count(&r, h.primary), 0, "the worker is still in its turn");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_worker_in_one_turn_is_told_the_measured_load_once_across_two_episodes() {
+        use crate::pressure::tests::calm;
+        let r = rig(LONG);
+        let h = one_session_per_host(&r);
+        load_hosts(&r, &h, &memory_only(), &calm(), 0, 100 * S);
+        assert_eq!(pause_texts(&r, h.primary).len(), 1);
+        load_hosts(&r, &h, &calm(), &calm(), 110 * S, 500 * S);
+        assert_eq!(resume_count(&r, h.primary), 0, "busy mid turn, no resume message");
+        load_hosts(&r, &h, &memory_only(), &calm(), 510 * S, 700 * S);
+        load_hosts(&r, &h, &calm(), &calm(), 710 * S, 900 * S);
+        assert_eq!(pause_texts(&r, h.primary).len(), 1, "the worker already knows in this turn");
+        assert_eq!(resume_count(&r, h.primary), 0, "still mid turn");
     }
 
     #[tokio::test(flavor = "multi_thread")]
