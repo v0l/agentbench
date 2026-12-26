@@ -468,6 +468,7 @@ pub const SESSION_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/issues/{id}/deps"),
     ("GET", "/api/sessions"),
     ("GET", "/api/sessions/{id}"),
+    ("PATCH", "/api/sessions/{id}"),
     ("GET", "/api/projects"),
     ("GET", "/api/projects/{id}/notes"),
     ("GET", "/api/projects/{id}/worktrees"),
@@ -496,6 +497,17 @@ mod tests {
         assert!(!session_may("PUT", "/api/settings/model"));
         assert!(!session_may("GET", "/api/nodes"));
         assert!(!session_may("POST", "/api/server/restart"));
+    }
+
+    #[test]
+    fn a_session_token_reaches_the_session_model_patch_and_nothing_else_of_the_session() {
+        assert!(session_may("PATCH", "/api/sessions/12"));
+        assert!(!session_may("DELETE", "/api/sessions/12"));
+        assert!(!session_may("PUT", "/api/sessions/12/cap"));
+        assert!(!session_may("POST", "/api/sessions/12/answer"));
+        assert!(!session_may("POST", "/api/sessions/12/terminal"));
+        assert!(!session_may("POST", "/api/sessions/12/release"));
+        assert!(!session_may("PATCH", "/api/sessions"));
     }
 
     #[test]

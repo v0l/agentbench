@@ -19,8 +19,10 @@ pub(super) async fn session(
 pub(super) async fn rename_session(
     State(api): State<Api>,
     Path(id): Path<SessionId>,
+    scope: Option<axum::Extension<SessionScope>>,
     Json(patch): Json<agentbench_core::SessionPatch>,
 ) -> Reply<agentbench_core::Session> {
+    let by_session = scope.is_some();
     if let Some(title) = &patch.title {
         api.runner.store().set_title(id, title, true)?;
         changed(&api);
@@ -30,6 +32,13 @@ pub(super) async fn rename_session(
         changed(&api);
     }
     if let Some(model) = &patch.model {
+        if by_session {
+            let session = api.runner.store().session(id)?;
+            let level = model.as_deref().unwrap_or_default().trim().to_string();
+            if let Some(hit) = crate::models::barred(&api.runner, &session.agent, session.project_id, &level) {
+                return Err(bad(hit.refusal()));
+            }
+        }
         let (session, _) = api.runner.set_session_model(id, model.as_deref().unwrap_or_default()).map_err(bad)?;
         let _ = session;
         changed(&api);

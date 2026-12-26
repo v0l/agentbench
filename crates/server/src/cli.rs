@@ -1234,11 +1234,65 @@ pub enum Target {
     Local(PathBuf),
 }
 
+impl std::fmt::Debug for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Target::Remote(s) => write!(f, "Remote({})", s.base()),
+            Target::Local(p) => write!(f, "Local({})", p.display()),
+        }
+    }
+}
+
+fn inside_session() -> bool {
+    if std::env::var("AGENTBENCH_SESSION").ok().is_some_and(|s| !s.trim().is_empty()) {
+        return true;
+    }
+    agent_core::leftovers::in_worker_slice(&agent_core::leftovers::current_cgroup(), agent_core::cap::root_slice())
+}
+
+const SESSION_WRITE_REFUSAL: &str =
+    "this runs inside an agent session, so it never acts as the user: set AGENTBENCH_URL and your session token, or use the agentbench tools";
+
+fn writes_the_store(command: &Option<Command>) -> bool {
+    matches!(
+        command,
+        Some(
+            Command::Add { .. }
+                | Command::CompactMemory { .. }
+                | Command::GithubSync { .. }
+                | Command::Token { .. }
+                | Command::Connect { .. }
+                | Command::WorkerLink { .. }
+                | Command::Config { .. }
+                | Command::Autopilot { .. }
+                | Command::Projects { .. }
+                | Command::Issue { action: IssueAction::Set { .. } | IssueAction::Levels { .. } | IssueAction::New { model: Some(_), .. } }
+        )
+    )
+}
+
+fn refuse_user_write(in_session: bool) -> Result<(), String> {
+    if in_session {
+        return Err(SESSION_WRITE_REFUSAL.into());
+    }
+    Ok(())
+}
+
 pub fn resolve_target(home: &std::path::Path, url: Option<String>, token: Option<String>) -> Result<Target, String> {
+    resolve_target_for(home, url, token, inside_session())
+}
+
+pub fn resolve_target_for(home: &std::path::Path, url: Option<String>, token: Option<String>, in_session: bool) -> Result<Target, String> {
     match (url.filter(|u| !u.trim().is_empty()), token.filter(|t| !t.trim().is_empty())) {
         (Some(url), token) if agentbench_core::pairing::Pairing::parse(&url).is_some() => Ok(Target::Remote(crate::tui::Server::from_target(url, token)?)),
         (Some(url), Some(token)) => Ok(Target::Remote(crate::tui::Server::new(url, token))),
         (Some(url), None) => Err(format!("AGENTBENCH_URL is {url} but AGENTBENCH_TOKEN is not set")),
+        (None, given) if in_session => {
+            if given.is_some() {
+                return Err("AGENTBENCH_TOKEN is set without AGENTBENCH_URL; inside a session pass both, or neither".into());
+            }
+            Err("this runs inside an agent session, so it never acts as the user: set AGENTBENCH_URL and your session token, or use the agentbench tools".into())
+        }
         (None, _) => {
             let local = crate::local::Local::open(Some(home.to_path_buf()))?;
             if local.running() {
@@ -2081,6 +2135,9 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         println!("{}", id.fingerprint());
         return Ok(());
     }
+    if writes_the_store(&cli.command) {
+        refuse_user_write(inside_session())?;
+    }
     let store = Store::open_with_memory(&home.join("agentbench.db"), crate::memory::default_root()).map_err(|e| e.0)?;
     match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => {
@@ -2781,12 +2838,66 @@ mod tests {
         assert_eq!(*asked.lock().unwrap(), vec!["kind=question&state=open&q=login%20bug&limit=50".to_string()]);
     }
 
+    #[test]
+    fn a_session_shell_cannot_write_the_store_as_the_user() {
+        let set = IssueAction::Set { id: 7, model: "high".into() };
+        let levels = IssueAction::Levels { project: "demo".into(), low: None, med: None, high: None };
+        let new = |model: Option<&str>| IssueAction::New { title: "t".into(), project: "demo".into(), body: None, model: model.map(str::to_string) };
+        let writers: Vec<Option<Command>> = vec![
+            Some(Command::Issue { action: set }),
+            Some(Command::Issue { action: levels }),
+            Some(Command::Issue { action: new(Some("high")) }),
+            Some(Command::Config { action: ConfigAction::Set { key: "context_warn_share".into(), value: 1 } }),
+            Some(Command::Autopilot { action: Some(AutopilotAction::Set {
+                pressure_disk: None,
+                pressure_cpu: None,
+                pressure_ram: None,
+                pressure_hold: None,
+                reset_pressure: false,
+                intentional: None,
+            }) }),
+            Some(Command::Projects { action: ProjectsAction::Rename { project: "demo".into(), name: "x".into() } }),
+            Some(Command::Token { rotate: true }),
+            Some(Command::Add { path: "/tmp/x".into(), name: None, folder: false }),
+        ];
+        for command in &writers {
+            assert!(writes_the_store(command), "a new store writer needs a row");
+            let e = refuse_user_write(true).unwrap_err();
+            assert!(e.contains("never acts as the user"), "{e}");
+            assert!(refuse_user_write(false).is_ok(), "the user still may");
+        }
+        assert!(!writes_the_store(&Some(Command::Issue { action: new(None) })), "a plain issue leaves the table alone");
+        assert!(!writes_the_store(&Some(Command::Issue { action: IssueAction::List { label: None, all: false } })));
+        assert!(!writes_the_store(&Some(Command::Models { project: None })), "models only reads");
+    }
+
     #[tokio::test]
     async fn a_url_without_a_token_never_falls_back_to_the_local_store() {
         let home = tempfile::tempdir().unwrap();
         let e = github_command(home.path(), Some("http://127.0.0.1:1".into()), None, GithubAction::Reject { id: 2 }).await.unwrap_err();
         assert!(e.contains("AGENTBENCH_TOKEN"), "{e}");
         assert!(!home.path().join("agentbench.db").exists());
+    }
+
+    #[test]
+    fn a_shell_inside_a_session_never_acts_as_the_user() {
+        let home = tempfile::tempdir().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        std::fs::write(home.path().join("agentbench.toml"), format!("listen = \"127.0.0.1:{port}\"\n")).unwrap();
+        for (url, token) in [(None, None), (None, Some("t".to_string())), (Some(String::new()), Some("t".to_string()))] {
+            let e = resolve_target_for(home.path(), url.clone(), token.clone(), true).unwrap_err();
+            assert!(!e.is_empty(), "{url:?} {token:?}");
+        }
+        let e = resolve_target_for(home.path(), None, Some("t".into()), true).unwrap_err();
+        assert!(e.contains("AGENTBENCH_URL"), "{e}");
+        let e = resolve_target_for(home.path(), None, None, true).unwrap_err();
+        assert!(e.contains("never acts as the user"), "{e}");
+        assert!(!home.path().join("agentbench.db").exists(), "nothing was opened as the user");
+        assert!(matches!(
+            resolve_target_for(home.path(), Some("http://10.0.0.5:7420".into()), Some("abs.1.x".into()), true).unwrap(),
+            Target::Remote(_)
+        ));
+        assert!(matches!(resolve_target_for(home.path(), None, None, false).unwrap(), Target::Local(_)), "the user still uses the local store");
     }
 
     #[tokio::test]

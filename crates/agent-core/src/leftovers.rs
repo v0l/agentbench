@@ -23,6 +23,23 @@ pub fn slice_of(cgroup: &str, root: &str) -> Option<String> {
     cgroup.split('/').find(|c| c.starts_with(&prefix) && c.ends_with(".slice")).map(str::to_string)
 }
 
+pub fn in_worker_slice(cgroup: &str, root: &str) -> bool {
+    slice_of(cgroup, root).is_some()
+}
+
+#[cfg(target_os = "linux")]
+pub fn current_cgroup() -> String {
+    std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("0::")).map(str::to_string))
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn current_cgroup() -> String {
+    String::new()
+}
+
 pub fn session_label(slice: &str, root: &str) -> String {
     slice.trim_start_matches(&format!("{root}-")).trim_end_matches(".slice").to_string()
 }
@@ -253,6 +270,20 @@ mod tests {
 
     fn proc(pid: u32, cgroup: &str, cwd: Option<&str>) -> Proc {
         Proc { pid, cgroup: cgroup.into(), cwd: cwd.map(str::to_string), env_session: None, cpu_secs: 3600.0, age_secs: 3600.0 }
+    }
+
+    #[test]
+    fn a_process_in_a_session_slice_counts_as_inside_a_session() {
+        let root = "agentbench-workers";
+        for inside in [
+            "/user.slice/agentbench-workers-abc.slice/app.scope",
+            "/user.slice/agentbench-workers-abc.slice",
+        ] {
+            assert!(in_worker_slice(inside, root), "{inside}");
+        }
+        for outside in ["", "/user.slice/agentbench.service", "/user.slice/other-abc.slice/app.scope", "/user.slice/agentbench-workers.slice"] {
+            assert!(!in_worker_slice(outside, root), "{outside}");
+        }
     }
 
     #[test]
