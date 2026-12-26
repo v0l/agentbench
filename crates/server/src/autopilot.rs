@@ -1479,9 +1479,15 @@ impl Autopilot {
     }
 
     fn resume_one_after_pressure(&self, id: SessionId) {
-        self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).messaged.remove(&id);
+        let told = self.runner.pressure.lock().unwrap_or_else(|e| e.into_inner()).messaged.remove(&id);
+        if !told {
+            return;
+        }
         let Ok(s) = self.store().session(id) else { return };
         if s.released || self.runner.superseded(&s) {
+            return;
+        }
+        if self.runner.is_running(id) && !is_pressure_pause(&last_reply(self.store(), id)) {
             return;
         }
         if self.runner.tell(&s, crate::pressure::RESUME_TEXT, Origin::new("autopilot", Some(s.id))).is_ok() {
@@ -4579,6 +4585,29 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_running_worker_is_not_told_pressure_eased() {
+        use crate::pressure::tests::calm;
+        let r = rig(LONG);
+        let h = one_session_per_host(&r);
+        r.ap.runner.mark_live(h.primary);
+        r.ap.runner.pressure.lock().unwrap().messaged.insert(h.primary);
+        load_hosts(&r, &h, &calm(), &calm(), 0, 900 * S);
+        assert_eq!(resume_count(&r, h.primary), 0, "the worker is mid turn and nothing changes for it");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_worker_mid_turn_is_not_told_pressure_eased() {
+        use crate::pressure::tests::calm;
+        let r = rig(LONG);
+        let h = one_session_per_host(&r);
+        load_hosts(&r, &h, &memory_only(), &calm(), 0, 100 * S);
+        assert_eq!(pause_texts(&r, h.primary).len(), 1);
+        r.ap.runner.mark_live(h.primary);
+        load_hosts(&r, &h, &calm(), &calm(), 110 * S, 900 * S);
+        assert_eq!(resume_count(&r, h.primary), 0, "the worker is still in its turn");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_strained_node_tells_only_its_own_session() {
         use crate::pressure::tests::calm;
         let r = rig(LONG);
@@ -4615,6 +4644,7 @@ pub(crate) mod tests {
         load_hosts(&r, &h, &memory_only(), &memory_only(), 0, 100 * S);
         assert_eq!(pause_texts(&r, h.primary).len(), 1);
         assert_eq!(pause_texts(&r, h.node).len(), 1);
+        settle(&r).await;
         load_hosts(&r, &h, &memory_only(), &calm(), 110 * S, 500 * S);
         assert_eq!(resume_count(&r, h.node), 1, "the node recovered");
         assert_eq!(resume_count(&r, h.primary), 0, "the primary is still strained");
