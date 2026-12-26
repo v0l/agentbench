@@ -2,7 +2,8 @@ use agentbench_core::work::{Phases, ToolSplit};
 use agentbench_core::{Entry, Message};
 
 pub const READ_TOOLS: [&str; 6] = ["read_file", "search_files", "code_find", "code_outline", "list_files", "code_diagnostics"];
-pub const PROVIDER_WORDS: [&str; 6] = ["quota exhausted", "rate limit", "provider unreachable", "the stream broke", "retrying in", "resumes at"];
+pub const QUEUED_WORDS: &str = "queued on the model server";
+pub const PROVIDER_WORDS: [&str; 7] = ["quota exhausted", "rate limit", "provider unreachable", "the stream broke", "retrying in", "resumes at", QUEUED_WORDS];
 pub const HARNESS_WORDS: [&str; 5] = ["server restart", "the server restarted", "node lost", "under heavy", "pressure"];
 
 pub use agentbench_core::commands::is_edit_tool;
@@ -27,6 +28,12 @@ fn command_of(input: &serde_json::Value) -> &str {
 pub fn is_provider_text(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
     PROVIDER_WORDS.iter().any(|w| t.contains(w))
+}
+
+pub fn queued_text(waited_ms: i64) -> String {
+    let minutes = waited_ms / 60_000;
+    let unit = if minutes == 1 { "minute" } else { "minutes" };
+    format!("{QUEUED_WORDS} for {minutes} {unit}")
 }
 
 pub fn retry_next_at(text: &str, at_ms: i64) -> Option<i64> {

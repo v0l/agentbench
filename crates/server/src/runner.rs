@@ -170,6 +170,7 @@ pub struct Runner {
     approvals: Arc<Mutex<HashMap<String, agentbench_core::OpenApproval>>>,
     folded: Arc<Mutex<HashMap<SessionId, i64>>>,
     pauses: Pauses,
+    model_waits: Arc<Mutex<HashMap<SessionId, i64>>>,
     api: Arc<dyn Api>,
     titles: Option<Titles>,
     pub base: Arc<Mutex<Base>>,
@@ -311,6 +312,7 @@ impl Runner {
             approvals: Arc::new(Mutex::new(HashMap::new())),
             folded: Arc::new(Mutex::new(HashMap::new())),
             pauses: Arc::new(Mutex::new(HashMap::new())),
+            model_waits: Default::default(),
             api,
             titles: None,
             base: Arc::new(Mutex::new(Base::default())),
@@ -1004,6 +1006,14 @@ impl Runner {
 
     fn live(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Live>> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn model_waits(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, i64>> {
+        self.model_waits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn model_wait(&self, session: SessionId) -> Option<i64> {
+        self.model_waits().get(&session).copied()
     }
 
     pub fn is_running(&self, session: SessionId) -> bool {
@@ -3526,6 +3536,26 @@ impl Io for Sink {
 
     fn wake(&self) -> Option<Arc<Notify>> {
         self.runner.pauses().get(&self.session).map(|(_, n)| n.clone())
+    }
+
+    fn model_waiting(&self, waiting: bool) {
+        let now = agentbench_core::now_ms();
+        if waiting {
+            self.runner.model_waits().entry(self.session).or_insert(now);
+            return;
+        }
+        let since = self.runner.model_waits().remove(&self.session);
+        if let Some(since) = since.filter(|since| now - since >= 60_000) {
+            let text = crate::phases::queued_text(now - since);
+            tracing::info!("session {} was {text}", self.session);
+            self.flush();
+            let mut st = self.lock();
+            st.text = None;
+            st.thinking = None;
+            drop(st);
+            let _ = self.store.add_message_since(self.session, &Entry::Notice { text }, since);
+            self.changed.notify_waiters();
+        }
     }
 
     fn steer(&self) -> Option<Steer> {
