@@ -2759,9 +2759,7 @@ impl Autopilot {
                 let table = store.project(issue.project_id).map(|p| p.model_levels).unwrap_or_default();
                 let asked = table.get(level).trim();
                 let named = !asked.is_empty();
-                let base = self.runner.base.lock().unwrap_or_else(|e| e.into_inner());
-                let from_base = base.model.as_ref().and_then(|m| m.level(word)).map(|m| m.model).filter(|m| !m.is_empty());
-                drop(base);
+                let from_base = self.runner.model().level(word).map(|m| m.model).filter(|m| !m.is_empty());
                 let concrete = crate::providers::level_model(store, &agent, word)
                     .filter(|m| !m.is_empty())
                     .or_else(|| named.then(|| asked.to_string()))
@@ -8607,11 +8605,10 @@ pub(crate) mod tests {
             let (sid, _) = running_worker(&r).await;
             let table = agentbench_core::ModelLevels { low: "small-model".into(), med: "mid-model".into(), high: "dear-model".into() };
             let project = r.store.session(sid).unwrap().project_id;
-            r.ap.runner.base.lock().unwrap().model = Some(agent_native::native::Model {
-                model: "small-model".into(),
-                medium: agent_native::native::Level { model: "mid-model".into(), ..Default::default() },
-                ..Default::default()
-            });
+            let mut base = r.ap.runner.model();
+            base.model = "small-model".into();
+            base.medium = agent_native::native::Level { model: "mid-model".into(), ..Default::default() };
+            r.ap.runner.shared_model().set(base);
             r.store.update_project(project, &agentbench_core::ProjectPatch { model_levels: Some(table), ..Default::default() }).unwrap();
             if let Some(v) = setting {
                 r.store.set_setting(ESCALATE_LEVEL, v).unwrap();
@@ -9467,8 +9464,7 @@ pub(crate) mod tests {
         };
         r.ap.runner.quotas.set_base(&model);
         r.ap.runner.quotas.set_start_model("code-high");
-        *r.ap.runner.base.lock().unwrap_or_else(|e| e.into_inner()) =
-            crate::runner::Base { model: Some(model), ..Default::default() };
+        r.ap.runner.shared_model().set(model.clone());
     }
 
     fn level_of_issue(r: &Rig, issue: Id, level: agentbench_core::ModelLevel) {

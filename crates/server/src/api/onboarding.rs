@@ -10,7 +10,7 @@ pub(super) fn saved_with_keys(api: &Api, mut p: agentbench_core::Provider) -> ag
 
 pub(super) async fn get_onboarding(State(api): State<Api>) -> Reply<agentbench_core::Onboarding> {
     let store = api.runner.store().clone();
-    let model_set = api.model.as_ref().is_some_and(|m| !m.get().model.trim().is_empty());
+    let model_set = api.runner.native_model().is_some_and(|m| !m.get().model.trim().is_empty());
     let (claude, codex) = tokio::task::spawn_blocking(|| {
         (crate::providers::detect_claude(), crate::providers::detect_codex())
     })
@@ -42,7 +42,7 @@ pub(super) async fn put_providers(
     let old = crate::providers::saved(store);
     let list = crate::providers::merged(&old, new);
     crate::providers::save(store, &list)?;
-    crate::providers::apply(store, api.model.as_ref())?;
+    crate::providers::apply(store, api.runner.native_model().as_ref())?;
     changed(&api);
     Ok(Json(crate::providers::masked(&list)))
 }

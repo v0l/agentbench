@@ -3620,8 +3620,7 @@ mod tests {
 
     fn with_runner(b: &Boss, base: crate::agent::native::Model) -> (StoreApi, crate::runner::Runner) {
         let runner = crate::runner::Runner::new(b.s.clone(), vec![]);
-        *runner.base.lock().unwrap_or_else(|e| e.into_inner()) =
-            crate::runner::Base { model: Some(base), ..Default::default() };
+        runner.shared_model().set(base);
         let api = StoreApi::notifying(b.s.clone(), Default::default(), runner.tools_handle());
         (api, runner)
     }

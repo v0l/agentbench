@@ -65,7 +65,7 @@ pub(super) fn clean_effort(effort: &str) -> String {
 }
 
 pub(super) async fn get_model(State(api): State<Api>) -> Reply<agentbench_core::ModelSettings> {
-    let shared = api.model.as_ref().ok_or_else(|| bad("this server has no native agent"))?;
+    let shared = api.runner.native_model().ok_or_else(|| bad("this server has no native agent"))?;
     Ok(Json(masked(&shared.get())))
 }
 
@@ -73,7 +73,7 @@ pub(super) async fn put_model(
     State(api): State<Api>,
     Json(new): Json<agentbench_core::ModelSettings>,
 ) -> Reply<agentbench_core::ModelSettings> {
-    let shared = api.model.as_ref().ok_or_else(|| bad("this server has no native agent"))?;
+    let shared = api.runner.native_model().ok_or_else(|| bad("this server has no native agent"))?;
     let mut m = shared.get();
     m.url = new.url.trim().to_string();
     m.model = new.model.trim().to_string();
@@ -215,7 +215,7 @@ pub(super) async fn list_models(
     State(api): State<Api>,
     Json(probe): Json<agentbench_core::ModelSettings>,
 ) -> Reply<Vec<String>> {
-    let saved = api.model.as_ref().map(|m| m.get()).unwrap_or_default();
+    let saved = api.runner.model();
     let key = if probe.key.trim().is_empty() && probe.has_key { saved.key } else { probe.key };
     let url = probe.url.trim().trim_end_matches('/').to_string();
     let list = crate::agent::native::models(&url, &key).await.map_err(bad)?;

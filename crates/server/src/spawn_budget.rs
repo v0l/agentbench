@@ -42,7 +42,6 @@ fn forty() -> Forty {
         home: Default::default(),
         runner: runner.clone(),
         token: TOKEN.into(),
-        model: None,
         engines: crate::engine::Engines::new(
             crate::engine::Settings {
                 program: "/no/engine".into(),

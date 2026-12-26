@@ -172,6 +172,7 @@ pub struct Runner {
     pauses: Pauses,
     api: Arc<dyn Api>,
     titles: Option<Titles>,
+    model: crate::agent::native::Shared,
     pub base: Arc<Mutex<Base>>,
     pub changed: Arc<Notify>,
     pub attention: Arc<crate::attention::Attention>,
@@ -253,7 +254,6 @@ pub struct Base {
     pub token: String,
     pub listen: Option<std::net::SocketAddr>,
     pub tls: bool,
-    pub model: Option<crate::agent::native::Model>,
 }
 
 fn concrete(runner: &Runner, agent: &str, choice: &agentbench_core::ModelChoice) -> Option<String> {
@@ -267,15 +267,7 @@ fn concrete(runner: &Runner, agent: &str, choice: &agentbench_core::ModelChoice)
     let named = match own {
         Some(model) => Some(model),
         None if choice.set_here => Some(choice.model.clone()),
-        None => runner
-            .base
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .model
-            .as_ref()
-            .and_then(|m| m.level(&choice.level))
-            .map(|m| m.model.clone())
-            .filter(|m| !m.is_empty()),
+        None => runner.model().level(&choice.level).map(|m| m.model).filter(|m| !m.is_empty()),
     };
     match (named, choice.set_here) {
         (Some(model), _) => Some(model),
@@ -313,6 +305,7 @@ impl Runner {
             pauses: Arc::new(Mutex::new(HashMap::new())),
             api,
             titles: None,
+            model: crate::agent::native::Shared::new(crate::agent::native::Model::default()),
             base: Arc::new(Mutex::new(Base::default())),
             changed,
             attention: Default::default(),
@@ -387,6 +380,7 @@ impl Runner {
 
     /// Name chats with a small model once the agent has answered.
     pub fn with_titles(mut self, titles: Titles) -> Runner {
+        self.model = titles.shared();
         self.titles = Some(titles);
         self.me.set(self.clone());
         self
@@ -457,6 +451,18 @@ impl Runner {
 
     pub fn titles(&self) -> Option<&Titles> {
         self.titles.as_ref()
+    }
+
+    pub fn model(&self) -> crate::agent::native::Model {
+        self.model.get()
+    }
+
+    pub fn shared_model(&self) -> &crate::agent::native::Shared {
+        &self.model
+    }
+
+    pub fn native_model(&self) -> Option<crate::agent::native::Shared> {
+        self.agents.contains_key("native").then(|| self.model.clone())
     }
 
     /// Replace a stand-in title with one the title model writes from the
@@ -707,8 +713,8 @@ impl Runner {
     }
 
     fn known(&self, agent: &str, choice: &agentbench_core::ModelChoice) -> bool {
-        let base = self.base.lock().unwrap_or_else(|e| e.into_inner()).model.clone();
-        let own = |level: &str| base.as_ref().and_then(|m| m.level(level)).map(|m| m.model);
+        let base = self.model();
+        let own = |level: &str| base.level(level).map(|m| m.model);
         if crate::providers::level_model(&self.store, agent, &choice.level).is_some() {
             return true;
         }
@@ -718,16 +724,11 @@ impl Runner {
         if choice.model.is_empty() {
             return true;
         }
-        let names: Vec<String> = base
-            .as_ref()
-            .map(|m| {
-                ["low", "medium", "high"]
-                    .into_iter()
-                    .filter_map(|l| m.level(l).map(|l| l.model))
-                    .chain(std::iter::once(m.model.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let names: Vec<String> = ["low", "medium", "high"]
+            .into_iter()
+            .filter_map(|l| base.level(l).map(|l| l.model))
+            .chain(std::iter::once(base.model.clone()))
+            .collect();
         names.iter().any(|n| n == &choice.model) || choice.model == self.agent_default(agent)
     }
 
@@ -797,8 +798,10 @@ impl Runner {
     }
 
     pub fn agent_default(&self, _agent: &str) -> String {
-        let base = self.base.lock().unwrap_or_else(|e| e.into_inner());
-        let own = |level: &str| base.model.as_ref().and_then(|m| m.level(level)).map(|m| m.model).filter(|m| !m.is_empty());
+        let base = self.model();
+        let own = |level: &str| {
+            base.level(level).map(|m| m.model).filter(|m| !m.is_empty())
+        };
         own("medium").or_else(|| own("high")).unwrap_or_default()
     }
 
@@ -843,8 +846,7 @@ impl Runner {
                     .into_iter()
                     .find(|l| self.choice(agent, project, l).is_ok_and(|c| c.model == model))
             })?;
-        let base = self.base.lock().unwrap_or_else(|e| e.into_inner());
-        let base = base.model.as_ref()?;
+        let base = self.model();
         let set = match level {
             "low" => &base.low,
             "medium" => &base.medium,
@@ -3705,16 +3707,13 @@ mod tests {
         let (_, main) = crate::store::testing::project(&store, "/tmp");
         let s = store.add_session(main.id, agent.name(), "t", None, None).unwrap();
         let runner = Runner::new(store, vec![agent]);
-        *runner.base.lock().unwrap_or_else(|e| e.into_inner()) = crate::runner::Base {
-            model: Some(crate::agent::native::Model {
-                model: "code".into(),
-                low: crate::agent::native::Level { model: "code-low".into(), ..Default::default() },
-                medium: crate::agent::native::Level { model: "code-med".into(), ..Default::default() },
-                high: crate::agent::native::Level { model: "code-x-high".into(), ..Default::default() },
-                ..Default::default()
-            }),
+        runner.shared_model().set(crate::agent::native::Model {
+            model: "code".into(),
+            low: crate::agent::native::Level { model: "code-low".into(), ..Default::default() },
+            medium: crate::agent::native::Level { model: "code-med".into(), ..Default::default() },
+            high: crate::agent::native::Level { model: "code-x-high".into(), ..Default::default() },
             ..Default::default()
-        };
+        });
         (runner, s)
     }
 
@@ -5274,10 +5273,10 @@ mod tests {
     async fn a_level_stores_its_thinking_effort_on_the_session() {
         let (runner, s) = setup(script_agent("echo", "true"));
         {
-            let mut base = runner.base.lock().unwrap_or_else(|e| e.into_inner());
-            let model = base.model.as_mut().unwrap();
+            let mut model = runner.model();
             model.low.effort = "low".into();
             model.high.effort = "high".into();
+            runner.shared_model().set(model);
         }
         let store = runner.store().clone();
         for asked in ["low", "code-low"] {
@@ -5313,7 +5312,7 @@ mod tests {
             high: crate::agent::native::Level { model: "code-x-high".into(), ..Default::default() },
             ..Default::default()
         };
-        *runner.base.lock().unwrap_or_else(|e| e.into_inner()) = crate::runner::Base { model: Some(base.clone()), ..Default::default() };
+        runner.shared_model().set(base.clone());
         runner.quotas.set_base(&base);
         let settle = Duration::from_millis(25);
         let bounded = |runner: Runner, id: SessionId, what: &'static str| async move {
