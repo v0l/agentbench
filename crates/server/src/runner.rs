@@ -4271,7 +4271,7 @@ mod tests {
     fn every_word_for_the_middle_level_gets_its_model_and_effort() {
         let runner = Runner::new(Store::memory().unwrap(), Vec::new());
         let level = crate::agent::native::Level { model: "m".into(), effort: "high".into(), ..Default::default() };
-        runner.base.lock().unwrap().model = Some(crate::agent::native::Model { medium: level, ..Default::default() });
+        runner.shared_model().set(crate::agent::native::Model { medium: level, ..Default::default() });
         for word in ["med", "medium", "Med"] {
             assert_eq!(runner.level_effort("agentbench", 1, word), Some(Some("high".into())), "{word}");
             assert_eq!(runner.cli_model("claude", Some(word)), runner.cli_model("claude", Some("medium")), "{word}");
