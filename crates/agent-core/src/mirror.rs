@@ -52,7 +52,7 @@ fn secret_target(real: &Path, vault: Option<&Path>) -> bool {
 
 pub const PROXY_DEFAULT: [&str; 7] = ["gh", "ssh", "scp", "kubectl", "docker", "helm", "virsh"];
 pub const MEMORY_SHIM: &str = "agent-memory";
-pub const SHIM: &str = "#!/bin/sh\nbin=${AGENTBENCH_PROXY_BIN:-agentbench-server}\n[ -x \"$bin\" ] || bin=agentbench-server\nexec \"$bin\" node-proxy \"${0##*/}\" \"$@\"\n";
+pub const SHIM: &str = "#!/bin/sh\nbin=${AGENTBENCH_PROXY_BIN:-}\n[ -n \"$bin\" ] && [ ! -x \"$bin\" ] && bin=\nexec \"${bin:-agentbench-server}\" node-proxy \"${0##*/}\" \"$@\"\n";
 
 pub fn pack(dir: &Path) -> Packed {
     pack_with(dir, &[])
