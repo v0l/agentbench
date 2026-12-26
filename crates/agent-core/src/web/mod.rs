@@ -462,6 +462,12 @@ async fn body(resp: reqwest::Response, max: usize) -> Result<(Vec<u8>, bool), St
     Ok((out, false))
 }
 
+pub const SAVE_KEYS: [&str; 4] = ["save_to", "save", "download_to", "output_path"];
+
+pub fn save_target(args: &Value) -> Option<&str> {
+    pick(args, &SAVE_KEYS).map(str::trim).filter(|s| !s.is_empty())
+}
+
 pub async fn fetch(
     args: &Value,
     ws: &Workspace,
@@ -469,9 +475,7 @@ pub async fn fetch(
     stop: &CancellationToken,
 ) -> Result<String, String> {
     let url = parse_url(pick(args, &URL).ok_or("missing `url`")?)?;
-    let save = pick(args, &["save_to", "save", "download_to", "output_path"])
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let save = save_target(args);
     let offset = number(args, &["offset", "start"]).unwrap_or(0);
     let chars = number(args, &["max_chars", "limit"]).filter(|n| *n > 0).unwrap_or(PAGE_CHARS);
     let chars = chars.min(PAGE_MAX);

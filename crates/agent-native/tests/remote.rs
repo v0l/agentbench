@@ -556,7 +556,7 @@ async fn a_placed_bash_call_gets_a_tmpdir_under_the_node_home_and_the_primary_do
     tokio::spawn(Node::at_home(home.path().to_path_buf()).serve(far));
     let placed = RemoteHost::new("home", primary);
     let out = bash(&placed, root.path(), "echo $TMPDIR", Duration::from_secs(20)).await;
-    let want = home.path().join(".cache/agentbench/tmp").join(session().to_string());
+    let want = agent_native::node_area::tmp_for(home.path(), &session().to_string());
     assert!(out.contains(&want.to_string_lossy().to_string()), "{out}");
     assert!(want.is_dir());
 
