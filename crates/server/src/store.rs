@@ -4364,8 +4364,15 @@ impl Store {
     }
 
     pub fn add_message_linked(&self, session_id: SessionId, entry: &Entry, client_ids: &[String]) -> Result<Message> {
+        self.insert_message(session_id, entry, client_ids, now())
+    }
+
+    pub fn add_message_since(&self, session_id: SessionId, entry: &Entry, since: i64) -> Result<Message> {
+        self.insert_message(session_id, entry, &[], since)
+    }
+
+    fn insert_message(&self, session_id: SessionId, entry: &Entry, client_ids: &[String], t: i64) -> Result<Message> {
         let db = self.db();
-        let t = now();
         let tx = db.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO messages (session_id, entry, created_at) VALUES (?1, ?2, ?3)",
@@ -4379,7 +4386,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        db.execute("UPDATE sessions SET updated_at = ?1 WHERE id = ?2", params![t, session_id])?;
+        db.execute("UPDATE sessions SET updated_at = ?1 WHERE id = ?2", params![now(), session_id])?;
         Store::changed(&db, "message", session_id)?;
         Ok(Message { id, session_id, entry: entry.clone(), created_at: t, rewound: None, reply: None, client_ids: Vec::new() })
     }

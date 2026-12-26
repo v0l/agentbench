@@ -1,6 +1,7 @@
 use crate::agent::Api;
 use crate::runner::Runner;
 use crate::store::Store;
+use base64::Engine;
 use agentbench_core::{
     Automation, Entry, Id, IssuePatch, IssueState, NewComment, NewIssue, NewSession, Place,
     Project, ProjectPatch, Risky, SessionId,
@@ -2077,17 +2078,25 @@ impl Api for StoreApi {
                 let path = text(args, "path").filter(|p| !p.trim().is_empty());
                 let path = path.ok_or("missing `path`")?;
                 let full = std::path::Path::new(&me.cwd).join(path.trim());
-                let meta = std::fs::metadata(&full).map_err(|e| format!("{path}: {e}"))?;
-                if !meta.is_file() {
-                    return Err(format!("{path} is not a file"));
+                let too_big = || format!("{path} is over {} MB", agentbench_core::ATTACHMENT_MAX >> 20);
+                let data = match text(args, "data") {
+                    Some(sent) => base64::engine::general_purpose::STANDARD
+                        .decode(sent)
+                        .map_err(|e| format!("{path}: {e}"))?,
+                    None => {
+                        let meta = std::fs::metadata(&full).map_err(|e| format!("{path}: {e}"))?;
+                        if !meta.is_file() {
+                            return Err(format!("{path} is not a file"));
+                        }
+                        if meta.len() > agentbench_core::ATTACHMENT_MAX as u64 {
+                            return Err(too_big());
+                        }
+                        std::fs::read(&full).map_err(|e| format!("{path}: {e}"))?
+                    }
+                };
+                if data.len() > agentbench_core::ATTACHMENT_MAX {
+                    return Err(too_big());
                 }
-                if meta.len() > agentbench_core::ATTACHMENT_MAX as u64 {
-                    return Err(format!(
-                        "{path} is over {} MB",
-                        agentbench_core::ATTACHMENT_MAX >> 20
-                    ));
-                }
-                let data = std::fs::read(&full).map_err(|e| format!("{path}: {e}"))?;
                 let name = text(args, "name")
                     .filter(|n| !n.trim().is_empty())
                     .or_else(|| {
@@ -3920,6 +3929,22 @@ mod tests {
         assert_eq!(bytes, b"# hi");
         assert!(api.call("send_file", &json!({"path": "nope.txt"}), me.id).is_err());
         assert!(api.call("send_file", &json!({}), me.id).is_err());
+    }
+
+    #[test]
+    fn send_file_takes_the_bytes_a_node_read_from_its_own_disk() {
+        let s = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&s, "/only/on/the/node");
+        let me = s.add_session(main.id, "native", "me", None, None).unwrap();
+        let api = StoreApi::new(s.clone());
+        let out = api
+            .call("send_file", &json!({"path": "out/shot.png", "data": "UE5HREFUQQ=="}), me.id)
+            .unwrap();
+        assert_eq!((out["sent"].as_str(), out["size"].as_u64()), (Some("shot.png"), Some(7)));
+        let Entry::File { file, .. } = s.messages(me.id, 0).unwrap().pop().unwrap().entry else {
+            panic!("no file entry");
+        };
+        assert_eq!(s.session_attachment(me.id, file.id).unwrap().1, b"PNGDATA");
     }
 
     #[test]

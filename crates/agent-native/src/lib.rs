@@ -171,6 +171,7 @@ pub trait Io: Send + Sync {
         None
     }
     fn steer(&self) -> Option<Steer>;
+    fn model_waiting(&self, _waiting: bool) {}
     fn parking(&self) -> bool {
         false
     }
@@ -225,6 +226,7 @@ pub trait Agent: Send + Sync {
 
     async fn fold(
         &self,
+        _session: SessionId,
         _entries: &[Entry],
         _model: Option<&str>,
         _stop: &CancellationToken,
@@ -355,7 +357,7 @@ pub fn brief(c: &Context) -> String {
 
 const NODE_MAIN: &str = "<node_main>\n\
 This worktree is on a worker node. The node's default branch (main or master) is a copy of the primary's, refreshed from it by agentbench before every turn: it equals the primary's default branch head at that moment. Only the primary commits to it, and you must never commit to it on the node. When you are told the default branch moved, `git merge <default>` inside this worktree takes the primary's current commits. A notice in the chat says each time the node's copy was refreshed.\n\n\
-Your temp files and builds stay under the node's home, not in /tmp or /mnt/data (a node has no /mnt/data and its /tmp can be full). Every command you run has TMPDIR set to `<node home>/.cache/agentbench/tmp/<your session id>`, and, when the node has no /mnt/data, CARGO_TARGET_DIR set to `<node home>/.cache/agentbench/target/<your session id>`. Use those variables as they are given and do not point builds at /tmp. Agentbench removes both directories once your session no longer exists, and the Nodes view shows their free disk space.\n\
+Your temp files and builds stay under the node's home, not in /tmp or /mnt/data (a node has no /mnt/data and its /tmp can be full). Every command you run has TMPDIR set to `<node home>/.cache/agentbench/tmp/<end of your session id>`, and, when the node has no /mnt/data, CARGO_TARGET_DIR set to `<node home>/.cache/agentbench/target/<your session id>`. Use those variables as they are given and do not point builds at /tmp. Agentbench removes both directories once your session no longer exists, and the Nodes view shows their free disk space.\n\
 </node_main>";
 
 pub fn standalone_brief(c: &Context) -> String {
@@ -541,6 +543,7 @@ pub struct TestIo {
     pub stop: CancellationToken,
     pub inbox: Mutex<Vec<Steer>>,
     pub answers: Mutex<Vec<String>>,
+    pub waits: Mutex<Vec<bool>>,
     pub api: Arc<dyn Api>,
 }
 
@@ -552,6 +555,7 @@ impl TestIo {
             stop: CancellationToken::new(),
             inbox: Mutex::new(Vec::new()),
             answers: Mutex::new(Vec::new()),
+            waits: Mutex::new(Vec::new()),
             api,
         }
     }
@@ -569,6 +573,12 @@ impl Io for TestIo {
     }
     fn stop(&self) -> &CancellationToken {
         &self.stop
+    }
+    fn model_waiting(&self, waiting: bool) {
+        let mut waits = self.waits.lock().unwrap();
+        if waits.last().copied().unwrap_or(false) != waiting {
+            waits.push(waiting);
+        }
     }
     fn steer(&self) -> Option<Steer> {
         let mut inbox = self.inbox.lock().unwrap();

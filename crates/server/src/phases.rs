@@ -2,7 +2,8 @@ use agentbench_core::work::{Phases, ToolSplit};
 use agentbench_core::{Entry, Message};
 
 pub const READ_TOOLS: [&str; 6] = ["read_file", "search_files", "code_find", "code_outline", "list_files", "code_diagnostics"];
-pub const PROVIDER_WORDS: [&str; 6] = ["quota exhausted", "rate limit", "provider unreachable", "the stream broke", "retrying in", "resumes at"];
+pub const QUEUED_WORDS: &str = "queued on the model server";
+pub const PROVIDER_WORDS: [&str; 7] = ["quota exhausted", "rate limit", "provider unreachable", "the stream broke", "retrying in", "resumes at", QUEUED_WORDS];
 pub const HARNESS_WORDS: [&str; 5] = ["server restart", "the server restarted", "node lost", "under heavy", "pressure"];
 
 pub use agentbench_core::commands::is_edit_tool;
@@ -29,6 +30,12 @@ pub fn is_provider_text(text: &str) -> bool {
     PROVIDER_WORDS.iter().any(|w| t.contains(w))
 }
 
+pub fn queued_text(waited_ms: i64) -> String {
+    let minutes = waited_ms / 60_000;
+    let unit = if minutes == 1 { "minute" } else { "minutes" };
+    format!("{QUEUED_WORDS} for {minutes} {unit}")
+}
+
 pub fn retry_next_at(text: &str, at_ms: i64) -> Option<i64> {
     let at = text.find("next at ")? + 8;
     let hm = text[at..].split_whitespace().next()?;
@@ -46,7 +53,7 @@ pub fn provider_wait(store: &crate::store::Store, id: agentbench_core::SessionId
     let rows = agentbench_core::shown(&store.messages(id, 0).unwrap_or_default());
     let last = rows.iter().rev().find(|m| !matches!(m.entry, Entry::Diagnostics { .. }))?;
     let (at, text) = match &last.entry {
-        Entry::Warning { text } | Entry::Notice { text } if is_provider_text(text) => (last.created_at, text.as_str()),
+        Entry::Warning { text } | Entry::Notice { text } if is_provider_text(text) && !text.starts_with(QUEUED_WORDS) => (last.created_at, text.as_str()),
         _ => return None,
     };
     let next = retry_next_at(text, at).filter(|n| *n > at).unwrap_or(at);

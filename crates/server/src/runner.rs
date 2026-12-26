@@ -170,6 +170,7 @@ pub struct Runner {
     approvals: Arc<Mutex<HashMap<String, agentbench_core::OpenApproval>>>,
     folded: Arc<Mutex<HashMap<SessionId, i64>>>,
     pauses: Pauses,
+    model_waits: Arc<Mutex<HashMap<SessionId, i64>>>,
     api: Arc<dyn Api>,
     titles: Option<Titles>,
     model: crate::agent::native::Shared,
@@ -303,6 +304,7 @@ impl Runner {
             approvals: Arc::new(Mutex::new(HashMap::new())),
             folded: Arc::new(Mutex::new(HashMap::new())),
             pauses: Arc::new(Mutex::new(HashMap::new())),
+            model_waits: Default::default(),
             api,
             titles: None,
             model: crate::agent::native::Shared::new(crate::agent::native::Model::default()),
@@ -607,6 +609,10 @@ impl Runner {
                     format!("{} on {}", agent.label(), worktree.label())
                 }
             });
+        let asked = asked.map(|m| match agentbench_core::level_word(&m).map(|word| self.choice(agent.name(), project.id, word)) {
+            Some(Ok(choice)) if choice.set_here => choice.model,
+            _ => m,
+        });
         let model = asked
             .or(levelled)
             .or_else(|| {
@@ -680,11 +686,7 @@ impl Runner {
         project: Id,
         level: agentbench_core::ModelLevel,
     ) -> Result<LevelChoice, String> {
-        let word = match level {
-            agentbench_core::ModelLevel::Low => "low",
-            agentbench_core::ModelLevel::Med => "medium",
-            agentbench_core::ModelLevel::High | agentbench_core::ModelLevel::Unknown => "high",
-        };
+        let word = agentbench_core::level_word(level.as_str()).unwrap_or("high");
         let choice = self.choice(agent, project, word)?;
         let top = crate::models::top_model(&self.store, project);
         let note = crate::models::cost_note(&top, &choice.model);
@@ -839,9 +841,7 @@ impl Runner {
         if crate::providers::subscription_kind(agent).is_some() {
             return None;
         }
-        let level = ["low", "medium", "high"]
-            .into_iter()
-            .find(|l| model.eq_ignore_ascii_case(l))
+        let level = agentbench_core::level_word(model)
             .or_else(|| {
                 ["low", "medium", "high"]
                     .into_iter()
@@ -977,11 +977,11 @@ impl Runner {
         let id = session.to_string();
         let store = self.store.clone();
         crate::target_dirs::record_session_dirs(&store, session);
-        let tmp = self.scratch_home.as_deref().map(|home| agent_native::node_area::tmp_for(home, &id));
+        let home = self.scratch_home.clone();
         std::thread::spawn(move || {
             agent_core::leftovers::stop_session(&id);
-            if let Some(tmp) = tmp {
-                let _ = std::fs::remove_dir_all(tmp);
+            if let Some(home) = home {
+                agent_native::node_area::remove_tmp(&home, &id);
             }
         });
     }
@@ -1007,6 +1007,14 @@ impl Runner {
 
     fn live(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Live>> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn model_waits(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, i64>> {
+        self.model_waits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn model_wait(&self, session: SessionId) -> Option<i64> {
+        self.model_waits().get(&session).copied()
     }
 
     pub fn is_running(&self, session: SessionId) -> bool {
@@ -2389,7 +2397,7 @@ impl Runner {
         let model = self.cli_model(&session.agent, chosen.as_deref());
         let folded = tokio::select! {
             _ = stop.cancelled() => return false,
-            done = agent.fold(&entries, model.as_deref(), stop) => done,
+            done = agent.fold(id, &entries, model.as_deref(), stop) => done,
         };
         if stop.is_cancelled() {
             return false;
@@ -2523,10 +2531,10 @@ impl Runner {
 
     fn cli_model(&self, agent: &str, chosen: Option<&str>) -> Option<String> {
         let chosen = chosen.map(str::trim).filter(|m| !m.is_empty())?;
-        if !matches!(agent, "claude" | "codex") || !agentbench_core::LEVELS.contains(&chosen) {
-            return Some(chosen.to_string());
+        match agentbench_core::level_word(chosen).filter(|_| matches!(agent, "claude" | "codex")) {
+            Some(level) => crate::providers::level_model(&self.store, agent, level),
+            None => Some(chosen.to_string()),
         }
-        crate::providers::level_model(&self.store, agent, chosen)
     }
 
     fn pinned_model(&self, session: &Session) -> Option<Option<String>> {
@@ -3531,6 +3539,29 @@ impl Io for Sink {
         self.runner.pauses().get(&self.session).map(|(_, n)| n.clone())
     }
 
+    fn model_waiting(&self, waiting: bool) {
+        let now = agentbench_core::now_ms();
+        if waiting {
+            self.runner.model_waits().entry(self.session).or_insert(now);
+            return;
+        }
+        let since = self.runner.model_wait(self.session);
+        if let Some(since) = since.filter(|since| now - since >= 60_000) {
+            let text = crate::phases::queued_text(now - since);
+            tracing::info!("session {} was {text}", self.session);
+            self.flush();
+            let mut st = self.lock();
+            st.text = None;
+            st.thinking = None;
+            drop(st);
+            let _ = self.store.add_message_since(self.session, &Entry::Notice { text }, since);
+            self.changed.notify_waiters();
+        } else if since.is_some() {
+            let _ = self.store.touch_session(self.session);
+        }
+        self.runner.model_waits().remove(&self.session);
+    }
+
     fn steer(&self) -> Option<Steer> {
         if !self.steerable || self.lock().capture {
             return None;
@@ -4235,6 +4266,17 @@ mod tests {
     }
 
     struct Scripted(Vec<&'static str>, Mutex<Vec<String>>);
+
+    #[test]
+    fn every_word_for_the_middle_level_gets_its_model_and_effort() {
+        let runner = Runner::new(Store::memory().unwrap(), Vec::new());
+        let level = crate::agent::native::Level { model: "m".into(), effort: "high".into(), ..Default::default() };
+        runner.base.lock().unwrap().model = Some(crate::agent::native::Model { medium: level, ..Default::default() });
+        for word in ["med", "medium", "Med"] {
+            assert_eq!(runner.level_effort("agentbench", 1, word), Some(Some("high".into())), "{word}");
+            assert_eq!(runner.cli_model("claude", Some(word)), runner.cli_model("claude", Some("medium")), "{word}");
+        }
+    }
 
     struct SharedScripted(Arc<Scripted>);
 
@@ -4947,6 +4989,7 @@ mod tests {
         }
         async fn fold(
             &self,
+            _session: SessionId,
             _entries: &[Entry],
             _model: Option<&str>,
             _stop: &CancellationToken,

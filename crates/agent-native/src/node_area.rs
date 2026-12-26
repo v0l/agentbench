@@ -19,8 +19,21 @@ pub fn target_root(home: &Path) -> PathBuf {
     area(home).join("target")
 }
 
+fn tmp_name(session: &str) -> String {
+    match uuid::Uuid::parse_str(session) {
+        Ok(id) => id.simple().to_string().split_off(20),
+        Err(_) => session.to_string(),
+    }
+}
+
 pub fn tmp_for(home: &Path, session: &str) -> PathBuf {
-    tmp_root(home).join(session)
+    tmp_root(home).join(tmp_name(session))
+}
+
+pub fn remove_tmp(home: &Path, session: &str) {
+    for name in [tmp_name(session), session.to_string()] {
+        let _ = std::fs::remove_dir_all(tmp_root(home).join(name));
+    }
 }
 
 pub fn target_for(home: &Path, session: &str) -> PathBuf {
@@ -99,7 +112,8 @@ pub fn sweep(home: &Path, keep: &HashSet<String>, grace: Duration) -> usize {
 }
 
 pub fn sweep_with_proc(home: &Path, proc: &Path, keep: &HashSet<String>, grace: Duration) -> usize {
-    sweep_root(&tmp_root(home), proc, keep, grace) + sweep_root(&target_root(home), proc, keep, grace)
+    let tmp_keep: HashSet<String> = keep.iter().flat_map(|s| [tmp_name(s), s.clone()]).collect();
+    sweep_root(&tmp_root(home), proc, &tmp_keep, grace) + sweep_root(&target_root(home), proc, keep, grace)
 }
 
 #[cfg(unix)]
@@ -173,6 +187,34 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777, 0o700);
         }
+    }
+
+    #[test]
+    fn a_session_tmpdir_leaves_room_for_the_unix_sockets_a_gui_test_puts_in_it() {
+        const SUN_PATH_MACOS: usize = 104;
+        let deepest = "/agent-wl.XXXX/sway-ipc.4294967295.4194304.sock";
+        let id = "a397036d-d2f9-4556-9726-aff92287b5aa";
+        for home in ["/home/agentbench", "/Users/agentbench", "/home/kieran", "/root"] {
+            let tmp = tmp_for(Path::new(home), id);
+            let len = tmp.as_os_str().len() + deepest.len();
+            assert!(len < SUN_PATH_MACOS, "{len} bytes: {}{deepest}", tmp.display());
+        }
+        assert_ne!(tmp_for(Path::new("/h"), id), tmp_for(Path::new("/h"), "a397036d-d2f9-4556-9726-aff92287b5ab"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_sweep_keeps_the_tmpdir_of_a_live_session_named_by_its_full_id() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "a397036d-d2f9-4556-9726-aff92287b5aa";
+        let env = prepare(home.path(), id, true, Vec::new());
+        let tmp = PathBuf::from(env_of(&env, "TMPDIR").unwrap());
+        let before_upgrade = tmp_root(home.path()).join(id);
+        std::fs::create_dir(&before_upgrade).unwrap();
+        let keep = HashSet::from([id.to_string()]);
+        assert_eq!(sweep_with_proc(home.path(), &home.path().join("noproc"), &keep, Duration::ZERO), 0);
+        assert!(tmp.is_dir() && before_upgrade.is_dir());
+        assert_eq!(sweep_with_proc(home.path(), &home.path().join("noproc"), &HashSet::new(), Duration::ZERO), 2);
     }
 
     #[test]
