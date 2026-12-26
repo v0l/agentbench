@@ -50,3 +50,8 @@ name = "agent_sandbox"
 path = "tests/agent_sandbox.rs"
 harness = false
 required-features = ["sandbox"]
+
+[[test]]
+name = "running_binary"
+path = "tests/running_binary.rs"
+harness = false

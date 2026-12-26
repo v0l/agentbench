@@ -122,16 +122,7 @@ where
 }
 
 pub fn program() -> std::path::PathBuf {
-    let argv0 = std::env::args_os().next().map(std::path::PathBuf::from);
-    if let Some(p) = argv0.filter(|p| p.is_absolute() && p.is_file()) {
-        return p;
-    }
-    let exe = std::env::current_exe().unwrap_or_else(|_| "agentbench-server".into());
-    let text = exe.to_string_lossy();
-    match text.strip_suffix(" (deleted)") {
-        Some(t) => t.into(),
-        None => exe,
-    }
+    agent_core::program::running()
 }
 
 #[cfg(unix)]

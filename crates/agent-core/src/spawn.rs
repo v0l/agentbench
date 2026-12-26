@@ -157,7 +157,7 @@ pub fn prepare_with(
                 shared: shared.clone(),
                 env: env.clone(),
             };
-            let me = std::env::current_exe().map_err(|e| e.to_string())?;
+            let me = crate::program::running();
             let mut command = Command::new(me);
             command.args(sandbox::helper_args(&plan)?);
             Prepared { command, scratch: Some(scratch), input: None }
