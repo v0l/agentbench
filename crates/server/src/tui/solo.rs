@@ -378,14 +378,14 @@ impl Io for Sink {
 
 async fn fold_older(native: &Native, inner: &Inner, stop: &CancellationToken, force: bool) {
     for _ in 0..MAX_FOLDS {
-        let (entries, model, full) = {
+        let (session, entries, model, full) = {
             let chat = inner.lock();
-            (chat.entries(), chat.model.clone(), chat.usage.past(native.compact_at()))
+            (chat.session, chat.entries(), chat.model.clone(), chat.usage.past(native.compact_at()))
         };
         if !full && !force {
             return;
         }
-        match native.fold(&entries, model.as_deref(), stop).await {
+        match native.fold(session, &entries, model.as_deref(), stop).await {
             Ok(Some(f)) => {
                 let mut chat = inner.lock();
                 chat.entry(Entry::Section { text: f.text, covers: f.covers, topic: f.topic.clone() });
