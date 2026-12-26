@@ -8674,7 +8674,7 @@ pub(crate) mod tests {
     async fn code_x_high_gets_no_check_in_while_code_and_code_high_do() {
         use crate::agent::native::{Level, Model};
         let r = rig(LONG);
-        r.ap.runner.quotas.set_base(&Model {
+        r.ap.runner.shared_model().set(Model {
             model: "code".into(),
             high: Level { model: "code-x-high".into(), ..Level::default() },
             medium: Level { model: "code-high".into(), ..Level::default() },
@@ -9462,9 +9462,8 @@ pub(crate) mod tests {
             medium: Level { model: "code-high".into(), ..Level::default() },
             ..Model::default()
         };
-        r.ap.runner.quotas.set_base(&model);
-        r.ap.runner.quotas.set_start_model("code-high");
         r.ap.runner.shared_model().set(model.clone());
+        r.ap.runner.quotas.set_start_model("code-high");
     }
 
     fn level_of_issue(r: &Rig, issue: Id, level: agentbench_core::ModelLevel) {

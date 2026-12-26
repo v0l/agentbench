@@ -445,8 +445,9 @@ impl Autopilot {
             return false;
         };
         let store = self.store();
+        let base = self.runner.model();
         model.eq_ignore_ascii_case("high")
-            || self.runner.quotas.level_model("high").as_deref() == Some(model)
+            || self.runner.quotas.level_model(&base, "high").as_deref() == Some(model)
             || crate::providers::level_model(store, &session.agent, "high").as_deref() == Some(model)
     }
 

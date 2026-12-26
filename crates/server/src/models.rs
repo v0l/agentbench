@@ -125,7 +125,6 @@ mod tests {
             agentbench_core::ModelLevels { low: "code".into(), med: String::new(), high: "code-x-high".into() },
             "code-x-high",
         );
-        runner.quotas.set_base(&runner.model());
         let table = table(&runner, "native", project);
         assert_eq!(table.row("low").map(|r| r.model.as_str()), Some("code"));
         assert_eq!(table.row("med").map(|r| r.model.as_str()), Some("code-high"));

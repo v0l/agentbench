@@ -438,9 +438,10 @@ impl Runner {
 
     fn notify_model(&self, model: &str, text: &str, exhausted: bool, now: i64) {
         let ids: Vec<SessionId> = self.live().keys().copied().collect();
+        let base = self.model();
         for id in ids {
             let Ok(session) = self.store.session(id) else { continue };
-            if !self.quotas.resolves_to(session.model.as_deref(), model) {
+            if !self.quotas.resolves_to(&base, session.model.as_deref(), model) {
                 continue;
             }
             if self.quotas.may_notify(id, model, exhausted, now) {
@@ -3728,7 +3729,7 @@ mod tests {
             high: crate::agent::native::Level { model: "code-high".into(), ..Default::default() },
             ..Default::default()
         };
-        runner.quotas.set_base(&base);
+        runner.shared_model().set(base);
         for id in [high.id, other.id] {
             runner.live().insert(
                 id,
@@ -5312,8 +5313,7 @@ mod tests {
             high: crate::agent::native::Level { model: "code-x-high".into(), ..Default::default() },
             ..Default::default()
         };
-        runner.shared_model().set(base.clone());
-        runner.quotas.set_base(&base);
+        runner.shared_model().set(base);
         let settle = Duration::from_millis(25);
         let bounded = |runner: Runner, id: SessionId, what: &'static str| async move {
             tokio::time::timeout(settle * 400, wait_idle(&runner, id))
