@@ -974,11 +974,11 @@ impl Runner {
         let id = session.to_string();
         let store = self.store.clone();
         crate::target_dirs::record_session_dirs(&store, session);
-        let tmp = self.scratch_home.as_deref().map(|home| agent_native::node_area::tmp_for(home, &id));
+        let home = self.scratch_home.clone();
         std::thread::spawn(move || {
             agent_core::leftovers::stop_session(&id);
-            if let Some(tmp) = tmp {
-                let _ = std::fs::remove_dir_all(tmp);
+            if let Some(home) = home {
+                agent_native::node_area::remove_tmp(&home, &id);
             }
         });
     }
