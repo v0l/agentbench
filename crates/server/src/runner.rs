@@ -477,7 +477,8 @@ impl Runner {
             return;
         }
         let (auto, at) = self.store.title_state(session).unwrap_or_default();
-        if !force && auto == 0 {
+        let standing = self.store.session(session).is_ok_and(|s| self.is_supervisor(&s));
+        if !force && (auto == 0 || standing) {
             return;
         }
         let (store, changed) = (self.store.clone(), self.changed.clone());
@@ -6296,6 +6297,28 @@ mod tests {
         let runner = runner.with_titles(Titles::new(config, main));
         runner.store().set_title_auto(s.id, auto).unwrap();
         (runner, s)
+    }
+
+    #[tokio::test]
+    async fn the_supervisor_chat_is_not_retitled_after_its_latest_topic() {
+        let (url, seen) = crate::titles::fake::server(vec![
+            (200, crate::titles::fake::completion("Latest topic")),
+            (200, crate::titles::fake::completion("Latest topic")),
+        ]);
+        let script = r#"read p; echo "{\"text\":\"hi\"}""#;
+        let (runner, other) = titled(url, script_agent("echo", script), true);
+        let dir = tempfile::tempdir().unwrap();
+        let sup = crate::projects::ensure_supervisor(runner.store(), &dir.path().join("sup")).unwrap();
+        let tree = runner.store().main_worktree(sup.id).unwrap();
+        let s = runner.store().add_session(tree.id, "echo", "Supervisor", None, None).unwrap();
+        runner.store().set_title_auto(s.id, true).unwrap();
+        runner.send(&s, "a surround bug").unwrap();
+        wait_idle(&runner, s.id).await;
+        runner.send(&other, "hello").unwrap();
+        wait_idle(&runner, other.id).await;
+        assert!(title_becomes(&runner, other.id, "Latest topic").await);
+        assert_eq!(runner.store().session(s.id).unwrap().title, "Supervisor");
+        assert_eq!(seen.lock().unwrap().len(), 1, "the model is not asked about the supervisor");
     }
 
     async fn title_becomes(runner: &Runner, id: SessionId, want: &str) -> bool {

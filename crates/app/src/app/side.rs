@@ -222,7 +222,7 @@ impl App {
     }
 
     fn fold_row(&mut self, ui: &mut Ui, s: &Session, kids: Tally, open: bool, depth: usize) {
-        let (mark, verb) = if open { ("▾", "hide") } else { ("▸", "show") };
+        let (mark, verb) = if open { ("⏷", "hide") } else { ("⏵", "show") };
         let text = format!("{mark} {}", kids.label());
         let tint = if kids.waiting > 0 { READOUT } else { LEGEND };
         let indent = 6.0 + depth as f32 * NEST_INDENT;

@@ -414,10 +414,30 @@ pub(super) fn level_picker(
     picked
 }
 
-pub(super) fn chip_fits(ui: &Ui, text: &str) -> bool {
+pub(super) fn header_chip(ui: &mut Ui, text: &str, tint: egui::Color32, lit: bool) -> egui::Response {
+    let shown = cut_to_chip(ui, text, egui_bench::text::room(ui));
+    let r = chip(ui, &shown, tint, lit);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("chip {text}")));
+    if shown == text { r } else { r.on_hover_text(text) }
+}
+
+fn chip_width(ui: &Ui, text: &str) -> f32 {
     let job = egui_bench::text::caps(text, egui_bench::theme::legend_font(10.5), egui::Color32::WHITE, 1.4);
-    let width = ui.fonts_mut(|f| f.layout_job(job)).size().x;
-    width + 14.0 <= ui.available_width()
+    ui.fonts_mut(|f| f.layout_job(job)).size().x + 14.0
+}
+
+fn cut_to_chip<'a>(ui: &Ui, text: &'a str, room: f32) -> std::borrow::Cow<'a, str> {
+    if chip_width(ui, text) <= room {
+        return text.into();
+    }
+    let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let cut = |at: usize| format!("{}…", text[..at].trim_end());
+    let fitting = ends.partition_point(|&at| chip_width(ui, &cut(at)) <= room);
+    cut(ends[fitting.saturating_sub(1)]).into()
+}
+
+pub(super) fn chip_fits(ui: &Ui, text: &str) -> bool {
+    chip_width(ui, text) <= ui.available_width()
 }
 
 pub(super) fn blocked_word(sessions: &[&agentbench_core::Session]) -> Option<&'static str> {

@@ -295,7 +295,10 @@ impl App {
         let parent = s
             .parent
             .and_then(|p| o.sessions.iter().find(|x| x.id == p))
-            .map(|p| (p.id, p.title.clone(), p.project_id));
+            .map(|p| {
+                let name = if o.supervisor == Some(p.id) { "supervisor".to_string() } else { p.title.clone() };
+                (p.id, name, p.project_id)
+            });
         let children = o.sessions.iter().filter(|x| x.parent == Some(s.id)).count();
         (parent, children)
     }
@@ -314,13 +317,30 @@ impl App {
                 self.header_keys(ui, s);
             });
         } else {
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    self.header_keys(ui, s);
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        self.header_chips(ui, s, tree, supervisor, home, &project);
-                    });
-                });
+            let size_id = egui::Id::unique(("header_keys", s.id));
+            let (keys, one_row) =
+                ui.ctx().data(|d| d.get_temp::<(Vec2, bool)>(size_id)).unwrap_or((Vec2::ZERO, true));
+            ui.horizontal_wrapped(|ui| {
+                if one_row {
+                    ui.set_row_height(keys.y);
+                }
+                let top = ui.cursor().top();
+                self.header_chips(ui, s, tree, supervisor, home, &project);
+                let fits = ui.cursor().top() == top && ui.available_size_before_wrap().x >= keys.x;
+                if !fits {
+                    ui.end_row();
+                }
+                let room = Vec2::new(ui.available_size_before_wrap().x, keys.y);
+                let drawn = ui
+                    .allocate_ui_with_layout(room, Layout::right_to_left(Align::Center), |ui| {
+                        self.header_keys(ui, s);
+                        ui.min_rect().size()
+                    })
+                    .inner;
+                if (drawn, fits) != (keys, one_row) {
+                    ui.ctx().data_mut(|d| d.insert_temp(size_id, (drawn, fits)));
+                    ui.ctx().request_repaint();
+                }
             });
         }
         self.header_tail(ui, s, tree, home);
@@ -387,36 +407,36 @@ impl App {
                     let talk = supervisor && self.talk_state().is_some();
                     let narrow = ui.ctx().content_rect().width() < 600.0;
                     if !(narrow && talk) {
-                        chip(ui, project, if supervisor { TRACE } else { READOUT }, true).on_hover_text(&about);
+                        header_chip(ui, project, if supervisor { TRACE } else { READOUT }, true).on_hover_text(&about);
                     }
                     if supervisor {
                         self.talk_chip(ui);
                     }
                     let model = s.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| s.agent.clone());
-                    chip(ui, &model, TRACE, false).on_hover_text("the model this chat runs on");
+                    header_chip(ui, &model, TRACE, false).on_hover_text("the model this chat runs on");
                     if let Some(left) = self.voice.closing_in(&self.speech_now()) {
-                        chip(ui, &format!("closing in {:.0}...", left.ceil()), FAULT, true)
+                        header_chip(ui, &format!("closing in {:.0}...", left.ceil()), FAULT, true)
                             .on_hover_text("quiet for a while: keep talking to keep the take open");
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                     }
                     if let Some(w) = tree.filter(|_| !home) {
-                        chip(ui, &w.label(), VALUE, false).on_hover_text(&about);
+                        header_chip(ui, &w.label(), VALUE, false).on_hover_text(&about);
                         if let Some(base) = w.base.as_deref().filter(|b| !b.is_empty()).filter(|_| !self.narrow) {
-                            chip(ui, &format!("from {base}"), TRACE, false)
+                            header_chip(ui, &format!("from {base}"), TRACE, false)
                                 .on_hover_text("the branch this worktree was created from")
                                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("from {base}")));
                         }
                         if !w.node_name.is_empty() {
                             let down = self.node_lost(&w.node_name);
                             let text = if down { format!("{} node lost", w.node_name) } else { w.node_name.clone() };
-                            chip(ui, &text, if down { FAULT } else { TRACE }, down).widget_info(|| {
+                            header_chip(ui, &text, if down { FAULT } else { TRACE }, down).widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::Role::Label, true, format!("worktree on node {text}"))
                             });
                         }
                     }
                     let family = self.family_of(s);
                     if let Some((pid, ptitle, pproject)) = family.0 {
-                        let c = chip(ui, &format!("child of {ptitle}"), TRACE, false)
+                        let c = header_chip(ui, &format!("child of {ptitle}"), TRACE, false)
                             .interact(Sense::click())
                             .on_hover_text("open the session that started this one");
                         c.widget_info(|| {
@@ -431,7 +451,7 @@ impl App {
                         }
                     }
                     if family.1 > 0 {
-                        let c = chip(ui, &format!("{} children", family.1), VALUE, false);
+                        let c = header_chip(ui, &format!("{} children", family.1), VALUE, false);
                         c.widget_info(|| {
                             egui::WidgetInfo::labeled(
                                 egui::Role::Label,
@@ -451,7 +471,8 @@ impl App {
             && let Some(base) = tree.and_then(|w| w.base.as_deref()).filter(|b| !b.is_empty())
         {
             let text = format!("from {base}");
-            Line::new().value(&text).size(11.0).elided(ui).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text.clone()));
+            header_chip(ui, &text, TRACE, false)
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text.clone()));
         }
         if !s.title.trim().is_empty() {
             Line::new().value(&s.title).size(12.5).elided(ui);
@@ -764,7 +785,7 @@ impl App {
             "loading" => progress.unwrap_or_else(|| "loading the voice model".into()),
             w => w.into(),
         };
-        let c = chip(ui, &shown, tint, true).on_hover_text(
+        let c = header_chip(ui, &shown, tint, true).on_hover_text(
             "hands free: the microphone is open while this chat is. Speak to talk over the reply; press the talk key to stop.",
         );
         c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "hands free listening"));
