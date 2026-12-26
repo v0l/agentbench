@@ -2022,6 +2022,21 @@ impl Autopilot {
                     self.notify(&format!("#{} finished but the supervisor has not judged it; nothing merges until it does", w.issue));
                 }
             }
+            "parked" if crate::ledger::open_asks(store, w.issue).is_empty() => {
+                if self.resume_answered(w, &session) {
+                    return;
+                }
+                let _ = store.remove_worker(w.session);
+                if issue.state != IssueState::Done {
+                    self.set_state(w.issue, IssueState::Todo);
+                }
+                self.log(Some(w.project), Some(w.issue), &format!("#{} was answered, back in todo for the next worker", w.issue));
+            }
+            "parked" => {
+                if let Some(v) = store.latest_verdict(w.session).ok().flatten().filter(|v| !v.acted && v.head == head_of(store, &session)) {
+                    self.act(w, &session, &v);
+                }
+            }
             "ready" => {
                 if issue.state == IssueState::Done {
                     let _ = store.remove_worker(w.session);
@@ -2053,16 +2068,6 @@ impl Autopilot {
                         }
                     }
                 }
-            }
-            "parked" if crate::ledger::open_asks(store, w.issue).is_empty() => {
-                if self.resume_answered(w, &session) {
-                    return;
-                }
-                let _ = store.remove_worker(w.session);
-                if issue.state != IssueState::Done {
-                    self.set_state(w.issue, IssueState::Todo);
-                }
-                self.log(Some(w.project), Some(w.issue), &format!("#{} was answered, back in todo for the next worker", w.issue));
             }
             "merge_failed" => {
                 if issue.state == IssueState::Done {
@@ -2386,6 +2391,11 @@ impl Autopilot {
         let line = verdict_line(v);
         match verdict {
             Verdict::ConcludedPass | Verdict::ConcludedFail => {
+                let open: Vec<_> = crate::ledger::open_asks(store, w.issue);
+                if !open.is_empty() {
+                    let closing = crate::store::Closing::new("settled").outcome(format!("a later verdict speaks for this session: {}", verdict.as_str()));
+                    crate::ledger::close_asks(store, w.issue, &open, &closing);
+                }
                 let green = verdict == Verdict::ConcludedPass;
                 self.set_state(w.issue, IssueState::Review);
                 let _ = store.set_worker(w.session, "ready", green);
@@ -6432,6 +6442,24 @@ pub(crate) mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(brief.contains("Asked: ") && brief.contains("because waiting_on_user") && brief.contains("Answer: Use the staging key."), "{brief}");
+    }
+
+    #[tokio::test]
+    async fn a_pass_after_a_question_at_the_same_head_ships_and_closes_the_question() {
+        let (r, a, sid) = finished_worker(DONE).await;
+        r.ap.tick();
+        judge(&r, sid, "waiting_on_user", None).unwrap();
+        r.ap.tick();
+        assert_eq!(crate::ledger::open_asks(&r.store, a).len(), 1, "the question is open");
+        judge(&r, sid, "concluded_pass", None).unwrap();
+        for _ in 0..3 {
+            r.ap.tick();
+        }
+        let v = r.store.latest_verdict(sid).unwrap().unwrap();
+        assert!(!v.no_ship, "the verdict ships");
+        assert!(crate::ledger::open_asks(&r.store, a).is_empty(), "the later pass closes the question");
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Done, "the pass ships the branch");
+        assert!(feed(&r).iter().any(|l| l.contains("concluded_pass")), "{:?}", feed(&r));
     }
 
     #[tokio::test]

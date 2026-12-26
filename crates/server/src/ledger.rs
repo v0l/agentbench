@@ -335,14 +335,18 @@ pub fn ask_user(store: &Store, issue: agentbench_core::Id, question: &str, asker
     true
 }
 
-pub fn settle_asks(store: &Store, issue: agentbench_core::Id, closing: &Closing) -> usize {
-    let open = open_asks(store, issue);
-    for a in &open {
+pub fn close_asks(store: &Store, issue: agentbench_core::Id, open: &[agentbench_core::LogItem], closing: &Closing) {
+    for a in open {
         let _ = store.close_log(a.id, closing);
     }
     let items = store.open_items_targeting(ASK, &issue.to_string()).unwrap_or_default();
     let ids: Vec<_> = items.iter().map(|i| i.id).collect();
     let _ = store.close_open_items(&ids);
+}
+
+pub fn settle_asks(store: &Store, issue: agentbench_core::Id, closing: &Closing) -> usize {
+    let open = open_asks(store, issue);
+    close_asks(store, issue, &open, closing);
     open.len()
 }
 
