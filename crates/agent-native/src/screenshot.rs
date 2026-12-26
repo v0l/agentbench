@@ -37,6 +37,65 @@ const APPS: [&str; 3] = [
 #[cfg(not(target_os = "macos"))]
 const APPS: [&str; 0] = [];
 
+const SINGLETON_TAIL: &str = "/org.chromium.Chromium.XXXXXX/SingletonSocket";
+
+fn socket_room() -> usize {
+    #[cfg(unix)]
+    {
+        let zero: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        let field = zero.sun_path.as_ptr() as usize;
+        let whole = (&zero as *const libc::sockaddr_un) as usize;
+        std::mem::size_of::<libc::sockaddr_un>() - (field - whole)
+    }
+    #[cfg(not(unix))]
+    {
+        usize::MAX
+    }
+}
+
+fn fits(dir: &std::path::Path, room: usize) -> bool {
+    dir.as_os_str().len() + SINGLETON_TAIL.len() < room
+}
+
+fn bases() -> Vec<PathBuf> {
+    let mut v = vec![std::env::temp_dir()];
+    if let Some(r) = std::env::var_os("XDG_RUNTIME_DIR") {
+        v.push(PathBuf::from(r));
+    }
+    #[cfg(unix)]
+    v.push(PathBuf::from("/tmp"));
+    v
+}
+
+pub(super) fn temp_dir_in(prefix: &str, bases: &[PathBuf]) -> std::io::Result<tempfile::TempDir> {
+    let room = socket_room();
+    let mut last = None;
+    for base in bases {
+        if !base.is_dir() {
+            continue;
+        }
+        match tempfile::Builder::new().prefix(prefix).tempdir_in(base) {
+            Ok(dir) => {
+                if fits(dir.path(), room) {
+                    return Ok(dir);
+                }
+                last = Some(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("{} is too long for the browser socket path", dir.path().display()),
+                ));
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "no usable temp directory for the browser")
+    }))
+}
+
+pub(super) fn temp_dir(prefix: &str) -> std::io::Result<tempfile::TempDir> {
+    temp_dir_in(prefix, &bases())
+}
+
 pub(super) fn browser() -> Option<PathBuf> {
     BROWSERS
         .iter()
@@ -89,14 +148,8 @@ pub async fn take(
         .ok_or("screenshot needs Chrome, Chromium or Edge, and none was found on the path")?;
     let (w, h) = (size(args, "width", WIDTH), size(args, "height", HEIGHT));
     let settle = args.get("wait_ms").and_then(Value::as_u64).unwrap_or(SETTLE).min(SETTLE_MAX);
-    let dir = std::env::temp_dir().join(format!("agentbench-shot-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    }
-    let result = shoot(&browser, &url, &dir, w, h, settle, stop).await;
+    let dir = temp_dir("agentbench-shot-").map_err(|e| format!("temp directory: {e}"))?;
+    let result = shoot(&browser, &url, dir.path(), w, h, settle, stop).await;
     let media = result.and_then(|png| {
         let shown = format!("screenshot of {target}");
         if let Some(save) = args.get("save_to").and_then(Value::as_str) {
@@ -111,7 +164,7 @@ pub async fn take(
             format!("{shown} at {w}x{h}: {}", m.note.split_once(": ").map_or(&*m.note, |x| x.1));
         Ok(m)
     });
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(dir);
     media
 }
 
@@ -139,6 +192,7 @@ async fn shoot(
         .arg(format!("--virtual-time-budget={settle}"))
         .arg(format!("--screenshot={}", png.display()))
         .arg(url)
+        .env("TMPDIR", dir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?)
@@ -208,5 +262,27 @@ mod tests {
         let m = take(&ws, &args, &stop).await.unwrap();
         assert!(m.note.contains("screenshot of a.html"), "{}", m.note);
         assert_eq!(m.parts.iter().filter(|p| p["type"] == "image_url").count(), 1);
+    }
+
+    #[test]
+    fn a_long_tmpdir_is_skipped_for_a_short_one() {
+        let root = tempfile::tempdir().unwrap();
+        let long = root.path().join("x".repeat(80));
+        std::fs::create_dir_all(&long).unwrap();
+        #[cfg(unix)]
+        let short = tempfile::Builder::new().prefix("ab-").tempdir_in("/tmp").unwrap();
+        #[cfg(not(unix))]
+        let short = tempfile::tempdir().unwrap();
+        let short_path = short.path().to_path_buf();
+        if !fits(&short_path, socket_room()) {
+            return;
+        }
+        let kept = temp_dir_in("agentbench-shot-", &[long.clone(), short_path.clone()]).unwrap();
+        assert!(kept.path().starts_with(&short_path), "{}", kept.path().display());
+        assert!(fits(kept.path(), socket_room()));
+        assert!(temp_dir_in("agentbench-shot-", &[long]).is_err());
+        let gone = kept.path().to_path_buf();
+        drop(kept);
+        assert!(!gone.exists());
     }
 }

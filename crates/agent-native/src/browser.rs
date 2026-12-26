@@ -557,19 +557,13 @@ async fn launch(wanted: Option<&str>) -> Result<Live, String> {
 async fn start_own() -> Result<Live, String> {
     let chrome = screenshot::browser()
         .ok_or("browser needs Chrome, Chromium or Edge, and none was found on the path")?;
-    let dir = std::env::temp_dir().join(format!("agentbench-browser-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    // Browser profiles keep cookies and history; keep the folder to the user.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    let dir = screenshot::temp_dir("agentbench-browser-")
+        .map_err(|e| format!("temp directory: {e}"))?;
+    let live = start(&chrome, dir.path()).await;
+    if live.is_ok() {
+        let _ = dir.keep();
     }
-    let result = start(&chrome, &dir).await;
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    result
+    live
 }
 
 pub fn browser_identity(reported: &str) -> String {
@@ -685,6 +679,7 @@ async fn start(chrome: &std::path::Path, dir: &std::path::Path) -> Result<Live, 
         ])
         .arg(format!("--user-data-dir={}", dir.display()))
         .arg(format!("--window-size={WIDTH},{HEIGHT}"))
+        .env("TMPDIR", dir)
         .arg("about:blank")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
