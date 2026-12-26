@@ -2947,6 +2947,9 @@ impl Io for Silent<'_> {
     fn stop(&self) -> &tokio_util::sync::CancellationToken {
         self.0.stop()
     }
+    fn model_waiting(&self, waiting: bool) {
+        self.0.model_waiting(waiting);
+    }
     fn steer(&self) -> Option<super::Steer> {
         None
     }
@@ -3648,6 +3651,21 @@ fn calmer(effort: &str) -> Option<&'static str> {
     }
 }
 
+struct ModelWait<'a>(&'a dyn Io);
+
+impl<'a> ModelWait<'a> {
+    fn open(io: &'a dyn Io) -> ModelWait<'a> {
+        io.model_waiting(true);
+        ModelWait(io)
+    }
+}
+
+impl Drop for ModelWait<'_> {
+    fn drop(&mut self) {
+        self.0.model_waiting(false);
+    }
+}
+
 async fn attempt_once(
     model: &Model,
     session: SessionId,
@@ -3663,6 +3681,7 @@ async fn attempt_once(
     if !model.key.trim().is_empty() {
         req = req.bearer_auth(model.key.trim());
     }
+    let _wait = ModelWait::open(io);
     let resp = tokio::select! {
         _ = io.stop().cancelled() => return Err(Failure::Fatal("stopped".into())),
         r = tokio::time::timeout(patience.headers, req.send()) => match r {
@@ -4442,6 +4461,14 @@ fn unmarked(mut reply: Reply) -> Result<Reply, Failure> {
     Ok(reply)
 }
 
+fn has_tokens(delta: &Value) -> bool {
+    ["content", "reasoning_content", "reasoning", "refusal", "tool_calls"].iter().any(|key| match delta.get(key) {
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        _ => false,
+    })
+}
+
 fn take(v: &Value, reply: &mut Reply, io: &dyn Io) {
     if let Some(u) = crate::quota::usage_of(v, "", crate::quota::now()) {
         reply.usage = Some(u);
@@ -4451,6 +4478,9 @@ fn take(v: &Value, reply: &mut Reply, io: &dyn Io) {
         reply.finish = Some(reason.to_string());
     }
     let Some(delta) = v.pointer("/choices/0/delta") else { return };
+    if has_tokens(delta) {
+        io.model_waiting(false);
+    }
     if let Some(t) = delta.get("refusal").and_then(Value::as_str) {
         reply.refusal.push_str(t);
     }
@@ -4812,6 +4842,39 @@ mod tests {
 
     fn say(text: &str) -> Value {
         json!({"choices":[{"delta":{"content":text}}]})
+    }
+
+    #[tokio::test]
+    async fn a_request_with_no_tokens_yet_is_reported_as_waiting_until_the_first_one() {
+        for delta in [say("hi"), call("c1", "list_files", json!({})), json!({"choices":[{"delta":{"reasoning_content":"hm"}}]})] {
+            let io = TestIo::new(Arc::new(HangingApi));
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<Vec<u8>, String>>();
+            let stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
+            io.model_waiting(true);
+            let reading = read_stream(stream, Duration::from_secs(30), &io);
+            let feeding = async {
+                tx.send(Ok(b": keep-alive\n\ndata: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n".to_vec())).unwrap();
+                tokio::task::yield_now().await;
+                assert_eq!(*io.waits.lock().unwrap(), [true], "{delta}");
+                tx.send(Ok(format!("data: {delta}\n\ndata: [DONE]\n\n").into_bytes())).unwrap();
+                drop(tx);
+            };
+            let (reply, ()) = tokio::join!(reading, feeding);
+            let _ = reply;
+            assert_eq!(*io.waits.lock().unwrap(), [true, false], "{delta}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_way_a_request_ends_closes_its_wait() {
+        let (url, _asked) = stub(vec![vec![say("done")]]);
+        for url in [url, "http://127.0.0.1:9/v1".to_string()] {
+            let io = TestIo::new(Arc::new(HangingApi));
+            let model = Model { url, model: "m".into(), ..Default::default() };
+            let body = json!({"model":"m","messages":[]});
+            let _ = attempt_once(&model, crate::test_session(), &body, Patience::default(), &Pace::default(), &io).await;
+            assert_eq!(*io.waits.lock().unwrap(), [true, false]);
+        }
     }
 
     const DUMP: &str = "<analysis>\nthe user asked for a fix\n</analysis>\n\n<summary>\n1. fixed login\n</summary>";

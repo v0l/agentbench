@@ -171,6 +171,7 @@ pub trait Io: Send + Sync {
         None
     }
     fn steer(&self) -> Option<Steer>;
+    fn model_waiting(&self, _waiting: bool) {}
     fn parking(&self) -> bool {
         false
     }
@@ -542,6 +543,7 @@ pub struct TestIo {
     pub stop: CancellationToken,
     pub inbox: Mutex<Vec<Steer>>,
     pub answers: Mutex<Vec<String>>,
+    pub waits: Mutex<Vec<bool>>,
     pub api: Arc<dyn Api>,
 }
 
@@ -553,6 +555,7 @@ impl TestIo {
             stop: CancellationToken::new(),
             inbox: Mutex::new(Vec::new()),
             answers: Mutex::new(Vec::new()),
+            waits: Mutex::new(Vec::new()),
             api,
         }
     }
@@ -570,6 +573,12 @@ impl Io for TestIo {
     }
     fn stop(&self) -> &CancellationToken {
         &self.stop
+    }
+    fn model_waiting(&self, waiting: bool) {
+        let mut waits = self.waits.lock().unwrap();
+        if waits.last().copied().unwrap_or(false) != waiting {
+            waits.push(waiting);
+        }
     }
     fn steer(&self) -> Option<Steer> {
         let mut inbox = self.inbox.lock().unwrap();

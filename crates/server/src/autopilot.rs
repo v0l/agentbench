@@ -2071,6 +2071,9 @@ impl Autopilot {
             crate::ledger::settle_asks(store, w.issue, &crate::store::Closing::new("settled").outcome("the worker got its answer"));
             self.log(Some(w.project), Some(w.issue), &format!("#{} answered, working again", w.issue));
         }
+        if self.runner.model_wait(session.id).is_some() {
+            return;
+        }
         let stuck_ms = number(store, STUCK_MINUTES, DEFAULT_STUCK_MINUTES) as i64 * 60_000;
         let unplanned = number::<u32>(store, &format!("no_plan_{}", w.session), 0) >= crate::agent::progress::ESCALATE_AT;
         let waiting = crate::phases::provider_wait(store, session.id);
@@ -3870,6 +3873,71 @@ pub(crate) mod tests {
         }
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(r.store.session(sid).unwrap().status, SessionStatus::Stopped);
+    }
+
+    fn queueing_provider() -> (String, std::sync::mpsc::Sender<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { return };
+                let mut request = [0u8; 4096];
+                let _ = s.read(&mut request);
+                if !request.starts_with(b"POST") {
+                    let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: keep-alive\n\n");
+                if released.recv().is_err() {
+                    return;
+                }
+                let _ = s.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+            }
+        });
+        (url, release)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_worker_queued_on_the_model_server_is_neither_nudged_nor_stopped() {
+        let (url, release) = queueing_provider();
+        let model = agent_native::native::Model { url, model: "code".into(), ..Default::default() };
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("demo");
+        crate::git::testing::repo(&repo);
+        let store = Store::memory().unwrap();
+        let project = crate::projects::add(&store, &repo, None, false).unwrap();
+        let runner = Runner::new(store.clone(), vec![Box::new(crate::agent::native::Native::new(model))]);
+        let r = Rig { ap: Autopilot::new(runner), store, project: project.id, repo, boss: None, _dir: dir };
+        let a = todo(&r, "a", 0, &[]);
+        on(&r);
+        r.ap.tick();
+        let sid = r.store.workers().unwrap()[0].session;
+        for _ in agent_core::testing::polls() {
+            if r.ap.runner.model_wait(sid).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let since = r.ap.runner.model_wait(sid).expect("the request is open");
+        for hours in 1..4 {
+            r.ap.tick_at(since + hours * 3_600_000);
+        }
+        let w = r.store.workers().unwrap().remove(0);
+        assert_eq!((w.session, w.nudges), (sid, 0));
+        assert!(r.ap.runner.is_running(sid));
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing);
+
+        r.ap.runner.model_waits().insert(sid, since - 120_000);
+        release.send(()).unwrap();
+        idle(&r, sid).await;
+        assert_eq!(r.ap.runner.model_wait(sid), None);
+        let rows = agentbench_core::shown(&r.store.messages(sid, 0).unwrap());
+        let at = rows.iter().position(|m| matches!(&m.entry, Entry::Notice { text } if text == "queued on the model server for 2 minutes")).expect("the wait is recorded");
+        let reply = rows.iter().position(|m| matches!(m.entry, Entry::Assistant { .. })).expect("the reply");
+        assert!(at < reply);
+        assert!(crate::phases::phase_times(&rows, rows[reply].created_at).provider_wait_ms >= 120_000);
     }
 
     #[tokio::test]
@@ -8270,6 +8338,17 @@ pub(crate) mod tests {
             .iter()
             .flat_map(|t| t.split("UTC] check_in ").skip(1).map(|p| format!("check_in {p}")).collect::<Vec<_>>())
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_check_in_on_a_queued_worker_says_how_long_it_has_been_queued() {
+        let r = rig(LONG);
+        let (sid, _) = running_worker(&r).await;
+        let now = crate::store::now();
+        r.ap.runner.model_waits().insert(sid, now);
+        r.ap.tick_at(now + 31 * 60_000);
+        let told = check_ins(&r).await;
+        assert!(told[0].contains("- queued on the model server for 31 minutes") && !told[0].contains("slow planning"), "{}", told[0]);
     }
 
     #[tokio::test]
