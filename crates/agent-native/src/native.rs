@@ -1181,9 +1181,9 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "switch_model",
-            "Change which model you run on, from the next step on, and for the rest of this chat. Use `high` for hard \
-             reasoning, a tricky bug or a design you keep getting wrong; `low` for mechanical work like renames, \
-             formatting and reading files; `medium` for the usual. Only levels the user has set up work.",
+            "Change which model you run on, from the next step on, and for the rest of this chat. Go to a higher level for hard \
+             reasoning, a tricky bug or a design you keep getting wrong, and to a lower one for mechanical work like renames, \
+             formatting and reading files. Only the levels listed for `level` work.",
             object(
                 json!({
                     "level": { "type": "string", "enum": agentbench_core::LEVELS, "description": "low, medium or high" },
@@ -1601,6 +1601,28 @@ fn levels(base: &Model) -> Vec<&'static str> {
     agentbench_core::LEVELS.into_iter().filter(|l| base.level(l).is_some()).collect()
 }
 
+fn allowed_levels(base: &Model, session: agentbench_core::SessionId, io: &dyn Io) -> Vec<&'static str> {
+    levels(base)
+        .into_iter()
+        .filter(|level| {
+            let call = json!({ "tool": "switch_model", "args": { "level": level } });
+            io.api().call("check_guard", &call, session).map_or(true, |found| found["hit"].is_null())
+        })
+        .collect()
+}
+
+fn offer_levels(tools: &mut Value, allowed: &[&str]) {
+    let Some(list) = tools.as_array_mut() else { return };
+    if allowed.is_empty() {
+        list.retain(|t| t["function"]["name"] != "switch_model");
+    }
+    for tool in list.iter_mut().filter(|t| t["function"]["name"] == "switch_model") {
+        let level = &mut tool["function"]["parameters"]["properties"]["level"];
+        level["enum"] = json!(allowed);
+        level["description"] = json!(allowed.join(", "));
+    }
+}
+
 #[cfg(test)]
 fn offered(base: &Model, mcp: bool, supervisor: bool) -> Vec<Spec> {
     offered_in(base, mcp, supervisor, Scope::default())
@@ -1761,12 +1783,12 @@ fn current_level(base: &Model, model: &Model) -> Option<&'static str> {
         .find(|l| base.level(l).is_some_and(|m| m.model == model.model && m.url == model.url))
 }
 
-fn model_levels_section(base: &Model, model: &Model) -> String {
-    let set = levels(base);
+fn model_levels_section(base: &Model, model: &Model, allowed: &[&str]) -> String {
+    let on = current_level(base, model);
+    let set: Vec<&str> = levels(base).into_iter().filter(|l| allowed.contains(l) || Some(*l) == on).collect();
     if set.len() < 2 {
         return String::new();
     }
-    let on = current_level(base, model);
     let lines: Vec<String> = set
         .iter()
         .map(|l| {
@@ -1788,11 +1810,12 @@ fn model_levels_section(base: &Model, model: &Model) -> String {
     )
 }
 
-fn struggling_hint(base: &Model, model: &Model) -> Option<String> {
+fn struggling_hint(base: &Model, model: &Model, allowed: &[&str]) -> Option<String> {
     let set = levels(base);
+    let rank = |level: &str| set.iter().position(|l| *l == level);
     let on = current_level(base, model)?;
-    let top = set.last()?;
-    (on != *top).then(|| {
+    let top = allowed.last()?;
+    (rank(top) > rank(on)).then(|| {
         format!(
             "hint: several tool calls in a row have failed. If you are stuck, switch_model to {top} for this."
         )
@@ -2419,6 +2442,11 @@ impl Agent for Native {
             if turn.context.home { Vec::new() } else { host.languages(workspace.root()).await };
         let prompt_files = host.prompt_files(workspace.root()).await;
         let mcp_configured = prompt_files.mcp.is_some();
+        let allowed = if turn.context.supervisor {
+            Vec::new()
+        } else {
+            allowed_levels(&base, turn.context.session, io)
+        };
         let mut messages = Log::new(io, history(turn.history));
         if !messages.first().is_some_and(|m| m["role"] == "system") {
             let mut prompt = system_with(turn, &base, prompt_files, self.scope);
@@ -2427,7 +2455,7 @@ impl Agent for Native {
                 prompt.push_str(&node_section(node));
             }
             if !turn.context.supervisor {
-                prompt.push_str(&model_levels_section(&base, &model));
+                prompt.push_str(&model_levels_section(&base, &model, &allowed));
             }
             let mut opening = vec![json!({ "role": "system", "content": prompt })];
             if let Some(Entry::Summary { text }) = agentbench_core::since_summary(turn.history)
@@ -2458,12 +2486,13 @@ impl Agent for Native {
         } else {
             messages.prompt(None);
         }
-        let tools = tool_list(
+        let mut tools = tool_list(
             &base,
             mcp_configured,
             turn.context.supervisor,
             self.scope,
         );
+        offer_levels(&mut tools, &allowed);
         let mut broken = still_broken(turn.history);
         io.emit(Event::Usage(serving(&model, self.patience.probe).await));
         if !turn.context.home {
@@ -2707,7 +2736,7 @@ impl Agent for Native {
                         ),
                         "switch_model" => {
                             switch(
-                                &base,
+                                Ladder { base: &base, allowed: &allowed },
                                 &mut model,
                                 chat_effort,
                                 &args,
@@ -2793,7 +2822,7 @@ impl Agent for Native {
                 failures = if result.is_err() && name != "switch_model" { failures + 1 } else { 0 };
                 let result = match result {
                     Err(e) if failures >= STRUGGLE && !nudged && !turn.context.supervisor => {
-                        match struggling_hint(&base, &model) {
+                        match struggling_hint(&base, &model, &allowed) {
                             Some(h) => {
                                 nudged = true;
                                 Err(format!("{e}\n\n{h}"))
@@ -3266,8 +3295,13 @@ pub fn set_model_args(session: agentbench_core::SessionId, level: &str) -> Value
     json!({ "id": session.to_string(), "model": level })
 }
 
+struct Ladder<'a> {
+    base: &'a Model,
+    allowed: &'a [&'static str],
+}
+
 async fn switch(
-    base: &Model,
+    ladder: Ladder<'_>,
     model: &mut Model,
     chat_effort: Option<&str>,
     args: &Value,
@@ -3275,15 +3309,15 @@ async fn switch(
     io: &dyn Io,
     probe: Duration,
 ) -> Result<String, String> {
+    let Ladder { base, allowed } = ladder;
     let name = args.get("level").and_then(Value::as_str).ok_or("missing `level`")?.trim();
-    let set = levels(base);
-    if set.is_empty() {
+    if levels(base).is_empty() {
         return Err("no model levels are set up; the user can add them under agent settings".into());
     }
     let Some(next) = base.level(name) else {
         return Err(format!(
-            "{name:?} is not available; the levels set up are: {}",
-            set.join(", ")
+            "{name:?} is not available; the levels you can use are: {}",
+            allowed.join(", ")
         ));
     };
     let name = name.to_lowercase();
@@ -5063,24 +5097,87 @@ mod tests {
     #[test]
     fn the_prompt_lists_the_levels_and_says_which_one_the_chat_is_on() {
         let base = three_levels();
-        let text = model_levels_section(&base, &base.choose("low"));
+        let text = model_levels_section(&base, &base.choose("low"), &levels(&base));
         assert!(text.starts_with("<model_levels>"), "{text}");
         assert!(text.contains("- low: tiny (you are on this one)"), "{text}");
         assert!(text.contains("- high: huge\n") || text.contains("- high: huge"), "{text}");
         assert!(!text.contains("medium: mid (you are on"), "{text}");
         assert!(text.contains("switch_model"));
-        assert_eq!(model_levels_section(&Model::default(), &Model::default()), "");
+        assert_eq!(model_levels_section(&Model::default(), &Model::default(), &[]), "");
         let one =
             Model { low: Level { model: "tiny".into(), ..Level::default() }, ..Model::default() };
-        assert_eq!(model_levels_section(&one, &one), "", "one level has nothing to switch to");
+        assert_eq!(model_levels_section(&one, &one, &levels(&one)), "", "one level has nothing to switch to");
     }
 
     #[test]
     fn a_run_of_failures_points_at_the_top_level_unless_already_there() {
         let base = three_levels();
-        let hint = struggling_hint(&base, &base.choose("low")).unwrap();
+        let hint = struggling_hint(&base, &base.choose("low"), &levels(&base)).unwrap();
         assert!(hint.contains("switch_model to high"), "{hint}");
-        assert!(struggling_hint(&base, &base.choose("high")).is_none());
+        assert!(struggling_hint(&base, &base.choose("high"), &levels(&base)).is_none());
+        assert!(struggling_hint(&base, &base.choose("high"), &["low", "medium"]).is_none(), "never down");
+    }
+
+    struct NoHigh;
+
+    impl Api for NoHigh {
+        fn call(
+            &self,
+            tool: &str,
+            args: &Value,
+            _session: agentbench_core::SessionId,
+        ) -> Result<Value, String> {
+            let high = tool == "check_guard" && args["tool"] == "switch_model" && args["args"]["level"] == "high";
+            Ok(if high { json!({ "hit": "no-high", "message": "m", "ask": false }) } else { json!({ "hit": null }) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_level_the_project_bars_is_never_offered_or_suggested() {
+        for on in ["low", "medium"] {
+            let dir = tempfile::tempdir().unwrap();
+            let bad = |id: &str| call(id, "read_file", json!({"path": "missing.txt"}));
+            let (url, asked) = stub(vec![vec![bad("c1")], vec![bad("c2")], vec![bad("c3")], vec![say("giving up")]]);
+            let mut base = three_levels();
+            base.url = url;
+            let native = Native::new(base);
+            let io = TestIo::new(Arc::new(NoHigh));
+            let c = context();
+            let turn = Turn {
+                prompt: "go",
+                files: &[],
+                cwd: dir.path(),
+                model: Some(on),
+                effort: None,
+                resume: None,
+                history: &[],
+                context: &c,
+            };
+            native.run(&turn, &io).await.unwrap();
+            let first = asked.recv().unwrap();
+            let system = first["messages"][0]["content"].as_str().unwrap();
+            assert!(system.contains("- medium: mid"), "{system}");
+            assert!(!system.contains("- high: huge"), "{system}");
+            let switch = first["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["function"]["name"] == "switch_model")
+                .unwrap();
+            assert_eq!(switch["function"]["parameters"]["properties"]["level"]["enum"], json!(["low", "medium"]));
+            assert!(!switch["function"]["description"].as_str().unwrap().contains("`high`"));
+            let third = io
+                .events()
+                .iter()
+                .filter_map(|e| match e {
+                    Event::ToolEnd { output, .. } => Some(output.clone()),
+                    _ => None,
+                })
+                .nth(2)
+                .unwrap();
+            assert!(!third.contains("switch_model to high"), "{third}");
+            assert_eq!(third.contains("switch_model to medium"), on == "low", "{on}: {third}");
+        }
     }
 
     #[tokio::test]

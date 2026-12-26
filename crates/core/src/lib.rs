@@ -1151,13 +1151,17 @@ impl Issue {
     }
 
     pub fn wanted_level(&self) -> Option<ModelLevel> {
-        self.model_level.filter(|l| *l != ModelLevel::Unknown).or_else(|| {
-            self.labels.iter().find_map(|l| {
-                let (key, value) = l.split_once(':')?;
-                key.trim().eq_ignore_ascii_case("model").then(|| ModelLevel::parse(value)).flatten()
-            })
-        })
+        wanted_level(self.model_level, &self.labels)
     }
+}
+
+pub fn wanted_level(set: Option<ModelLevel>, labels: &[String]) -> Option<ModelLevel> {
+    set.filter(|l| *l != ModelLevel::Unknown).or_else(|| {
+        labels.iter().find_map(|l| {
+            let (key, value) = l.split_once(':')?;
+            key.trim().eq_ignore_ascii_case("model").then(|| ModelLevel::parse(value)).flatten()
+        })
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -2655,6 +2655,38 @@ async fn a_session_token_files_in_its_own_project_and_nothing_else() {
 }
 
 #[tokio::test]
+async fn a_session_token_cannot_tag_an_issue_with_a_level_a_switch_model_rule_bars() {
+    let f = fixture();
+    let pid = project(&f).await;
+    let store = f.api.runner.store();
+    let tree = store.main_worktree(pid).unwrap();
+    let me = store.add_session(tree.id, "echo", "w", None, None).unwrap();
+    let mut rules = crate::guards::load(store).unwrap();
+    rules.rules.push(crate::guards::Rule {
+        id: "no-high".into(),
+        tools: vec!["switch_model".into()],
+        fields: vec!["level".into()],
+        pattern: "^high$".into(),
+        action: "refuse".into(),
+        message: "use med".into(),
+        ..Default::default()
+    });
+    crate::guards::save(store, &rules).unwrap();
+    let t = crate::scope::mint("secret", me.id);
+    let tok = Some(t.as_str());
+    let new = |level: &str| Some(json!({"project_id": pid, "title": "mine", "model_level": level}));
+    let (s, why) = call(&f.app, "POST", "/api/issues", new("high"), tok).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{why}");
+    assert!(why.to_string().contains("no-high"), "{why}");
+    let (s, i) = call(&f.app, "POST", "/api/issues", new("med"), tok).await;
+    assert_eq!(s, StatusCode::OK, "{i}");
+    let path = format!("/api/issues/{}", i["id"]);
+    assert_eq!(call(&f.app, "PATCH", &path, Some(json!({"model_level": "high"})), tok).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(store.issue(i["id"].as_i64().unwrap()).unwrap().model_level, Some(agentbench_core::ModelLevel::Med));
+    assert_eq!(call(&f.app, "PATCH", &path, Some(json!({"model_level": "high"})), T).await.0, StatusCode::OK, "the user may");
+}
+
+#[tokio::test]
 async fn a_session_token_lists_only_its_own_projects_rows() {
     let f = fixture();
     let pid = project(&f).await;

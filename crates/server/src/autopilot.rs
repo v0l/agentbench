@@ -917,6 +917,15 @@ pub fn generated_handover(store: &Store, session: &Session) -> String {
     }
 }
 
+pub(crate) fn worker_agent(store: &Store) -> String {
+    store
+        .setting(AGENT)
+        .ok()
+        .flatten()
+        .or_else(|| store.setting("autorun_agent").ok().flatten())
+        .unwrap_or_else(|| "native".into())
+}
+
 pub fn route_misbehaving_key(issue: Id) -> String {
     format!("route_misbehaving_{issue}")
 }
@@ -2714,12 +2723,7 @@ impl Autopilot {
             let project = issues.iter().find(|i| i.id == *id).map(|i| i.project_id);
             self.log_once(project, Some(*id), &format!("skipped #{id}: {}", waiting_reason(on)));
         }
-        let agent = store
-            .setting(AGENT)
-            .ok()
-            .flatten()
-            .or_else(|| store.setting("autorun_agent").ok().flatten())
-            .unwrap_or_else(|| "native".into());
+        let agent = worker_agent(store);
         if !picked.issues.is_empty() && !self.runner.agent(&agent).is_some_and(|a| a.available()) {
             self.log_once(None, None, &format!("cannot start workers: agent {agent} is not ready"));
             return;
@@ -2730,7 +2734,10 @@ impl Autopilot {
             let mut level = issue.start_level();
             let mut chosen_model: Option<String> = None;
             let moved_route = route_misbehaving(store, issue.id);
-            if moved_route && level == agentbench_core::ModelLevel::Low {
+            if moved_route
+                && level == agentbench_core::ModelLevel::Low
+                && crate::models::barred(&self.runner, &agent, issue.project_id, "med").is_none()
+            {
                 match self.runner.level_choice(&agent, issue.project_id, agentbench_core::ModelLevel::Med) {
                     Ok(c) => {
                         chosen_model = c.session;
@@ -6608,6 +6615,25 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn the_route_step_up_stays_down_when_med_is_barred() {
+        for barred in [false, true] {
+            let r = rig(LONG);
+            with_levels(&r);
+            if barred {
+                r.store.set_setting(agentbench_core::TOP_MODEL_SETTING, "code-high").unwrap();
+            }
+            let a = todo(&r, "a", 0, &[]);
+            r.store.set_setting(&route_misbehaving_key(a), "1").unwrap();
+            on(&r);
+            set_level(&r.store, r.project, Some(Automation::Ship));
+            r.ap.tick();
+            let sid = r.store.workers().unwrap()[0].session;
+            let want = if barred { "code-low" } else { "code-high" };
+            assert_eq!(r.store.session(sid).unwrap().model.as_deref(), Some(want), "barred={barred}");
+        }
+    }
+
+    #[tokio::test]
     async fn with_no_supervisor_nothing_moves_and_the_user_is_told_once() {
         let r = rig_alone(DONE);
         let a = todo(&r, "a", 0, &[]);
@@ -8639,6 +8665,32 @@ pub(crate) mod tests {
         assert!(began.elapsed() >= Duration::from_secs(1), "waited only {:?}", began.elapsed());
         assert!(err.0.contains("still running after 1s"), "{}", err.0);
         assert!(r.store.sessions().unwrap().iter().all(|s| !s.title.starts_with("takeover")));
+    }
+
+    #[test]
+    fn an_automatic_step_up_never_lands_on_a_barred_level() {
+        let r = rig(LONG);
+        let tree = r.store.main_worktree(r.project).unwrap();
+        let worker = r.store.add_session(tree.id, "echo", "w", None, None).unwrap();
+        let table = agentbench_core::ModelLevels { low: "code".into(), med: "code-high".into(), high: "code-x-high".into() };
+        r.store.update_project(r.project, &agentbench_core::ProjectPatch { model_levels: Some(table), ..Default::default() }).unwrap();
+        let level = || crate::checkin::takeover_level(&r.ap.runner, &worker);
+        assert_eq!(level(), agentbench_core::ModelLevel::Med);
+        r.store.set_setting(agentbench_core::TOP_MODEL_SETTING, "code-high").unwrap();
+        assert_eq!(level(), agentbench_core::ModelLevel::Low, "med is the top model");
+        r.store.set_setting(agentbench_core::TOP_MODEL_SETTING, "code-x-high").unwrap();
+        let mut rules = crate::guards::load(&r.store).unwrap();
+        rules.rules.push(crate::guards::Rule {
+            id: "no-med".into(),
+            tools: vec!["switch_model".into()],
+            fields: vec!["level".into()],
+            pattern: "^med$".into(),
+            action: "refuse".into(),
+            message: "no".into(),
+            ..Default::default()
+        });
+        crate::guards::save(&r.store, &rules).unwrap();
+        assert_eq!(level(), agentbench_core::ModelLevel::Low, "a rule bars med");
     }
 
     #[test]

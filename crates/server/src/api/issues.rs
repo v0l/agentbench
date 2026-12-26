@@ -108,11 +108,23 @@ pub(super) async fn issue(State(api): State<Api>, Path(id): Path<Id>) -> Reply<a
     Ok(Json(api.runner.store().issue(id)?))
 }
 
+fn grantable(api: &Api, project: Id, level: Option<agentbench_core::ModelLevel>) -> Result<(), Failure> {
+    let agent = crate::autopilot::worker_agent(api.runner.store());
+    match level.and_then(|l| crate::models::barred(&api.runner, &agent, project, l.as_str())) {
+        Some(hit) => Err(bad(hit.refusal())),
+        None => Ok(()),
+    }
+}
+
 pub(super) async fn add_issue(
     State(api): State<Api>,
+    scope: Option<axum::Extension<SessionScope>>,
     Json(new): Json<NewIssue>,
 ) -> Reply<agentbench_core::Issue> {
     crate::parking::refuse(&new.labels).map_err(bad)?;
+    if scope.is_some() {
+        grantable(&api, new.project_id, agentbench_core::wanted_level(new.model_level, &new.labels))?;
+    }
     let issue = api.runner.store().add_issue(&new)?;
     crate::work::note_estimate_later(api.runner.store(), &issue);
     changed(&api);
@@ -162,10 +174,18 @@ pub(super) async fn work_estimate(
 pub(super) async fn update_issue(
     State(api): State<Api>,
     Path(id): Path<Id>,
+    scope: Option<axum::Extension<SessionScope>>,
     Json(patch): Json<IssuePatch>,
 ) -> Reply<agentbench_core::Issue> {
     crate::parking::refuse(patch.labels.as_deref().unwrap_or_default()).map_err(bad)?;
     let before = api.runner.store().issue(id)?;
+    if scope.is_some() {
+        let wanted = agentbench_core::wanted_level(
+            patch.model_level.unwrap_or(before.model_level),
+            patch.labels.as_deref().unwrap_or(&before.labels),
+        );
+        grantable(&api, before.project_id, wanted.filter(|l| before.wanted_level() != Some(*l)))?;
+    }
     let mut issue = api.runner.store().update_issue(id, &patch)?;
     if issue.state != before.state {
         issue = moved(&api, issue).await?;

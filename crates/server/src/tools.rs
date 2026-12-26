@@ -869,6 +869,24 @@ pub fn model_note(runner: &crate::tools::Handle, project: Id, asked: Option<&str
 }
 
 impl StoreApi {
+    fn granted_bar(&self, me: &agentbench_core::Session, tool: &str, args: &Value, project: Id) -> Option<crate::guards::Hit> {
+        if !matches!(tool, "start_session" | "file_issue" | "update_issue") {
+            return None;
+        }
+        let asked = text(args, "model").filter(|m| !m.trim().is_empty()).or_else(|| {
+            let level = if tool == "start_session" {
+                self.store.issue(args.get("issue")?.as_i64()?).ok()?.wanted_level()?
+            } else {
+                let tagged = agentbench_core::wanted_level(None, &labels(args).ok()??)?;
+                let had = id(args).ok().and_then(|i| self.store.issue(i).ok()).and_then(|i| i.wanted_level());
+                Some(tagged).filter(|l| had != Some(*l))?
+            };
+            Some(level.as_str().to_string())
+        })?;
+        let agent = text(args, "agent").filter(|a| !a.trim().is_empty()).unwrap_or_else(|| me.agent.clone());
+        crate::models::barred(&self.runner.get().ok()?, &agent, project, &asked)
+    }
+
     fn on_untrusted_issue(&self, me: &agentbench_core::Session) -> bool {
         me.issue_id.and_then(|i| self.store.issue(i).ok()).is_some_and(|i| i.trust.is_untrusted())
     }
@@ -1022,6 +1040,9 @@ impl Api for StoreApi {
         if let Some(why) = self.untrusted_refusal(&me, sup, tool, args) {
             return Err(format!("refused by the trust rules: {why}"));
         }
+        if !sup && let Some(hit) = self.granted_bar(&me, tool, args, project) {
+            return Err(hit.refusal());
+        }
         if let Some(hit) = crate::guards::hit(s, tool, args) {
             if hit.ask {
                 return Err(format!("{} Ask the user with ask_user first, and only go on with their yes.", hit.refusal()));
@@ -1069,7 +1090,10 @@ impl Api for StoreApi {
                     m.insert("_untrusted".into(), json!(if self.on_untrusted_issue(&me) { "yes" } else { "no" }));
                 }
                 let device = call.get("command").and_then(Value::as_str).filter(|_| tool == "bash").and_then(|c| crate::devices::guard_hit(s, &me, c));
-                match crate::guards::hit(s, &tool, &call).or(device).or_else(|| self.restart_hit(&me, &tool, &call)) {
+                let bar = call.get("level").and_then(Value::as_str).filter(|_| tool == "switch_model").and_then(|level| {
+                    crate::models::barred(&self.runner.get().ok()?, &me.agent, me.project_id, level)
+                });
+                match bar.or_else(|| crate::guards::hit(s, &tool, &call)).or(device).or_else(|| self.restart_hit(&me, &tool, &call)) {
                     Some(h) => json!({ "hit": h.id, "ask": h.ask, "message": h.message }),
                     None => json!({ "hit": null }),
                 }
@@ -1919,7 +1943,7 @@ impl Api for StoreApi {
                     "escalate" => {
                         let why = text(args, "text").unwrap_or_default();
                         let brief = format!("Why the supervisor escalated: {}\n\n{}", why.trim(), crate::autopilot::last_reply(s, worker.id));
-                        let takeover = crate::checkin::Takeover { level: crate::checkin::takeover_level(s), why: "the supervisor chose to escalate it" };
+                        let takeover = crate::checkin::Takeover { level: crate::checkin::takeover_level(&runner, &worker), why: "the supervisor chose to escalate it" };
                         let taken = crate::checkin::escalate(&runner, &worker, &brief, &takeover).map_err(|e| e.0)?;
                         let _ = s.log_autopilot(Some(worker.project_id), worker.issue_id, &format!("session {}: escalated to the {} level in session {}", worker.id, takeover.level.as_str(), taken.id));
                         json!({ "checked_in": worker.id, "action": "escalate", "takeover": taken.id, "level": takeover.level.as_str(), "model": taken.model })
@@ -1956,6 +1980,17 @@ impl Api for StoreApi {
                     ));
                 }
                 let model = text(args, "model").filter(|m| !m.trim().is_empty()).ok_or("missing `model`")?;
+                runner.preview(&other, &model)?;
+                if !sup && let Some(hit) = crate::models::rule_bar(&runner, &other.agent, other.project_id, &model) {
+                    return Err(hit.refusal());
+                }
+                let force = sup && args.get("force").and_then(Value::as_bool).unwrap_or(false);
+                if !force && let Some(hit) = crate::models::top_bar(&runner, &other.agent, other.project_id, &model) {
+                    return Err(format!(
+                        "refused: {}, so nothing moves onto it without an explicit yes from the supervisor, with force: true.",
+                        hit.message
+                    ));
+                }
                 let (changed, choice) = runner.set_session_model(other.id, &model)?;
                 if let Some(effort) = text(args, "effort").filter(|e| !e.trim().is_empty()) {
                     let effort = effort.trim().to_lowercase();
@@ -1965,16 +2000,6 @@ impl Api for StoreApi {
                     runner.store().set_effort(other.id, Some(effort.as_str())).map_err(|e| e.0)?;
                 }
                 let changed = runner.store().session(changed.id).map_err(|e| e.0)?;
-                let top = crate::models::top_model(s, other.project_id);
-                let note = crate::models::cost_note(&top, &choice.model);
-                let moved_on = !note.is_empty();
-                let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
-                if moved_on && !force {
-                    return Err(format!(
-                        "refused: {} is the most expensive model here, so nothing moves onto it without an explicit yes. Pass force: true to move it on anyway.",
-                        choice.model
-                    ));
-                }
                 json!({
                     "session": changed.id,
                     "asked": choice.asked,
@@ -1983,7 +2008,7 @@ impl Api for StoreApi {
                     "effort": changed.effort,
                     "status": changed.status,
                     "running": runner.is_running(changed.id),
-                    "note": if moved_on { note } else { String::new() },
+                    "note": crate::models::cost_note(&crate::models::top_model(s, other.project_id), &choice.model),
                 })
             }
             "list_models" => {
@@ -3686,6 +3711,95 @@ mod tests {
         let high = api.call("set_model", &agent_native::native::set_model_args(b.worker, "high"), b.worker).unwrap();
         assert_eq!(high["model"], "code-x-high");
         assert_eq!(b.s.session(b.worker).unwrap().model.as_deref(), Some("code-x-high"));
+    }
+
+    fn bar_switching_to_high(b: &Boss) {
+        let mut rules = crate::guards::load(&b.s).unwrap();
+        rules.rules.push(crate::guards::Rule {
+            id: "no-high".into(),
+            tools: vec!["switch_model".into()],
+            fields: vec!["level".into()],
+            pattern: "^high$".into(),
+            action: "refuse".into(),
+            message: "use med".into(),
+            ..Default::default()
+        });
+        crate::guards::save(&b.s, &rules).unwrap();
+    }
+
+    #[test]
+    fn a_switch_model_guard_rule_refuses_the_level_and_its_model_however_it_is_asked() {
+        let b = boss();
+        let (api, _runner) = with_runner(&b, base_model());
+        bar_switching_to_high(&b);
+        let worker = b.worker.to_string();
+        for (who, call) in [
+            (b.worker, agent_native::native::set_model_args(b.worker, "high")),
+            (b.worker, json!({"id": worker, "model": "High"})),
+            (b.worker, json!({"id": worker, "model": "code-x-high", "force": true})),
+        ] {
+            let why = api.call("set_model", &call, who).expect_err(&call.to_string());
+            assert!(why.contains("no-high"), "{why}");
+            assert_eq!(b.s.session(b.worker).unwrap().model, None, "{call}");
+        }
+        let med = api.call("set_model", &json!({"id": worker, "model": "med"}), b.worker).unwrap();
+        assert_eq!(med["model"], "code-med");
+        let ask = |level: &str| api.call("check_guard", &json!({"tool": "switch_model", "args": {"level": level}}), b.worker).unwrap();
+        assert_eq!(ask("high")["hit"], "no-high");
+        assert!(ask("medium")["hit"].is_null());
+        assert!(ask("low")["hit"].is_null());
+    }
+
+    #[test]
+    fn a_level_that_resolves_to_a_barred_model_is_refused_too() {
+        let b = boss();
+        let mut base = base_model();
+        base.medium.model = "code-x-high".into();
+        let (api, _runner) = with_runner(&b, base);
+        bar_switching_to_high(&b);
+        let why = api.call("set_model", &agent_native::native::set_model_args(b.worker, "medium"), b.worker).unwrap_err();
+        assert!(why.contains("no-high"), "{why}");
+        assert_eq!(b.s.session(b.worker).unwrap().model, None);
+    }
+
+    #[test]
+    fn a_top_model_refusal_stores_nothing_and_a_worker_cannot_force_it() {
+        let b = boss();
+        let (api, _runner) = with_runner(&b, base_model());
+        b.s.set_setting(agentbench_core::TOP_MODEL_SETTING, "code-x-high").unwrap();
+        let worker = b.worker.to_string();
+        for (who, force) in [(b.boss, false), (b.worker, false), (b.worker, true)] {
+            let why = api.call("set_model", &json!({"id": worker, "model": "high", "force": force}), who).unwrap_err();
+            assert!(why.contains("most expensive"), "{why}");
+            assert_eq!(b.s.session(b.worker).unwrap().model, None, "force={force}");
+        }
+        let ask = api.call("check_guard", &json!({"tool": "switch_model", "args": {"level": "high"}}), b.worker).unwrap();
+        assert_eq!(ask["hit"], "top-model");
+        api.call("set_model", &json!({"id": worker, "model": "high", "force": true}), b.boss).unwrap();
+        assert_eq!(b.s.session(b.worker).unwrap().model.as_deref(), Some("code-x-high"));
+    }
+
+    #[test]
+    fn a_worker_cannot_start_a_session_on_a_barred_level() {
+        let b = boss();
+        let (api, _runner) = with_runner(&b, base_model());
+        bar_switching_to_high(&b);
+        let before = b.s.sessions().unwrap().len();
+        for model in ["high", "code-x-high"] {
+            let why = api.call("start_session", &json!({"prompt": "go", "model": model, "force": true}), b.worker).unwrap_err();
+            assert!(why.contains("no-high"), "{why}");
+        }
+        for call in [json!({"title": "t", "model": "high"}), json!({"title": "t", "labels": ["model:high"]})] {
+            let why = api.call("file_issue", &call, b.worker).unwrap_err();
+            assert!(why.contains("no-high"), "{call}: {why}");
+        }
+        let why = api.call("update_issue", &json!({"id": b.issue, "labels": ["model:high"]}), b.worker).unwrap_err();
+        assert!(why.contains("no-high"), "{why}");
+        crate::guards::save(&b.s, &Default::default()).unwrap();
+        b.s.set_setting(agentbench_core::TOP_MODEL_SETTING, "code-x-high").unwrap();
+        let why = api.call("start_session", &json!({"prompt": "go", "model": "high", "force": true}), b.worker).unwrap_err();
+        assert!(why.contains("top-model"), "a worker cannot force it: {why}");
+        assert_eq!(b.s.sessions().unwrap().len(), before);
     }
 
     #[test]

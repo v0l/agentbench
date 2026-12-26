@@ -401,11 +401,15 @@ pub fn escalate(runner: &Runner, session: &Session, brief: &str, takeover: &Take
     Ok(new)
 }
 
-pub(crate) fn takeover_level(store: &Store) -> agentbench_core::ModelLevel {
+pub(crate) fn takeover_level(runner: &Runner, session: &Session) -> agentbench_core::ModelLevel {
     use agentbench_core::ModelLevel;
-    match store.setting(autopilot::ESCALATE_LEVEL).ok().flatten().as_deref().and_then(ModelLevel::parse) {
+    let wanted = match runner.store().setting(autopilot::ESCALATE_LEVEL).ok().flatten().as_deref().and_then(ModelLevel::parse) {
         Some(ModelLevel::Low) => ModelLevel::Low,
         _ => ModelLevel::Med,
+    };
+    match crate::models::barred(runner, &session.agent, session.project_id, wanted.as_str()) {
+        Some(_) => ModelLevel::Low,
+        None => wanted,
     }
 }
 
@@ -420,7 +424,7 @@ impl Autopilot {
             followup.trim(),
             tried.join("\n")
         );
-        let level = takeover_level(store);
+        let level = takeover_level(&self.runner, session);
         let why = format!("the setting {} is on and the judge asked for a second follow-up", autopilot::ESCALATE_AFTER_REWORK);
         match escalate(&self.runner, session, &brief, &Takeover { level, why: &why }) {
             Ok(new) => {
@@ -556,7 +560,7 @@ impl Autopilot {
             })
             .unwrap_or(session.created_at);
         let escalating = stuck && !fresh.is_empty() && flag(store, autopilot::AUTO_ESCALATE);
-        let level = takeover_level(store);
+        let level = takeover_level(&self.runner, session);
         let note = if escalating {
             format!("Auto-escalate is on (setting {}): the session was stopped and a takeover started on the {} level because it was stuck: {}.", autopilot::AUTO_ESCALATE, level.as_str(), reasons.join("; "))
         } else {

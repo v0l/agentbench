@@ -50,6 +50,36 @@ pub fn cost_note(top: &str, model: &str) -> String {
     format!("note: {model} is the most expensive model here; the project's top model, so nothing starts or moves onto it without an explicit yes")
 }
 
+fn models_of(runner: &Runner, agent: &str, project: Id, asked: &str) -> Vec<String> {
+    let Some(word) = agentbench_core::level_word(asked) else { return vec![asked.trim().to_string()] };
+    let own = crate::providers::subscription_kind(agent).is_none().then(|| {
+        runner.base.lock().unwrap_or_else(|e| e.into_inner()).model.as_ref()?.level(word).map(|m| m.model)
+    });
+    runner.concrete(agent, project, word).into_iter().chain(own.flatten()).filter(|m| !m.is_empty()).collect()
+}
+
+pub fn rule_bar(runner: &Runner, agent: &str, project: Id, asked: &str) -> Option<crate::guards::Hit> {
+    let models = |name: &str| models_of(runner, agent, project, name);
+    let floor = models("low");
+    let wanted = models(asked);
+    let level = agentbench_core::level_word(asked);
+    [("low", &["low"][..]), ("medium", &["medium", "med"]), ("high", &["high"])]
+        .into_iter()
+        .filter(|(word, _)| level == Some(*word) || models(word).iter().any(|m| wanted.contains(m) && !floor.contains(m)))
+        .flat_map(|(_, spellings)| spellings.iter())
+        .find_map(|name| crate::guards::hit(runner.store(), "switch_model", &serde_json::json!({ "level": name })))
+}
+
+pub fn top_bar(runner: &Runner, agent: &str, project: Id, asked: &str) -> Option<crate::guards::Hit> {
+    let top = top_model(runner.store(), project);
+    let model = models_of(runner, agent, project, asked).into_iter().find(|m| !cost_note(&top, m).is_empty())?;
+    Some(crate::guards::Hit { id: "top-model".into(), ask: false, message: format!("{model} is the most expensive model here") })
+}
+
+pub fn barred(runner: &Runner, agent: &str, project: Id, asked: &str) -> Option<crate::guards::Hit> {
+    rule_bar(runner, agent, project, asked).or_else(|| top_bar(runner, agent, project, asked))
+}
+
 pub fn table(runner: &Runner, agent: &str, project: Id) -> ModelTable {
     let now = crate::store::now();
     let default = runner.agent_default(agent);
