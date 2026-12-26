@@ -7,6 +7,7 @@ use agentbench_core::{
     Project, ProjectPatch, Risky, SessionId,
 };
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// Most sessions of a project that may be busy at once before an agent is refused another.
@@ -813,15 +814,149 @@ impl StoreApi {
             "_brief": self.brief_of(me),
             "_untrusted": if self.on_untrusted_issue(me) { "yes" } else { "no" },
         });
-        crate::guards::hit(&self.store, "bash", &call)
+        let guard = crate::guards::hit(&self.store, "bash", &call);
+        self.main_checkout_hit(me, "bash", &call)
+            .or(guard)
             .or_else(|| crate::devices::guard_hit(&self.store, me, command))
             .or_else(|| self.restart_hit(me, "bash", &call))
+    }
+
+    /// A session that runs in its own worktree may not write in its project's main checkout: an
+    /// edit there leaves the checkout dirty and blocks every merge. A session whose own worktree
+    /// is the main checkout, or whose own worktree is gone, is left alone.
+    fn main_checkout_hit(&self, me: &agentbench_core::Session, tool: &str, args: &Value) -> Option<crate::guards::Hit> {
+        let own = self.store.worktree(me.worktree_id).ok()?;
+        if own.main || own.missing {
+            return None;
+        }
+        let main = self.store.main_worktree(own.project_id).ok()?;
+        if same(Path::new(&own.path), Path::new(&main.path)) {
+            return None;
+        }
+        let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
+        if tool == "bash" && command.contains("--dry-run") {
+            return None;
+        }
+        let touched = if tool == "bash" {
+            bash_touches_main(command, &own.path, &main.path)
+        } else {
+            file_tool_touches_main(tool, args, &own.path, &main.path)
+        };
+        touched.then(|| crate::guards::Hit {
+            ask: false,
+            id: "own-worktree".into(),
+            message: format!(
+                "this session's own worktree is {}, so it never writes in {} (the project's main checkout): edits there leave it dirty and block merges. Work in {}, or ask the supervisor to change the main checkout.",
+                own.path, main.path, own.path
+            ),
+        })
     }
 }
 
 static RESTART: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(r"(?i)\bsystemctl\b[^\n;&|]*\b(restart|stop|kill|try-restart|reload-or-restart)\b[^\n;&|]*\bagentbench\b|\b(pkill|killall)\b[^\n;&|]*\bagentbench").unwrap()
 });
+
+const WRITE_TOOLS: [&str; 4] = ["write_file", "edit_file", "replace_in_files", "save_file"];
+const PATH_KEYS: [&str; 4] = ["path", "file_path", "filePath", "file"];
+const DEST_KEYS: [&str; 3] = ["to", "dest", "destination"];
+
+fn canonical_prefix(path: &Path) -> PathBuf {
+    let mut unresolved = Vec::new();
+    let mut cur = path;
+    loop {
+        if let Ok(real) = cur.canonicalize() {
+            let mut out = real;
+            for part in unresolved.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                unresolved.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    canonical_prefix(a) == canonical_prefix(b)
+}
+
+fn inside_main(path: &str, base: &Path, main: &Path) -> bool {
+    if path.trim().is_empty() {
+        return false;
+    }
+    let raw = Path::new(path);
+    let full = if raw.is_absolute() { raw.to_path_buf() } else { base.join(raw) };
+    canonical_prefix(&full).starts_with(canonical_prefix(main))
+}
+
+fn file_tool_touches_main(tool: &str, args: &Value, own: &str, main: &str) -> bool {
+    if !WRITE_TOOLS.contains(&tool) {
+        return false;
+    }
+    let (own, main) = (Path::new(own), Path::new(main));
+    let keys: &[&str] = if tool == "save_file" { &DEST_KEYS } else { &PATH_KEYS };
+    let mut paths: Vec<String> = keys
+        .iter()
+        .filter_map(|k| args.get(*k).and_then(Value::as_str).map(str::to_string))
+        .collect();
+    if let Some(files) = args.get("files").and_then(Value::as_array) {
+        for f in files {
+            for k in PATH_KEYS {
+                if let Some(s) = f.get(k).and_then(Value::as_str) {
+                    paths.push(s.to_string());
+                }
+            }
+        }
+    }
+    paths.iter().any(|p| inside_main(p, own, main))
+}
+
+fn bash_touches_main(command: &str, own: &str, main: &str) -> bool {
+    let text = expand_home(command);
+    let (trimmed, own_prefix) = (main.trim_end_matches('/'), own.trim_end_matches('/'));
+    if !(text.contains(trimmed) || cd_into_main(&text, trimmed, own_prefix)) {
+        return false;
+    }
+    WRITE_MARKS.iter().any(|m| text.contains(m)) || git_write(&text) || build(&text)
+}
+
+fn expand_home(text: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    if home.is_empty() { text.to_string() } else { text.replace("~/", &format!("{home}/")) }
+}
+
+fn cd_into_main(text: &str, main: &str, own: &str) -> bool {
+    let cd = regex::Regex::new(r#"(?i)\bcd\s+(?:'([^']*)'|\"([^\"]*)\"|(\S+))"#).unwrap();
+    cd.captures_iter(text).any(|c| {
+        let target = c.get(1).or(c.get(2)).or(c.get(3)).map_or("", |m| m.as_str());
+        let full = if target.starts_with('/') { target.to_string() } else { format!("{own}/{target}") };
+        canonical_prefix(Path::new(&full)).starts_with(canonical_prefix(Path::new(main)))
+    })
+}
+
+const WRITE_MARKS: [&str; 9] = [">", "sed -i", "tee ", "mv ", "cp ", "rm ", "touch ", "mkdir ", "git apply"];
+
+fn git_write(text: &str) -> bool {
+    let write = regex::Regex::new(
+        r"(?i)\bgit\b[^;&|\n]*\b(commit|merge|rebase|cherry-pick|am|apply|checkout|switch|reset|clean|stash|pull|add|rm|mv|restore|tag|branch\s+-[dD])\b",
+    )
+    .unwrap();
+    write.is_match(text)
+}
+
+fn build(text: &str) -> bool {
+    let build = regex::Regex::new(
+        r"(?i)\b(cargo\s+(build|test|install|run|check|clippy|fmt|doc)|make|cmake|ninja|bun\s+(install|run|build|test)|npm\s+(install|run|ci)|pnpm\s+(install|build|test)|gradle|gradlew|mvn|tsc|webpack)\b",
+    )
+    .unwrap();
+    build.is_match(text)
+}
 
 fn describe(tool: &str, args: &Value) -> String {
     let verb = match tool {
@@ -1051,6 +1186,9 @@ impl Api for StoreApi {
         if !sup && let Some(field) = typed.filter(|f| text(args, f).is_some_and(|t| agentbench_core::parse_slash(&t).is_some())) {
             return Err(format!("refused: `{field}` is a slash command, which only the user types; write it as a sentence"));
         }
+        if let Some(hit) = self.main_checkout_hit(&me, tool, args) {
+            return Err(hit.refusal());
+        }
         if let Some(hit) = crate::guards::hit(s, tool, args) {
             if hit.ask {
                 return Err(format!("{} Ask the user with ask_user first, and only go on with their yes.", hit.refusal()));
@@ -1101,7 +1239,7 @@ impl Api for StoreApi {
                 let bar = call.get("level").and_then(Value::as_str).filter(|_| tool == "switch_model").and_then(|level| {
                     crate::models::barred(&self.runner.get().ok()?, &me.agent, me.project_id, level)
                 });
-                match bar.or_else(|| crate::guards::hit(s, &tool, &call)).or(device).or_else(|| self.restart_hit(&me, &tool, &call)) {
+                match self.main_checkout_hit(&me, &tool, &call).or_else(|| bar.clone()).or_else(|| crate::guards::hit(s, &tool, &call)).or(device).or_else(|| self.restart_hit(&me, &tool, &call)) {
                     Some(h) => json!({ "hit": h.id, "ask": h.ask, "message": h.message }),
                     None => json!({ "hit": null }),
                 }
@@ -2735,6 +2873,102 @@ mod tests {
     fn a_worker_on_a_trusted_issue_may_still_update_it() {
         let b = boss();
         b.api.call("update_issue", &json!({"id": b.issue, "state": "doing"}), b.worker).unwrap();
+    }
+
+    struct Trees {
+        s: Store,
+        api: StoreApi,
+        main: String,
+        tree: String,
+        worker: SessionId,
+        in_main: SessionId,
+        _dir: tempfile::TempDir,
+    }
+
+    fn trees() -> Trees {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::memory().unwrap();
+        let main = dir.path().join("tvbench");
+        let tree = dir.path().join(".worktrees/tvbench/tvbench-issue-3703");
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        let (main_s, tree_s) = (main.to_string_lossy().into_owned(), tree.to_string_lossy().into_owned());
+        let p = s.add_project("tvbench", &main_s, Some("main"), None).unwrap();
+        s.sync_worktrees(
+            p.id,
+            &[
+                crate::store::SeenTree { path: main_s.clone(), branch: Some("main".into()), head: None, main: true },
+                crate::store::SeenTree { path: tree_s.clone(), branch: Some("issue-3703".into()), head: None, main: false },
+            ],
+            None,
+        )
+        .unwrap();
+        let own = s.worktrees(Some(p.id)).unwrap().into_iter().find(|w| w.path == tree_s).unwrap();
+        let worker = s.add_session(own.id, "native", "w", None, None).unwrap();
+        let in_main = s.add_session(s.main_worktree(p.id).unwrap().id, "native", "boss", None, None).unwrap();
+        Trees { api: StoreApi::new(s.clone()), s, main: main_s, tree: tree_s, worker: worker.id, in_main: in_main.id, _dir: dir }
+    }
+
+    #[test]
+    fn a_session_with_its_own_worktree_may_not_edit_the_main_checkout() {
+        let t = trees();
+        let file = format!("{}/src/lib.rs", t.main);
+        for (tool, args) in [
+            ("edit_file", json!({"path": file})),
+            ("write_file", json!({"path": file, "content": "x"})),
+            ("replace_in_files", json!({"path": t.main, "pattern": "a", "replacement": "b"})),
+            ("save_file", json!({"from": "/tmp/a", "to": file})),
+            ("edit_file", json!({"files": [{"path": file}]})),
+        ] {
+            let err = t.api.call(tool, &args, t.worker).unwrap_err();
+            assert!(err.contains("own-worktree") && err.contains(&t.tree), "{tool}: {err}");
+            let found = t.api.call("check_guard", &json!({"tool": tool, "args": args}), t.worker).unwrap();
+            assert_eq!(found["hit"], "own-worktree", "{tool}: {found}");
+        }
+        let own_file = format!("{}/src/lib.rs", t.tree);
+        t.api.call("check_guard", &json!({"tool": "edit_file", "args": {"path": own_file}}), t.worker).unwrap();
+        let found = t.api.call("check_guard", &json!({"tool": "edit_file", "args": {"path": own_file}}), t.worker).unwrap();
+        assert!(found["hit"].is_null(), "its own worktree is its own: {found}");
+        let same = t.api.call("check_guard", &json!({"tool": "edit_file", "args": {"path": format!("{}/src/lib.rs", t.main)}}), t.in_main);
+        assert!(same.unwrap()["hit"].is_null(), "a session that works in the main checkout keeps doing so");
+        let sibling = format!("{}-old/src/lib.rs", t.main);
+        let found = t.api.call("check_guard", &json!({"tool": "edit_file", "args": {"path": sibling}}), t.worker).unwrap();
+        assert!(found["hit"].is_null(), "a name that only starts the same: {found}");
+        let _ = &t.s;
+    }
+
+    #[test]
+    fn a_session_with_its_own_worktree_may_not_bash_write_in_the_main_checkout() {
+        let t = trees();
+        let m = &t.main;
+        for cmd in [
+            format!("cd {m} && cargo build"),
+            format!("cargo test --manifest-path {m}/Cargo.toml"),
+            format!("echo x > {m}/a.rs"),
+            format!("sed -i 's/a/b/' {m}/a.rs"),
+            format!("git -C {m} commit -am wip"),
+            format!("git -C {m} checkout -- ."),
+            format!("rm -rf {m}/target"),
+        ] {
+            let hit = t.api.bash_hit(&t.s.session(t.worker).unwrap(), &cmd);
+            assert!(hit.is_some(), "{cmd} was not refused");
+            let hit = hit.unwrap();
+            assert!(hit.id == "own-worktree" && hit.message.contains(&t.tree), "{cmd}: {}", hit.message);
+            let found = t.api.call("check_guard", &json!({"tool": "bash", "args": {"command": cmd}}), t.worker).unwrap();
+            assert_eq!(found["hit"], "own-worktree", "{cmd}: {found}");
+        }
+        for cmd in [
+            format!("git -C {m} status"),
+            format!("git -C {m} diff --stat"),
+            "cargo test".to_string(),
+            format!("head -30 {m}/Cargo.toml"),
+            "cd /tmp && cargo build".to_string(),
+        ] {
+            let hit = t.api.bash_hit(&t.s.session(t.worker).unwrap(), &cmd);
+            assert!(hit.is_none(), "{cmd} was refused: {:?}", hit.map(|h| h.message));
+        }
+        let main_only = t.api.bash_hit(&t.s.session(t.in_main).unwrap(), &format!("cd {m} && cargo build"));
+        assert!(main_only.is_none(), "the session in the main checkout keeps working there");
     }
 
     #[test]
