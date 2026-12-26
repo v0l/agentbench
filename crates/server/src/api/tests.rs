@@ -152,7 +152,7 @@ fn fixture_on(store: Store) -> Fixture {
             ],
         ),
         token: "secret".into(),
-        model: None,
+
         engines: test_engines(),
     };
     Fixture { app: router(api.clone()), api, _dir: dir, repo: repo_path }
@@ -926,9 +926,8 @@ async fn the_title_model_is_set_live_and_its_key_never_read_back() {
 #[tokio::test]
 async fn the_agentbench_model_is_set_live_and_its_key_never_read_back() {
     let f = fixture();
-    let shared = crate::agent::native::Shared::new(crate::agent::native::Model::default());
-    let api = Api { model: Some(shared.clone()), ..f.api.clone() };
-    let app = router(api);
+    let shared = f.api.runner.shared_model().clone();
+    let app = router(f.api.clone());
     let (s, m) = call(&app, "GET", "/api/settings/model", None, T).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(m["has_key"], false);
@@ -957,6 +956,37 @@ async fn the_agentbench_model_is_set_live_and_its_key_never_read_back() {
     assert_eq!(shared.get().model, "other");
     let saved = f.api.runner.store().setting("model").unwrap().unwrap();
     assert!(saved.contains("\"other\""));
+}
+
+#[tokio::test]
+async fn a_saved_model_setting_reaches_a_session_started_right_after_the_save() {
+    let f = fixture();
+    let pid = project(&f).await;
+    let put = json!({
+        "url": "http://10.0.0.5:8001/v1",
+        "model": "code",
+        "key": "sk-1",
+        "has_key": false,
+        "low": {"model": "tiny-low", "effort": "low"},
+        "medium": {"model": "code-med", "effort": "medium"},
+        "high": {"model": "code-high", "effort": "high"}
+    });
+    let (s, _) = call(&f.app, "PUT", "/api/settings/model", Some(put), T).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, sess) = call(
+        &f.app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"project_id": pid, "agent": "native", "place": {"kind": "main"}, "model": "low"})),
+        T,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{sess}");
+    assert_eq!(sess["model"].as_str(), Some("low"));
+    assert_eq!(sess["effort"].as_str(), Some("low"));
+    let (_, table) = call(&f.app, "GET", &format!("/api/model-table?project={pid}"), None, T).await;
+    let low = table["rows"].as_array().unwrap().iter().find(|r| r["level"] == "low").unwrap();
+    assert_eq!(low["model"].as_str(), Some("tiny-low"));
 }
 
 #[tokio::test]
@@ -995,9 +1025,8 @@ async fn always_allow_for_other_projects_can_be_read_and_taken_back() {
 #[tokio::test]
 async fn the_model_levels_are_saved_and_a_level_key_is_never_read_back_or_borrowed() {
     let f = fixture();
-    let shared = crate::agent::native::Shared::new(crate::agent::native::Model::default());
-    let api = Api { model: Some(shared.clone()), ..f.api.clone() };
-    let app = router(api);
+    let shared = f.api.runner.shared_model().clone();
+    let app = router(f.api.clone());
     let put = |body: serde_json::Value| {
         let app = app.clone();
         async move { call(&app, "PUT", "/api/settings/model", Some(body), T).await }
@@ -1655,7 +1684,7 @@ async fn a_busy_worktree_cannot_be_removed() {
         home: f.api.home.clone(),
         runner: Runner::new(f.api.runner.store().clone(), vec![Box::new(slow)]),
         token: "secret".into(),
-        model: None,
+
         engines: test_engines(),
     };
     let app = router(api.clone());

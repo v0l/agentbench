@@ -487,8 +487,8 @@ async fn serve_inner(
         runner = runner.with_titles(titles);
     }
     *runner.base.lock().unwrap_or_else(|e| e.into_inner()) =
-        runner::Base { url: local_url(listen), token: token.clone(), listen: Some(listen), tls: secure.is_some(), model: model.as_ref().map(|m| m.get()) };
-    let api = api::Api { runner, token, model, engines, overview: Default::default(), home: dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")) };
+        runner::Base { url: local_url(listen), token: token.clone(), listen: Some(listen), tls: secure.is_some() };
+    let api = api::Api { runner, token, engines, overview: Default::default(), home: dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")) };
     let owner = ownership.disabled().is_none();
     web_search::spawn_alerts(api.runner.store().clone());
     api.runner.resume(&stale);
@@ -500,7 +500,7 @@ async fn serve_inner(
         autopilot::spawn(api.runner.clone());
         spawn_store_upkeep(api.runner.store().clone());
         api.runner.watch_nodes();
-        if let Some(m) = api.model.clone() {
+        if let Some(m) = api.runner.native_model() {
             quota::spawn_poll(api.runner.clone(), m);
         }
         github::spawn(api.runner.clone());

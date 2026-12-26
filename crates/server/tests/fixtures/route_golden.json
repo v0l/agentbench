@@ -1116,9 +1116,45 @@
   "GET /api/settings/model": {
     "content_type": "application/json",
     "shape": {
-      "error": "string"
+      "compact_at": "number",
+      "context_stop_share": "number",
+      "context_warn_share": "number",
+      "cycle_share_pct": "number",
+      "degenerate_completions": "number",
+      "effort": "string",
+      "fold_at": "number",
+      "fold_idle_secs": "number",
+      "fold_keep": "number",
+      "has_key": "bool",
+      "high": {
+        "effort": "string",
+        "has_key": "bool",
+        "key": "string",
+        "model": "string",
+        "url": "string"
+      },
+      "key": "string",
+      "low": {
+        "effort": "string",
+        "has_key": "bool",
+        "key": "string",
+        "model": "string",
+        "url": "string"
+      },
+      "max_tokens": "number",
+      "medium": {
+        "effort": "string",
+        "has_key": "bool",
+        "key": "string",
+        "model": "string",
+        "url": "string"
+      },
+      "model": "string",
+      "slow_secs": "number",
+      "steps": "number",
+      "url": "string"
     },
-    "status": 400
+    "status": 200
   },
   "GET /api/settings/restart": {
     "content_type": "application/json",

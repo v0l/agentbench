@@ -149,7 +149,6 @@ fn world() -> World {
         home: Default::default(),
         runner: runner.clone(),
         token: TOKEN.into(),
-        model: None,
         engines: engines(dir.path()),
     };
     World { ap: Autopilot::new(runner), api, project_ids, _dir: dir, _links: links }

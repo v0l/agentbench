@@ -22,7 +22,6 @@ pub fn set_paused(store: &crate::store::Store, id: agentbench_core::SessionId, u
 
 
 pub async fn poll_once(runner: &crate::runner::Runner, model: &Model) {
-    runner.quotas.set_base(model);
     runner.quotas.set_start_model(
         &model.level("medium").map_or_else(|| model.model.clone(), |m| m.model),
     );

@@ -139,6 +139,10 @@ impl Titles {
         self.main.get()
     }
 
+    pub fn shared(&self) -> Shared {
+        self.main.clone()
+    }
+
     pub fn target(&self) -> Option<Target> {
         self.config().resolve(&self.main.get())
     }

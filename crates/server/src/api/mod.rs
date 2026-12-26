@@ -58,7 +58,6 @@ const LONG_POLL: Duration = Duration::from_secs(25);
 pub struct Api {
     pub runner: Runner,
     pub token: String,
-    pub model: Option<crate::agent::native::Shared>,
     pub engines: crate::engine::Engines,
     pub overview: std::sync::Arc<tokio::sync::Mutex<OverviewCache>>,
     pub home: std::path::PathBuf,

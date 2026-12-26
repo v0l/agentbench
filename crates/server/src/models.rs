@@ -53,7 +53,7 @@ pub fn cost_note(top: &str, model: &str) -> String {
 fn models_of(runner: &Runner, agent: &str, project: Id, asked: &str) -> Vec<String> {
     let Some(word) = agentbench_core::level_word(asked) else { return vec![asked.trim().to_string()] };
     let own = crate::providers::subscription_kind(agent).is_none().then(|| {
-        runner.base.lock().unwrap_or_else(|e| e.into_inner()).model.as_ref()?.level(word).map(|m| m.model)
+        runner.model().level(word).map(|m| m.model)
     });
     runner.concrete(agent, project, word).into_iter().chain(own.flatten()).filter(|m| !m.is_empty()).collect()
 }
@@ -101,8 +101,8 @@ pub fn table(runner: &Runner, agent: &str, project: Id) -> ModelTable {
                     (!named.is_empty()).then_some(named)
                 })
                 .or_else(|| {
-                    let base = runner.base.lock().unwrap_or_else(|e| e.into_inner());
-                    base.model.as_ref().and_then(|m| m.level(word)).map(|m| m.model).filter(|m| !m.is_empty())
+                    let base = runner.model();
+                    base.level(word).map(|m| m.model).filter(|m| !m.is_empty())
                 })
                 .unwrap_or_default();
             let agent_default = model.is_empty() || (level != ModelLevel::Low && model == default);
@@ -141,14 +141,11 @@ mod tests {
             store.set_setting(agentbench_core::TOP_MODEL_SETTING, top).unwrap();
         }
         let runner = Runner::new(store, vec![]);
-        *runner.base.lock().unwrap_or_else(|e| e.into_inner()) = crate::runner::Base {
-            model: Some(agent_native::native::Model {
-                model: "code".into(),
-                medium: agent_native::native::Level { model: "code-high".into(), ..Default::default() },
-                ..Default::default()
-            }),
+        runner.shared_model().set(agent_native::native::Model {
+            model: "code".into(),
+            medium: agent_native::native::Level { model: "code-high".into(), ..Default::default() },
             ..Default::default()
-        };
+        });
         (runner, p.id)
     }
 
@@ -158,7 +155,6 @@ mod tests {
             agentbench_core::ModelLevels { low: "code".into(), med: String::new(), high: "code-x-high".into() },
             "code-x-high",
         );
-        runner.quotas.set_base(&runner.base.lock().unwrap().model.clone().unwrap());
         let table = table(&runner, "native", project);
         assert_eq!(table.row("low").map(|r| r.model.as_str()), Some("code"));
         assert_eq!(table.row("med").map(|r| r.model.as_str()), Some("code-high"));

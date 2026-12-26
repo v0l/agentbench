@@ -395,7 +395,6 @@ struct Held {
     announced: HashMap<String, (i64, u8)>,
     reset_told: HashMap<String, i64>,
     sent: HashMap<(agentbench_core::SessionId, String), (i64, bool)>,
-    base: Option<crate::native::Model>,
     blocked: HashMap<String, i64>,
     start_model: String,
 }
@@ -436,22 +435,15 @@ impl Quotas {
         self.map().start_model = model.trim().to_string();
     }
 
-    pub fn set_base(&self, model: &crate::native::Model) {
-        self.map().base = Some(model.clone());
+    pub fn level_model(&self, base: &crate::native::Model, level: &str) -> Option<String> {
+        base.level(level).map(|m| m.model)
     }
 
-    pub fn level_model(&self, level: &str) -> Option<String> {
-        self.map().base.as_ref().and_then(|b| b.level(level)).map(|m| m.model)
-    }
-
-    pub fn resolves_to(&self, chosen: Option<&str>, model: &str) -> bool {
+    pub fn resolves_to(&self, base: &crate::native::Model, chosen: Option<&str>, model: &str) -> bool {
         if model.is_empty() {
             return true;
         }
-        match &self.map().base {
-            Some(base) => base.choose(chosen.unwrap_or_default()).model == model,
-            None => chosen == Some(model),
-        }
+        base.choose(chosen.unwrap_or_default()).model == model
     }
 
     pub fn may_notify(&self, session: agentbench_core::SessionId, model: &str, exhausted: bool, now: i64) -> bool {

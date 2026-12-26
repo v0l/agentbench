@@ -822,7 +822,7 @@ mod tests {
     async fn a_child_started_on_a_level_runs_the_projects_model_for_it() {
         let r = rig(DONE);
         let level = crate::agent::native::Level { model: "base-med".into(), ..Default::default() };
-        r.runner.base.lock().unwrap().model = Some(crate::agent::native::Model { medium: level, ..Default::default() });
+        r.runner.shared_model().set(crate::agent::native::Model { medium: level, ..Default::default() });
         let levels = agentbench_core::ModelLevels { med: "own-med".into(), ..Default::default() };
         let patch = agentbench_core::ProjectPatch { model_levels: Some(levels), ..Default::default() };
         r.store.update_project(r.parent.project_id, &patch).unwrap();
