@@ -17,6 +17,7 @@ pub mod lsp;
 pub mod mcp;
 pub mod mirror;
 pub mod pool;
+pub mod program;
 pub mod sandbox;
 pub mod shell;
 pub mod skills;

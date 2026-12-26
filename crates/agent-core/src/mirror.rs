@@ -52,7 +52,7 @@ fn secret_target(real: &Path, vault: Option<&Path>) -> bool {
 
 pub const PROXY_DEFAULT: [&str; 7] = ["gh", "ssh", "scp", "kubectl", "docker", "helm", "virsh"];
 pub const MEMORY_SHIM: &str = "agent-memory";
-pub const SHIM: &str = "#!/bin/sh\nexec \"${AGENTBENCH_PROXY_BIN:-agentbench-server}\" node-proxy \"${0##*/}\" \"$@\"\n";
+pub const SHIM: &str = "#!/bin/sh\nbin=${AGENTBENCH_PROXY_BIN:-}\n[ -n \"$bin\" ] && [ ! -x \"$bin\" ] && bin=\nexec \"${bin:-agentbench-server}\" node-proxy \"${0##*/}\" \"$@\"\n";
 
 pub fn pack(dir: &Path) -> Packed {
     pack_with(dir, &[])
@@ -309,6 +309,36 @@ mod tests {
         assert_eq!(fs::read_to_string(to.join("ssh")).unwrap(), SHIM);
         assert_eq!(fs::metadata(to.join("ssh")).unwrap().permissions().mode() & 0o111, 0o111);
         unlock(out.path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shim_whose_binary_is_gone_falls_back_to_agentbench_server_on_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("agentbench-server");
+        fs::write(&fake, "#!/bin/sh\necho \"$@\"\n").unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let shim = d.path().join("gh");
+        fs::write(&shim, SHIM).unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new(&shim)
+            .args(["pr", "view"])
+            .env("AGENTBENCH_PROXY_BIN", d.path().join("agentbench-server (deleted)").to_string_lossy().as_ref())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "node-proxy gh pr view");
+        let kept = std::process::Command::new(&shim)
+            .env("AGENTBENCH_PROXY_BIN", fake.to_string_lossy().as_ref())
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert!(kept.status.success(), "{:?}", String::from_utf8_lossy(&kept.stderr));
+        assert_eq!(String::from_utf8_lossy(&kept.stdout).trim(), "node-proxy gh");
     }
 
     #[test]

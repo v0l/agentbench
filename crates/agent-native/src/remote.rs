@@ -989,11 +989,16 @@ impl Default for Node {
     }
 }
 
-fn path_env(agents: &Path, mut env: Vec<(String, String)>) -> Vec<(String, String)> {
+fn path_env_from(agents: &Path, me: Option<PathBuf>, mut env: Vec<(String, String)>) -> Vec<(String, String)> {
     let bin = agents.join("bin");
     env.push((crate::proxy::ENV_SOCK.into(), crate::proxy::socket_for(agents).to_string_lossy().into_owned()));
-    if let Ok(me) = std::env::current_exe() {
-        env.push((crate::proxy::ENV_BIN.into(), me.to_string_lossy().into_owned()));
+    if let Some(me) = me {
+        let text = me.to_string_lossy();
+        let cleaned = agent_core::program::clean_exe(&text);
+        let clean = PathBuf::from(cleaned);
+        if clean.is_file() {
+            env.push((crate::proxy::ENV_BIN.into(), clean.to_string_lossy().into_owned()));
+        }
     }
     if bin.is_dir() {
         let path = agent_core::mirror::path_with(&bin, std::env::var_os("PATH"));
@@ -1001,6 +1006,10 @@ fn path_env(agents: &Path, mut env: Vec<(String, String)>) -> Vec<(String, Strin
         env.push(("PATH".into(), path.to_string_lossy().into_owned()));
     }
     env
+}
+
+fn path_env(agents: &Path, env: Vec<(String, String)>) -> Vec<(String, String)> {
+    path_env_from(agents, Some(agent_core::program::running()), env)
 }
 
 struct Served {
@@ -1360,4 +1369,22 @@ fn watch(host: LocalHost, session: SessionId, handle: String, hub: Arc<Hub>) {
             tokio::time::sleep(JOB_POLL).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_proxy_binary_in_a_node_env_is_never_a_deleted_path() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("agentbench-server");
+        std::fs::write(&real, "#!/bin/sh\n").unwrap();
+        let gone = d.path().join("agentbench-server (deleted)");
+        let agents = d.path().join("agents");
+        let env = path_env_from(&agents, Some(gone), Vec::new());
+        let (_, bin) = env.iter().find(|(k, _)| k == crate::proxy::ENV_BIN).expect("the proxy binary is set");
+        assert_eq!(bin, &real.to_string_lossy().to_string());
+        assert!(!bin.ends_with(" (deleted)"), "{bin}");
+    }
 }
