@@ -821,9 +821,6 @@ impl StoreApi {
             .or_else(|| self.restart_hit(me, "bash", &call))
     }
 
-    /// A session that runs in its own worktree may not write in its project's main checkout: an
-    /// edit there leaves the checkout dirty and blocks every merge. A session whose own worktree
-    /// is the main checkout, or whose own worktree is gone, is left alone.
     fn main_checkout_hit(&self, me: &agentbench_core::Session, tool: &str, args: &Value) -> Option<crate::guards::Hit> {
         let own = self.store.worktree(me.worktree_id).ok()?;
         if own.main || own.missing {
@@ -919,45 +916,281 @@ fn file_tool_touches_main(tool: &str, args: &Value, own: &str, main: &str) -> bo
 
 fn bash_touches_main(command: &str, own: &str, main: &str) -> bool {
     let text = expand_home(command);
-    let (trimmed, own_prefix) = (main.trim_end_matches('/'), own.trim_end_matches('/'));
-    if !(text.contains(trimmed) || cd_into_main(&text, trimmed, own_prefix)) {
+    let main = canonical_prefix(Path::new(main.trim_end_matches('/')));
+    let own = canonical_prefix(Path::new(own.trim_end_matches('/')));
+    let mut cwd = own.clone();
+    for part in split_commands(&text) {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(next) = cd_target(part, &cwd) {
+            cwd = next;
+            continue;
+        }
+        if command_writes_main(part, &cwd, &main) {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_commands(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = text.chars().peekable();
+    let mut quote: Option<char> = None;
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            cur.push(c);
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        if c == '\'' || c == '"' {
+            quote = Some(c);
+            cur.push(c);
+            continue;
+        }
+        let sep = matches!(c, ';' | '\n' | '|') || c == '&' && chars.peek() == Some(&'&');
+        if sep {
+            out.push(std::mem::take(&mut cur));
+            if c == '&' || (c == '|' && chars.peek() == Some(&'|')) {
+                chars.next();
+            }
+            continue;
+        }
+        cur.push(c);
+    }
+    out.push(cur);
+    out
+}
+
+fn words(part: &str) -> Vec<String> {
+    part.split_whitespace()
+        .map(|w| w.trim_matches(|c| c == '\'' || c == '"').trim_end_matches(&[';', ')'][..]).to_string())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+fn resolve(target: &str, cwd: &Path) -> PathBuf {
+    let raw = Path::new(target);
+    canonical_prefix(&if raw.is_absolute() { raw.to_path_buf() } else { cwd.join(raw) })
+}
+
+fn names_main(target: &str, cwd: &Path, main: &Path) -> bool {
+    if target.is_empty() {
         return false;
     }
-    WRITE_MARKS.iter().any(|m| text.contains(m)) || git_write(&text) || build(&text)
+    let full = resolve(target, cwd);
+    full.starts_with(main)
+}
+
+fn cd_target(part: &str, cwd: &Path) -> Option<PathBuf> {
+    let w = words(part);
+    if w.first().map(String::as_str) != Some("cd") {
+        return None;
+    }
+    let target = w.get(1)?;
+    Some(resolve(target, cwd))
+}
+
+fn command_writes_main(part: &str, cwd: &Path, main: &Path) -> bool {
+    let w = words(part);
+    let Some(prog) = w.first() else { return false };
+    if redirect_writes_main(part, cwd, main) {
+        return true;
+    }
+    match prog.as_str() {
+        "git" => git_writes_main(&w, cwd, main),
+        "sed" if w.iter().any(|a| a.starts_with("-i") || a == "--in-place") => {
+            w.iter().skip(1).filter(|a| !a.starts_with('-')).any(|a| names_main(a, cwd, main))
+        }
+        "tee" => w.iter().skip(1).filter(|a| !a.starts_with('-')).any(|a| names_main(a, cwd, main)),
+        "touch" | "mkdir" | "rm" | "rmdir" => {
+            w.iter().skip(1).filter(|a| !a.starts_with('-')).any(|a| names_main(a, cwd, main))
+        }
+        "cp" | "mv" | "install" => {
+            let args: Vec<&String> = w.iter().skip(1).filter(|a| !a.starts_with('-')).collect();
+            args.len() >= 2 && names_main(args[args.len() - 1], cwd, main)
+        }
+        "make" | "cmake" | "ninja" | "gradle" | "gradlew" | "mvn" | "tsc" | "webpack" => {
+            canonical_prefix(cwd) == canonical_prefix(main) || w.iter().any(|a| names_main(a, cwd, main))
+        }
+        "cargo" | "bun" | "npm" | "pnpm" => build_in_main(&w, cwd, main),
+        _ => false,
+    }
+}
+
+fn redirect_writes_main(part: &str, cwd: &Path, main: &Path) -> bool {
+    let mut chars = part.chars().peekable();
+    let mut quote: Option<char> = None;
+    let mut index: Vec<usize> = Vec::new();
+    let bytes: Vec<char> = part.chars().collect();
+    while let Some(&c) = chars.peek() {
+        chars.next();
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        if c == '\'' || c == '"' {
+            quote = Some(c);
+            continue;
+        }
+        if c == '>' {
+            index.push(bytes.len() - chars.clone().count());
+        }
+    }
+    for at in index {
+        let rest: String = bytes[at + 1..].iter().collect();
+        let trimmed = rest.trim_start_matches(['>', '|', '&']);
+        let target = words(trimmed).into_iter().next().unwrap_or_default();
+        if target.starts_with('&') {
+            continue;
+        }
+        if names_main(&target, cwd, main) {
+            return true;
+        }
+    }
+    false
+}
+
+fn git_writes_main(w: &[String], cwd: &Path, main: &Path) -> bool {
+    let Some(sub) = git_subcommand(w, cwd) else { return false };
+    if !git_runs_in_main(w, cwd, main) {
+        return false;
+    }
+    if sub == "worktree" {
+        return git_args(w, "worktree").iter().any(|a| matches!(a.as_str(), "add" | "remove" | "prune" | "move" | "lock" | "unlock" | "repair"));
+    }
+    matches!(
+        sub.as_str(),
+        "commit"
+            | "merge"
+            | "rebase"
+            | "cherry-pick"
+            | "am"
+            | "apply"
+            | "checkout"
+            | "switch"
+            | "reset"
+            | "clean"
+            | "stash"
+            | "pull"
+            | "add"
+            | "rm"
+            | "mv"
+            | "restore"
+            | "tag"
+            | "config"
+            | "worktree"
+            | "init"
+            | "clone"
+            | "fetch"
+            | "gc"
+            | "prune"
+    )
+}
+
+fn git_args(w: &[String], sub: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = false;
+    let mut i = 1;
+    while i < w.len() {
+        let a = &w[i];
+        if matches!(a.as_str(), "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace") {
+            i += 2;
+            continue;
+        }
+        if !seen {
+            if a == sub {
+                seen = true;
+            }
+            i += 1;
+            continue;
+        }
+        out.push(a.clone());
+        i += 1;
+    }
+    out
+}
+
+fn git_subcommand(w: &[String], cwd: &Path) -> Option<String> {
+    let mut it = w.iter().skip(1);
+    while let Some(a) = it.next() {
+        if a == "-C" || a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace" {
+            it.next();
+            continue;
+        }
+        if a.starts_with('-') {
+            continue;
+        }
+        let _ = cwd;
+        return Some(a.clone());
+    }
+    None
+}
+
+fn git_runs_in_main(w: &[String], cwd: &Path, main: &Path) -> bool {
+    let mut dir: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < w.len() {
+        let a = &w[i];
+        if a == "-C" {
+            if let Some(next) = w.get(i + 1) {
+                dir = Some(resolve(next, cwd));
+            }
+            i += 2;
+            continue;
+        }
+        if a == "--work-tree" {
+            if let Some(next) = w.get(i + 1) {
+                dir = Some(resolve(next, cwd));
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    canonical_prefix(&dir.unwrap_or_else(|| cwd.to_path_buf())) == canonical_prefix(main)
+}
+
+fn build_in_main(w: &[String], cwd: &Path, main: &Path) -> bool {
+    let mut has_sub = false;
+    let mut manifest = false;
+    let mut i = 1;
+    while i < w.len() {
+        let a = &w[i];
+        if a == "--manifest-path" || a == "--manifest" {
+            if let Some(next) = w.get(i + 1) {
+                manifest |= names_main(next, cwd, main);
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(v) = a.strip_prefix("--manifest-path=").or_else(|| a.strip_prefix("--manifest=")) {
+            manifest |= names_main(v, cwd, main);
+            i += 1;
+            continue;
+        }
+        if !a.starts_with('-') && !has_sub {
+            has_sub = matches!(
+                a.as_str(),
+                "build" | "test" | "install" | "run" | "check" | "clippy" | "fmt" | "doc" | "ci"
+            );
+        }
+        i += 1;
+    }
+    manifest || (has_sub && canonical_prefix(cwd) == canonical_prefix(main))
 }
 
 fn expand_home(text: &str) -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     if home.is_empty() { text.to_string() } else { text.replace("~/", &format!("{home}/")) }
 }
-
-fn cd_into_main(text: &str, main: &str, own: &str) -> bool {
-    let cd = regex::Regex::new(r#"(?i)\bcd\s+(?:'([^']*)'|\"([^\"]*)\"|(\S+))"#).unwrap();
-    cd.captures_iter(text).any(|c| {
-        let target = c.get(1).or(c.get(2)).or(c.get(3)).map_or("", |m| m.as_str());
-        let full = if target.starts_with('/') { target.to_string() } else { format!("{own}/{target}") };
-        canonical_prefix(Path::new(&full)).starts_with(canonical_prefix(Path::new(main)))
-    })
-}
-
-const WRITE_MARKS: [&str; 9] = [">", "sed -i", "tee ", "mv ", "cp ", "rm ", "touch ", "mkdir ", "git apply"];
-
-fn git_write(text: &str) -> bool {
-    let write = regex::Regex::new(
-        r"(?i)\bgit\b[^;&|\n]*\b(commit|merge|rebase|cherry-pick|am|apply|checkout|switch|reset|clean|stash|pull|add|rm|mv|restore|tag|branch\s+-[dD])\b",
-    )
-    .unwrap();
-    write.is_match(text)
-}
-
-fn build(text: &str) -> bool {
-    let build = regex::Regex::new(
-        r"(?i)\b(cargo\s+(build|test|install|run|check|clippy|fmt|doc)|make|cmake|ninja|bun\s+(install|run|build|test)|npm\s+(install|run|ci)|pnpm\s+(install|build|test)|gradle|gradlew|mvn|tsc|webpack)\b",
-    )
-    .unwrap();
-    build.is_match(text)
-}
-
 fn describe(tool: &str, args: &Value) -> String {
     let verb = match tool {
         "file_issue" => "file an issue",
@@ -2949,6 +3182,16 @@ mod tests {
             format!("git -C {m} commit -am wip"),
             format!("git -C {m} checkout -- ."),
             format!("rm -rf {m}/target"),
+            format!("cp here.rs {m}/here.rs"),
+            format!("mv here.rs {m}/here.rs"),
+            format!("tee {m}/a.rs < /dev/null"),
+            format!("touch {m}/new.rs"),
+            format!("mkdir -p {m}/newdir"),
+            format!("cd {m} && git add -A"),
+            format!("cd {m} && git stash"),
+            format!("git -C {m} merge feat"),
+            format!("git -C {m} reset --hard"),
+            format!("cd {m} && git worktree add ../x"),
         ] {
             let hit = t.api.bash_hit(&t.s.session(t.worker).unwrap(), &cmd);
             assert!(hit.is_some(), "{cmd} was not refused");
@@ -2963,6 +3206,20 @@ mod tests {
             "cargo test".to_string(),
             format!("head -30 {m}/Cargo.toml"),
             "cd /tmp && cargo build".to_string(),
+            format!("grep x {m}/f 2>&1"),
+            format!("cat {m}/f 2>/dev/null"),
+            format!("git -C {m} log > $TMPDIR/l"),
+            format!("cp {m}/f here"),
+            format!("cp -r {m}/src ./src"),
+            format!("git -C {m} merge-base main HEAD"),
+            format!("git -C {m} worktree list"),
+            format!("cd {m} && git worktree list"),
+            format!("cd {m} && git log --oneline | head -5"),
+            format!("ls {m}-glass"),
+            format!("cat {m}_x/a.rs"),
+            format!("cargo test --manifest-path {m}/Cargo.toml --no-run --dry-run"),
+            format!("sed -n '1,10p' {m}/a.rs"),
+            format!("cd {m} && ls"),
         ] {
             let hit = t.api.bash_hit(&t.s.session(t.worker).unwrap(), &cmd);
             assert!(hit.is_none(), "{cmd} was refused: {:?}", hit.map(|h| h.message));
