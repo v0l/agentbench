@@ -1,8 +1,9 @@
 use crate::agent::Api;
+use crate::autopilot::clip;
 use crate::runner::{Origin, Runner};
 use crate::store::Store;
 use crate::tools::StoreApi;
-use agentbench_core::{Id, PressureState, Project, Session, SessionId, Worktree};
+use agentbench_core::{Id, PressureState, Project, Session, SessionId, SessionStatus, Worktree};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -434,7 +435,7 @@ fn row(store: &Store, s: &Session, c: &Child, shared: &[(SessionId, SessionId, V
     let tree = store.worktree(s.worktree_id).ok();
     let at = tree.as_ref().map(|t| Path::new(t.path.as_str()));
     let stat = at.and_then(|at| crate::git::diff_stat(at, &c.base).ok()).unwrap_or_default();
-    json!({
+    let mut out = json!({
         "session": s.id,
         "title": s.title,
         "state": s.status.as_str(),
@@ -443,7 +444,11 @@ fn row(store: &Store, s: &Session, c: &Child, shared: &[(SessionId, SessionId, V
         "diff_stat": stat,
         "uncommitted": at.is_some_and(|at| crate::git::is_dirty(at).unwrap_or(false)),
         "same_files": same,
-    })
+    });
+    if s.status == SessionStatus::Failed {
+        out["error"] = json!(clip(&crate::autopilot::last_error(store, s.id), REPLY_MAX));
+    }
+    out
 }
 
 fn told(store: &Store, rows: &[&(Session, Child)]) {
@@ -487,7 +492,11 @@ fn describe(row: &Value) -> String {
         out.push_str(&format!("\nSame files as {}: {}", same["with"].as_str().unwrap_or_default(), files.join(", ")));
     }
     out.push_str(&format!("\nDiff:\n{}", if stat.is_empty() { "no commits" } else { &stat }));
-    let reply: String = text("last_reply").chars().take(REPLY_MAX).collect();
+    let error = text("error");
+    if !error.is_empty() {
+        out.push_str(&format!("\nError: {error}"));
+    }
+    let reply = clip(&text("last_reply"), REPLY_MAX);
     out.push_str(&format!("\nLast reply:\n{reply}"));
     out
 }
@@ -822,6 +831,18 @@ mod tests {
             assert_eq!(r.store.session(ids(&out)[0]).unwrap().model.as_deref(), Some(model), "{word}");
             r.settled().await;
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_childs_report_says_why_it_failed() {
+        let r = rig(r#"cat >/dev/null; echo 'No available provider for routing' >&2; exit 3"#);
+        r.call("start_children", json!({"children": [{"prompt": "one"}]})).unwrap();
+        r.settled().await;
+        let got = r.call("wait_for_children", json!({})).unwrap();
+        let row = &got["children"][0];
+        assert_eq!(row["state"], "failed", "{got}");
+        assert!(row["error"].as_str().is_some_and(|e| e.contains("No available provider")), "{got}");
+        assert!(describe(row).contains("No available provider"), "{}", describe(row));
     }
 
     #[tokio::test]

@@ -972,7 +972,7 @@ fn shown_reply(store: &Store, session: agentbench_core::SessionId) -> String {
         .unwrap_or_default()
 }
 
-fn last_error(store: &Store, session: agentbench_core::SessionId) -> String {
+pub(crate) fn last_error(store: &Store, session: agentbench_core::SessionId) -> String {
     agentbench_core::shown(&store.messages(session, 0).unwrap_or_default())
         .into_iter()
         .rev()
