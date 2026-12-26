@@ -1043,6 +1043,14 @@ impl Api for StoreApi {
         if !sup && let Some(hit) = self.granted_bar(&me, tool, args, project) {
             return Err(hit.refusal());
         }
+        let typed = match tool {
+            "start_session" => Some("prompt"),
+            "judge_session" => Some("followup"),
+            _ => None,
+        };
+        if !sup && let Some(field) = typed.filter(|f| text(args, f).is_some_and(|t| agentbench_core::parse_slash(&t).is_some())) {
+            return Err(format!("refused: `{field}` is a slash command, which only the user types; write it as a sentence"));
+        }
         if let Some(hit) = crate::guards::hit(s, tool, args) {
             if hit.ask {
                 return Err(format!("{} Ask the user with ask_user first, and only go on with their yes.", hit.refusal()));
@@ -3798,6 +3806,24 @@ mod tests {
         b.s.set_setting(agentbench_core::TOP_MODEL_SETTING, "code-x-high").unwrap();
         let why = api.call("start_session", &json!({"prompt": "go", "model": "high", "force": true}), b.worker).unwrap_err();
         assert!(why.contains("top-model"), "a worker cannot force it: {why}");
+        assert_eq!(b.s.sessions().unwrap().len(), before);
+    }
+
+    #[test]
+    fn a_parent_followup_cannot_move_its_child_with_a_slash_command() {
+        let b = boss();
+        let (api, _runner) = with_runner(&b, base_model());
+        bar_switching_to_high(&b);
+        let tree = b.s.session(b.worker).unwrap().worktree_id;
+        let child = b.s.add_session(tree, "native", "child", None, None).unwrap();
+        b.s.set_parent(child.id, Some(b.worker)).unwrap();
+        let call = json!({"id": child.id.to_string(), "verdict": "needs_followup", "reason": "more", "followup": "/model high"});
+        let why = api.call("judge_session", &call, b.worker).unwrap_err();
+        assert!(why.contains("slash command"), "{why}");
+        assert_eq!(b.s.session(child.id).unwrap().model, None);
+        let before = b.s.sessions().unwrap().len();
+        let why = api.call("start_session", &json!({"prompt": "/model code-x-high"}), b.worker).unwrap_err();
+        assert!(why.contains("slash command"), "{why}");
         assert_eq!(b.s.sessions().unwrap().len(), before);
     }
 
