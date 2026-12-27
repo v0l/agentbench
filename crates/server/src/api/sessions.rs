@@ -210,7 +210,7 @@ pub(super) async fn answer(
         return Err(bad("an answer is needed"));
     }
     crate::autopilot::mark_human(api.runner.store(), &session);
-    if a.question.starts_with(crate::github::ship::ASK_PREFIX) {
+    if a.question.starts_with(crate::github::ship::ASK_PREFIX) || a.question.starts_with(crate::github::ship::ASKQ_PREFIX) {
         let store = api.runner.store().clone();
         let (question, choice) = (a.question.clone(), answers[0].clone());
         tokio::task::spawn_blocking(move || crate::github::ship::answer(&store, &crate::github::gh_program(), id, &question, &choice))

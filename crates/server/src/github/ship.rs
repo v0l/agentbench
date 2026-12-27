@@ -4,8 +4,10 @@ use agentbench_core::{Automation, Entry, Id, PostMode, PullRequest, Question, Se
 use serde_json::{Value, json};
 
 pub const ASK_PREFIX: &str = "ghpr-";
+pub const ASKQ_PREFIX: &str = "ghpq-";
 pub const MERGE: &str = "Merge";
 pub const LEAVE: &str = "Leave it open";
+pub const RETRY: &str = "Review again";
 const APPROVER: &str = "ship";
 const REVIEWER: &str = "reviewer";
 
@@ -17,6 +19,7 @@ pub enum Stage {
     WaitingPost,
     NotPosted,
     CommentPosted,
+    ChangesRequested,
     MergeAsked,
     Merged,
     Closed,
@@ -31,6 +34,7 @@ impl Stage {
             Stage::WaitingPost => "review waiting to be posted",
             Stage::NotPosted => "review not posted",
             Stage::CommentPosted => "comment posted",
+            Stage::ChangesRequested => "changes requested",
             Stage::MergeAsked => "merge question open",
             Stage::Merged => "merged",
             Stage::Closed => "closed",
@@ -106,7 +110,14 @@ pub fn stage(store: &Store, pr: &PullRequest) -> Stage {
         return Stage::MergeAsked;
     }
     match review_row(store, pr) {
-        Some(row) if matches!(row.status.as_str(), "done" | "superseded") => Stage::CommentPosted,
+        Some(row) if matches!(row.status.as_str(), "done" | "superseded") => {
+            let payload: Value = serde_json::from_str(&row.payload).unwrap_or(Value::Null);
+            if outbox::review_event(&payload) == "request_changes" {
+                Stage::ChangesRequested
+            } else {
+                Stage::CommentPosted
+            }
+        }
         Some(row) if matches!(row.status.as_str(), "failed" | "rejected" | "local") => Stage::NotPosted,
         _ => Stage::WaitingPost,
     }
@@ -137,12 +148,7 @@ pub fn release(store: &Store, row: Id) {
 
 fn release_waiting(store: &Store, pr: &PullRequest) {
     let Some(row) = review_row(store, pr).filter(|r| releasable(store, r)) else { return };
-    let payload: Value = serde_json::from_str(&row.payload).unwrap_or(Value::Null);
-    if outbox::review_event(&payload) != "approve" {
-        release(store, row.id);
-    } else if outbox::reject(store, row.id).is_ok() {
-        let _ = store.ask_pr_review(pr.project_id, pr.number);
-    }
+    release(store, row.id);
 }
 
 fn close(store: &Store, pr: &PullRequest, mut a: Asked, why: &str) {
@@ -154,6 +160,15 @@ fn close(store: &Store, pr: &PullRequest, mut a: Asked, why: &str) {
     save(store, pr.project_id, pr.number, &a);
 }
 
+fn closeq(store: &Store, pr: &PullRequest, mut a: Asked, why: &str) {
+    a.answer = Some(why.to_string());
+    let entry = cardq(pr, &a);
+    if let Err(e) = store.update_message(a.message, &entry) {
+        tracing::warn!("could not close the review question of pull request #{}: {}", pr.number, e.0);
+    }
+    saveq(store, pr.project_id, pr.number, &a);
+}
+
 fn card(pr: &PullRequest, a: &Asked) -> Entry {
     Entry::Question {
         id: format!("{ASK_PREFIX}{}-{}-{}", pr.project_id, pr.number, a.head),
@@ -162,15 +177,43 @@ fn card(pr: &PullRequest, a: &Asked) -> Entry {
     }
 }
 
+fn keyq(project: Id, number: i64) -> String {
+    format!("gh_pr_askq_{project}_{number}")
+}
+
+fn askedq(store: &Store, project: Id, number: i64) -> Option<Asked> {
+    store.setting(&keyq(project, number)).ok().flatten().and_then(|v| serde_json::from_str(&v).ok())
+}
+
+fn saveq(store: &Store, project: Id, number: i64, a: &Asked) {
+    if let Err(e) = store.set_setting(&keyq(project, number), &serde_json::to_string(a).unwrap_or_default()) {
+        tracing::warn!("could not record the review question of pull request #{number}: {}", e.0);
+    }
+}
+
+fn blocked(pr: &PullRequest) -> Option<String> {
+    let error = pr.review_error.as_deref()?;
+    if pr.reviewed_sha.as_deref() == Some(pr.head_sha.as_str()) || pr.review_failures < agentbench_core::REVIEW_ATTEMPTS {
+        return None;
+    }
+    (error.contains("diff was not read whole") || error.contains("diff too large")).then(|| {
+        format!("The review of pull request #{} by {} could not read the diff, so it did not approve: {}. {}", pr.number, pr.author, error.trim_end_matches('.'), pr.url)
+    })
+}
+
+fn cardq(pr: &PullRequest, a: &Asked) -> Entry {
+    Entry::Question {
+        id: format!("{ASKQ_PREFIX}{}-{}-{}", pr.project_id, pr.number, a.head),
+        question: Question { text: a.text.clone(), options: vec![RETRY.into(), LEAVE.into()], ..Default::default() },
+        answer: a.answer.clone(),
+    }
+}
+
 fn merge_question(store: &Store, pr: &PullRequest) -> Option<String> {
     let row = review_row(store, pr).filter(|r| r.status == "done")?;
     let payload: Value = serde_json::from_str(&row.payload).ok()?;
     let head = pr.head_sha.as_str();
-    if payload.get("sha").and_then(Value::as_str) != Some(head)
-        || payload.get("merge").and_then(Value::as_bool) != Some(true)
-        || pr.checks_sha.as_deref() != Some(head)
-        || merge::checks_line(&pr.checks).is_some()
-    {
+    if payload.get("sha").and_then(Value::as_str) != Some(head) || outbox::review_event(&payload) != "approve" {
         return None;
     }
     let project = store.project(pr.project_id).ok()?.name;
@@ -195,10 +238,32 @@ pub fn tick(store: &Store, supervisor: Option<SessionId>) -> usize {
                     close(store, &pr, a, "a new commit was pushed");
                 }
             }
+            let oldq = askedq(store, p.id, pr.number);
+            if let Some(a) = oldq.clone().filter(|a| a.answer.is_none()) {
+                if pr.state != "open" {
+                    closeq(store, &pr, a, &format!("the pull request is {}", pr.state));
+                } else if a.head != pr.head_sha {
+                    closeq(store, &pr, a, "a new commit was pushed");
+                }
+            }
             if !ship || pr.state != "open" || pr.draft || super::review::due(&pr) {
                 continue;
             }
             release_waiting(store, &pr);
+            if !oldq.is_some_and(|a| a.head == pr.head_sha)
+                && let (Some(session), Some(text)) = (supervisor, blocked(&pr))
+            {
+                let mut a = Asked { head: pr.head_sha.clone(), session: Some(session), text, ..Default::default() };
+                match store.add_message(session, &cardq(&pr, &a)) {
+                    Ok(m) => {
+                        a.message = m.id;
+                        saveq(store, p.id, pr.number, &a);
+                        tracing::info!("asked the user about the review of pull request #{} of project {}", pr.number, p.id);
+                        raised += 1;
+                    }
+                    Err(e) => tracing::warn!("could not ask about the review of pull request #{}: {}", pr.number, e.0),
+                }
+            }
             if old.is_some_and(|a| a.head == pr.head_sha) {
                 continue;
             }
@@ -218,7 +283,41 @@ pub fn tick(store: &Store, supervisor: Option<SessionId>) -> usize {
     raised
 }
 
+pub fn pickup(store: &Store) -> usize {
+    let mut picked = 0;
+    for p in store.projects().unwrap_or_default().into_iter().filter(|p| p.tracker.is_github()) {
+        if !ships(store, p.id) || p.post_mode == PostMode::Off {
+            continue;
+        }
+        for pr in store.pull_requests(p.id).unwrap_or_default() {
+            if pr.state != "open" || pr.draft || pr.head_sha.is_empty() || pr.reviewed_sha.as_deref() != Some(pr.head_sha.as_str()) {
+                continue;
+            }
+            let Some(row) = review_row(store, &pr).filter(|r| r.status == "done") else { continue };
+            let payload: Value = serde_json::from_str(&row.payload).unwrap_or(Value::Null);
+            let clean = outbox::review_event(&payload) == "comment"
+                && payload.get("comments").and_then(Value::as_array).is_none_or(|c| c.is_empty())
+                && payload.get("sha").and_then(Value::as_str) == Some(pr.head_sha.as_str());
+            if !clean {
+                continue;
+            }
+            let key = format!("gh_pr_pickup_{}_{}_{}", p.id, pr.number, pr.head_sha);
+            if store.setting(&key).ok().flatten().is_some() {
+                continue;
+            }
+            if store.set_setting(&key, "1").is_ok() && store.ask_pr_review(p.id, pr.number).is_ok() {
+                tracing::info!("asking for a new review of pull request #{} of project {}: it ended as a bare comment", pr.number, p.id);
+                picked += 1;
+            }
+        }
+    }
+    picked
+}
+
 pub fn answer(store: &Store, gh: &str, session: SessionId, question: &str, choice: &str) -> Result<(), String> {
+    if question.starts_with(ASKQ_PREFIX) {
+        return answerq(store, session, question, choice);
+    }
     let gone = || "that question is no longer waiting".to_string();
     let mut parts = question.strip_prefix(ASK_PREFIX).ok_or_else(gone)?.splitn(3, '-');
     let project: Id = parts.next().and_then(|v| v.parse().ok()).ok_or_else(gone)?;
@@ -241,6 +340,26 @@ pub fn answer(store: &Store, gh: &str, session: SessionId, question: &str, choic
             .inspect_err(|e| tracing::warn!("the user's merge of pull request #{number} of project {project} failed: {e}"))?;
     }
     close(store, &pr, a, choice);
+    Ok(())
+}
+
+fn answerq(store: &Store, session: SessionId, question: &str, choice: &str) -> Result<(), String> {
+    let gone = || "that question is no longer waiting".to_string();
+    let mut parts = question.strip_prefix(ASKQ_PREFIX).ok_or_else(gone)?.splitn(3, '-');
+    let project: Id = parts.next().and_then(|v| v.parse().ok()).ok_or_else(gone)?;
+    let number: i64 = parts.next().and_then(|v| v.parse().ok()).ok_or_else(gone)?;
+    let head = parts.next().ok_or_else(gone)?;
+    let a = askedq(store, project, number)
+        .filter(|a| a.head == head && a.answer.is_none() && a.session == Some(session))
+        .ok_or_else(gone)?;
+    let pr = store.pull_request(project, number).map_err(|e| e.0)?.ok_or_else(gone)?;
+    if choice != RETRY && choice != LEAVE {
+        return Err(format!("answer {RETRY} or {LEAVE}"));
+    }
+    if choice == RETRY {
+        store.ask_pr_review(project, number).map_err(|e| e.0)?;
+    }
+    closeq(store, &pr, a, choice);
     Ok(())
 }
 
@@ -358,7 +477,7 @@ mod tests {
         review(&r, 12, CLEAN).await;
         post(&r);
         assert!(r.bodies().contains("REQUEST_CHANGES"), "{}", r.bodies());
-        assert!(!r.bodies().contains("\"APPROVE\""), "{}", r.bodies());
+        assert_eq!(r.bodies().matches("\"APPROVE\"").count(), 3, "{}", r.bodies());
         r.store.set_pr_state(r.project, 12, "closed").unwrap();
         assert_eq!(tick(&r.store, Some(chat)), 2);
         assert_eq!(tick(&r.store, Some(chat)), 0, "one question per head");
@@ -372,7 +491,7 @@ mod tests {
         assert_eq!(merges(&r), 1);
 
         let ended: Vec<Stage> = [9, 10, 11, 12].iter().map(|n| stage(&r.store, &pr(&r, *n))).collect();
-        assert_eq!(ended, [Stage::CommentPosted, Stage::MergeAsked, Stage::Merged, Stage::Closed]);
+        assert_eq!(ended, [Stage::ChangesRequested, Stage::MergeAsked, Stage::Merged, Stage::Closed]);
 
         answer(&r.store, &r.gh, chat, &asked[0].0, LEAVE).unwrap();
         assert_eq!(stage(&r.store, &pr(&r, 10)), Stage::CommentPosted);
@@ -398,5 +517,89 @@ mod tests {
         assert_eq!(tick(&r.store, Some(chat)), 0);
         assert_eq!(r.reviews()[0].status, "proposed");
         assert_eq!(stage(&r.store, &pr(&r, 9)), Stage::WaitingPost);
+    }
+
+    const CI: &str = "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n";
+
+    async fn each_case(trust: Trust, reply: &str, checks: Option<&str>, ci: bool) -> (Rig, SessionId, i64) {
+        let (r, chat) = if ci {
+            let r = Rig::new(PostMode::Draft, CI);
+            r.store.update_project(r.project, &ProjectPatch { automation: Some(Some(Automation::Ship)), ..Default::default() }).unwrap();
+            let tree = r.store.main_worktree(r.project).unwrap().id;
+            let chat = r.store.add_session(tree, "echo", "supervisor", None, None).unwrap().id;
+            (r, chat)
+        } else {
+            rig (Automation::Ship)
+        };
+        r.pr(9, "stranger", trust, &r.head);
+        if let Some(c) = checks {
+            r.checks(9, &r.head, &[c]);
+        } else {
+            r.checks(9, &r.head, &[]);
+            r.put("suites.json", r#"{"total_count":1,"check_suites":[{"status":"completed","conclusion":"action_required"}]}"#);
+        }
+        review(&r, 9, reply).await;
+        post(&r);
+        (r, chat, 9)
+    }
+
+    #[tokio::test]
+    async fn no_review_ends_as_a_bare_comment() {
+        type Case = (&'static str, Trust, &'static str, Option<&'static str>, bool, &'static str, Stage);
+        let cases: Vec<Case> = vec![
+            ("clean outside", Trust::Untrusted, CLEAN, Some("success"), false, "approve", Stage::MergeAsked),
+            ("clean trusted", Trust::Trusted, CLEAN, Some("success"), false, "approve", Stage::MergeAsked),
+            ("findings", Trust::Trusted, FINDING, Some("success"), false, "request_changes", Stage::ChangesRequested),
+            ("no check run", Trust::Untrusted, CLEAN, None, true, "request_changes", Stage::ChangesRequested),
+        ];
+        for (name, trust, reply, checks, ci, event, _end) in cases {
+            let (r, chat, n) = each_case(trust, reply, checks, ci).await;
+            let rows = r.reviews();
+            assert_eq!(rows.len(), 1, "{name}");
+            let payload: Value = serde_json::from_str(&rows[0].payload).unwrap();
+            assert_eq!(payload["event"], event, "{name}: the review is an approval or a change request, never a bare comment");
+            assert_eq!(rows[0].status, "done", "{name}: the server posted it");
+            let bodies = r.bodies();
+            assert!(!bodies.contains("\"event\":\"COMMENT\""), "{name}: posted as a bare comment: {bodies}");
+            if name == "no check run" {
+                assert!(bodies.contains("waiting for approval to run"), "{name}: says why: {bodies}");
+            }
+            tick(&r.store, Some(chat));
+            let got = stage(&r.store, &pr(&r, n));
+            assert_ne!(got, Stage::CommentPosted, "{name}: ended as a comment");
+            assert_eq!(got, _end, "{name}");
+            let listed = listed(&r.store, r.project).unwrap();
+            assert_eq!(listed[0]["stage"], got.as_str(), "{name}: the listing shows the end state");
+            if event == "approve" {
+                let q = questions(&r, chat);
+                assert!(q.iter().any(|(_, t, a)| a.is_none() && t.contains(&format!("#{}", n))), "{name}: the merge question is waiting: {q:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_review_that_ended_as_a_bare_comment_is_picked_up_once() {
+        let (r, _) = rig(Automation::Ship);
+        open(&r, 9, Trust::Untrusted);
+        let payload = json!({"event": "comment", "comments": [], "sha": r.head, "merge": false, "change": ""}).to_string();
+        let row = r
+            .store
+            .outbox_insert(&crate::store::NewOutbox {
+                project_id: r.project,
+                kind: "review",
+                payload: &payload,
+                status: "done",
+                asked_by: "reviewer",
+                trusted: false,
+                number: 9,
+                text: "Reviewed, no problems found.",
+            })
+            .unwrap();
+        r.store.set_pr_review(r.project, 9, &r.head, "comment", row, 0).unwrap();
+        assert!(!crate::github::review::due(&pr(&r, 9)), "the head is already reviewed");
+        assert_eq!(pickup(&r.store), 1);
+        assert!(crate::github::review::due(&pr(&r, 9)), "it is reviewed again");
+        assert_eq!(pickup(&r.store), 0, "picked up once per head");
+        assert_eq!(stage(&r.store, &pr(&r, 9)), Stage::WaitingReview);
     }
 }
