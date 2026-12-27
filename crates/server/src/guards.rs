@@ -11,6 +11,8 @@ const OWNER_RULES: [&str; 1] = ["owner-approves-and-merges"];
 const GUARD_FILE_SEEDED: &str = "guards_file_rule_seeded";
 const GUARD_FILE_RULES: [&str; 2] = ["no-guard-file-edits", "no-guard-file-bash"];
 const OWNER_PATTERN_V1: &str = r"(?i)/api/outbox/[^/\s]+/approve|/api/projects/[^/\s]+/pulls/[^/\s]+/merge|\bagentbench(-server)?\s+github\s+(approve|merge)\b|\bgh\s+pr\s+merge\b";
+const PUSH_SEEDED: &str = "guards_no_push_rule_seeded";
+const PUSH_RULES: [&str; 1] = ["worker-no-git-push"];
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Rule {
@@ -90,12 +92,22 @@ action = "refuse"
 message = "This issue was written by someone who is not a trusted maintainer. Workers on it get no write access to GitHub and no push: commit on your branch and report in your reply; the outbox is the only way out."
 
 [[rule]]
+id = "worker-no-git-push"
+tools = ["bash"]
+fields = ["command"]
+pattern = '''(?i)\bgit\b(\s+(--?\S+)([ =]\S+)?)*\s+push\b'''
+require_field = "_brief"
+require = '(?i)^\(user chat\)$|\bapproved to push\b'
+action = "refuse"
+message = "Workers never push, to any remote or branch: they commit on their branch and report the head with its commit (git rev-parse HEAD) in their reply. Ask the supervisor to run merge_branch or push; only a brief that says `approved to push` lets a worker push."
+
+[[rule]]
 id = "worker-git-push-main"
 tools = ["bash"]
 fields = ["command"]
-pattern = '''(?i)\bgit\s+push\b[^\n;&|]*(\s(origin\s+)?(main|master)\b|:(main|master)\b|--force|\s-f\b|--mirror|--all\b|--delete|\s:\S)'''
+pattern = '''(?i)\bgit\b(\s+(--?\S+)([ =]\S+)?)*\s+push\b[^\n;&|]*(\s(origin\s+)?(main|master)\b|:(main|master)\b|--force|\s-f\b|--mirror|--all\b|--delete|\s:\S)'''
 require_field = "_brief"
-require = '^\(user chat\)$'
+require = '(?i)^\(user chat\)$|\bapproved to push\b'
 action = "refuse"
 message = "Workers never push to main or master, force push or delete remote branches: they commit on their branch and the supervisor or autopilot merges. Ask the supervisor to run merge_branch or push."
 
@@ -159,7 +171,7 @@ pub fn load(store: &Store) -> Result<Rules, String> {
     }
     let text = std::fs::read_to_string(&p).unwrap_or_else(|_| DEFAULTS.to_string());
     let mut rules: Rules = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
-    for (key, ids) in [(TRUST_SEEDED, &TRUST_RULES[..]), (OWNER_SEEDED, &OWNER_RULES[..]), (GUARD_FILE_SEEDED, &GUARD_FILE_RULES[..])] {
+    for (key, ids) in [(TRUST_SEEDED, &TRUST_RULES[..]), (OWNER_SEEDED, &OWNER_RULES[..]), (GUARD_FILE_SEEDED, &GUARD_FILE_RULES[..]), (PUSH_SEEDED, &PUSH_RULES[..])] {
         if store.setting(key).ok().flatten().is_some() {
             continue;
         }
@@ -397,9 +409,47 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_never_pushes_to_any_remote_and_the_supervisor_and_the_user_chat_may() {
+        for w in [
+            "git push -u origin issue-12-fix",
+            "git push v0l HEAD:refs/heads/issue-3744-zbus-6",
+            "git push",
+            "git -C /work/tv push v0l HEAD:refs/heads/x",
+            "git -C /work/tv -c core.hooksPath=/dev/null push v0l x",
+            "git --git-dir=/work/tv/.git push fork x",
+            "git --no-pager push",
+            "cd /work/tv && git push v0l HEAD:refs/heads/x",
+            "cargo test && git push fork HEAD",
+            "cargo test; git push",
+            "echo done | git push fork x",
+            "GIT_SSH_COMMAND=ssh git push fork x",
+            "/usr/bin/git push fork x",
+            "git commit -am x && git push fork x && echo ok",
+        ] {
+            assert_eq!(bash(w, "Fix the bug", "no").as_deref(), Some("worker-no-git-push"), "{w}");
+        }
+        for ok in ["git commit -am x", "git log --oneline", "cargo test", "git status", "echo push", "git pushx", "git stash push -m x", "git commit -m 'push the fix'", "git log --grep push", "git grep push"] {
+            assert!(bash(ok, "Fix the bug", "no").is_none(), "{ok}");
+        }
+        assert_eq!(bash("git push v0l HEAD:refs/heads/x", "(user chat)", "no"), None);
+        assert_eq!(bash("git push fork x", "Fix it. Approved to push, this remote only.", "no"), None);
+        let h = matches(&rules(), "bash", &json!({"command": "git push v0l HEAD:refs/heads/x", "_brief": "Fix the bug"})).unwrap();
+        assert_eq!(h.id, "worker-no-git-push");
+        assert!(h.message.contains("rev-parse HEAD") && h.message.contains("merge_branch"), "{}", h.message);
+    }
+
+    #[test]
     fn the_push_refusal_names_the_supervisor_way() {
         let h = matches(&rules(), "bash", &json!({"command": "git push origin main", "_brief": "Fix the bug", "_untrusted": "no"})).unwrap();
         assert!(h.message.contains("Ask the supervisor to run merge_branch or push"), "{}", h.message);
+    }
+
+    #[test]
+    fn the_owner_chat_push_rule_keeps_its_refusal_for_main_and_force_pushes() {
+        for w in ["git push origin main", "git push --force fork x", "git push fork :old", "git push --all"] {
+            assert!(bash(w, "(user chat)", "no").is_none(), "{w}");
+            assert!(bash(w, "Fix the bug", "no").is_some(), "{w}");
+        }
     }
 
     #[test]
@@ -425,7 +475,7 @@ mod tests {
             assert!(bash(w, "Fix the bug", "no").is_some(), "{w}");
             assert!(bash(w, "Fix it. You are approved to post.", "no").is_none(), "{w}");
         }
-        for ok in ["gh issue view 4", "gh issue list", "gh pr view 9", "gh pr diff 9", "gh pr checks 9", "gh api repos/o/r/issues/4", "cargo test", "git push -u origin issue-12-fix"] {
+        for ok in ["gh issue view 4", "gh issue list", "gh pr view 9", "gh pr diff 9", "gh pr checks 9", "gh api repos/o/r/issues/4", "cargo test"] {
             assert!(bash(ok, "Fix the bug", "no").is_none(), "{ok}");
         }
     }
@@ -451,10 +501,12 @@ mod tests {
             "git push origin --all",
             "git push origin :main",
         ] {
-            assert_eq!(bash(w, "Fix the bug", "no").as_deref(), Some("worker-git-push-main"), "{w}");
+            assert_eq!(bash(w, "Fix the bug", "no").as_deref(), Some("worker-no-git-push"), "{w}");
+            assert!(bash(w, "(user chat)", "no").is_none(), "{w}");
+            assert!(bash(w, "Fix it. Approved to push.", "no").is_none(), "{w}");
         }
-        assert!(bash("git push origin main", "(user chat)", "no").is_none());
-        assert!(bash("git push -u origin issue-12-fix", "Fix the bug", "no").is_none());
+        assert_eq!(bash("git push -u origin issue-12-fix", "Fix the bug", "no").as_deref(), Some("worker-no-git-push"));
+        assert!(bash("git push -u origin issue-12-fix", "(user chat)", "no").is_none());
     }
 
     #[test]
@@ -522,10 +574,10 @@ mod tests {
     #[test]
     fn workers_never_push_main_force_or_delete_a_remote_branch() {
         for w in ["git push origin main", "git push origin HEAD:master", "git push --force origin issue-1", "git push -f", "git push origin :old", "git push --delete origin x", "git push --all"] {
-            assert_eq!(bash(w, "Fix the bug", "no").as_deref(), Some("worker-git-push-main"), "{w}");
+            assert_eq!(bash(w, "Fix the bug", "no").as_deref(), Some("worker-no-git-push"), "{w}");
         }
         assert!(bash("git push origin main", "(user chat)", "no").is_none());
-        assert!(bash("git push -u origin issue-12-fix", "Fix the bug", "no").is_none());
+        assert_eq!(bash("git push -u origin issue-12-fix", "Fix the bug", "no").as_deref(), Some("worker-no-git-push"));
     }
 
     #[test]
@@ -553,6 +605,25 @@ mod tests {
         kept.rules.retain(|r| r.id != "worker-git-push-main");
         save(&s, &kept).unwrap();
         assert!(!load(&s).unwrap().rules.iter().any(|r| r.id == "worker-git-push-main"), "a rule the supervisor removed stays removed");
+    }
+
+    #[test]
+    fn the_no_push_rule_is_seeded_into_an_existing_guards_file_once() {
+        let s = Store::memory().unwrap();
+        let file = path(&s);
+        let old = DEFAULTS.split("[[rule]]\nid = \"worker-no-git-push\"").next().unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, old).unwrap();
+        s.set_setting(TRUST_SEEDED, "1").unwrap();
+        s.set_setting(OWNER_SEEDED, "1").unwrap();
+        s.set_setting(GUARD_FILE_SEEDED, "1").unwrap();
+        let r = load(&s).unwrap();
+        assert!(r.rules.iter().any(|r| r.id == "worker-no-git-push"), "the push rule was not seeded");
+        assert!(matches(&r, "bash", &json!({"command": "git push v0l HEAD:refs/heads/x", "_brief": "Fix the bug"})).is_some());
+        let mut kept = r;
+        kept.rules.retain(|r| r.id != "worker-no-git-push");
+        save(&s, &kept).unwrap();
+        assert!(!load(&s).unwrap().rules.iter().any(|r| r.id == "worker-no-git-push"), "a rule the supervisor removed stays removed");
     }
 
     #[test]
