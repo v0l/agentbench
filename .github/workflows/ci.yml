@@ -78,6 +78,8 @@ jobs:
           GIT_CONFIG_GLOBAL: /dev/null
           GIT_CONFIG_SYSTEM: /dev/null
         run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           cargo nextest run --locked -p agentbench-server
           cargo test --locked -p agentbench-server --doc
       - name: App UI tests on a software renderer

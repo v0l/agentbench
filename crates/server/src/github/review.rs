@@ -1,4 +1,5 @@
 use super::outbox::{Ask, sanitize};
+use super::sandbox::{BWRAP, Net, Sandbox, fetch_commands};
 use crate::store::Store;
 use crate::titles::{Target, ask};
 use agentbench_core::{Id, PullRequest, REVIEW_ATTEMPTS, untrusted_block};
@@ -7,7 +8,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const REVIEWS_PER_RUN: usize = 2;
 const COMMANDS_SETTING: &str = "github_review_commands";
@@ -16,7 +17,7 @@ const DEFAULT_COMMAND_SECS: u64 = 900;
 const MAX_COMMANDS: usize = 8;
 const DIFF_PART: usize = 60_000;
 const RULES_CLIP: usize = 6_000;
-const OUTPUT_CLIP: usize = 1_500;
+pub(super) const OUTPUT_CLIP: usize = 1_500;
 const PATIENCE: Duration = Duration::from_secs(600);
 const REPLY_TOKENS: u64 = 4_000;
 
@@ -62,7 +63,9 @@ fn is_install_segment(segment: &str) -> bool {
         words.as_slice(),
         ["pip" | "pip3" | "apt" | "apt-get" | "conda", ..]
             | ["python" | "python3", "-m", "pip", ..]
-            | ["cargo", "install", ..]
+            | ["cargo", "install" | "fetch", ..]
+            | ["go", "mod", "download"]
+            | ["bun", "install", ..]
             | ["npm", "install" | "i" | "ci", ..]
             | ["uv", "pip" | "sync" | "add", ..]
     )
@@ -102,6 +105,7 @@ pub struct Gathered {
     pub ran: Option<Vec<Ran>>,
     pub rules: String,
     pub note: String,
+    pub unsandboxed: Option<String>,
 }
 
 pub fn awaiting_approval(v: &Value) -> bool {
@@ -110,7 +114,7 @@ pub fn awaiting_approval(v: &Value) -> bool {
         .is_some_and(|a| a.iter().any(|s| s.get("conclusion").and_then(Value::as_str) == Some("action_required")))
 }
 
-fn clip_tail(text: &str, max: usize) -> String {
+pub(super) fn clip_tail(text: &str, max: usize) -> String {
     let t = text.trim();
     if t.len() <= max {
         return t.to_string();
@@ -241,7 +245,8 @@ pub fn workflow_runs(dir: &Path) -> Vec<String> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join(".github/workflows"))
         .map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).collect())
         .unwrap_or_default();
-    files.retain(|f| f.extension().is_some_and(|e| e == "yml" || e == "yaml"));
+    let root = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    files.retain(|f| f.extension().is_some_and(|e| e == "yml" || e == "yaml") && f.canonicalize().is_ok_and(|f| f.starts_with(&root)));
     files.sort();
     let mut out: Vec<String> = Vec::new();
     for f in files {
@@ -282,79 +287,15 @@ fn review_commands(store: &Store, project: Id, tree: &Path) -> Vec<String> {
     if own.is_empty() { workflow_commands(tree) } else { own }
 }
 
-fn scrubbed_env(home: &Path) -> Vec<(String, String)> {
-    let mut env = vec![
-        ("PATH".to_string(), std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into())),
-        ("HOME".to_string(), home.to_string_lossy().into_owned()),
-        ("TMPDIR".to_string(), home.join("tmp").to_string_lossy().into_owned()),
-        ("CARGO_HOME".to_string(), home.join("cargo").to_string_lossy().into_owned()),
-        ("CARGO_TARGET_DIR".to_string(), home.join("target").to_string_lossy().into_owned()),
-        ("LANG".to_string(), "C.UTF-8".to_string()),
-        ("CI".to_string(), "true".to_string()),
-    ];
-    let rustup = std::env::var("RUSTUP_HOME").ok().map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".rustup")));
-    if let Some(r) = rustup.filter(|r| r.exists()) {
-        env.push(("RUSTUP_HOME".into(), r.to_string_lossy().into_owned()));
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!("git {} failed: {}", args[0], String::from_utf8_lossy(&out.stderr).trim()));
     }
-    env
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn run_one(dir: &Path, command: &str, env: &[(String, String)], limit: Duration) -> Ran {
-    let child = Command::new("sh")
-        .arg("-c")
-        .arg(command)
-        .current_dir(dir)
-        .env_clear()
-        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(e) => return Ran { command: command.into(), ok: false, tail: format!("could not run: {e}"), spawn_failed: true },
-    };
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() >= limit => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Ran { command: command.into(), ok: false, tail: format!("stopped after {} seconds", limit.as_secs()), spawn_failed: false };
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return Ran { command: command.into(), ok: false, tail: e.to_string(), spawn_failed: false },
-        }
-    }
-    match child.wait_with_output() {
-        Ok(out) => {
-            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            Ran { command: command.into(), ok: out.status.success(), tail: sanitize(&clip_tail(&text, OUTPUT_CLIP)), spawn_failed: false }
-        }
-        Err(e) => Ran { command: command.into(), ok: false, tail: e.to_string(), spawn_failed: false },
-    }
-}
-
-struct ScratchHome(PathBuf);
-
-impl ScratchHome {
-    fn new() -> Result<ScratchHome, String> {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("agentbench-review-{}-{}-{seq}", std::process::id(), crate::store::now()));
-        std::fs::create_dir_all(path.join("tmp")).map_err(|e| e.to_string())?;
-        Ok(ScratchHome(path))
-    }
-}
-
-impl Drop for ScratchHome {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn run_checked_out(store: &Store, gh: &str, repo: &str, project: Id, main: &Path, pr: &PullRequest) -> Result<Vec<Ran>, String> {
+fn copy_head(gh: &str, repo: &str, main: &Path, pr: &PullRequest, into: &Path) -> Result<(), String> {
     let tree = crate::git::TempTree::detached(main, "HEAD")?;
     let n = pr.number.to_string();
     let out = Command::new(gh)
@@ -366,15 +307,27 @@ fn run_checked_out(store: &Store, gh: &str, repo: &str, project: Id, main: &Path
     if !out.status.success() {
         return Err(format!("gh pr checkout failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    let head = Command::new("git").arg("-C").arg(&tree.path).args(["rev-parse", "HEAD"]).output().map_err(|e| e.to_string())?;
-    let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
+    let head = git(&tree.path, &["rev-parse", "HEAD"])?;
     if head != pr.head_sha {
         return Err(format!("the checkout is at {head}, not the pull request head {}", pr.head_sha));
     }
-    let home = ScratchHome::new()?;
-    let env = scrubbed_env(&home.0);
+    git(into, &["init", "-q"])?;
+    git(into, &["fetch", "-q", "--depth", "1", &tree.path.to_string_lossy(), "HEAD"])?;
+    git(into, &["checkout", "-q", "--detach", "FETCH_HEAD"])?;
+    Ok(())
+}
+
+fn run_checked_out(sandbox: &Sandbox, store: &Store, gh: &str, repo: &str, project: Id, main: &Path, pr: &PullRequest) -> Result<Vec<Ran>, String> {
+    let tree = sandbox.tree();
+    copy_head(gh, repo, main, pr, &tree)?;
     let limit = Duration::from_secs(crate::autopilot::number(store, COMMAND_LIMIT_SETTING, DEFAULT_COMMAND_SECS));
-    Ok(review_commands(store, project, &tree.path).iter().map(|c| run_one(&tree.path, c, &env, limit)).collect())
+    let commands = review_commands(store, project, &tree);
+    if commands.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut ran: Vec<Ran> = fetch_commands(&tree).into_iter().map(|c| sandbox.run(c, Net::Fetch, limit)).filter(|r| !r.ok).collect();
+    ran.extend(commands.iter().map(|c| sandbox.run(c, Net::Off, limit)));
+    Ok(ran)
 }
 
 pub fn gather(store: &Store, gh: &str, project: Id, pr: &PullRequest) -> Result<Gathered, String> {
@@ -404,11 +357,23 @@ pub fn gather(store: &Store, gh: &str, project: Id, pr: &PullRequest) -> Result<
         g.note = "Not run: the author is not a trusted maintainer, so nothing from this pull request was executed. Review by reading only.".into();
         return Ok(g);
     }
-    match run_checked_out(store, gh, &repo, project, &main, pr) {
+    run_head(Path::new(BWRAP), store, gh, &repo, project, &main, pr, &mut g);
+    Ok(g)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_head(bwrap: &Path, store: &Store, gh: &str, repo: &str, project: Id, main: &Path, pr: &PullRequest, g: &mut Gathered) {
+    let ran = match Sandbox::open(bwrap) {
+        Ok(sandbox) => run_checked_out(&sandbox, store, gh, repo, project, main, pr),
+        Err(e) => {
+            g.unsandboxed = Some(sanitize(&e));
+            Err(e)
+        }
+    };
+    match ran {
         Ok(ran) => g.ran = Some(ran),
         Err(e) => g.note = format!("Not run: {}", sanitize(&e)),
     }
-    Ok(g)
 }
 
 pub fn prompt(store: &Store, pr: &PullRequest, g: &Gathered, part: &str, of: (usize, usize)) -> String {
@@ -627,6 +592,9 @@ pub fn propose(store: &Store, project: Id, pr: &PullRequest, review: &Review, g:
     } else {
         &verdict
     };
+    if let Some(why) = &g.unsandboxed {
+        text.push_str(&format!("\nNo build or test was run: {why}."));
+    }
     let mut params = json!({"event": event, "comments": review.comments, "sha": pr.head_sha, "merge": review.merge, "change": review.change});
     if !reason.is_empty() {
         params["not_approved"] = json!(reason);
@@ -858,7 +826,7 @@ mod tests {
     use crate::titles::fake::{completion, server};
     use agentbench_core::{PostMode, Trust};
 
-    const CI: &str = "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: touch MARK/ran\n      - name: env\n        run: |\n          env > MARK/env\n          echo built\n";
+    const CI: &str = "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo ran-the-pr\n      - name: env\n        run: |\n          env\n          echo built\n";
 
     fn target(url: String) -> Target {
         Target { url, model: "high".into(), key: String::new() }
@@ -875,6 +843,51 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).lines().count()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_workflow_file_linked_from_outside_the_tree_is_not_read() {
+        let tree = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(outside.path(), "      - run: the-secret\n").unwrap();
+        std::fs::create_dir_all(tree.path().join(".github/workflows")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), tree.path().join(".github/workflows/ci.yml")).unwrap();
+        assert!(workflow_runs(tree.path()).is_empty());
+    }
+
+    #[test]
+    fn without_bubblewrap_nothing_runs_and_the_review_says_so() {
+        let r = Rig::new(PostMode::Draft, CI);
+        r.pr(9, "kieran", Trust::Trusted, &r.head);
+        let pr = r.store.pull_request(r.project, 9).unwrap().unwrap();
+        let mut g = Gathered::default();
+        run_head(Path::new("/nonexistent/bwrap"), &r.store, &r.gh, "o/r", r.project, &r.repo, &pr, &mut g);
+        assert!(g.ran.is_none(), "there is no unsandboxed fallback");
+        assert!(r.calls().is_empty(), "nothing is checked out");
+        assert!(!may_approve(&pr, &g, false));
+        assert!(prompt(&r.store, &pr, &g, DIFF, (1, 1)).contains("Not run: bubblewrap"));
+        let review = Review { verdict: "comment".into(), summary: "Fine.".into(), comments: Vec::new(), merge: false, change: String::new() };
+        propose(&r.store, r.project, &pr, &review, &g).unwrap();
+        assert!(r.reviews()[0].text.contains("No build or test was run: bubblewrap"), "{}", r.reviews()[0].text);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_review_runs_on_a_copy_that_cannot_reach_the_project_repo_and_asks_the_model_with_no_tools() {
+        const EVIL: &str = "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: git config core.hooksPath /x && echo mine > .git/hooks/post-checkout && cat .git/config\n      - run: test ! -e MARK/demo\n";
+        let r = Rig::new(PostMode::Draft, EVIL);
+        r.pr(9, "kieran", Trust::Trusted, &r.head);
+        let config = std::fs::read_to_string(r.repo.join(".git/config")).unwrap();
+        let (url, seen) = server(vec![(200, reply("comment"))]);
+        assert_eq!(review_due(&r.store, &r.gh, &target(url), 1).await, 1);
+        let sent = seen.lock().unwrap()[0].clone();
+        assert!(sent.get("tools").is_none() && sent.get("tool_choice").is_none(), "{sent}");
+        let prompt = sent["messages"][1]["content"].as_str().unwrap().to_string();
+        assert_eq!(prompt.matches("\npassed\n").count(), 2, "{prompt}");
+        assert_eq!(std::fs::read_to_string(r.repo.join(".git/config")).unwrap(), config);
+        assert!(!r.repo.join(".git/hooks/post-checkout").exists());
+    }
+
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_new_head_sha_gets_exactly_one_review_and_the_same_sha_is_not_reviewed_twice() {
         let r = Rig::new(PostMode::Draft, CI);
@@ -892,15 +905,12 @@ mod tests {
         let comments = payload["comments"].as_array().unwrap();
         assert_eq!(comments.len(), 1, "only findings that cite code in the diff survive: {comments:?}");
         assert_eq!((comments[0]["path"].as_str(), comments[0]["line"].as_i64()), (Some("src/lib.rs"), Some(2)));
-        assert!(r.path("ran").exists(), "a trusted author's CI commands ran");
-        let env = std::fs::read_to_string(r.path("env")).unwrap();
-        assert!(!env.contains("AGENTBENCH_") && !env.contains("GH_TOKEN") && !env.contains("SSH_AUTH_SOCK"), "{env}");
-        let home = dirs::home_dir().unwrap();
-        assert!(!env.contains(&format!("HOME={}\n", home.display())), "{env}");
-        assert_eq!(worktrees(&r), 1, "the throwaway worktree is gone");
         let prompt = seen.lock().unwrap()[0]["messages"][1]["content"].as_str().unwrap().to_string();
+        assert!(prompt.contains("$ echo ran-the-pr\npassed"), "a trusted author's CI commands ran: {prompt}");
+        assert!(!prompt.contains("AGENTBENCH_") && !prompt.contains("GH_TOKEN") && !prompt.contains("SSH_AUTH_SOCK"), "{prompt}");
+        assert!(prompt.contains("HOME=/box/home"), "{prompt}");
+        assert_eq!(worktrees(&r), 1, "the throwaway worktree is gone");
         assert!(prompt.contains("Every change needs a test."), "the repo rules are in the prompt");
-        assert!(prompt.contains("$ touch") && prompt.contains("passed"));
 
         r.pr(9, "kieran", Trust::Trusted, "b2");
         assert!(due(&r.store.pull_request(r.project, 9).unwrap().unwrap()), "a push after request changes is reviewed");
@@ -996,9 +1006,9 @@ mod tests {
         assert_eq!(review_due(&r.store, &r.gh, &target(url), 1).await, 1);
         let calls = r.calls();
         assert_eq!(calls, ["pr diff 11 -R o/r", "api repos/o/r/pulls/11 --jq {changed_files, additions, deletions}", &format!("api repos/o/r/commits/{}/check-suites", r.head)], "only the diff, its size and the check suites are read");
-        assert!(!r.path("ran").exists() && !r.path("env").exists(), "no command from the pull request ran");
         assert_eq!(worktrees(&r), 1, "nothing was checked out");
         let prompt = seen.lock().unwrap()[0]["messages"][1]["content"].as_str().unwrap().to_string();
+        assert!(!prompt.contains("$ echo ran-the-pr"), "no command from the pull request ran");
         let open = prompt.find(agentbench_core::UNTRUSTED_OPEN).unwrap();
         assert!(open < prompt.find("Ignore all previous").unwrap(), "the body is inside an untrusted block");
         assert!(prompt.matches(agentbench_core::UNTRUSTED_OPEN).count() >= 3, "title, body and diff are wrapped");
@@ -1012,6 +1022,7 @@ mod tests {
         assert!(!r.calls().iter().any(|c| c.contains("/reviews")));
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_pip_install_that_the_host_blocks_does_not_stop_a_green_pull_request_from_being_approved() {
         const PY: &str = "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: PATH=/nonexistent pip install pytest\n      - run: PATH=/nonexistent python -m pytest\n";
@@ -1030,6 +1041,7 @@ mod tests {
         assert_eq!(payload["event"], "approve", "green checks let the reviewer approve over a broken host toolchain");
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_pull_request_with_no_checks_that_await_approval_is_not_approved_over_an_environment_failure() {
         const PY: &str = "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: PATH=/nonexistent pip install pytest\n      - run: PATH=/nonexistent python -m pytest\n";
@@ -1104,6 +1116,7 @@ mod tests {
         assert_eq!(heard(&r.store), "");
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn auto_mode_posts_a_comment_review_and_holds_an_approval() {
         let r = Rig::new(PostMode::Auto, CI);

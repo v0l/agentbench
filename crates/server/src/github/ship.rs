@@ -627,6 +627,7 @@ mod tests {
         git(&["commit", "-qm", "ci"]);
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_clean_review_that_cannot_approve_posts_a_comment_and_asks_the_user() {
         const ENV_FAIL: &str =
