@@ -329,6 +329,40 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
+pub fn expand_env(path: &str, env: &[(String, String)]) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = path;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let (name, after) = if let Some(braced) = tail.strip_prefix("${") {
+            match braced.find('}') {
+                Some(end) => (&braced[..end], &braced[end + 1..]),
+                None => ("", &tail[1..]),
+            }
+        } else {
+            let len = tail[1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count();
+            (&tail[1..1 + len], &tail[1 + len..])
+        };
+        if name.is_empty() {
+            out.push('$');
+            rest = after;
+            continue;
+        }
+        match env.iter().find(|(k, _)| k == name).map(|(_, v)| v) {
+            Some(value) => out.push_str(value),
+            None => {
+                return Err(format!(
+                    "{path} contains ${name}, which is not set here; write the full path or set ${name}"
+                ));
+            }
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,6 +426,19 @@ mod tests {
         assert_eq!(fs::read(ws.root().join("t.rs")).unwrap(), b"old");
         ws.save("n.rs", "t.rs", true).unwrap();
         assert_eq!(fs::read(ws.root().join("t.rs")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn expand_env_reads_the_session_env_and_refuses_an_unset_name() {
+        let env = vec![("TMPDIR".to_string(), "/tmp/sess".to_string())];
+        assert_eq!(expand_env("$TMPDIR/a.txt", &env).unwrap(), "/tmp/sess/a.txt");
+        assert_eq!(expand_env("${TMPDIR}/b/c.sh", &env).unwrap(), "/tmp/sess/b/c.sh");
+        assert_eq!(expand_env("plain/path", &env).unwrap(), "plain/path");
+        assert_eq!(expand_env("cost$", &env).unwrap(), "cost$");
+        assert_eq!(expand_env("a$/b", &env).unwrap(), "a$/b");
+        let e = expand_env("$NOPE/x", &env).unwrap_err();
+        assert!(e.contains("$NOPE") && e.contains("not set"), "{e}");
+        assert!(expand_env("$TMPDIR/$OTHER/x", &env).unwrap_err().contains("$OTHER"));
     }
 
     #[test]

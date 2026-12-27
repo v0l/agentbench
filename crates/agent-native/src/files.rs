@@ -21,6 +21,10 @@ pub fn number(args: &Value, keys: &[&str]) -> Option<usize> {
 }
 
 pub const PATH: [&str; 4] = ["path", "file_path", "filePath", "file"];
+
+pub fn expand(path: &str, env: &[(String, String)]) -> Result<String, String> {
+    agent_core::workspace::expand_env(path, env)
+}
 const OLD: [&str; 5] = ["old", "oldText", "old_text", "old_string", "old_str"];
 const NEW: [&str; 5] = ["new", "newText", "new_text", "new_string", "new_str"];
 
@@ -306,8 +310,9 @@ struct Plan {
     report: Vec<Applied>,
 }
 
-fn plan(ws: &Workspace, args: &Value) -> Result<Plan, String> {
+fn plan(ws: &Workspace, args: &Value, env: &[(String, String)]) -> Result<Plan, String> {
     let path = text(args, &PATH).ok_or("missing `path`")?;
+    let path = &expand(path, env)?;
     let file = ws.resolve_for(path, Access::Write)?;
     let shown = ws.shown(&file);
     let raw = fs::read_to_string(&file).map_err(|e| format!("{shown}: {e}"))?;
@@ -419,12 +424,12 @@ pub fn edit_paths(args: &Value) -> Vec<String> {
         .collect()
 }
 
-pub fn edit(ws: &Workspace, args: &Value) -> Result<String, String> {
+pub fn edit(ws: &Workspace, args: &Value, env: &[(String, String)]) -> Result<String, String> {
     let specs = targets(args)?;
     let many = specs.len() > 1;
     let mut plans: Vec<Plan> = Vec::new();
     for (i, spec) in specs.iter().enumerate() {
-        let p = plan(ws, spec).map_err(|e| {
+        let p = plan(ws, spec, env).map_err(|e| {
             if many {
                 format!("{e}\nNothing was changed in any file (the call is all or nothing); the failing entry is files[{i}].")
             } else {
@@ -464,6 +469,23 @@ mod tests {
 
     fn read(dir: &tempfile::TempDir) -> String {
         fs::read_to_string(dir.path().join("a.rs")).unwrap()
+    }
+
+    fn edit(w: &Workspace, args: &Value) -> Result<String, String> {
+        super::edit(w, args, &[])
+    }
+
+    #[test]
+    fn expand_reads_the_session_env_and_refuses_an_unset_name() {
+        let env = vec![("TMPDIR".to_string(), "/tmp/sess".to_string())];
+        assert_eq!(expand("$TMPDIR/a.txt", &env).unwrap(), "/tmp/sess/a.txt");
+        assert_eq!(expand("${TMPDIR}/b/c.sh", &env).unwrap(), "/tmp/sess/b/c.sh");
+        assert_eq!(expand("plain/path", &env).unwrap(), "plain/path");
+        assert_eq!(expand("cost$", &env).unwrap(), "cost$");
+        assert_eq!(expand("a$/b", &env).unwrap(), "a$/b");
+        let e = expand("$NOPE/x", &env).unwrap_err();
+        assert!(e.contains("$NOPE") && e.contains("not set"), "{e}");
+        assert!(expand("$TMPDIR/$OTHER/x", &env).unwrap_err().contains("$OTHER"));
     }
 
     #[test]

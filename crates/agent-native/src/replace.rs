@@ -69,7 +69,7 @@ fn plural(n: usize, word: &str) -> String {
     )
 }
 
-pub fn replace(ws: &Workspace, args: &Value) -> Result<String, String> {
+pub fn replace(ws: &Workspace, args: &Value, env: &[(String, String)]) -> Result<String, String> {
     let pattern = files::text(args, &PATTERN).ok_or("missing `pattern`")?;
     if pattern.is_empty() {
         return Err("`pattern` is empty".into());
@@ -98,7 +98,11 @@ pub fn replace(ws: &Workspace, args: &Value) -> Result<String, String> {
         number(args, &["limit", "max_replacements"]).filter(|n| *n > 0).unwrap_or(usize::MAX);
 
     let path = files::text(args, &files::PATH);
-    let start = ws.resolve_for(path.unwrap_or(""), Access::Write)?;
+    let path = match path {
+        Some(p) => Some(files::expand(p, env)?),
+        None => None,
+    };
+    let start = ws.resolve_for(path.as_deref().unwrap_or(""), Access::Write)?;
     let include = globs(args, &INCLUDE);
     let exclude = globs(args, &EXCLUDE);
     let mut walk = WalkBuilder::new(&start);
@@ -206,6 +210,10 @@ mod tests {
 
     fn read(dir: &tempfile::TempDir, p: &str) -> String {
         fs::read_to_string(dir.path().join(p)).unwrap()
+    }
+
+    fn replace(ws: &Workspace, args: &Value) -> Result<String, String> {
+        super::replace(ws, args, &[])
     }
 
     #[test]

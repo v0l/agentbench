@@ -301,6 +301,7 @@ pub fn parse_key(spec: &str) -> Result<Key, String> {
 pub fn address(
     ws: &agent_core::workspace::Workspace,
     target: &str,
+    env: &[(String, String)],
 ) -> Result<String, String> {
     let t = target.trim();
     if t == "about:blank" {
@@ -315,7 +316,7 @@ pub fn address(
     if bare {
         return Ok(format!("https://{t}"));
     }
-    screenshot::address(ws, t)
+    screenshot::address(ws, t, env)
 }
 
 type Pending = Arc<Mutex<HashMap<u64, (Option<String>, oneshot::Sender<Result<Value, String>>)>>>;
@@ -1197,6 +1198,7 @@ impl Live {
 fn upload_files(
     ws: &agent_core::workspace::Workspace,
     args: &Value,
+    env: &[(String, String)],
 ) -> Result<Vec<PathBuf>, String> {
     let names: Vec<&str> =
         match args.get("files").or_else(|| args.get("file")).or_else(|| args.get("path")) {
@@ -1210,6 +1212,7 @@ fn upload_files(
     names
         .into_iter()
         .map(|name| {
+            let name = &crate::files::expand(name, env)?;
             let path = ws.resolve_for(name, Access::Read)?;
             if !path.is_file() {
                 return Err(format!("{name} is not a file"));
@@ -1233,6 +1236,7 @@ async fn download(
     live: &Live,
     ws: &agent_core::workspace::Workspace,
     args: &Value,
+    env: &[(String, String)],
 ) -> Result<String, String> {
     let wait = Duration::from_millis(
         args.get("ms")
@@ -1258,7 +1262,7 @@ async fn download(
         }
     };
     let save = match text_arg(args, &["save_to", "to"]) {
-        Some(s) => s.to_string(),
+        Some(s) => crate::files::expand(s, env)?,
         None => format!("downloads/{name}"),
     };
     let dest = ws.resolve_for(&save, Access::Write)?;
@@ -1441,12 +1445,13 @@ impl Browsers {
         session: &str,
         ws: &agent_core::workspace::Workspace,
         args: &Value,
+        env: &[(String, String)],
         stop: &CancellationToken,
     ) -> Result<String, String> {
         let action = action_name(args)?;
         let url = if action == "goto" {
             let t = text_arg(args, &["url", "path"]).ok_or("missing `url`")?;
-            Some(address(ws, t)?)
+            Some(address(ws, t, env)?)
         } else {
             None
         };
@@ -1481,7 +1486,7 @@ impl Browsers {
         let live = guard.as_mut().ok_or("no browser")?;
         live.used = Instant::now();
         let mut done = tokio::select! {
-            r = run(live, ws, action, url.as_deref(), args) => r,
+            r = run(live, ws, action, url.as_deref(), args, env) => r,
             _ = stop.cancelled() => Err("stopped".into()),
         };
         if done.as_ref().is_err_and(|e| lost(e)) && !stop.is_cancelled() {
@@ -1501,7 +1506,7 @@ impl Browsers {
             }
             let live = guard.as_mut().ok_or("no browser")?;
             done = tokio::select! {
-                r = run(live, ws, action, url.as_deref(), args) => r,
+                r = run(live, ws, action, url.as_deref(), args, env) => r,
                 _ = stop.cancelled() => Err("stopped".into()),
             };
         }
@@ -1521,6 +1526,7 @@ async fn run(
     action: &str,
     url: Option<&str>,
     args: &Value,
+    env: &[(String, String)],
 ) -> Result<String, String> {
     match action {
         "goto" => live.goto(url.unwrap_or("about:blank")).await?,
@@ -1547,10 +1553,10 @@ async fn run(
         "press" => live.press(text_arg(args, &["key"]).ok_or("missing `key`")?).await?,
         "connect" => {}
         "upload" => {
-            let files = upload_files(ws, args)?;
+            let files = upload_files(ws, args, env)?;
             live.upload(live.locate(args, &["label", "text"]).await?, &files).await?
         }
-        "download" => return download(live, ws, args).await,
+        "download" => return download(live, ws, args, env).await,
         "scroll" => {
             let direction = text_arg(args, &["direction"]).unwrap_or("down");
             let amount = args.get("amount").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.1, 20.0);
@@ -1820,12 +1826,13 @@ mod tests {
     fn bare_domains_get_https_and_files_stay_files() {
         let dir = tempfile::tempdir().unwrap();
         let ws = agent_core::workspace::Workspace::open(dir.path()).unwrap();
+        let e: &[(String, String)] = &[];
         std::fs::write(dir.path().join("a.html"), "x").unwrap();
-        assert_eq!(address(&ws, "example.com/x").unwrap(), "https://example.com/x");
-        assert_eq!(address(&ws, "localhost:3000").unwrap(), "http://localhost:3000");
-        assert_eq!(address(&ws, "about:blank").unwrap(), "about:blank");
-        assert!(address(&ws, "a.html").unwrap().starts_with("file://"));
-        assert!(address(&ws, "ftp://x").is_err());
+        assert_eq!(address(&ws, "example.com/x", e).unwrap(), "https://example.com/x");
+        assert_eq!(address(&ws, "localhost:3000", e).unwrap(), "http://localhost:3000");
+        assert_eq!(address(&ws, "about:blank", e).unwrap(), "about:blank");
+        assert!(address(&ws, "a.html", e).unwrap().starts_with("file://"));
+        assert!(address(&ws, "ftp://x", e).is_err());
     }
 
     #[tokio::test]
@@ -1835,7 +1842,7 @@ mod tests {
         let stop = CancellationToken::new();
         let browsers = Browsers::default();
         let args = json!({"action": "connect", "target": "127.0.0.1:1"});
-        let err = browsers.act("s", &ws, &args, &stop).await.unwrap_err();
+        let err = browsers.act("s", &ws, &args, &[], &stop).await.unwrap_err();
         assert!(err.contains("127.0.0.1:1"), "{err}");
     }
 
@@ -1902,7 +1909,7 @@ mod tests {
     }
 
     async fn act(b: &Browsers, ws: &Workspace, args: Value) -> Result<String, String> {
-        b.act("s1", ws, &args, &CancellationToken::new()).await
+        b.act("s1", ws, &args, &[], &CancellationToken::new()).await
     }
 
     const QUESTIONS: &str = r##"<html><body>
@@ -2419,7 +2426,7 @@ function later() { setTimeout(() => { document.body.insertAdjacentHTML('beforeen
         let browsers = Browsers::default();
         let act = |args: Value| {
             let (b, ws, stop) = (browsers.clone(), ws.clone(), stop.clone());
-            async move { b.act("s1", &ws, &args, &stop).await }
+            async move { b.act("s1", &ws, &args, &[], &stop).await }
         };
         let grid = act(json!({"action": "goto", "url": "form.html"})).await.unwrap();
         assert!(grid.contains("title: Form") && grid.contains("# Sign up"), "{grid}");

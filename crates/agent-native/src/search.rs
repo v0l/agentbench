@@ -80,7 +80,7 @@ fn clip(line: &str) -> String {
     format!("{head}...")
 }
 
-pub fn search(ws: &Workspace, args: &Value) -> Result<String, String> {
+pub fn search(ws: &Workspace, args: &Value, env: &[(String, String)]) -> Result<String, String> {
     let pattern = files::text(args, &PATTERN).ok_or("missing `pattern`")?;
     if pattern.is_empty() {
         return Err("`pattern` is empty".into());
@@ -101,7 +101,7 @@ pub fn search(ws: &Workspace, args: &Value) -> Result<String, String> {
     ));
     let mut seen = 0;
     for (i, (text, ignoring, note)) in attempts.iter().enumerate() {
-        match run(ws, args, text, literal, *ignoring) {
+        match run(ws, args, text, literal, *ignoring, env) {
             Ok(Ok(out)) => {
                 return Ok(match note {
                     Some(note) => format!("[{note}]\n{out}"),
@@ -140,6 +140,7 @@ fn run(
     pattern: &str,
     literal: bool,
     ignoring: bool,
+    env: &[(String, String)],
 ) -> Result<Result<String, usize>, String> {
     let source = if literal { regex::escape(pattern) } else { pattern.to_string() };
     let case = flag(args, &["case_sensitive"]).unwrap_or(false);
@@ -164,7 +165,11 @@ fn run(
     let cap = cap.unwrap_or(if mode == Mode::Content { MAX_MATCHES } else { MAX_FILES });
 
     let path = files::text(args, &files::PATH);
-    let start = ws.resolve_for(path.unwrap_or(""), Access::Read)?;
+    let path = match path {
+        Some(p) => Some(files::expand(p, env)?),
+        None => None,
+    };
+    let start = ws.resolve_for(path.as_deref().unwrap_or(""), Access::Read)?;
     let include = globs(args, &INCLUDE);
     let exclude = globs(args, &EXCLUDE);
 
@@ -294,6 +299,10 @@ mod tests {
         w("bin.dat", "TODO\0binary");
         let ws = Workspace::open(dir.path()).unwrap();
         (dir, ws)
+    }
+
+    fn search(ws: &Workspace, args: &Value) -> Result<String, String> {
+        super::search(ws, args, &[])
     }
 
     #[test]
