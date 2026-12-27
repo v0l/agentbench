@@ -20,6 +20,7 @@ pub enum Stage {
     NotPosted,
     CommentPosted,
     ChangesRequested,
+    NotApproved,
     MergeAsked,
     Merged,
     Closed,
@@ -35,6 +36,7 @@ impl Stage {
             Stage::NotPosted => "review not posted",
             Stage::CommentPosted => "comment posted",
             Stage::ChangesRequested => "changes requested",
+            Stage::NotApproved => "not approved: waiting for you",
             Stage::MergeAsked => "merge question open",
             Stage::Merged => "merged",
             Stage::Closed => "closed",
@@ -112,10 +114,10 @@ pub fn stage(store: &Store, pr: &PullRequest) -> Stage {
     match review_row(store, pr) {
         Some(row) if matches!(row.status.as_str(), "done" | "superseded") => {
             let payload: Value = serde_json::from_str(&row.payload).unwrap_or(Value::Null);
-            if outbox::review_event(&payload) == "request_changes" {
-                Stage::ChangesRequested
-            } else {
-                Stage::CommentPosted
+            match outbox::review_event(&payload) {
+                "request_changes" => Stage::ChangesRequested,
+                "comment" if payload.get("not_approved").is_some() => Stage::NotApproved,
+                _ => Stage::CommentPosted,
             }
         }
         Some(row) if matches!(row.status.as_str(), "failed" | "rejected" | "local") => Stage::NotPosted,
@@ -191,9 +193,26 @@ fn saveq(store: &Store, project: Id, number: i64, a: &Asked) {
     }
 }
 
-fn blocked(pr: &PullRequest) -> Option<String> {
+fn blocked(store: &Store, pr: &PullRequest) -> Option<String> {
+    let head = pr.head_sha.as_str();
+    if pr.reviewed_sha.as_deref() == Some(head) {
+        if let Some(row) = review_row(store, pr).filter(|r| r.status == "done") {
+            let payload: Value = serde_json::from_str(&row.payload).unwrap_or(Value::Null);
+            let why = payload.get("not_approved").and_then(Value::as_str).filter(|w| !w.is_empty());
+            if let Some(why) = why.filter(|_| payload.get("sha").and_then(Value::as_str) == Some(head)) {
+                return Some(format!(
+                    "{project} pull request #{} by {} was reviewed with no findings but not approved: {why}. What should I do? {}",
+                    pr.number,
+                    pr.author,
+                    pr.url,
+                    project = store.project(pr.project_id).ok()?.name
+                ));
+            }
+        }
+        return None;
+    }
     let error = pr.review_error.as_deref()?;
-    if pr.reviewed_sha.as_deref() == Some(pr.head_sha.as_str()) || pr.review_failures < agentbench_core::REVIEW_ATTEMPTS {
+    if pr.review_failures < agentbench_core::REVIEW_ATTEMPTS {
         return None;
     }
     (error.contains("diff was not read whole") || error.contains("diff too large")).then(|| {
@@ -251,7 +270,7 @@ pub fn tick(store: &Store, supervisor: Option<SessionId>) -> usize {
             }
             release_waiting(store, &pr);
             if !oldq.is_some_and(|a| a.head == pr.head_sha)
-                && let (Some(session), Some(text)) = (supervisor, blocked(&pr))
+                && let (Some(session), Some(text)) = (supervisor, blocked(store, &pr))
             {
                 let mut a = Asked { head: pr.head_sha.clone(), session: Some(session), text, ..Default::default() };
                 match store.add_message(session, &cardq(&pr, &a)) {
@@ -297,6 +316,7 @@ pub fn pickup(store: &Store) -> usize {
             let payload: Value = serde_json::from_str(&row.payload).unwrap_or(Value::Null);
             let clean = outbox::review_event(&payload) == "comment"
                 && payload.get("comments").and_then(Value::as_array).is_none_or(|c| c.is_empty())
+                && payload.get("not_approved").is_none()
                 && payload.get("sha").and_then(Value::as_str) == Some(pr.head_sha.as_str());
             if !clean {
                 continue;
@@ -545,36 +565,118 @@ mod tests {
 
     #[tokio::test]
     async fn no_review_ends_as_a_bare_comment() {
-        type Case = (&'static str, Trust, &'static str, Option<&'static str>, bool, &'static str, Stage);
+        type Case = (&'static str, Trust, &'static str, Option<&'static str>, bool, &'static str, Stage, bool);
         let cases: Vec<Case> = vec![
-            ("clean outside", Trust::Untrusted, CLEAN, Some("success"), false, "approve", Stage::MergeAsked),
-            ("clean trusted", Trust::Trusted, CLEAN, Some("success"), false, "approve", Stage::MergeAsked),
-            ("findings", Trust::Trusted, FINDING, Some("success"), false, "request_changes", Stage::ChangesRequested),
-            ("no check run", Trust::Untrusted, CLEAN, None, true, "request_changes", Stage::ChangesRequested),
+            ("clean outside", Trust::Untrusted, CLEAN, Some("success"), false, "approve", Stage::MergeAsked, false),
+            ("clean trusted", Trust::Trusted, CLEAN, Some("success"), false, "approve", Stage::MergeAsked, false),
+            ("findings", Trust::Trusted, FINDING, Some("success"), false, "request_changes", Stage::ChangesRequested, false),
+            ("no check run", Trust::Untrusted, CLEAN, None, true, "comment", Stage::NotApproved, true),
         ];
-        for (name, trust, reply, checks, ci, event, _end) in cases {
+        for (name, trust, reply, checks, ci, event, _end, ask) in cases {
             let (r, chat, n) = each_case(trust, reply, checks, ci).await;
             let rows = r.reviews();
             assert_eq!(rows.len(), 1, "{name}");
             let payload: Value = serde_json::from_str(&rows[0].payload).unwrap();
-            assert_eq!(payload["event"], event, "{name}: the review is an approval or a change request, never a bare comment");
+            assert_eq!(payload["event"], event, "{name}");
             assert_eq!(rows[0].status, "done", "{name}: the server posted it");
             let bodies = r.bodies();
-            assert!(!bodies.contains("\"event\":\"COMMENT\""), "{name}: posted as a bare comment: {bodies}");
+            if ask {
+                assert!(!bodies.contains("REQUEST_CHANGES"), "{name}: nothing to change, so no change request: {bodies}");
+            } else {
+                assert!(!bodies.contains("\"event\":\"COMMENT\""), "{name}: posted as a bare comment: {bodies}");
+            }
             if name == "no check run" {
                 assert!(bodies.contains("waiting for approval to run"), "{name}: says why: {bodies}");
             }
             tick(&r.store, Some(chat));
             let got = stage(&r.store, &pr(&r, n));
-            assert_ne!(got, Stage::CommentPosted, "{name}: ended as a comment");
+            if ask {
+                assert_ne!(got, Stage::ChangesRequested, "{name}");
+            }
             assert_eq!(got, _end, "{name}");
             let listed = listed(&r.store, r.project).unwrap();
             assert_eq!(listed[0]["stage"], got.as_str(), "{name}: the listing shows the end state");
+            let q = questions(&r, chat);
             if event == "approve" {
-                let q = questions(&r, chat);
                 assert!(q.iter().any(|(_, t, a)| a.is_none() && t.contains(&format!("#{}", n))), "{name}: the merge question is waiting: {q:?}");
             }
+            if ask {
+                assert!(
+                    q.iter().any(|(id, t, a)| a.is_none() && id.starts_with(ASKQ_PREFIX) && t.contains("waiting for approval to run")),
+                    "{name}: the review question is open with the reason: {q:?}"
+                );
+            }
         }
+    }
+
+    fn ci_on_main(r: &Rig, workflow: &str) {
+        let dir = r.repo.join(".github/workflows");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ci.yml"), workflow).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&r.repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["add", "."]);
+        git(&["commit", "-qm", "ci"]);
+    }
+
+    #[tokio::test]
+    async fn a_clean_review_that_cannot_approve_posts_a_comment_and_asks_the_user() {
+        const ENV_FAIL: &str =
+            "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: PATH=/nonexistent pip install pytest\n";
+        let cases: [(&str, bool, bool, &str); 3] = [
+            ("checks awaiting approval", false, true, "waiting for approval to run"),
+            ("a step could not run here", true, false, "could not run on the review machine"),
+            ("no check result", false, false, "no GitHub check has run"),
+        ];
+        for (name, env_fail, awaiting, reason) in cases {
+            let r = Rig::new(PostMode::Draft, ENV_FAIL);
+            r.store.update_project(r.project, &ProjectPatch { automation: Some(Some(Automation::Ship)), ..Default::default() }).unwrap();
+            let tree = r.store.main_worktree(r.project).unwrap().id;
+            let chat = r.store.add_session(tree, "echo", "supervisor", None, None).unwrap().id;
+            ci_on_main(&r, ENV_FAIL);
+            let trust = if env_fail { Trust::Trusted } else { Trust::Untrusted };
+            r.pr(9, "stranger", trust, &r.head);
+            r.checks(9, &r.head, &[]);
+            if awaiting {
+                r.put("suites.json", r#"{"total_count":1,"check_suites":[{"status":"completed","conclusion":"action_required"}]}"#);
+            }
+            review(&r, 9, CLEAN).await;
+            post(&r);
+            let body = r.bodies();
+            assert!(!body.contains("REQUEST_CHANGES"), "{name}: nothing for the author to change: {body}");
+            assert!(body.contains("\"event\":\"COMMENT\""), "{name}: the reason is posted as a comment: {body}");
+            assert!(body.contains(reason), "{name}: says why in one sentence: {body}");
+            tick(&r.store, Some(chat));
+            let q = questions(&r, chat);
+            assert!(
+                q.iter().any(|(id, t, a)| a.is_none() && id.starts_with(ASKQ_PREFIX) && t.contains(reason)),
+                "{name}: the question is open with the reason: {q:?}"
+            );
+            assert_eq!(tick(&r.store, Some(chat)), 0, "{name}: one question per head");
+            assert_eq!(stage(&r.store, &pr(&r, 9)), Stage::NotApproved, "{name}");
+        }
+        let r = Rig::new(PostMode::Draft, CI);
+        r.store.update_project(r.project, &ProjectPatch { automation: Some(Some(Automation::Ship)), ..Default::default() }).unwrap();
+        let tree = r.store.main_worktree(r.project).unwrap().id;
+        let chat = r.store.add_session(tree, "echo", "supervisor", None, None).unwrap().id;
+        ci_on_main(&r, CI);
+        r.pr(9, "stranger", Trust::Untrusted, &r.head);
+        r.checks(9, &r.head, &["failure"]);
+        review(&r, 9, CLEAN).await;
+        post(&r);
+        let body = r.bodies();
+        assert!(body.contains("REQUEST_CHANGES") && body.contains("checks failed"), "GitHub's checks failed, so a change request says why: {body}");
+        tick(&r.store, Some(chat));
+        assert_eq!(stage(&r.store, &pr(&r, 9)), Stage::ChangesRequested);
+        assert!(questions(&r, chat).is_empty(), "no question when GitHub's checks failed");
     }
 
     #[tokio::test]

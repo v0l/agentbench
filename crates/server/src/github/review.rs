@@ -582,6 +582,10 @@ pub fn may_approve(pr: &PullRequest, g: &Gathered, ship: bool) -> bool {
     !pr.trust.is_untrusted() && g.ran.as_ref().is_some_and(|r| !r.is_empty() && r.iter().all(|r| r.ok))
 }
 
+fn checks_failed(pr: &PullRequest) -> bool {
+    pr.checks_known() && super::merge::checks_line(&pr.checks).is_some_and(|l| l.starts_with("checks failed"))
+}
+
 fn why_not(pr: &PullRequest, g: &Gathered) -> String {
     if g.checks_awaiting_approval {
         return "GitHub's checks never ran for this commit: they are waiting for approval to run".into();
@@ -604,6 +608,7 @@ pub fn propose(store: &Store, project: Id, pr: &PullRequest, review: &Review, g:
     }
     let verdict = review.verdict.clone();
     let ship = super::ship::ships(store, project);
+    let mut reason = String::new();
     let event = if verdict == "approve" {
         "approve"
     } else if verdict == "request_changes" {
@@ -613,16 +618,25 @@ pub fn propose(store: &Store, project: Id, pr: &PullRequest, review: &Review, g:
         if !text.to_lowercase().contains(&why.to_lowercase()) {
             text.push_str(&format!("\nNot approved: {why}."));
         }
-        "request_changes"
+        if checks_failed(pr) {
+            "request_changes"
+        } else {
+            reason = why;
+            "comment"
+        }
     } else {
         &verdict
     };
+    let mut params = json!({"event": event, "comments": review.comments, "sha": pr.head_sha, "merge": review.merge, "change": review.change});
+    if !reason.is_empty() {
+        params["not_approved"] = json!(reason);
+    }
     let ask = Ask {
         project,
         kind: "review".into(),
         number: pr.number,
         text,
-        params: json!({"event": event, "comments": review.comments, "sha": pr.head_sha, "merge": review.merge, "change": review.change}),
+        params,
         asked_by: "reviewer".into(),
         trusted: !pr.trust.is_untrusted(),
     };
