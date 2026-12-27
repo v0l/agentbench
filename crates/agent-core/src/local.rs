@@ -105,7 +105,8 @@ impl Toolbox<'_> {
             "web_search" => super::web::search(args, &cx.stop).await,
             #[cfg(feature = "web")]
             "web_fetch" => {
-                super::web::fetch(args, &cx.workspace, services.reader.as_deref(), &cx.stop).await
+                let env: Vec<(String, String)> = std::env::vars().collect();
+                super::web::fetch_with_env(args, &cx.workspace, services.reader.as_deref(), &env, &cx.stop).await
             }
             "find_skills" => super::skills::find(args, &cx.stop).await,
             "code_outline" | "code_find" | "code_diagnostics" => {
@@ -118,7 +119,10 @@ impl Toolbox<'_> {
     async fn file_tool(&self, name: &str, args: &Value) -> Result<String, String> {
         let (name, args, ws) = (name.to_string(), args.clone(), self.cx.workspace.clone());
         let preferred = self.backend.preferred_skills();
-        tokio::task::spawn_blocking(move || match name.as_str() {
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        tokio::task::spawn_blocking(move || {
+            let expand = |value: &str| super::workspace::expand_env(value, &env);
+            match name.as_str() {
             "load_skill" => {
                 let skills = skillset::discover(&skillset::roots(ws.root()), &preferred);
                 skillset::load(
@@ -127,29 +131,39 @@ impl Toolbox<'_> {
                     text(&args, "file").as_deref(),
                 )
             }
-            "list_files" => ws.list(text(&args, "path").as_deref(), number(&args, "depth")),
-            "read_file" => need(&args, "path")
-                .and_then(|p| ws.read(&p, number(&args, "offset"), number(&args, "limit"))),
-            "write_file" => need(&args, "path")
-                .and_then(|p| ws.write(&p, &text(&args, "content").unwrap_or_default())),
-            "save_file" => need(&args, "from").and_then(|f| {
-                let to = need(&args, "to")?;
+            "list_files" => {
+                let path = text(&args, "path").map(|p| expand(&p)).transpose()?;
+                ws.list(path.as_deref(), number(&args, "depth"))
+            }
+            "read_file" => {
+                let p = expand(&need(&args, "path")?)?;
+                ws.read(&p, number(&args, "offset"), number(&args, "limit"))
+            }
+            "write_file" => {
+                let p = expand(&need(&args, "path")?)?;
+                ws.write(&p, &text(&args, "content").unwrap_or_default())
+            }
+            "save_file" => {
+                let f = expand(&need(&args, "from")?)?;
+                let to = expand(&need(&args, "to")?)?;
                 let over = args.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
                 ws.save(&f, &to, over)
-            }),
+            }
             "edit_file" => (|| {
                 let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
                 ws.edit(
-                    &need(&args, "path")?,
+                    &expand(&need(&args, "path")?)?,
                     &need(&args, "old")?,
                     &text(&args, "new").unwrap_or_default(),
                     all,
                 )
             })(),
-            "search_files" => {
-                need(&args, "pattern").and_then(|p| ws.search(&p, text(&args, "path").as_deref()))
-            }
+            "search_files" => need(&args, "pattern").and_then(|p| {
+                let path = text(&args, "path").map(|p| expand(&p)).transpose()?;
+                ws.search(&p, path.as_deref())
+            }),
             other => Err(format!("{other} is not a built-in tool")),
+            }
         })
         .await
         .map_err(|e| e.to_string())?
@@ -331,6 +345,26 @@ mod tests {
         assert_eq!(call(&rig, "read_file", json!({ "path": lib })).unwrap(), "library\n");
         assert!(call(&rig, "write_file", json!({ "path": lib, "content": "x" })).is_err());
         assert!(call(&rig, "workspace", json!({})).unwrap().contains("(read only)"));
+        let _ = std::fs::remove_dir_all(&rig.base);
+    }
+
+    #[test]
+    fn a_path_with_a_variable_resolves_from_the_process_env_not_a_literal_folder() {
+        let rig = rig("var");
+        let home = std::env::var("HOME").expect("HOME is set in tests");
+        let name = format!("agentbench-lib-var-{}.sh", std::process::id());
+        let out = call(&rig, "write_file", json!({ "path": format!("$HOME/{name}"), "content": "echo hi\n" }));
+        let e = out.unwrap_err();
+        assert!(e.contains(&format!("{home}/{name}")), "should expand $HOME, got {e}");
+        assert!(!rig.ws.root().join("$HOME").exists(), "a literal folder was made");
+        assert!(!std::path::Path::new(&home).join("$HOME").exists(), "a literal folder was made");
+        let tmp_before = std::env::var_os("TMPDIR");
+        if tmp_before.is_none() {
+            let e = call(&rig, "write_file", json!({ "path": "$TMPDIR/x", "content": "x" })).unwrap_err();
+            assert!(e.contains("$TMPDIR") && e.contains("not set"), "{e}");
+        }
+        let route = call(&rig, "write_file", json!({ "path": "app/routes/posts.$slug.tsx", "content": "x\n" })).unwrap();
+        assert!(route.contains("app/routes/posts.$slug.tsx"), "{route}");
         let _ = std::fs::remove_dir_all(&rig.base);
     }
 

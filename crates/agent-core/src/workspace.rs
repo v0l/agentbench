@@ -329,6 +329,32 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
+pub fn expand_env(path: &str, env: &[(String, String)]) -> Result<String, String> {
+    let (braced, rest) = if let Some(rest) = path.strip_prefix("${") {
+        (true, rest)
+    } else if let Some(rest) = path.strip_prefix('$') {
+        (false, rest)
+    } else {
+        return Ok(path.to_string());
+    };
+    let Some(name) = ["TMPDIR", "HOME"].into_iter().find(|name| {
+        let Some(after) = rest.strip_prefix(name) else { return false };
+        if braced {
+            after.strip_prefix('}').is_some_and(|tail| tail.is_empty() || tail.starts_with('/') || tail.starts_with('\\'))
+        } else {
+            after.is_empty() || after.starts_with('/') || after.starts_with('\\')
+        }
+    }) else {
+        return Ok(path.to_string());
+    };
+    let value = env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()).ok_or_else(|| {
+        format!("{path} starts with ${name}, which is not set here; write the full path or set ${name}")
+    })?;
+    let after = rest.strip_prefix(name).unwrap_or("");
+    let after = if braced { after.strip_prefix('}').unwrap_or(after) } else { after };
+    Ok(format!("{value}{after}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,6 +418,28 @@ mod tests {
         assert_eq!(fs::read(ws.root().join("t.rs")).unwrap(), b"old");
         ws.save("n.rs", "t.rs", true).unwrap();
         assert_eq!(fs::read(ws.root().join("t.rs")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn expand_env_reads_the_session_env_and_refuses_an_unset_name() {
+        let env = vec![
+            ("TMPDIR".to_string(), "/tmp/sess".to_string()),
+            ("HOME".to_string(), "/home/me".to_string()),
+        ];
+        assert_eq!(expand_env("$TMPDIR/a.txt", &env).unwrap(), "/tmp/sess/a.txt");
+        assert_eq!(expand_env("${TMPDIR}/b/c.sh", &env).unwrap(), "/tmp/sess/b/c.sh");
+        assert_eq!(expand_env("$HOME/x", &env).unwrap(), "/home/me/x");
+        assert_eq!(expand_env("${HOME}/x", &env).unwrap(), "/home/me/x");
+        assert_eq!(expand_env("plain/path", &env).unwrap(), "plain/path");
+        assert_eq!(expand_env("cost$", &env).unwrap(), "cost$");
+        assert_eq!(expand_env("a$/b", &env).unwrap(), "a$/b");
+        assert_eq!(expand_env("app/routes/posts.$slug.tsx", &env).unwrap(), "app/routes/posts.$slug.tsx");
+        assert_eq!(expand_env("$id.tsx", &env).unwrap(), "$id.tsx");
+        assert_eq!(expand_env("$NOPE/x", &env).unwrap(), "$NOPE/x");
+        assert_eq!(expand_env("$TMPDIR/$OTHER/x", &env).unwrap(), "/tmp/sess/$OTHER/x");
+        assert!(expand_env("$HOME/$HOME", &env).is_ok());
+        let e = expand_env("$TMPDIR/a", &[]).unwrap_err();
+        assert!(e.contains("$TMPDIR") && e.contains("not set"), "{e}");
     }
 
     #[test]

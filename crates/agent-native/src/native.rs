@@ -3998,9 +3998,10 @@ impl Native {
             "web_search" => agent_core::web::search(args, io.stop()).await,
             "web_fetch" => {
                 guard_save(name, args, cx, io).await?;
+                let env = cx.env();
                 match agent_core::web::save_target(args) {
                     Some(save) if host.node().is_some() => fetch_for_node(args, save, &*host, &at, io.stop()).await,
-                    _ => agent_core::web::fetch(args, ws, self.reader.as_deref(), io.stop()).await,
+                    _ => agent_core::web::fetch_with_env(args, ws, self.reader.as_deref(), &env, io.stop()).await,
                 }
             }
             "send_file" if host.node().is_some() && files::text(args, &["path"]).is_some() => {
@@ -4341,13 +4342,20 @@ pub(crate) fn open_workspace(cwd: &Path) -> Result<Workspace, String> {
 
 /// The tools that read and write files. Relative paths start in the worktree. They block on the disk, so they run off
 /// the async threads.
-pub(crate) fn file_tool(name: &str, args: &Value, ws: &Workspace) -> Result<String, String> {
+pub(crate) fn file_tool(name: &str, args: &Value, ws: &Workspace, env: &[(String, String)]) -> Result<String, String> {
     let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
-    let path = || files::text(args, &files::PATH).map(str::to_string);
-    let need_path = || path().ok_or_else(|| "missing `path`".to_string());
+    let expand = |value: &str| files::expand(value, env);
+    let path = || match files::text(args, &files::PATH) {
+        Some(p) => expand(p).map(Some),
+        None => Ok(None),
+    };
+    let need_path = || match path()? {
+        Some(p) => Ok(p),
+        None => Err("missing `path`".to_string()),
+    };
     let number = |keys: &[&str]| files::number(args, keys);
     match name {
-        "list_files" => ws.list(path().as_deref(), number(&["depth"])),
+        "list_files" => ws.list(path()?.as_deref(), number(&["depth"])),
         "read_file" => {
             let offset = number(&["offset", "start_line", "line"]);
             let limit = number(&["limit", "lines", "max_lines"])
@@ -4359,16 +4367,16 @@ pub(crate) fn file_tool(name: &str, args: &Value, ws: &Workspace) -> Result<Stri
             files::text(args, &["content", "text", "contents"]).unwrap_or_default(),
         ),
         "save_file" => {
-            let from = files::text(args, &["from", "source", "src"]).ok_or("missing `from`")?;
-            let to = files::text(args, &["to", "dest", "destination"]).ok_or("missing `to`")?;
+            let from = expand(files::text(args, &["from", "source", "src"]).ok_or("missing `from`")?)?;
+            let to = expand(files::text(args, &["to", "dest", "destination"]).ok_or("missing `to`")?)?;
             let overwrite = args.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
-            ws.save(from, to, overwrite)
+            ws.save(&from, &to, overwrite)
         }
-        "edit_file" => files::edit(ws, args),
+        "edit_file" => files::edit(ws, args, env),
         "file_bytes" => file_bytes(&need_path()?, ws),
         "put_bytes" => put_bytes(&need_path()?, args, ws),
-        "search_files" => super::search::search(ws, args),
-        "replace_in_files" => super::replace::replace(ws, args),
+        "search_files" => super::search::search(ws, args, env),
+        "replace_in_files" => super::replace::replace(ws, args, env),
         "load_skill" => {
             let skills = skillset::discover(&skillset::roots(ws.root()), &[]);
             skillset::load(&skills, text("name").as_deref(), text("file").as_deref())
@@ -5518,14 +5526,165 @@ mod tests {
         let (work, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let target = other.path().join("note.txt");
         let ws = open_workspace(work.path()).unwrap();
-        file_tool("write_file", &json!({"path": target.to_str().unwrap(), "content": "hi\n"}), &ws)
+        file_tool("write_file", &json!({"path": target.to_str().unwrap(), "content": "hi\n"}), &ws, &[])
             .unwrap();
-        let back = file_tool("read_file", &json!({"path": target.to_str().unwrap()}), &ws).unwrap();
+        let back = file_tool("read_file", &json!({"path": target.to_str().unwrap()}), &ws, &[]).unwrap();
         assert!(back.contains("hi"), "{back}");
         let up = format!("../{}/note.txt", other.path().file_name().unwrap().to_str().unwrap());
         if other.path().parent() == work.path().parent() {
-            assert!(file_tool("read_file", &json!({"path": up}), &ws).is_ok());
+            assert!(file_tool("read_file", &json!({"path": up}), &ws, &[]).is_ok());
         }
+    }
+
+    fn tmp_env(tmp: &Path) -> Vec<(String, String)> {
+        vec![("TMPDIR".into(), tmp.to_string_lossy().into_owned())]
+    }
+
+    #[test]
+    fn every_path_taking_file_tool_reads_tmpdir_from_the_session_env() {
+        let (work, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let ws = open_workspace(work.path()).unwrap();
+        let env = tmp_env(tmp.path());
+        let in_tmp = |name: &str| tmp.path().join(name);
+
+        let out = file_tool("write_file", &json!({"path": "$TMPDIR/script.sh", "content": "echo hi\n"}), &ws, &env)
+            .unwrap();
+        assert!(out.starts_with("created "), "{out}");
+        assert_eq!(std::fs::read_to_string(in_tmp("script.sh")).unwrap(), "echo hi\n");
+        assert!(!work.path().join("$TMPDIR").exists(), "a literal $TMPDIR folder was made");
+
+        let back = file_tool("read_file", &json!({"path": "${TMPDIR}/script.sh"}), &ws, &env).unwrap();
+        assert_eq!(back, "echo hi\n", "{back}");
+
+        let edited = file_tool(
+            "edit_file",
+            &json!({"path": "$TMPDIR/script.sh", "old": "hi", "new": "hello"}),
+            &ws,
+            &env,
+        )
+        .unwrap();
+        assert!(edited.contains("edited "), "{edited}");
+        assert_eq!(std::fs::read_to_string(in_tmp("script.sh")).unwrap(), "echo hello\n");
+
+        std::fs::write(in_tmp("from.txt"), "x\n").unwrap();
+        let saved = file_tool(
+            "save_file",
+            &json!({"from": "$TMPDIR/from.txt", "to": "$TMPDIR/copy.txt"}),
+            &ws,
+            &env,
+        )
+        .unwrap();
+        assert!(saved.contains("saved "), "{saved}");
+        assert_eq!(std::fs::read_to_string(in_tmp("copy.txt")).unwrap(), "x\n");
+
+        let listed = file_tool("list_files", &json!({"path": "$TMPDIR"}), &ws, &env).unwrap();
+        assert!(listed.contains("script.sh"), "{listed}");
+
+        let hits = file_tool(
+            "search_files",
+            &json!({"pattern": "hello", "path": "$TMPDIR"}),
+            &ws,
+            &env,
+        )
+        .unwrap();
+        assert!(hits.contains("script.sh"), "{hits}");
+
+        let replaced = file_tool(
+            "replace_in_files",
+            &json!({"pattern": "hello", "replacement": "bye", "path": "$TMPDIR"}),
+            &ws,
+            &env,
+        )
+        .unwrap();
+        assert!(replaced.contains("replaced "), "{replaced}");
+        assert_eq!(std::fs::read_to_string(in_tmp("script.sh")).unwrap(), "echo bye\n");
+
+        let bytes = file_tool("file_bytes", &json!({"path": "$TMPDIR/script.sh"}), &ws, &env).unwrap();
+        assert!(!bytes.is_empty(), "{bytes}");
+
+        let put = file_tool(
+            "put_bytes",
+            &json!({"path": "$TMPDIR/put.txt", "data": "aGk="}),
+            &ws,
+            &env,
+        )
+        .unwrap();
+        assert!(put.contains("put.txt"), "{put}");
+        assert_eq!(std::fs::read_to_string(in_tmp("put.txt")).unwrap(), "hi");
+
+        assert!(!work.path().join("$TMPDIR").exists(), "a literal $TMPDIR folder was made");
+    }
+
+    #[test]
+    fn a_leading_tmpdir_or_home_that_is_unset_is_refused_with_the_full_path() {
+        let work = tempfile::tempdir().unwrap();
+        let ws = open_workspace(work.path()).unwrap();
+        for (tool, args) in [
+            ("write_file", json!({"path": "$TMPDIR/x.txt", "content": "x"})),
+            ("read_file", json!({"path": "$TMPDIR/x.txt"})),
+            ("edit_file", json!({"path": "$TMPDIR/x.txt", "old": "a", "new": "b"})),
+            ("save_file", json!({"from": "$TMPDIR/a.txt", "to": "b.txt"})),
+            ("list_files", json!({"path": "$TMPDIR"})),
+            ("search_files", json!({"pattern": "x", "path": "$TMPDIR"})),
+            ("replace_in_files", json!({"pattern": "x", "replacement": "y", "path": "$TMPDIR"})),
+            ("file_bytes", json!({"path": "$TMPDIR/x.txt"})),
+            ("put_bytes", json!({"path": "$TMPDIR/x.txt", "data": "aGk="})),
+            ("write_file", json!({"path": "$HOME/x.txt", "content": "x"})),
+            ("write_file", json!({"path": "${HOME}/x.txt", "content": "x"})),
+        ] {
+            let e = file_tool(tool, &args, &ws, &[]).unwrap_err();
+            assert!(e.contains("not set"), "{tool}: {e}");
+        }
+        assert!(!work.path().join("$TMPDIR").exists(), "a literal $TMPDIR folder was made");
+    }
+
+    #[test]
+    fn a_file_name_with_a_dollar_is_written_read_and_searched_unchanged() {
+        let work = tempfile::tempdir().unwrap();
+        let ws = open_workspace(work.path()).unwrap();
+        let env = tmp_env(work.path());
+        let out = file_tool(
+            "write_file",
+            &json!({"path": "app/routes/posts.$slug.tsx", "content": "export default 1\n"}),
+            &ws,
+            &env,
+        )
+        .unwrap();
+        assert!(out.contains("app/routes/posts.$slug.tsx"), "{out}");
+        assert_eq!(
+            std::fs::read_to_string(work.path().join("app/routes/posts.$slug.tsx")).unwrap(),
+            "export default 1\n"
+        );
+        file_tool("write_file", &json!({"path": "$id.tsx", "content": "export default $id\n"}), &ws, &env)
+            .unwrap();
+        let back = file_tool("read_file", &json!({"path": "$id.tsx"}), &ws, &env).unwrap();
+        assert_eq!(back, "export default $id\n", "{back}");
+        let hits = file_tool("search_files", &json!({"pattern": "export default"}), &ws, &env).unwrap();
+        assert!(hits.contains("posts.$slug.tsx") && hits.contains("$id.tsx"), "{hits}");
+    }
+
+    #[tokio::test]
+    async fn write_file_sends_a_tmpdir_path_to_the_session_temp_folder_and_never_a_literal_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let c = crate::Context { scratch_home: Some(home.path().to_path_buf()), ..context() };
+        let io = TestIo::new(Arc::new(FakeApi));
+        let native = Native::default();
+        let ws = Workspace::open(dir.path()).unwrap();
+        let out = native
+            .tool("write_file", &json!({"path": "$TMPDIR/run.sh", "content": "#!/bin/sh\n"}), &ws, &c, &io)
+            .await
+            .unwrap();
+        assert!(out.starts_with("created "), "{out}");
+        let tmp = crate::node_area::tmp_for(home.path(), &c.session.to_string());
+        assert_eq!(std::fs::read_to_string(tmp.join("run.sh")).unwrap(), "#!/bin/sh\n");
+        assert!(!dir.path().join("$TMPDIR").exists(), "a literal $TMPDIR folder was made");
+        let route = native
+            .tool("write_file", &json!({"path": "app/routes/posts.$slug.tsx", "content": "x\n"}), &ws, &c, &io)
+            .await
+            .unwrap();
+        assert!(route.contains("app/routes/posts.$slug.tsx"), "{route}");
+        assert!(dir.path().join("app/routes/posts.$slug.tsx").exists());
     }
 
     #[tokio::test]

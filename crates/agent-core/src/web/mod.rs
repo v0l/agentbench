@@ -474,8 +474,20 @@ pub async fn fetch(
     titles: Option<&dyn Reader>,
     stop: &CancellationToken,
 ) -> Result<String, String> {
+    fetch_with_env(args, ws, titles, &[], stop).await
+}
+
+pub async fn fetch_with_env(
+    args: &Value,
+    ws: &Workspace,
+    titles: Option<&dyn Reader>,
+    env: &[(String, String)],
+    stop: &CancellationToken,
+) -> Result<String, String> {
     let url = parse_url(pick(args, &URL).ok_or("missing `url`")?)?;
     let save = save_target(args);
+    let save = save.map(|s| super::workspace::expand_env(s, env)).transpose()?;
+    let save = save.as_deref();
     let offset = number(args, &["offset", "start"]).unwrap_or(0);
     let chars = number(args, &["max_chars", "limit"]).filter(|n| *n > 0).unwrap_or(PAGE_CHARS);
     let chars = chars.min(PAGE_MAX);

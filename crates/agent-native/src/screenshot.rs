@@ -105,7 +105,7 @@ pub(super) fn browser() -> Option<PathBuf> {
 }
 
 /// The address to open: web addresses as they are, a file by its absolute path.
-pub(super) fn address(ws: &Workspace, target: &str) -> Result<String, String> {
+pub(super) fn address(ws: &Workspace, target: &str, env: &[(String, String)]) -> Result<String, String> {
     let target = target.trim();
     if let Some((scheme, _)) = target.split_once("://") {
         return match scheme.to_ascii_lowercase().as_str() {
@@ -118,6 +118,7 @@ pub(super) fn address(ws: &Workspace, target: &str) -> Result<String, String> {
     if target.starts_with("localhost") || target.starts_with("127.0.0.1") {
         return Ok(format!("http://{target}"));
     }
+    let target = &crate::files::expand(target, env)?;
     let file = ws.resolve_for(target, Access::Read)?;
     if !file.is_file() {
         return Err(format!("{} is not a file", ws.shown(&file)));
@@ -136,6 +137,7 @@ fn size(args: &Value, key: &str, default: u32) -> u32 {
 pub async fn take(
     ws: &Workspace,
     args: &Value,
+    env: &[(String, String)],
     stop: &tokio_util::sync::CancellationToken,
 ) -> Result<Media, String> {
     let target = args
@@ -143,7 +145,7 @@ pub async fn take(
         .or_else(|| args.get("path"))
         .and_then(Value::as_str)
         .ok_or("missing `url`")?;
-    let url = address(ws, target)?;
+    let url = address(ws, target, env)?;
     let browser = browser()
         .ok_or("screenshot needs Chrome, Chromium or Edge, and none was found on the path")?;
     let (w, h) = (size(args, "width", WIDTH), size(args, "height", HEIGHT));
@@ -153,6 +155,7 @@ pub async fn take(
     let media = result.and_then(|png| {
         let shown = format!("screenshot of {target}");
         if let Some(save) = args.get("save_to").and_then(Value::as_str) {
+            let save = &crate::files::expand(save, env)?;
             let dest = ws.resolve_for(save, Access::Write)?;
             if let Some(parent) = dest.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -236,13 +239,14 @@ mod tests {
     fn addresses_are_web_pages_or_files() {
         let dir = tempfile::tempdir().unwrap();
         let ws = Workspace::open(dir.path()).unwrap();
+        let e: &[(String, String)] = &[];
         std::fs::write(dir.path().join("a.html"), "x").unwrap();
-        assert_eq!(address(&ws, "https://example.com/x").unwrap(), "https://example.com/x");
-        assert_eq!(address(&ws, "localhost:3000").unwrap(), "http://localhost:3000");
-        assert!(address(&ws, "ftp://example.com").is_err());
-        let file = address(&ws, "a.html").unwrap();
+        assert_eq!(address(&ws, "https://example.com/x", e).unwrap(), "https://example.com/x");
+        assert_eq!(address(&ws, "localhost:3000", e).unwrap(), "http://localhost:3000");
+        assert!(address(&ws, "ftp://example.com", e).is_err());
+        let file = address(&ws, "a.html", e).unwrap();
         assert!(file.starts_with("file://") && file.ends_with("/a.html"), "{file}");
-        assert!(address(&ws, "missing.html").is_err());
+        assert!(address(&ws, "missing.html", e).is_err());
     }
 
     #[tokio::test]
@@ -259,7 +263,7 @@ mod tests {
         let ws = Workspace::open(dir.path()).unwrap();
         let stop = tokio_util::sync::CancellationToken::new();
         let args = serde_json::json!({"url": "a.html", "width": 400, "height": 300});
-        let m = take(&ws, &args, &stop).await.unwrap();
+        let m = take(&ws, &args, &[], &stop).await.unwrap();
         assert!(m.note.contains("screenshot of a.html"), "{}", m.note);
         assert_eq!(m.parts.iter().filter(|p| p["type"] == "image_url").count(), 1);
     }

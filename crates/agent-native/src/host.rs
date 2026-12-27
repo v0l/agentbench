@@ -205,6 +205,7 @@ impl ToolHost for LocalHost {
     async fn samples(&self, at: &Place, args: &Value) -> Result<(String, Vec<f32>), String> {
         let ws = open_workspace(&at.root)?;
         let path = crate::files::text(args, &crate::files::PATH).ok_or("missing `path`")?.to_string();
+        let path = crate::files::expand(&path, &at.env)?;
         let file = ws.resolve_for(&path, agent_core::grants::Access::Read)?;
         let shown = ws.shown(&file);
         let named = shown.clone();
@@ -216,14 +217,14 @@ impl ToolHost for LocalHost {
 
     async fn file(&self, at: &Place, tool: &str, args: &Value) -> Result<Ran, String> {
         let ws = open_workspace(&at.root)?;
-        let (tool, args) = (tool.to_string(), args.clone());
+        let (tool, args, env) = (tool.to_string(), args.clone(), at.env.clone());
         tokio::task::spawn_blocking(move || {
             if tool == "read_file"
-                && let Some(found) = media::read(&ws, &args)
+                && let Some(found) = media::read(&ws, &args, &env)
             {
                 return found.map(|m| Ran { text: m.note, parts: m.parts });
             }
-            file_tool(&tool, &args, &ws).map(Ran::of)
+            file_tool(&tool, &args, &ws, &env).map(Ran::of)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -349,12 +350,12 @@ impl ToolHost for LocalHost {
 
     async fn browser(&self, at: &Place, args: &Value, stop: &CancellationToken) -> Result<Ran, String> {
         let ws = open_workspace(&at.root)?;
-        self.browsers.act(&at.session.to_string(), &ws, args, stop).await.map(Ran::of)
+        self.browsers.act(&at.session.to_string(), &ws, args, &at.env, stop).await.map(Ran::of)
     }
 
     async fn screenshot(&self, at: &Place, args: &Value, stop: &CancellationToken) -> Result<Ran, String> {
         let ws = open_workspace(&at.root)?;
-        crate::screenshot::take(&ws, args, stop)
+        crate::screenshot::take(&ws, args, &at.env, stop)
             .await
             .map(|m| Ran { text: m.note, parts: m.parts })
     }

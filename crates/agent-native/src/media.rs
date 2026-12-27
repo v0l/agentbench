@@ -56,10 +56,14 @@ pub fn kind(path: &str) -> Option<Kind> {
 
 /// Reads the file `read_file` was asked for if it is a picture, sound or video, and `None` if it
 /// is something else and should be read as text.
-pub fn read(ws: &Workspace, args: &Value) -> Option<Result<Media, String>> {
+pub fn read(ws: &Workspace, args: &Value, env: &[(String, String)]) -> Option<Result<Media, String>> {
     let path = files::text(args, &files::PATH)?;
-    let kind = kind(path)?;
-    Some(load(ws, path, kind, args))
+    let path = match files::expand(path, env) {
+        Ok(p) => p,
+        Err(e) => return Some(Err(e)),
+    };
+    let kind = kind(&path)?;
+    Some(load(ws, &path, kind, args))
 }
 
 /// A file the user attached, read for the model the way `read_file` would, under the name they gave it.
@@ -411,7 +415,7 @@ mod tests {
     }
 
     fn open(dir: &tempfile::TempDir, args: Value) -> Option<Result<Media, String>> {
-        read(&Workspace::open(dir.path()).unwrap(), &args)
+        read(&Workspace::open(dir.path()).unwrap(), &args, &[])
     }
 
     #[test]
