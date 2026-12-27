@@ -1,7 +1,7 @@
 use super::*;
 
 fn member(name: &str, dir: &str, deps: &[&str]) -> Member {
-    Member { name: name.into(), dir: dir.into(), deps: deps.iter().map(|d| d.to_string()).collect(), lib: true }
+    Member { name: name.into(), dir: dir.into(), deps: deps.iter().map(|d| d.to_string()).collect(), lib: true, default: true, headers: Vec::new() }
 }
 
 fn workspace() -> Vec<Member> {

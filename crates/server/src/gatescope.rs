@@ -9,6 +9,8 @@ pub struct Member {
     pub dir: String,
     pub deps: Vec<String>,
     pub lib: bool,
+    pub default: bool,
+    pub headers: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -17,6 +19,8 @@ pub struct Needed {
     pub why: String,
     pub lib: bool,
     pub own: bool,
+    #[serde(skip)]
+    pub headers: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -67,8 +71,49 @@ pub fn plan(members: &[Member], changed: &[String]) -> Vec<Needed> {
         why.extend(next);
     }
     why.into_iter()
-        .map(|(name, why)| Needed { name: name.to_string(), lib: members.iter().any(|m| m.name == name && m.lib), own: own.contains(name), why })
+        .map(|(name, why)| {
+            let member = members.iter().find(|m| m.name == name);
+            Needed { name: name.to_string(), lib: member.is_some_and(|m| m.lib), own: own.contains(name), why, headers: member.map(|m| m.headers.clone()).unwrap_or_default() }
+        })
         .collect()
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Whole {
+    pub crates: Vec<Needed>,
+    pub ignored: usize,
+}
+
+const IGNORE_ATTR: &str = r"^[[:space:]]*#\[(ignore|cfg_attr\(.*[ ,]ignore)";
+
+fn ignored_tests(tree: &Path) -> usize {
+    crate::git::log_one(tree, &["grep", "--untracked", "-h", "-E", IGNORE_ATTR, "--", "*.rs"]).map_or(0, |found| found.lines().count())
+}
+
+pub fn whole(tree: &Path, gate: &str) -> Result<Whole, String> {
+    let coverage = commands::test_coverage(gate);
+    let flagged = commands::test_segments(gate).iter().any(|s| !commands::test_coverage(s).is_empty() && s.split(' ').any(|w| w == "--workspace" || w == "--all"));
+    let crates = members(tree)?
+        .into_iter()
+        .filter(|m| {
+            coverage.iter().any(|c| match c {
+                Coverage::Workspace { .. } => c.covers(&m.name) && (flagged || m.default),
+                Coverage::Packages(_) => c.covers(&m.name),
+            })
+        })
+        .map(|m| Needed { name: m.name, why: "in the gate".into(), lib: m.lib, own: false, headers: m.headers })
+        .collect();
+    Ok(Whole { crates, ignored: ignored_tests(tree) })
+}
+
+fn headers(targets: &[cargo_metadata::Target]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in targets.iter().filter(|t| t.required_features.is_empty()) {
+        let name = t.name.replace('-', "_");
+        out.extend(t.test.then(|| format!("Running {name}")));
+        out.extend(t.doctest.then(|| format!("Doc-tests {name}")));
+    }
+    out
 }
 
 fn members(root: &Path) -> Result<Vec<Member>, String> {
@@ -81,6 +126,7 @@ fn members(root: &Path) -> Result<Vec<Member>, String> {
     let base = meta.workspace_root.clone().into_std_path_buf();
     let packages = meta.workspace_packages();
     let names: Vec<String> = packages.iter().map(|p| p.name.to_string()).collect();
+    let default: Vec<_> = meta.workspace_default_packages().iter().map(|p| &p.id).collect();
     Ok(packages
         .iter()
         .map(|p| Member {
@@ -93,6 +139,8 @@ fn members(root: &Path) -> Result<Vec<Member>, String> {
                 .map(|d| d.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
                 .unwrap_or_default(),
             lib: p.targets.iter().any(|t| t.doctest),
+            default: default.contains(&&p.id),
+            headers: headers(&p.targets),
             deps: p.dependencies.iter().map(|d| d.name.to_string()).filter(|d| names.contains(d) && *d != p.name.as_str()).collect(),
         })
         .collect())

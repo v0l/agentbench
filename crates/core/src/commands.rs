@@ -305,6 +305,22 @@ fn shell_script<'a>(w: &[&'a str]) -> Option<&'a str> {
     None
 }
 
+pub fn scripts_run(command: &str) -> Vec<String> {
+    segments(command)
+        .iter()
+        .flat_map(|s| {
+            let cleaned = clean(s);
+            let w = bare(&cleaned);
+            let Some(first) = w.first() else { return Vec::new() };
+            match base(first) {
+                "sh" | "bash" | "zsh" | "dash" => shell_script(w).map_or_else(|| w[1..].iter().find(|a| !a.starts_with('-')).map(|a| a.to_string()).into_iter().collect(), scripts_run),
+                "cargo" | "make" | "gmake" | "gradle" | "gradlew" => Vec::new(),
+                _ => first.contains('/').then(|| first.to_string()).into_iter().collect(),
+            }
+        })
+        .collect()
+}
+
 fn is_source_file(w: &str) -> bool {
     [".ts", ".tsx", ".js", ".jsx", ".mjs"].iter().any(|e| w.ends_with(e))
 }
@@ -331,7 +347,7 @@ fn bare<'a, 'b>(words: &'b [&'a str]) -> &'b [&'a str] {
     let mut w = words;
     loop {
         let Some(&first) = w.first() else { return w };
-        if is_assignment(first) || first.starts_with('$') || matches!(first, "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "}" | "time" | "exec" | "command" | "builtin" | "nohup" | "setsid" | "sudo" | "bunx" | "npx") {
+        if is_assignment(first) || first.starts_with('$') && !first.contains('/') || matches!(first, "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "}" | "time" | "exec" | "command" | "builtin" | "nohup" | "setsid" | "sudo" | "bunx" | "npx") {
             w = &w[1..];
             continue;
         }

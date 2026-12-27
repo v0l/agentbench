@@ -52,7 +52,9 @@ const WRAPPED: [(&str, Weight); 10] = [
     (r#"if cargo check -p one 2>&1 | grep -q error; then echo bad; fi"#, Weight::Narrow),
 ];
 
-const VERBATIM: [(&str, Weight); 24] = [
+const VERBATIM: [(&str, Weight); 26] = [
+    (r#"TMPDIR=$TMPDIR nice -n 19 $TMPDIR/gate.sh"#, Weight::Broad),
+    (r#"$HOME/.agents/bin/gpu-run any --min-free 4000 -- cargo test -p a"#, Weight::Broad),
     (r#"$R cargo test --locked -p vehiclebench-app --test ui no_car_answering 2>&1 | grep -B2 -A6 'panicked'"#, Weight::Narrow),
     (r#"cd os-poc && cargo rustc --release --target x86_64-unknown-none -Z build-std=core,alloc,panic_abort -- --edition 2021 -C link-arg=-Tlinker.ld -C link-arg=-nostartfiles -C link-arg=-no-pie -C link-arg=-static 2>&1 | tail -40"#, Weight::Broad),
     (r#"cd /tmp/t2605/redpool && systemd-run --user --scope -q -p MemoryMax=12G env CARGO_TARGET_DIR=/tmp/t2605/pool CARGO_BUILD_JOBS=3 LINK_SOAK_SECS=10 nice -n 19 cargo test --release --test link_liveness 2>&1 | grep -E "^test |test result|panicked|dropped|saw|error" | head -30"#, Weight::Narrow),

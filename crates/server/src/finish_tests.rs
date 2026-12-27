@@ -1,4 +1,5 @@
 use super::*;
+use crate::gatescope::Whole;
 use agentbench_core::work::Sample;
 
 fn run(command: &str, output: &str, failed: bool) -> Run {
@@ -14,8 +15,10 @@ fn green() -> Run {
 }
 
 fn input<'a>(runs: &'a [Run], reply: &'a str) -> Input<'a> {
-    Input { gate: Some("cargo test"), waived: false, bug_fix: false, runs, reply, duplicate_script: false, new_file_lines: 0, scope: None, merge_base: None }
+    Input { gate: Some("cargo test"), waived: false, bug_fix: false, runs, reply, duplicate_script: false, new_file_lines: 0, scope: None, whole: &NO_CRATES, merge_base: None }
 }
+
+static NO_CRATES: Whole = Whole { crates: Vec::new(), ignored: 0 };
 
 const BASE: &str = "fa6ac10c7e1d4b0e9a2f3c5d8e7b6a1f0c9d8e7f";
 
@@ -148,7 +151,7 @@ const OK: &str = "test result: ok. 3 passed; 0 failed";
 const RED: &str = "test result: FAILED. 0 passed; 1 failed";
 
 fn summary(entries: Vec<Entry>) -> Check {
-    summary_check(Some("cargo test"), false, None, &runs_from(entries))
+    summary_check(Some("cargo test"), false, None, &NO_CRATES, &runs_from(entries))
 }
 
 fn assert_passed(entries: Vec<Entry>) {
@@ -159,6 +162,167 @@ fn assert_passed(entries: Vec<Entry>) {
 fn assert_sent_back(entries: Vec<Entry>, why: &str) {
     let check = summary(entries);
     assert!(check.missing().is_some_and(|m| m.contains(why)), "{check:?}");
+}
+
+const SCRIPT_GATE: &str = "TMPDIR=$TMPDIR nice -n 19 $TMPDIR/gate.sh";
+
+#[test]
+fn a_script_in_a_variable_path_counts_where_the_repo_has_no_crates_to_name() {
+    let out = "     Summary [  12s] 2677 tests run: 2677 passed, 3 skipped";
+    assert_passed(vec![bash(SCRIPT_GATE, out, false)]);
+}
+
+fn krate(name: &str, headers: &[&str]) -> crate::gatescope::Needed {
+    crate::gatescope::Needed { name: name.into(), why: "changed".into(), lib: true, own: true, headers: headers.iter().map(|h| h.to_string()).collect() }
+}
+
+fn two_crates() -> Whole {
+    let crates = vec![
+        krate("video", &["Running video", "Doc-tests video"]),
+        krate("video-core", &["Running video_core", "Running decode", "Doc-tests video_core"]),
+    ];
+    Whole { crates, ignored: 2 }
+}
+
+const VIDEO: &str = "     Running unittests src/lib.rs (/t/debug/deps/video-0a1b)\ntest result: ok. 9 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out\n   Doc-tests video\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
+const CORE: &str = "     Running unittests src/lib.rs (/t/debug/build/video-core/9f/out/video_core-9f)\n     Running tests/decode.rs (/t/debug/deps/decode-77aa)\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n   Doc-tests video_core\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
+
+fn scoped(output: &str) -> Check {
+    let scope = Scope { crates: two_crates().crates, ..Default::default() };
+    summary_check(Some("cargo test"), false, Some(&scope), &two_crates(), &runs_from(vec![bash(SCRIPT_GATE, output, false)]))
+}
+
+fn whole(command: &str, output: &str, failed: bool) -> Check {
+    summary_check(Some("cargo test"), false, None, &two_crates(), &runs_from(vec![bash(command, output, failed)]))
+}
+
+#[test]
+fn a_script_run_covers_the_crates_cargo_names_in_its_output() {
+    let both = format!("{VIDEO}\n{CORE}\ntotal: 14 passed; 0 failed");
+    for check in [scoped(&both), whole(SCRIPT_GATE, &both, false), whole("bash /tmp/x/full.sh", &both, false)] {
+        assert!(matches!(check, Check::Passed(_)), "{check:?}");
+    }
+}
+
+#[test]
+fn a_script_run_that_is_narrow_or_only_claimed_is_sent_back() {
+    let filtered = format!("{VIDEO}\n{CORE}").replace("1 ignored; 0 measured; 0 filtered out", "1 ignored; 0 measured; 300 filtered out");
+    let no_doc = format!("{VIDEO}\n{CORE}").replace("Doc-tests video_core", "");
+    let no_integration = format!("{VIDEO}\n{CORE}").replace("Running tests/decode.rs", "");
+    let cases = [
+        ("one crate", VIDEO.to_string()),
+        ("filtered", filtered),
+        ("no doc tests", no_doc),
+        ("no integration test", no_integration),
+        ("summed line only", "test result: ok. 1500 passed; 0 failed".to_string()),
+        ("claim only", "all tests passed".to_string()),
+    ];
+    for (case, output) in cases {
+        for check in [scoped(&output), whole(SCRIPT_GATE, &output, false)] {
+            assert!(check.missing().is_some_and(|m| m.contains("`Doc-tests`")), "{case}: {check:?}");
+        }
+    }
+    let red = whole(SCRIPT_GATE, "test result: FAILED. 0 passed; 1 failed", false);
+    assert!(red.missing().is_some_and(|m| m.contains("failed")), "{red:?}");
+}
+
+#[test]
+fn a_nextest_script_run_counts_only_with_every_binary_and_nothing_skipped() {
+    let out = |binaries: usize, skipped: usize| format!("    Starting 9 tests across {binaries} binaries\n     Summary [   0.003s] 9 tests run: 9 passed, {skipped} skipped");
+    for full in [out(3, 0), out(3, 2)] {
+        for check in [scoped(&full), whole(SCRIPT_GATE, &full, false)] {
+            assert!(matches!(check, Check::Passed(_)), "{full}: {check:?}");
+        }
+    }
+    for narrow in [out(2, 0), out(3, 3), "     Summary [ 1s] 9 tests run: 9 passed, 0 skipped".to_string()] {
+        for check in [scoped(&narrow), whole(SCRIPT_GATE, &narrow, false)] {
+            assert!(check.missing().is_some(), "{narrow}: {check:?}");
+        }
+    }
+}
+
+#[test]
+fn a_red_script_run_after_a_green_one_is_not_hidden() {
+    let green = format!("{VIDEO}\n{CORE}");
+    let crashed = format!("{green}\nerror: test failed, to rerun pass `-p video --lib`");
+    for red in [crashed, green.replace("ok. 4 passed; 0 failed", "FAILED. 3 passed; 1 failed")] {
+        let runs = runs_from(vec![bash(SCRIPT_GATE, &green, false), bash(SCRIPT_GATE, &red, false)]);
+        let scope = Scope { crates: two_crates().crates, ..Default::default() };
+        for scope in [None, Some(&scope)] {
+            let check = summary_check(Some("cargo test"), false, scope, &two_crates(), &runs);
+            assert!(check.missing().is_some_and(|m| m.contains("failed")), "{check:?}");
+        }
+    }
+}
+
+#[test]
+fn a_script_that_dies_partway_is_a_red_run_whatever_its_name() {
+    let green = format!("{VIDEO}\n{CORE}");
+    let partway = format!("{VIDEO}\nerror: test failed, to rerun pass `-p video --lib`");
+    let full = "bash /tmp/x/full.sh";
+    let runs = runs_from(vec![bash(full, &green, false), bash(full, &partway, true)]);
+    let check = summary_check(Some("cargo test"), false, None, &two_crates(), &runs);
+    assert!(check.missing().is_some_and(|m| m.contains("failed")), "{check:?}");
+}
+
+#[test]
+fn a_stored_sessions_script_run_is_checked_against_the_projects_own_crates() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("demo");
+    crate::git::testing::repo(&repo);
+    std::fs::create_dir(repo.join("src")).unwrap();
+    std::fs::write(repo.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n").unwrap();
+    std::fs::write(repo.join("src/lib.rs"), "").unwrap();
+    let store = Store::memory().unwrap();
+    let project = crate::projects::add(&store, &repo, None, false).unwrap();
+    let tree = store.main_worktree(project.id).unwrap();
+    let ran = |output: &str| {
+        let session = store.add_session(tree.id, "native", "worker", None, None).unwrap();
+        store.add_message(session.id, &bash("nice -n 19 $TMPDIR/full.sh", output, false)).unwrap();
+        for_session(&store, &session, "DONE #1").unwrap().summary
+    };
+    let full = ran("     Running unittests src/lib.rs (/t/debug/deps/demo-1f)\n   Doc-tests demo\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
+    assert!(matches!(full, Check::Passed(_)), "{full:?}");
+    let claimed = ran("test result: ok. 3 passed; 0 failed");
+    assert!(claimed.missing().is_some_and(|m| m.contains("`Doc-tests`")), "{claimed:?}");
+}
+
+#[test]
+fn a_script_log_read_back_shows_what_the_script_ran() {
+    let command = "bash /tmp/x/full.sh > /tmp/x/full.log 2>&1";
+    let read = bash("cat /tmp/x/full.log", &format!("{VIDEO}\n{CORE}"), false);
+    let runs = runs_from(vec![bash(command, "", false), read]);
+    let check = summary_check(Some("cargo test"), false, None, &two_crates(), &runs);
+    assert!(matches!(check, Check::Passed(_)), "{check:?}");
+}
+
+#[test]
+fn the_headers_of_a_real_workspace_match_what_cargo_test_prints() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    file("Cargo.toml", "[workspace]\nmembers = [\"a-lib\", \"tool\"]\ndefault-members = [\"a-lib\"]\nresolver = \"2\"\n");
+    file("a-lib/Cargo.toml", "[package]\nname = \"a-lib\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[[example]]\nname = \"demo\"\n");
+    file("a-lib/src/lib.rs", "");
+    file("a-lib/tests/my-it.rs", "");
+    file("a-lib/examples/demo.rs", "fn main() {}");
+    file("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    file("tool/src/main.rs", "fn main() {}");
+
+    file("a-lib/tests/slow.rs", "#[test]\n#[ignore = \"gpu\"]\nfn a() {}\n#[test]\n#[cfg_attr(windows, ignore)]\nfn b() {}\nconst NOT_ONE: &str = \"#[ignore]\";\n");
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(dir.path()).status().unwrap().success());
+
+    let names = |gate: &str| crate::gatescope::whole(dir.path(), gate).unwrap().crates.into_iter().map(|c| c.name).collect::<Vec<_>>();
+    assert_eq!(names("cargo test"), ["a-lib"]);
+    assert_eq!(names("cargo test --workspace"), ["a-lib", "tool"]);
+
+    let out = "     Running unittests src/lib.rs (/t/debug/build/a-lib/f3/out/a_lib-f3)\n     Running tests/my-it.rs (/t/debug/build/a-lib/28/out/my_it-28)\n     Running tests/slow.rs (/t/debug/build/a-lib/31/out/slow-31)\n   Doc-tests a_lib\n     Running unittests src/main.rs (C:\\t\\debug\\deps\\tool-9c.exe)\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
+    let found = crate::gatescope::whole(dir.path(), "cargo test --workspace").unwrap();
+    assert_eq!(found.ignored, 2);
+    assert_eq!(proven(&found.crates, out, false), ["a-lib", "tool"]);
 }
 
 #[test]
@@ -237,7 +401,7 @@ fn a_background_gate_with_clippy_passes_once_it_exits_cleanly() {
         background(gate, "job-1"),
         job_read("job-1", &format!("{OK}\n[job-1 exited 0]")),
     ]);
-    let check = summary_check(Some(gate), false, None, &runs);
+    let check = summary_check(Some(gate), false, None, &NO_CRATES, &runs);
     assert!(matches!(check, Check::Passed(_)), "{check:?}");
 }
 
@@ -456,7 +620,7 @@ fn replay_recorded_issues() {
         let runs = runs_of(&store, s.id);
         let bug = store.issue(id).map(|i| is_bug_fix(&i)).unwrap_or(false);
         let gate = store.project(s.project_id).ok().and_then(|p| gate_command(&store, p.id, std::path::Path::new(&p.path)));
-        let f = evaluate(&Input { gate: gate.as_deref(), waived: false, bug_fix: bug, runs: &runs, reply: &reply, duplicate_script: false, new_file_lines: 0, scope: None, merge_base: None });
+        let f = evaluate(&Input { gate: gate.as_deref(), waived: false, bug_fix: bug, runs: &runs, reply: &reply, duplicate_script: false, new_file_lines: 0, scope: None, whole: &NO_CRATES, merge_base: None });
         seen += 1;
         if !ends_with_done(&reply) {
             println!("REPLAY #{id} nodone runs={}", runs.len());
@@ -563,7 +727,7 @@ fn a_prefixed_nextest_run_is_judged_by_its_summary_line() {
     let command = "systemd-run --user --scope -p MemoryMax=8G nice -n 19 cargo nextest run --workspace --no-fail-fast -j 4 2>&1 | tail -3";
     let check = |summary: &str| {
         let runs = runs_from([tool("bash", serde_json::json!({"command": command}), summary, false)]);
-        summary_check(Some("cargo nextest run --workspace"), false, None, &runs)
+        summary_check(Some("cargo nextest run --workspace"), false, None, &NO_CRATES, &runs)
     };
     let green = check("     Summary [ 61.2s] 1934 tests run: 1934 passed, 3 skipped");
     assert!(green.missing().is_none(), "{green:?}");

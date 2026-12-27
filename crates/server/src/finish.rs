@@ -1,4 +1,4 @@
-use crate::gatescope::{self, Scope};
+use crate::gatescope::{self, Needed, Scope, Whole};
 use crate::store::Store;
 use agentbench_core::commands::{self, Coverage, Weight};
 use agentbench_core::work::{self, Sample};
@@ -80,6 +80,7 @@ pub struct Input<'a> {
     pub duplicate_script: bool,
     pub new_file_lines: u64,
     pub scope: Option<&'a Scope>,
+    pub whole: &'a Whole,
     pub merge_base: Option<&'a str>,
 }
 
@@ -127,7 +128,81 @@ fn waived_check(runs: &[Run]) -> Check {
     Check::Passed(format!("whole project run waived by the parent, `{}`: {}", last.command.chars().take(100).collect::<String>(), summary_of(last).unwrap_or_default()))
 }
 
-fn scope_check(gate: &str, scope: &Scope, runs: &[Run]) -> Check {
+fn printed_header(line: &str) -> Option<String> {
+    if line.starts_with("Doc-tests ") {
+        return Some(line.to_string());
+    }
+    let path = line.strip_prefix("Running ")?.strip_suffix(')')?.rsplit_once('(')?.1;
+    let file = path.rsplit(['/', '\\']).next()?.trim_end_matches(".exe");
+    Some(format!("Running {}", file.rsplit_once('-')?.0.replace('-', "_")))
+}
+
+fn filtered(result: &str) -> bool {
+    result.split_once(" filtered out").is_some_and(|(head, _)| head.rsplit(' ').next() != Some("0"))
+}
+
+fn proven(crates: &[Needed], output: &str, failed: bool) -> Vec<String> {
+    let lines = || output.lines().map(str::trim);
+    let results: Vec<&str> = lines().filter(|l| l.starts_with("test result:")).collect();
+    if !failed && (results.is_empty() || results.iter().any(|r| filtered(r))) {
+        return Vec::new();
+    }
+    let ran: Vec<String> = lines().filter_map(printed_header).collect();
+    let seen = |h: &String| ran.contains(h);
+    crates.iter().filter(|c| if failed { c.headers.iter().any(seen) } else { c.headers.iter().all(seen) }).map(|c| c.name.clone()).collect()
+}
+
+fn skipped_tests(summary: &str) -> Option<usize> {
+    summary.split_once(" skipped")?.0.rsplit(' ').next()?.parse().ok()
+}
+
+fn nextest_proves_all(whole: &Whole, output: &str) -> bool {
+    let lines = || output.lines().map(str::trim);
+    let summaries: Vec<&str> = lines().filter(|l| l.starts_with("Summary [")).collect();
+    let binaries = lines()
+        .filter(|l| l.starts_with("Starting "))
+        .filter_map(|l| l.split_once(" across ")?.1.split_once(" binar")?.0.parse::<usize>().ok())
+        .max()
+        .unwrap_or(0);
+    let targets = whole.crates.iter().flat_map(|c| &c.headers).filter(|h| h.starts_with("Running ")).count();
+    let only_ignored = summaries.iter().all(|s| skipped_tests(s).is_some_and(|n| n <= whole.ignored));
+    !whole.crates.is_empty() && !summaries.is_empty() && only_ignored && binaries >= targets.max(1)
+}
+
+fn coverage(run: &Run, needed: &[Needed], whole: &Whole) -> Vec<Coverage> {
+    let mut covered = commands::test_coverage(&run.command);
+    if !commands::scripts_run(&run.command).is_empty() {
+        if nextest_proves_all(whole, &run.output) {
+            covered.push(Coverage::Workspace { excluded: Vec::new() });
+        }
+        let names = proven(needed, &run.output, run.failed);
+        if !names.is_empty() {
+            covered.push(Coverage::Packages(names));
+        }
+    }
+    covered
+}
+
+fn counts_whole(run: &Run, whole: &Whole) -> bool {
+    let broad = weight(run) == Weight::Broad;
+    let scripts = commands::scripts_run(&run.command);
+    if whole.crates.is_empty() || scripts.is_empty() || !commands::test_coverage(&run.command).is_empty() {
+        return broad;
+    }
+    let own_script = scripts.iter().any(|s| s.starts_with(['/', '$', '~']));
+    let covered = coverage(run, &whole.crates, whole);
+    let ran = |c: &Needed| covered.iter().any(|v| v.covers(&c.name));
+    if run.failed { broad || whole.crates.iter().any(ran) } else { broad && !own_script || whole.crates.iter().all(ran) }
+}
+
+fn script_hint(whole: &Whole, runs: &[Run]) -> &'static str {
+    if whole.crates.is_empty() || runs.iter().all(|r| commands::scripts_run(&r.command).is_empty()) {
+        return "";
+    }
+    ". A run made through a script counts only when its own output shows it: keep cargo's `Running`, `Doc-tests`, `test result:` and `error` lines for every crate (nextest: its `Starting` and `Summary` lines), with nothing filtered out, or run the gate command directly"
+}
+
+fn scope_check(gate: &str, scope: &Scope, whole: &Whole, runs: &[Run]) -> Check {
     if scope.crates.is_empty() {
         return Check::Passed(format!("{}; the whole run happens before the merge", scope.describe()));
     }
@@ -135,7 +210,7 @@ fn scope_check(gate: &str, scope: &Scope, runs: &[Run]) -> Check {
     let tests: Vec<(&Run, Vec<Coverage>)> = runs[after..]
         .iter()
         .filter(|r| !r.running && summary_of(r).is_some())
-        .map(|r| (r, commands::test_coverage(&r.command)))
+        .map(|r| (r, coverage(r, &scope.crates, whole)))
         .filter(|(_, c)| !c.is_empty())
         .collect();
     let latest = |name: &str| tests.iter().rfind(|(_, c)| c.iter().any(|c| c.covers(name))).map(|(r, _)| *r);
@@ -156,16 +231,17 @@ fn scope_check(gate: &str, scope: &Scope, runs: &[Run]) -> Check {
     }
     if !missing.is_empty() {
         return Check::Missing(format!(
-            "no test run after the last edit, with a summary line, covers {}; {need}. Commands looked at: {}",
+            "no test run after the last edit, with a summary line, covers {}; {need}. Commands looked at: {}{}",
             missing.join(", "),
-            looked_at(runs)
+            looked_at(runs, whole),
+            script_hint(whole, runs)
         ));
     }
     let lines: Vec<String> = used.iter().map(|r| format!("`{}`: {}", r.command.chars().take(100).collect::<String>(), summary_of(r).unwrap_or_default())).collect();
     Check::Passed(format!("{}; covers {}; the whole run happens before the merge", lines.join("; "), scope.describe()))
 }
 
-fn summary_check(gate: Option<&str>, waived: bool, scope: Option<&Scope>, runs: &[Run]) -> Check {
+fn summary_check(gate: Option<&str>, waived: bool, scope: Option<&Scope>, whole: &Whole, runs: &[Run]) -> Check {
     let Some(gate) = gate else { return Check::NotRequired("the project defines no gate command".into()) };
     if let Some(missing) = clippy_check(gate, runs) {
         return missing;
@@ -174,13 +250,14 @@ fn summary_check(gate: Option<&str>, waived: bool, scope: Option<&Scope>, runs: 
         return waived_check(runs);
     }
     if let Some(scope) = scope {
-        return scope_check(gate, scope, runs);
+        return scope_check(gate, scope, whole, runs);
     }
-    let mine: Vec<(usize, &Run)> = runs.iter().enumerate().filter(|(_, r)| weight(r) == Weight::Broad && !r.running && summary_of(r).is_some()).collect();
+    let mine: Vec<(usize, &Run)> = runs.iter().enumerate().filter(|(_, r)| !r.running && summary_of(r).is_some() && counts_whole(r, whole)).collect();
     let Some(&(last_at, last)) = mine.last() else {
         return Check::Missing(format!(
-            "no whole project gate run (`{gate}`) with a summary line appears in your transcript; run it and quote its summary line. Commands looked at: {}",
-            looked_at(runs)
+            "no whole project gate run (`{gate}`) with a summary line appears in your transcript; run it and quote its summary line. Commands looked at: {}{}",
+            looked_at(runs, whole),
+            script_hint(whole, runs)
         ));
     };
     if last.failed {
@@ -213,8 +290,8 @@ fn unusable(run: &Run) -> Option<&'static str> {
     }
 }
 
-fn looked_at(runs: &[Run]) -> String {
-    listed(runs.iter(), |r| if weight(r) != Weight::Broad { "not a whole project run" } else { unusable(r).unwrap_or("ok") })
+fn looked_at(runs: &[Run], whole: &Whole) -> String {
+    listed(runs.iter(), |r| if !counts_whole(r, whole) { "not a whole project run" } else { unusable(r).unwrap_or("ok") })
 }
 
 fn failed_test_names(output: &str) -> Vec<String> {
@@ -374,7 +451,7 @@ fn without_base_failures(base: Option<&str>, runs: &[Run]) -> (Vec<Run>, Vec<Str
 
 fn gate_check(i: &Input) -> Check {
     let (runs, excused) = without_base_failures(i.merge_base, i.runs);
-    match (summary_check(i.gate, i.waived, i.scope, &runs), i.merge_base) {
+    match (summary_check(i.gate, i.waived, i.scope, i.whole, &runs), i.merge_base) {
         (Check::Passed(s), Some(base)) if !excused.is_empty() => Check::Passed(format!("{s}; also failing on merge base {}: {}", short(base), excused.join(", "))),
         (Check::Missing(m), Some(base)) if runs.iter().any(|r| r.failed && !failed_test_names(&r.output).is_empty()) => Check::Missing(format!(
             "{m}. If the same tests fail without your change, show it in one call, `git worktree add --detach <dir> {} && cd <dir> && cargo test --no-fail-fast <tests>`, and run your own tests with `--no-fail-fast` and the failing names in the output",
@@ -451,7 +528,7 @@ fn runs_from(entries: impl IntoIterator<Item = Entry>) -> Vec<Run> {
         }
         let Some(command) = text(if edit { "then" } else { "command" }) else { continue };
         let writes = commands::output_files(command);
-        if commands::classify(command) < Weight::Narrow {
+        if commands::classify(command) < Weight::Narrow && (writes.is_empty() || commands::scripts_run(command).is_empty()) {
             let mut read: Vec<usize> = commands::words(command).iter().filter_map(|w| logs.get(w).copied()).collect();
             read.dedup();
             for at in read {
@@ -495,7 +572,7 @@ fn outside_any_repo(path: &str) -> bool {
 }
 
 fn is_red(output: &str) -> bool {
-    output.contains("test result: FAILED") || output.lines().any(|l| l.trim_start().starts_with("error[") || l.trim_end().ends_with("FAILED") || is_red_nextest_summary(l))
+    output.contains("test result: FAILED") || output.contains("error: test failed") || output.lines().any(|l| l.trim_start().starts_with("error[") || l.trim_end().ends_with("FAILED") || is_red_nextest_summary(l))
 }
 
 fn is_red_nextest_summary(line: &str) -> bool {
@@ -533,9 +610,11 @@ pub fn for_session(store: &Store, session: &Session, reply: &str) -> Option<Fini
     let (duplicate_script, new_file_lines) = new_file_facts(store, session, &project);
     let scope = gate.as_deref().and_then(|g| scope_of(store, session, &project, g));
     let merge_base = merge_base_of(store, session, &project);
+    let whole = gate.as_deref().map(|g| gate_crates(store, session, &project, g)).unwrap_or_default();
     Some(evaluate(&Input {
         merge_base: merge_base.as_deref(),
         scope: scope.as_ref(),
+        whole: &whole,
         gate: gate.as_deref(),
         waived: gate_waived(store, session.id),
         bug_fix: issue.as_ref().is_some_and(is_bug_fix),
@@ -544,6 +623,17 @@ pub fn for_session(store: &Store, session: &Session, reply: &str) -> Option<Fini
         duplicate_script,
         new_file_lines,
     }))
+}
+
+fn gate_crates(store: &Store, session: &Session, project: &agentbench_core::Project, gate: &str) -> Whole {
+    let tree = store.worktree(session.worktree_id).ok().filter(|t| t.node == 0);
+    let path = Path::new(tree.as_ref().map_or(&project.path, |t| &t.path));
+    if !gatescope::applies(path, gate) {
+        return Whole::default();
+    }
+    gatescope::whole(path, gate)
+        .inspect_err(|e| tracing::warn!("finish gate: session {} judges script runs by name: {e}", session.id))
+        .unwrap_or_default()
 }
 
 fn scope_of(store: &Store, session: &Session, project: &agentbench_core::Project, gate: &str) -> Option<Scope> {
