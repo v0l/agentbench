@@ -51,6 +51,8 @@ const OUTPUT_MAX: usize = 30_000;
 const PIPE_GRACE: Duration = Duration::from_millis(500);
 /// How many times a request that stalled, timed out or never connected is sent again.
 const RETRIES: u32 = 3;
+const TOOL_TEXT_LIMIT: u32 = 3;
+const TOOL_TEXT_NOTICE: &str = "Your last reply was tool call text, so nothing ran. Call the tool with the tool interface.";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Model {
@@ -3438,6 +3440,7 @@ async fn complete(
         body["max_tokens"] = json!(model.max_tokens);
     }
     let mut attempt = 0;
+    let mut tool_texts = 0;
     let mut limits = 0;
     let mut outages = 0u32;
     let mut waited = Duration::ZERO;
@@ -3466,8 +3469,24 @@ async fn complete(
             }
             Err(Failure::Transient(e)) => e,
             Err(Failure::Unparsed) => {
-                tracing::warn!(model = %model.model, attempt, "unparsed tool call markup as the whole reply");
-                format!("{} left tool call markup as text instead of making a call", model.model.trim())
+                tool_texts += 1;
+                tracing::warn!(model = %model.model, tool_texts, "unparsed tool call markup as the whole reply");
+                let failure = format!("{} left tool call markup as text instead of making a call", model.model.trim());
+                if tool_texts >= TOOL_TEXT_LIMIT {
+                    return Err(format!(
+                        "{}: {failure}, {tool_texts} times in a row",
+                        agentbench_core::host_of(&model.url)
+                    ));
+                }
+                if tool_texts == 1
+                    && let Some(messages) = body["messages"].as_array_mut()
+                {
+                    messages.push(json!({ "role": "user", "content": TOOL_TEXT_NOTICE }));
+                }
+                io.emit(Event::Warning(format!(
+                    "{failure}; asking it to call the tool ({tool_texts}/{TOOL_TEXT_LIMIT})"
+                )));
+                continue;
             }
             Err(Failure::Outage(e)) => {
                 if io.stopped() {
@@ -4620,7 +4639,8 @@ fn show(reply: &mut Reply, upto: usize, io: &dyn Io) {
 }
 
 fn unmarked(mut reply: Reply) -> Result<Reply, Failure> {
-    let Some(at) = crate::markup::start(&reply.text) else { return Ok(reply) };
+    let whole = (reply.calls.is_empty() && crate::markup::is_tool_text(&reply.text)).then_some(0);
+    let Some(at) = whole.or_else(|| crate::markup::start(&reply.text)) else { return Ok(reply) };
     if reply.calls.is_empty() {
         return Err(Failure::Unparsed);
     }
@@ -8082,14 +8102,43 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn a_reply_of_tool_call_text_gets_a_notice_and_the_turn_goes_on() {
+        for shape in crate::markup::tests::TOOL_TEXT {
+            let dir = tempfile::tempdir().unwrap();
+            let (url, asked) = stub(vec![in_pieces(shape), vec![say("built it")]]);
+            let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+            let io = TestIo::new(Arc::new(FakeApi));
+            run(&native, dir.path(), "go", &io).await.unwrap();
+            assert_eq!(streamed(&io), "built it", "{shape}");
+            let asked: Vec<Value> = asked.try_iter().collect();
+            let last = asked[1]["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(last, &json!({ "role": "user", "content": TOOL_TEXT_NOTICE }), "{shape}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_mentions_a_tool_tag_ends_the_turn() {
+        for text in ["I ran it through <bash> and it passed.", "```\n<bash>ls</bash>\n```", "<bash>ls</bash> did not run."] {
+            let dir = tempfile::tempdir().unwrap();
+            let (url, asked) = stub(vec![in_pieces(text)]);
+            let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+            let io = TestIo::new(Arc::new(FakeApi));
+            run(&native, dir.path(), "go", &io).await.unwrap();
+            assert_eq!(streamed(&io), text);
+            assert_eq!(asked.try_iter().count(), 1, "{text}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_model_that_keeps_leaving_tool_markup_fails_the_turn() {
         let dir = tempfile::tempdir().unwrap();
-        let (url, _) = stub(vec![vec![say(UNPARSED[1])]; 1 + RETRIES as usize]);
+        let (url, asked) = stub(vec![vec![say(UNPARSED[1])]; 1 + RETRIES as usize]);
         let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
         let io = TestIo::new(Arc::new(FakeApi));
         let e = run(&native, dir.path(), "go", &io).await.unwrap_err();
         assert!(e.contains("tool call markup"), "{e}");
         assert_eq!(streamed(&io), "");
+        assert_eq!(asked.try_iter().count(), TOOL_TEXT_LIMIT as usize);
     }
 
     #[tokio::test]
