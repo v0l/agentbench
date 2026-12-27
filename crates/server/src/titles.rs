@@ -261,6 +261,24 @@ pub(crate) async fn ask(
     max_tokens: u64,
     patience: Duration,
 ) -> Result<String, String> {
+    ask_reply(target, system, user, Some(max_tokens), patience)
+        .await?
+        .text
+        .ok_or_else(|| "the reply had no text".to_string())
+}
+
+pub(crate) struct Reply {
+    pub text: Option<String>,
+    pub cut_off: bool,
+}
+
+pub(crate) async fn ask_reply(
+    target: &Target,
+    system: &str,
+    user: &str,
+    max_tokens: Option<u64>,
+    patience: Duration,
+) -> Result<Reply, String> {
     let body = |thinking_off: bool| {
         let mut body = json!({
             "model": target.model.trim(),
@@ -269,9 +287,11 @@ pub(crate) async fn ask(
                 { "role": "user", "content": user },
             ],
             "temperature": 0.2,
-            "max_tokens": max_tokens,
             "stream": false,
         });
+        if let Some(n) = max_tokens {
+            body["max_tokens"] = json!(n);
+        }
         if thinking_off {
             // Servers that do not know this field ignore it; a few reject it,
             // which is why a 400 is retried without it below.
@@ -300,10 +320,14 @@ pub(crate) async fn ask(
         return Err(format!("{status}: {}", clip(&text, 300)));
     }
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("not a completion: {e}"))?;
-    v.pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| "the reply had no text".to_string())
+    let choice = v.pointer("/choices/0").ok_or("the reply had no choices")?;
+    Ok(Reply {
+        text: choice
+            .pointer("/message/content")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        cut_off: choice.get("finish_reason").and_then(Value::as_str) == Some("length"),
+    })
 }
 
 /// An answer without the reasoning block some models put in front of it.

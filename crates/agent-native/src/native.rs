@@ -3169,6 +3169,30 @@ fn window_in(v: &Value) -> Option<u64> {
     }
 }
 
+fn output_in(v: &Value) -> Option<u64> {
+    const NAMES: [&str; 2] = ["max_output_tokens", "max_completion_tokens"];
+    match v {
+        Value::Object(o) => NAMES
+            .iter()
+            .find_map(|n| o.get(*n).and_then(Value::as_u64).filter(|n| *n > 0))
+            .or_else(|| o.values().find_map(output_in)),
+        Value::Array(a) => a.iter().find_map(output_in),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Limits {
+    pub window: Option<u64>,
+    pub output: Option<u64>,
+}
+
+pub async fn model_limits(url: &str, key: &str, model: &str) -> Limits {
+    tokio::time::timeout(PROBE, ask_limits(url, key, model))
+        .await
+        .unwrap_or_default()
+}
+
 /// Ollama spells it `<architecture>.context_length` in `model_info`.
 fn ollama_window(v: &Value) -> Option<u64> {
     v.get("model_info")?
@@ -3197,6 +3221,10 @@ fn served_entry<'a>(entries: &'a [Value], model: &str) -> Option<&'a Value> {
 /// Ask the server how big the model's window is. Servers that follow the OpenAI listing say
 /// so in `/models`; llama.cpp says it in `/props` and Ollama in `/api/show`.
 async fn ask_window(url: &str, key: &str, model: &str) -> Option<u64> {
+    ask_limits(url, key, model).await.window
+}
+
+async fn ask_limits(url: &str, key: &str, model: &str) -> Limits {
     let url = url.trim().trim_end_matches('/');
     let base = url.trim_end_matches("/chat/completions");
     let root = base.strip_suffix("/v1").unwrap_or(base);
@@ -3219,20 +3247,23 @@ async fn ask_window(url: &str, key: &str, model: &str) -> Option<u64> {
             resp.json::<Value>().await.ok()
         }
     };
+    let mut output = None;
     if let Some(list) = get(format!("{base}/models")).await {
         let entries = list.get("data").or_else(|| list.get("models")).and_then(Value::as_array);
         let mine = entries.and_then(|a| served_entry(a, model));
         // Only the model's own entry: another model's window is not this one's.
-        if let Some(n) = mine.and_then(window_in) {
-            return Some(n);
+        let found = Limits { window: mine.and_then(window_in), output: mine.and_then(output_in) };
+        if found.window.is_some() {
+            return found;
         }
+        output = found.output;
     }
     if let Some(n) = get(format!("{root}/props"))
         .await
         .and_then(|v| v.pointer("/default_generation_settings/n_ctx")?.as_u64())
         .filter(|n| *n > 0)
     {
-        return Some(n);
+        return Limits { window: Some(n), output };
     }
     let mut req = crate::http::client()
         .post(format!("{root}/api/show"))
@@ -3240,8 +3271,8 @@ async fn ask_window(url: &str, key: &str, model: &str) -> Option<u64> {
     if !key.trim().is_empty() {
         req = req.bearer_auth(key.trim());
     }
-    let shown: Value = req.send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
-    ollama_window(&shown)
+    let shown = async { req.send().await.ok()?.error_for_status().ok()?.json::<Value>().await.ok() };
+    Limits { window: shown.await.as_ref().and_then(ollama_window), output }
 }
 
 #[async_trait]

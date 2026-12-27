@@ -388,7 +388,7 @@ mod tests {
     use super::*;
     use crate::github::testing::Rig;
     use crate::titles::Target;
-    use crate::titles::fake::{completion, server};
+    use crate::titles::fake::{completion, listing_server};
     use agentbench_core::{ProjectPatch, Trust};
 
     fn rig(level: Automation) -> (Rig, SessionId) {
@@ -400,7 +400,7 @@ mod tests {
     }
 
     async fn review(r: &Rig, number: i64, reply: &str) {
-        let (url, _) = server(vec![(200, completion(reply))]);
+        let (url, _) = listing_server(serde_json::json!({"id": "high"}), vec![(200, completion(reply))]);
         let target = Target { url, model: "high".into(), key: String::new() };
         crate::github::review::review_pr(&r.store, &r.gh, &target, r.project, number, 1).await.unwrap();
     }
