@@ -1239,6 +1239,8 @@ impl Node {
         let Ok(sid) = session.parse::<SessionId>() else {
             return Served::of(Err(format!("bad session {session}")));
         };
+        let mut env = env;
+        crate::set_own_bin(&mut env);
         let env = match &self.agents {
             Some(agents) => path_env(agents, env),
             None => env,
@@ -1374,6 +1376,13 @@ fn watch(host: LocalHost, session: SessionId, handle: String, hub: Arc<Hub>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_node_replaces_the_primarys_binary_path_with_its_own() {
+        let mut env = vec![("AGENTBENCH_BIN".to_string(), "/primary/only/agentbench".to_string())];
+        crate::set_own_bin(&mut env);
+        assert_eq!(env, vec![("AGENTBENCH_BIN".to_string(), agent_core::program::running().to_string_lossy().into_owned())]);
+    }
 
     #[test]
     fn the_proxy_binary_in_a_node_env_is_never_a_deleted_path() {
