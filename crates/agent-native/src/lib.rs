@@ -380,7 +380,7 @@ Before any edit, read context, then plan the steps.\n\n\
 2. Plan the implementation steps with `todo_write` before the first edit. Each step is one coherent change that can be committed and checked on its own, with the files it touches named. A one line fix is a one item list.\n\
 3. Work the list one step at a time: failing test first, make the change, run the narrow test, commit, tick the item. If a step turns out to need more steps, add them to the list; do not fold them into the step in hand.\n\
 4. Decide once, then write. The plan is the steps, not a design document. Pick the simplest approach that satisfies the tests and record open questions as later items, not blockers. The first non-read-only call must come within 10 calls after the plan.\n\
-5. Run the project's finish gate once at the end, narrow tests while working. On a Rust workspace `agentbench gate-scope` names the crates it needs. Run it as a direct command: a run through a script counts only when its output keeps cargo's `Running`, `Doc-tests` and `test result:` lines (nextest: `Starting` and `Summary`).\n\
+5. Run the project's finish gate once at the end, narrow tests while working. On a Rust workspace `\"$AGENTBENCH_BIN\" gate-scope` names the crates it needs (PowerShell: `& $env:AGENTBENCH_BIN gate-scope`). Run it as a direct command: a run through a script counts only when its output keeps cargo's `Running`, `Doc-tests` and `test result:` lines (nextest: `Starting` and `Summary`).\n\
 </planning>";
 
 const ORCHESTRATION: &str = "<orchestration>\n\
@@ -503,6 +503,13 @@ pub fn unsigned_git_env() -> Vec<(String, String)> {
     env
 }
 
+const ENV_OWN_BIN: &str = "AGENTBENCH_BIN";
+
+pub(crate) fn set_own_bin(env: &mut Vec<(String, String)>) {
+    env.retain(|(k, _)| k != ENV_OWN_BIN);
+    env.push((ENV_OWN_BIN.into(), agent_core::program::running().to_string_lossy().into_owned()));
+}
+
 impl Context {
     pub fn env(&self) -> Vec<(String, String)> {
         let mut pairs = vec![
@@ -520,6 +527,7 @@ impl Context {
             .map(|(k, v)| (format!("AGENTBENCH_{k}"), v))
             .collect();
         env.extend(unsigned_git_env());
+        set_own_bin(&mut env);
         match &self.scratch_home {
             Some(home) => node_area::prepare(home, &self.session.to_string(), true, env),
             None => env,
@@ -648,6 +656,15 @@ pub fn decode_all(agent: &dyn Cli, lines: &[&str]) -> Vec<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_briefs_gate_scope_command_resolves_in_a_session_shell() {
+        let b = brief(&context());
+        assert!(b.contains("`\"$AGENTBENCH_BIN\" gate-scope`"), "{b}");
+        let out = std::process::Command::new("sh").args(["-c", "test -x \"$AGENTBENCH_BIN\""]).env_clear().envs(context().env()).status().unwrap();
+        assert!(out.success());
+    }
 
     #[cfg(unix)]
     #[test]
