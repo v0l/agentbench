@@ -97,9 +97,9 @@ tools = ["bash"]
 fields = ["command"]
 pattern = '''(?i)\bgit\b(\s+(--?\S+)([ =]\S+)?)*\s+push\b'''
 require_field = "_brief"
-require = '(?i)^\(user chat\)$|\bapproved to push\b'
+require = '(?i)^\(user chat\)$'
 action = "refuse"
-message = "Workers never push, to any remote or branch: they commit on their branch and report the head with its commit (git rev-parse HEAD) in their reply. Ask the supervisor to run merge_branch or push; only a brief that says `approved to push` lets a worker push."
+message = "Workers never push, to any remote or branch: they commit on their branch and report the head with its commit (git rev-parse HEAD) in their reply. Ask the supervisor to run merge_branch or push."
 
 [[rule]]
 id = "worker-git-push-main"
@@ -107,7 +107,7 @@ tools = ["bash"]
 fields = ["command"]
 pattern = '''(?i)\bgit\b(\s+(--?\S+)([ =]\S+)?)*\s+push\b[^\n;&|]*(\s(origin\s+)?(main|master)\b|:(main|master)\b|--force|\s-f\b|--mirror|--all\b|--delete|\s:\S)'''
 require_field = "_brief"
-require = '(?i)^\(user chat\)$|\bapproved to push\b'
+require = '(?i)^\(user chat\)$'
 action = "refuse"
 message = "Workers never push to main or master, force push or delete remote branches: they commit on their branch and the supervisor or autopilot merges. Ask the supervisor to run merge_branch or push."
 
@@ -432,10 +432,21 @@ mod tests {
             assert!(bash(ok, "Fix the bug", "no").is_none(), "{ok}");
         }
         assert_eq!(bash("git push v0l HEAD:refs/heads/x", "(user chat)", "no"), None);
-        assert_eq!(bash("git push fork x", "Fix it. Approved to push, this remote only.", "no"), None);
+        assert_eq!(bash("git push fork x", "Fix it. Approved to push, this remote only.", "no").as_deref(), Some("worker-no-git-push"));
+        assert_eq!(bash("git push origin main", "Fix it. Approved to push, this remote only.", "no").as_deref(), Some("worker-no-git-push"));
+        assert_eq!(bash("git push origin main", "not approved to push", "no").as_deref(), Some("worker-no-git-push"));
         let h = matches(&rules(), "bash", &json!({"command": "git push v0l HEAD:refs/heads/x", "_brief": "Fix the bug"})).unwrap();
         assert_eq!(h.id, "worker-no-git-push");
         assert!(h.message.contains("rev-parse HEAD") && h.message.contains("merge_branch"), "{}", h.message);
+    }
+
+    #[test]
+    fn the_supervisor_chat_is_the_only_place_a_git_push_passes_without_the_user_typing_it() {
+        for cmd in ["git push v0l HEAD:refs/heads/x", "git push origin main", "git -C /work/tv push v0l x"] {
+            assert_eq!(bash(cmd, "(user chat)", "no"), None, "{cmd}");
+            assert!(bash(cmd, "Fix the bug", "no").is_some(), "{cmd}");
+            assert!(bash(cmd, "approved to push", "no").is_some(), "{cmd}");
+        }
     }
 
     #[test]
@@ -503,7 +514,7 @@ mod tests {
         ] {
             assert_eq!(bash(w, "Fix the bug", "no").as_deref(), Some("worker-no-git-push"), "{w}");
             assert!(bash(w, "(user chat)", "no").is_none(), "{w}");
-            assert!(bash(w, "Fix it. Approved to push.", "no").is_none(), "{w}");
+            assert_eq!(bash(w, "Fix it. Approved to push.", "no").as_deref(), Some("worker-no-git-push"), "{w}");
         }
         assert_eq!(bash("git push -u origin issue-12-fix", "Fix the bug", "no").as_deref(), Some("worker-no-git-push"));
         assert!(bash("git push -u origin issue-12-fix", "(user chat)", "no").is_none());
