@@ -5616,25 +5616,51 @@ mod tests {
     }
 
     #[test]
-    fn a_path_with_an_unset_variable_is_refused_with_the_full_path() {
+    fn a_leading_tmpdir_or_home_that_is_unset_is_refused_with_the_full_path() {
+        let work = tempfile::tempdir().unwrap();
+        let ws = open_workspace(work.path()).unwrap();
+        for (tool, args) in [
+            ("write_file", json!({"path": "$TMPDIR/x.txt", "content": "x"})),
+            ("read_file", json!({"path": "$TMPDIR/x.txt"})),
+            ("edit_file", json!({"path": "$TMPDIR/x.txt", "old": "a", "new": "b"})),
+            ("save_file", json!({"from": "$TMPDIR/a.txt", "to": "b.txt"})),
+            ("list_files", json!({"path": "$TMPDIR"})),
+            ("search_files", json!({"pattern": "x", "path": "$TMPDIR"})),
+            ("replace_in_files", json!({"pattern": "x", "replacement": "y", "path": "$TMPDIR"})),
+            ("file_bytes", json!({"path": "$TMPDIR/x.txt"})),
+            ("put_bytes", json!({"path": "$TMPDIR/x.txt", "data": "aGk="})),
+            ("write_file", json!({"path": "$HOME/x.txt", "content": "x"})),
+            ("write_file", json!({"path": "${HOME}/x.txt", "content": "x"})),
+        ] {
+            let e = file_tool(tool, &args, &ws, &[]).unwrap_err();
+            assert!(e.contains("not set"), "{tool}: {e}");
+        }
+        assert!(!work.path().join("$TMPDIR").exists(), "a literal $TMPDIR folder was made");
+    }
+
+    #[test]
+    fn a_file_name_with_a_dollar_is_written_read_and_searched_unchanged() {
         let work = tempfile::tempdir().unwrap();
         let ws = open_workspace(work.path()).unwrap();
         let env = tmp_env(work.path());
-        for (tool, args) in [
-            ("write_file", json!({"path": "$NOSUCHVAR/x.txt", "content": "x"})),
-            ("read_file", json!({"path": "$NOSUCHVAR/x.txt"})),
-            ("edit_file", json!({"path": "$NOSUCHVAR/x.txt", "old": "a", "new": "b"})),
-            ("save_file", json!({"from": "$NOSUCHVAR/a.txt", "to": "b.txt"})),
-            ("list_files", json!({"path": "$NOSUCHVAR"})),
-            ("search_files", json!({"pattern": "x", "path": "$NOSUCHVAR"})),
-            ("replace_in_files", json!({"pattern": "x", "replacement": "y", "path": "$NOSUCHVAR"})),
-            ("file_bytes", json!({"path": "$NOSUCHVAR/x.txt"})),
-            ("put_bytes", json!({"path": "$NOSUCHVAR/x.txt", "data": "aGk="})),
-        ] {
-            let e = file_tool(tool, &args, &ws, &env).unwrap_err();
-            assert!(e.contains("$NOSUCHVAR") && e.contains("not set"), "{tool}: {e}");
-        }
-        assert!(!work.path().join("$NOSUCHVAR").exists(), "a literal $NOSUCHVAR folder was made");
+        let out = file_tool(
+            "write_file",
+            &json!({"path": "app/routes/posts.$slug.tsx", "content": "export default 1\n"}),
+            &ws,
+            &env,
+        )
+        .unwrap();
+        assert!(out.contains("app/routes/posts.$slug.tsx"), "{out}");
+        assert_eq!(
+            std::fs::read_to_string(work.path().join("app/routes/posts.$slug.tsx")).unwrap(),
+            "export default 1\n"
+        );
+        file_tool("write_file", &json!({"path": "$id.tsx", "content": "export default $id\n"}), &ws, &env)
+            .unwrap();
+        let back = file_tool("read_file", &json!({"path": "$id.tsx"}), &ws, &env).unwrap();
+        assert_eq!(back, "export default $id\n", "{back}");
+        let hits = file_tool("search_files", &json!({"pattern": "export default"}), &ws, &env).unwrap();
+        assert!(hits.contains("posts.$slug.tsx") && hits.contains("$id.tsx"), "{hits}");
     }
 
     #[tokio::test]
@@ -5653,12 +5679,12 @@ mod tests {
         let tmp = crate::node_area::tmp_for(home.path(), &c.session.to_string());
         assert_eq!(std::fs::read_to_string(tmp.join("run.sh")).unwrap(), "#!/bin/sh\n");
         assert!(!dir.path().join("$TMPDIR").exists(), "a literal $TMPDIR folder was made");
-        let e = native
-            .tool("write_file", &json!({"path": "$NOPE/x", "content": "x"}), &ws, &c, &io)
+        let route = native
+            .tool("write_file", &json!({"path": "app/routes/posts.$slug.tsx", "content": "x\n"}), &ws, &c, &io)
             .await
-            .unwrap_err();
-        assert!(e.contains("$NOPE") && e.contains("not set"), "{e}");
-        assert!(!dir.path().join("$NOPE").exists(), "a literal $NOPE folder was made");
+            .unwrap();
+        assert!(route.contains("app/routes/posts.$slug.tsx"), "{route}");
+        assert!(dir.path().join("app/routes/posts.$slug.tsx").exists());
     }
 
     #[tokio::test]

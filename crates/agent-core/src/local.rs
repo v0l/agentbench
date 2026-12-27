@@ -351,16 +351,20 @@ mod tests {
     #[test]
     fn a_path_with_a_variable_resolves_from_the_process_env_not_a_literal_folder() {
         let rig = rig("var");
-        let tmp = rig.ws.root().join("scratch");
-        std::fs::create_dir_all(&tmp).unwrap();
-        unsafe { std::env::set_var("AGENTBENCH_LIB_TEST_TMP", &tmp) };
-        let out = call(&rig, "write_file", json!({ "path": "$AGENTBENCH_LIB_TEST_TMP/script.sh", "content": "echo hi\n" }));
-        unsafe { std::env::remove_var("AGENTBENCH_LIB_TEST_TMP") };
-        assert!(out.unwrap().starts_with("created "), "a variable path should resolve");
-        assert_eq!(std::fs::read_to_string(tmp.join("script.sh")).unwrap(), "echo hi\n");
-        assert!(!rig.ws.root().join("$AGENTBENCH_LIB_TEST_TMP").exists(), "a literal folder was made");
-        let e = call(&rig, "write_file", json!({ "path": "$AGENTBENCH_LIB_TEST_NOPE/x", "content": "x" })).unwrap_err();
-        assert!(e.contains("$AGENTBENCH_LIB_TEST_NOPE") && e.contains("not set"), "{e}");
+        let home = std::env::var("HOME").expect("HOME is set in tests");
+        let name = format!("agentbench-lib-var-{}.sh", std::process::id());
+        let out = call(&rig, "write_file", json!({ "path": format!("$HOME/{name}"), "content": "echo hi\n" }));
+        let e = out.unwrap_err();
+        assert!(e.contains(&format!("{home}/{name}")), "should expand $HOME, got {e}");
+        assert!(!rig.ws.root().join("$HOME").exists(), "a literal folder was made");
+        assert!(!std::path::Path::new(&home).join("$HOME").exists(), "a literal folder was made");
+        let tmp_before = std::env::var_os("TMPDIR");
+        if tmp_before.is_none() {
+            let e = call(&rig, "write_file", json!({ "path": "$TMPDIR/x", "content": "x" })).unwrap_err();
+            assert!(e.contains("$TMPDIR") && e.contains("not set"), "{e}");
+        }
+        let route = call(&rig, "write_file", json!({ "path": "app/routes/posts.$slug.tsx", "content": "x\n" })).unwrap();
+        assert!(route.contains("app/routes/posts.$slug.tsx"), "{route}");
         let _ = std::fs::remove_dir_all(&rig.base);
     }
 

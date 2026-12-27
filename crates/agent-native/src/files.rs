@@ -477,15 +477,23 @@ mod tests {
 
     #[test]
     fn expand_reads_the_session_env_and_refuses_an_unset_name() {
-        let env = vec![("TMPDIR".to_string(), "/tmp/sess".to_string())];
+        let env = vec![
+            ("TMPDIR".to_string(), "/tmp/sess".to_string()),
+            ("HOME".to_string(), "/home/me".to_string()),
+        ];
         assert_eq!(expand("$TMPDIR/a.txt", &env).unwrap(), "/tmp/sess/a.txt");
         assert_eq!(expand("${TMPDIR}/b/c.sh", &env).unwrap(), "/tmp/sess/b/c.sh");
+        assert_eq!(expand("$HOME/x", &env).unwrap(), "/home/me/x");
+        assert_eq!(expand("${HOME}/x", &env).unwrap(), "/home/me/x");
         assert_eq!(expand("plain/path", &env).unwrap(), "plain/path");
         assert_eq!(expand("cost$", &env).unwrap(), "cost$");
         assert_eq!(expand("a$/b", &env).unwrap(), "a$/b");
-        let e = expand("$NOPE/x", &env).unwrap_err();
-        assert!(e.contains("$NOPE") && e.contains("not set"), "{e}");
-        assert!(expand("$TMPDIR/$OTHER/x", &env).unwrap_err().contains("$OTHER"));
+        assert_eq!(expand("app/routes/posts.$slug.tsx", &env).unwrap(), "app/routes/posts.$slug.tsx");
+        assert_eq!(expand("$id.tsx", &env).unwrap(), "$id.tsx");
+        assert_eq!(expand("$NOPE/x", &env).unwrap(), "$NOPE/x");
+        assert_eq!(expand("$TMPDIR/$OTHER/x", &env).unwrap(), "/tmp/sess/$OTHER/x");
+        let e = expand("$TMPDIR/x", &[]).unwrap_err();
+        assert!(e.contains("$TMPDIR") && e.contains("not set"), "{e}");
     }
 
     #[test]
