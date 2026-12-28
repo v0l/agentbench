@@ -2143,19 +2143,6 @@ impl Runner {
             self.changed.notify_waiters();
             return Ok(());
         }
-        if !self.draining() {
-            drop(all);
-            self.refresh_node_main(session);
-            all = self.live();
-            if let Some(l) = all.get(&session.id) {
-                l.inbox.lock().unwrap_or_else(|e| e.into_inner()).push(first);
-                drop(all);
-                self.wake_paused_session(session.id);
-                self.store.touch_session(session.id)?;
-                self.changed.notify_waiters();
-                return Ok(());
-            }
-        }
         if self.draining() {
             drop(all);
             if mode == Mode::Compact {
@@ -2600,6 +2587,7 @@ impl Runner {
         questions: &Waiting,
         mode: Mode,
     ) -> SessionStatus {
+        self.refresh_node_main(session.id);
         let history: Vec<Entry> = self
             .store
             .messages_since_summary(session.id)
@@ -3261,6 +3249,23 @@ fn describe_question(open: &Entry) -> String {
 }
 
 impl Sink {
+    async fn ask_one(&self, question: Question) -> Result<String, String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let open = Entry::Question { id: id.clone(), question: question.clone(), answer: None };
+        let row = id.clone();
+        let answered = move |a: &[String]| Entry::Question {
+            id: row,
+            answer: Some(if question.secret {
+                agentbench_core::SECRET_SHOWN.into()
+            } else {
+                a.join(", ")
+            }),
+            question,
+        };
+        let answers = self.wait(&id, open, answered, None, None).await?;
+        Ok(answers.join(", "))
+    }
+
     async fn messages_waiting(&self) {
         loop {
             let changed = self.changed.notified();
@@ -3588,24 +3593,13 @@ impl Io for Sink {
         st.typed = id;
         drop(st);
         let files = self.runner.materialise(self.session, &msg.attachments);
-        Some(Steer { text: msg.text, files })
+        let text = self.runner.with_node_news(self.session, msg.text);
+        Some(Steer { text, files })
     }
 
     async fn ask(&self, question: Question) -> Result<String, String> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let open = Entry::Question { id: id.clone(), question: question.clone(), answer: None };
-        let row = id.clone();
-        let answered = move |a: &[String]| Entry::Question {
-            id: row,
-            answer: Some(if question.secret {
-                agentbench_core::SECRET_SHOWN.into()
-            } else {
-                a.join(", ")
-            }),
-            question,
-        };
-        let answers = self.wait(&id, open, answered, None, None).await?;
-        Ok(answers.join(", "))
+        let answer = self.ask_one(question).await?;
+        Ok(self.runner.with_node_news(self.session, answer))
     }
 
     async fn permit(&self, question: Question) -> Result<String, String> {
@@ -3615,7 +3609,7 @@ impl Io for Sink {
             return Ok(late);
         }
         self.runner.permits().insert(key.clone(), None);
-        let answer = self.ask(question).await;
+        let answer = self.ask_one(question).await;
         if !matches!(&answer, Err(why) if why.starts_with(agent_native::gate::STILL_OPEN)) {
             self.runner.permits().remove(&key);
         }
@@ -3643,6 +3637,9 @@ impl Io for Sink {
         let answered = move |a: &[String]| Entry::Questions { id: row, questions, answers: Some(a.to_vec()) };
         let mut answers = self.wait(&id, open, answered, None, None).await?;
         answers.resize(n, String::new());
+        if let Some(last) = answers.last_mut() {
+            *last = self.runner.with_node_news(self.session, std::mem::take(last));
+        }
         Ok(answers)
     }
 

@@ -13,18 +13,29 @@ impl Runner {
         self.store.node_of_path(&s.cwd).ok().flatten()
     }
 
-    pub(super) fn refresh_node_main(&self, session: &Session) {
-        if self.node_of_session(session.id).is_none() {
-            return;
-        }
-        let Ok(tree) = self.store.worktree(session.worktree_id) else { return };
+    pub(super) fn refresh_node_main(&self, session: SessionId) -> Option<String> {
+        self.node_of_session(session)?;
+        let tree = self.store.session(session).and_then(|s| self.store.worktree(s.worktree_id)).ok()?;
         match crate::node_git::refresh_tree(&self.store, &tree) {
             Ok(Some(r)) => {
-                let _ = self.store.add_message(session.id, &Entry::Notice { text: r.notice() });
+                let notice = r.notice();
+                let _ = self.store.add_message(session, &Entry::Notice { text: notice.clone() });
+                Some(notice)
             }
-            Ok(None) => {}
-            Err(e) => tracing::warn!("could not refresh the node's default branch for {}: {e}", session.id),
+            Ok(None) => None,
+            Err(e) => {
+                tracing::warn!("could not refresh the node's default branch for {session}: {e}");
+                None
+            }
         }
+    }
+
+    pub(super) fn with_node_news(&self, session: SessionId, mut text: String) -> String {
+        if let Some(notice) = self.refresh_node_main(session) {
+            text.push_str("\n\n");
+            text.push_str(&notice);
+        }
+        text
     }
 
     pub fn node_lost_for(&self, session: SessionId) -> bool {
@@ -576,5 +587,143 @@ mod tests {
         assert_eq!(taken.worktree_id, tree.id);
         assert_eq!(store.worktree(taken.worktree_id).unwrap().node, w.node_id);
         assert_ne!(store.worktree(taken.worktree_id).unwrap().node, 0);
+    }
+
+    #[derive(Clone, Default)]
+    struct Script {
+        steerable: bool,
+        go: Arc<tokio::sync::Notify>,
+        got: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        dest: Arc<std::sync::OnceLock<(Arc<agent_native::remote::RemoteHost>, std::path::PathBuf)>>,
+    }
+
+    impl Script {
+        fn saw(&self, what: &str) {
+            let (host, dest) = self.dest.get().unwrap();
+            let head = crate::node_git::run_text(host, dest, &["rev-parse", "main"]).unwrap().trim().to_string();
+            self.got.lock().unwrap().push((what.to_string(), head));
+        }
+    }
+
+    #[async_trait]
+    impl Agent for Script {
+        fn name(&self) -> &str {
+            "script"
+        }
+        fn label(&self) -> &str {
+            "Script"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            "test".into()
+        }
+        fn resumable(&self) -> bool {
+            false
+        }
+        fn steerable(&self) -> bool {
+            self.steerable
+        }
+        async fn run(&self, turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
+            self.saw(turn.prompt);
+            if turn.prompt == "ask" {
+                let question = agentbench_core::Question { text: "next?".into(), ..Default::default() };
+                let answer = io.ask(question).await?;
+                self.saw(&answer);
+            } else if turn.prompt == "wait" {
+                self.go.notified().await;
+                if let Some(steer) = io.steer() {
+                    self.saw(&steer.text);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    async fn primary_moves_while(steerable: bool, first: &str, then: impl FnOnce(&Runner, &Session)) -> (Vec<(String, String)>, String, Vec<agentbench_core::Message>) {
+        use crate::link::tests::{pair, test_worker, until};
+        use crate::link::{greet, hello, primary_version, serve};
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("proj");
+        crate::git::testing::repo(&main);
+        let store = Store::memory().unwrap();
+        let project = crate::projects::add(&store, &main, None, false).unwrap();
+        let script = Script { steerable, ..Default::default() };
+        let mut runner = Runner::new(store.clone(), vec![Box::new(script.clone())]);
+        runner.links.every = Duration::from_secs(1);
+        runner.links.sources = crate::link::Sources::default();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let (mut client, server) = pair().await;
+        tokio::spawn(serve(server, store.clone(), runner.links.clone()));
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let worker = test_worker(home.path(), &w.secret, w.node_id);
+        tokio::spawn(async move { worker.beat(&mut client).await });
+        assert!(until(|| runner.links.state(w.node_id).online).await);
+        let node_home = tempfile::tempdir().unwrap();
+        let (mine, theirs) = agent_native::remote::loopback();
+        tokio::spawn(agent_native::remote::Node::at_home(node_home.path().to_path_buf()).serve(theirs));
+        let host = Arc::new(agent_native::remote::RemoteHost::new("box", mine));
+        let tree = crate::node_git::add_worktree(&store, &host, w.node_id, &project, "feat", None).unwrap();
+        let dest = crate::node_git::clone_dir(&host, &project).unwrap();
+        script.dest.set((host, dest)).ok().unwrap();
+        let session = store.add_session(tree.id, "script", "w", None, None).unwrap();
+        runner.send(&session, first).unwrap();
+        wait_for("the first run", || !script.got.lock().unwrap().is_empty()).await;
+        let commit = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&main)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(["commit", "-q", "--allow-empty", "-m", "later"])
+            .status()
+            .unwrap();
+        assert!(commit.success());
+        let tip = crate::git::branch_tip(&main, &project.default_branch.clone().unwrap_or_else(|| "main".into())).unwrap();
+        then(&runner, &session);
+        script.go.notify_one();
+        wait_for("the delivery", || script.got.lock().unwrap().len() == 2 && !runner.is_busy(session.id)).await;
+        let got = script.got.lock().unwrap().clone();
+        (got, tip, store.messages(session.id, 0).unwrap())
+    }
+
+    fn assert_refreshed_and_told(got: &[(String, String)], tip: &str, log: &[agentbench_core::Message]) {
+        assert_ne!(got[0].1, tip);
+        assert_eq!(got[1].1, tip, "the node's main is stale when the message arrives");
+        let told = log.iter().filter(|m| matches!(&m.entry, Entry::Notice { text } if text.contains("git merge main"))).count();
+        assert_eq!(told, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_steered_into_a_node_turn_finds_the_primarys_main() {
+        let (got, tip, log) = primary_moves_while(true, "wait", |runner, s| runner.send(s, "merge main").unwrap()).await;
+        assert_refreshed_and_told(&got, &tip, &log);
+        assert!(got[1].0.starts_with("merge main") && got[1].0.contains("git merge main"), "{}", got[1].0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_queued_behind_a_node_turn_finds_the_primarys_main() {
+        let (got, tip, log) = primary_moves_while(false, "wait", |runner, s| runner.send(s, "merge main").unwrap()).await;
+        assert_refreshed_and_told(&got, &tip, &log);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_to_a_node_question_finds_the_primarys_main() {
+        let (got, tip, log) = primary_moves_while(true, "ask", |runner, s| {
+            let id = runner
+                .store()
+                .messages(s.id, 0)
+                .unwrap()
+                .into_iter()
+                .find_map(|m| match m.entry {
+                    Entry::Question { id, .. } => Some(id),
+                    _ => None,
+                })
+                .unwrap();
+            runner.answer(s.id, &id, vec!["merge main".into()]).unwrap();
+        })
+        .await;
+        assert_refreshed_and_told(&got, &tip, &log);
+        assert!(got[1].0.starts_with("merge main") && got[1].0.contains("git merge main"), "{}", got[1].0);
     }
 }
