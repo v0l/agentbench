@@ -7351,11 +7351,20 @@ mod deferred_tests {
             proc: dir.path().join("proc"),
             now: crate::store::now() + crate::target_dirs::STALE_MS + 60_000,
         };
+        let boss = target_of(r.runner.context(&r.boss).env());
         crate::target_dirs::sweep(&r.store, &ctx);
         for d in [&first[0], &second[0]] {
             assert!(!std::path::Path::new(d).exists(), "{d} survived the sweep");
         }
-        assert!(std::path::Path::new(&plain[0]).is_dir());
+        for d in [&plain[0], &boss[0]] {
+            assert!(std::path::Path::new(d).is_dir(), "{d} was removed while its session exists");
+        }
+        r.store.delete_session(r.worker.id).unwrap();
+        r.store.delete_session(r.boss.id).unwrap();
+        crate::target_dirs::sweep(&r.store, &ctx);
+        for d in [&plain[0], &boss[0]] {
+            assert!(!std::path::Path::new(d).exists(), "{d} outlived its session");
+        }
     }
 
     #[tokio::test]

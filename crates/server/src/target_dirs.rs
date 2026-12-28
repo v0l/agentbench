@@ -1,5 +1,5 @@
 use crate::store::{Store, TargetDir};
-use agentbench_core::{Id, Issue, IssueSource, IssueState, Project, SessionId, Worktree};
+use agentbench_core::{Id, Issue, IssueSource, IssueState, Project, Session, SessionId, Worktree};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -30,7 +30,7 @@ impl Ctx {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Freed {
     pub project_id: Id,
-    pub issue: i64,
+    pub issue: Option<i64>,
     pub path: String,
     pub bytes: u64,
 }
@@ -162,7 +162,19 @@ pub(crate) fn resolve(store: &Store, project: Id, number: i64) -> Option<Issue> 
 
 pub use agent_core::builds::{last_touched, size, used_by};
 
-fn delete(store: &Store, project: Id, issue: i64, path: &Path) -> Option<Freed> {
+fn orphaned(root: &Path, projects: &[Project], sessions: &[Session], path: &Path) -> Option<Id> {
+    if path.parent()? != root {
+        return None;
+    }
+    let name = path.file_name()?.to_str()?;
+    let (project, tag) = projects.iter().find_map(|p| {
+        let tag = name.strip_prefix(p.name.as_str())?.strip_prefix("-s")?;
+        (tag.len() == 10 && tag.bytes().all(|b| b.is_ascii_hexdigit())).then_some((p.id, tag))
+    })?;
+    (!sessions.iter().any(|s| agent_native::node_area::tmp_name(&s.id.to_string()) == tag)).then_some(project)
+}
+
+fn delete(store: &Store, project: Id, issue: Option<i64>, path: &Path) -> Option<Freed> {
     let bytes = size(path);
     std::fs::remove_dir_all(path).ok()?;
     let text = path.to_string_lossy().into_owned();
@@ -200,7 +212,7 @@ pub fn release(store: &Store, tree: &Worktree, ctx: &Ctx) -> Vec<Freed> {
         if elsewhere || used_by(&ctx.proc, &path).is_some() {
             continue;
         }
-        if let Some(f) = delete(store, project.id, number, &path) {
+        if let Some(f) = delete(store, project.id, Some(number), &path) {
             let _ = store.log_autopilot(
                 Some(project.id),
                 issue,
@@ -216,10 +228,17 @@ pub fn sweep(store: &Store, ctx: &Ctx) -> Vec<Freed> {
     let Ok(entries) = std::fs::read_dir(&ctx.root) else { return Vec::new() };
     let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !p.is_symlink()).collect();
     entries.sort_unstable();
-    let projects: Vec<Project> = store.projects().unwrap_or_default().into_iter().filter(|p| p.has_worktrees()).collect();
-    let sessions = store.sessions().unwrap_or_default();
+    let all = store.projects().unwrap_or_default();
+    let projects: Vec<Project> = all.iter().filter(|p| p.has_worktrees()).cloned().collect();
+    let Ok(sessions) = store.sessions() else { return Vec::new() };
     let mut out = Vec::new();
     for path in &entries {
+        if let Some(project) = orphaned(&ctx.root, &all, &sessions, path) {
+            if used_by(&ctx.proc, path).is_none() {
+                out.extend(delete(store, project, None, path));
+            }
+            continue;
+        }
         let Some((project, number)) = projects
             .iter()
             .filter_map(|p| owned_issue(&ctx.root, &p.name, path).map(|n| (p, n)))
@@ -234,7 +253,7 @@ pub fn sweep(store: &Store, ctx: &Ctx) -> Vec<Freed> {
         if ctx.now - last_touched(path) < STALE_MS || used_by(&ctx.proc, path).is_some() {
             continue;
         }
-        if let Some(f) = delete(store, project.id, number, path) {
+        if let Some(f) = delete(store, project.id, Some(number), path) {
             out.push(f);
         }
     }
@@ -454,7 +473,7 @@ mod tests {
         let fresh_dir = build_dir(&s.root, &format!("demo-{}", fresh.id));
 
         let freed = sweep(&s.store, &ctx(&s, STALE_MS + 60_000));
-        assert_eq!(freed.iter().map(|f| f.issue).collect::<Vec<_>>(), vec![done.id, fresh.id]);
+        assert_eq!(freed.iter().map(|f| f.issue).collect::<Vec<_>>(), vec![Some(done.id), Some(fresh.id)]);
         assert!(!done_dir.exists() && !fresh_dir.exists());
         assert!(running_dir.exists(), "a running worker keeps its dir");
         assert!(open_dir.exists(), "a session still on the issue keeps its dir");

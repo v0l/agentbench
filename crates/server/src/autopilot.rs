@@ -1715,7 +1715,12 @@ impl Autopilot {
             self.log(
                 Some(f.project_id),
                 None,
-                &format!("deleted build dir {} of done issue #{}, freed {}", f.path, f.issue, crate::pressure::gb_text(f.bytes)),
+                &format!(
+                    "deleted build dir {} of {}, freed {}",
+                    f.path,
+                    f.issue.map_or_else(|| "a deleted session".to_string(), |n| format!("done issue #{n}")),
+                    crate::pressure::gb_text(f.bytes)
+                ),
             );
         }
         if freed.len() > 1 {
