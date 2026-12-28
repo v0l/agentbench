@@ -3,6 +3,7 @@ use crate::tools::StoreApi;
 use agentbench_core::nodes::{Frame, Wire};
 use agentbench_core::{Entry, Id, Risky, SessionStatus};
 use crate::proxy_policy::{Class, vet};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -11,8 +12,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub const COMMANDS_SETTING: &str = "node_proxy_commands";
 pub const PATH_SETTING: &str = "node_proxy_path";
 pub const MEMORY_SETTING: &str = "node_proxy_memory_dir";
-pub const OUT_CAP: usize = 256 * 1024;
-pub const TIMEOUT: Duration = Duration::from_secs(120);
+pub const OUT_CAP: usize = agentbench_core::nodes::MAX_FRAME / 16;
+pub const TIMEOUT: Duration = Duration::from_secs(agent_core::local::MAX_TIMEOUT);
 const REFUSED: i32 = 126;
 
 const CREDENTIAL_WORDS: &[&str] = &["secret", "pw", "wallet", "token", "key", "password", "credential"];
@@ -78,12 +79,43 @@ fn scrubbed(bytes: &[u8]) -> Vec<u8> {
     crate::compact::scrub(&String::from_utf8_lossy(bytes)).0.into_bytes()
 }
 
-fn capped(mut bytes: Vec<u8>) -> Vec<u8> {
-    if bytes.len() > OUT_CAP {
-        bytes.truncate(OUT_CAP);
-        bytes.extend_from_slice(format!("\n[output truncated at {OUT_CAP} bytes by the proxy]\n").as_bytes());
+struct Kept {
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    cap: usize,
+    dropped: usize,
+}
+
+impl Kept {
+    fn new(cap: usize) -> Kept {
+        Kept { head: Vec::new(), tail: VecDeque::new(), cap, dropped: 0 }
     }
-    bytes
+
+    fn push(&mut self, bytes: &[u8]) {
+        let (head, rest) = bytes.split_at(bytes.len().min(self.cap / 2 - self.head.len()));
+        self.head.extend_from_slice(head);
+        self.tail.extend(rest);
+        let over = self.tail.len().saturating_sub(self.cap - self.cap / 2);
+        self.tail.drain(..over);
+        self.dropped += over;
+    }
+
+    fn finish(mut self) -> (Vec<u8>, Option<String>) {
+        let tail = self.tail.make_contiguous();
+        if self.dropped == 0 {
+            self.head.extend_from_slice(tail);
+            return (self.head, None);
+        }
+        let boundary = |b: &u8| *b == b'\n';
+        let end = self.head.iter().rposition(boundary).map_or(self.head.len(), |i| i + 1);
+        let start = tail.iter().position(boundary).map_or(0, |i| i + 1);
+        let cut = self.dropped + (self.head.len() - end) + start;
+        let note = format!("[output truncated by the proxy: {cut} bytes left out of the middle, the start and the end are kept]\n");
+        self.head.truncate(end);
+        self.head.extend_from_slice(note.as_bytes());
+        self.head.extend_from_slice(&tail[start..]);
+        (self.head, Some(note))
+    }
 }
 
 fn memory_dir(store: &Store) -> PathBuf {
@@ -115,23 +147,21 @@ fn read_memory(store: &Store, args: &[String]) -> Reply {
         return Reply::refused(format!("{file} is not a memory note the proxy serves; credentials stay on the primary"));
     }
     match std::fs::read(dir.join(file)) {
-        Ok(bytes) if dir.join(file).is_file() => Reply { exit: 0, err: String::new(), out: capped(scrubbed(&bytes)) },
+        Ok(bytes) if dir.join(file).is_file() => Reply { exit: 0, err: String::new(), out: scrubbed(&bytes) },
         _ => Reply { exit: 1, err: format!("no memory note named {file}\n"), out: Vec::new() },
     }
 }
 
-async fn read_limited<R: AsyncReadExt + Unpin>(mut r: R) -> Vec<u8> {
-    let mut out = Vec::new();
+async fn read_limited<R: AsyncReadExt + Unpin>(mut r: R, cap: usize) -> (Vec<u8>, Option<String>) {
+    let mut kept = Kept::new(cap);
     let mut chunk = [0u8; 8192];
     while let Ok(n) = r.read(&mut chunk).await {
         if n == 0 {
             break;
         }
-        if out.len() <= OUT_CAP {
-            out.extend_from_slice(&chunk[..n]);
-        }
+        kept.push(&chunk[..n]);
     }
-    out
+    kept.finish()
 }
 
 async fn run(store: &Store, session: &str, name: &str, args: &[String], stdin: Vec<u8>) -> Reply {
@@ -155,8 +185,8 @@ async fn run(store: &Store, session: &str, name: &str, args: &[String], stdin: V
         });
     }
     let (out, err) = (child.stdout.take(), child.stderr.take());
-    let out = tokio::spawn(async move { read_limited(out.unwrap()).await });
-    let err = tokio::spawn(async move { read_limited(err.unwrap()).await });
+    let out = tokio::spawn(async move { read_limited(out.unwrap(), OUT_CAP).await });
+    let err = tokio::spawn(async move { read_limited(err.unwrap(), OUT_CAP).await });
     let status = tokio::time::timeout(TIMEOUT, child.wait()).await;
     let (exit, note) = match status {
         Ok(Ok(s)) => (s.code().unwrap_or(128), String::new()),
@@ -166,10 +196,10 @@ async fn run(store: &Store, session: &str, name: &str, args: &[String], stdin: V
             (124, format!("{name} ran past the proxy limit of {} seconds and was stopped\n", TIMEOUT.as_secs()))
         }
     };
-    let out = out.await.unwrap_or_default();
-    let err = err.await.unwrap_or_default();
-    let err = format!("{}{note}", String::from_utf8_lossy(&capped(scrubbed(&err))));
-    Reply { exit, err, out: capped(scrubbed(&out)) }
+    let (out, cut) = out.await.unwrap_or_default();
+    let (err, _) = err.await.unwrap_or_default();
+    let err = format!("{}{}{note}", String::from_utf8_lossy(&scrubbed(&err)), cut.unwrap_or_default());
+    Reply { exit, err, out: scrubbed(&out) }
 }
 
 pub async fn handle(store: &Store, node: Id, session: &str, name: &str, args: Vec<String>, stdin: Vec<u8>) -> Reply {
@@ -413,14 +443,27 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn output_over_the_cap_is_cut_with_a_note() {
+    async fn a_long_ci_log_comes_back_whole_to_its_last_line() {
         let r = rig().await;
-        script(&r.bin, "gh", "head -c 400000 /dev/zero | tr '\\0' a");
-        let got = r.ask("gh", &["api", "big"]).await;
+        script(&r.bin, "gh", "yes 'compiling a crate' | head -n 30000; echo 'test the_failing_one ... FAILED'");
+        let got = r.ask("gh", &["run", "view", "--log"]).await;
         assert_eq!(got.exit, 0);
-        let text = String::from_utf8_lossy(&got.out).into_owned();
-        assert!(text.len() < OUT_CAP + 200, "{}", text.len());
-        assert!(text.contains("output truncated"), "{}", &text[text.len() - 100..]);
+        assert_eq!(got.out.len(), 30000 * 18 + 32);
+        assert!(got.out.ends_with(b"the_failing_one ... FAILED\n"));
+    }
+
+    #[tokio::test]
+    async fn output_past_the_cap_keeps_its_start_and_end_on_whole_lines() {
+        let log: String = (0..5000).map(|i| format!("line {i:04}\n")).collect();
+        let (out, note) = read_limited(log.as_bytes(), 105).await;
+        let note = note.unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let (start, end) = text.split_once(&note).unwrap();
+        assert_eq!(start, &log[..50]);
+        assert_eq!(end, &log[log.len() - 50..]);
+        assert!(note.contains(&format!("{} bytes left out", log.len() - 100)), "{note}");
+        let (whole, none) = read_limited(log.as_bytes(), log.len()).await;
+        assert_eq!((whole.as_slice(), none), (log.as_bytes(), None));
     }
 
     #[tokio::test(flavor = "multi_thread")]

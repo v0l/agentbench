@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 const DEFAULT_TIMEOUT: u64 = 120;
-const MAX_TIMEOUT: u64 = 900;
+pub const MAX_TIMEOUT: u64 = 900;
 const OUTPUT_WAIT_MAX: u64 = 60;
 
 pub const NAMES: [&str; 19] = [
