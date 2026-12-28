@@ -2,6 +2,7 @@ use agent_core::limits::Limits;
 use agent_core::shell::Shell;
 use agent_native::remote::{Node, RemoteHost, loopback};
 use agent_native::{CancellationToken, Chunk, LocalHost, Place, ToolHost};
+use agentbench_core::nodes::{Frame, Wire};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -563,6 +564,61 @@ async fn a_placed_bash_call_gets_a_tmpdir_under_the_node_home_and_the_primary_do
     let plain_node = node();
     let out = bash(&plain_node, root.path(), "echo \"[$TMPDIR]\"", Duration::from_secs(20)).await;
     assert!(!out.contains(".cache/agentbench"), "{out}");
+}
+
+fn host_file_operations_the_primary_asks_for() -> Vec<String> {
+    let source = include_str!("../src/native.rs");
+    let source = source.split("\nmod tests {").next().unwrap();
+    let quoted = |text: &str| text.split('"').skip(1).step_by(2).map(str::to_string).collect::<Vec<_>>();
+    let mut ops = Vec::new();
+    for (i, _) in source.match_indices("host.file(") {
+        let second = source[i..].split(',').nth(1).unwrap().trim();
+        if second == "name" {
+            let pattern = source[..i].rsplit_once("=>").unwrap().0;
+            ops.extend(quoted(pattern.rsplit(['{', '}', ',', ';']).next().unwrap()));
+        } else {
+            assert!(second.starts_with('"'), "a host file call names its operation in a way this test cannot read: {second}");
+            ops.extend(quoted(second));
+        }
+    }
+    ops.sort();
+    ops.dedup();
+    ops
+}
+
+#[tokio::test]
+async fn a_node_answers_every_host_file_operation_the_primary_asks_for() {
+    let ops = host_file_operations_the_primary_asks_for();
+    assert_eq!(
+        ops,
+        ["edit_file", "file_bytes", "list_files", "load_skill", "put_bytes", "read_file", "replace_in_files", "save_file", "search_files", "write_file"]
+    );
+    let root = tempfile::tempdir().unwrap();
+    let remote = node();
+    for op in ops {
+        let out = file(&remote, root.path(), &op, json!({})).await;
+        assert!(!out.contains("is not a file tool") && !out.contains("older build"), "{op}: {out}");
+    }
+}
+
+#[tokio::test]
+async fn a_node_too_old_for_a_file_operation_is_named_with_how_to_update_it() {
+    for op in host_file_operations_the_primary_asks_for() {
+        let (primary, mut far) = loopback();
+        let remote = RemoteHost::new("i9", primary);
+        let refusal = format!("{op} is not a file tool");
+        tokio::spawn(async move {
+            while let Some(frame) = far.rx.recv().await {
+                if let Wire::Call { id, .. } = frame.head {
+                    let done = Wire::Done { id, ok: false, text: refusal.clone(), parts: Vec::new(), spans: Vec::new() };
+                    far.tx.send(Frame::new(done)).unwrap();
+                }
+            }
+        });
+        let root = tempfile::tempdir().unwrap();
+        let out = file(&remote, root.path(), &op, json!({})).await;
+        assert!(out.contains("node i9") && out.contains("agentbench nodes update"), "{op}: {out}");
+    }
 }
 
 #[tokio::test]

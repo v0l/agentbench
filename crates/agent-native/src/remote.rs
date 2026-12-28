@@ -500,6 +500,12 @@ impl ToolHost for RemoteHost {
             args["content_in_tail"] = json!(true);
         }
         let a = self.call(at, tool, args, tail, Duration::ZERO, &|_, _| {}, &CancellationToken::new()).await?;
+        if !a.ok && a.text == format!("{tool} is not a file tool") {
+            return Err(format!(
+                "node {} runs an older build that cannot do {tool}, update it with `agentbench nodes update`",
+                self.name
+            ));
+        }
         ran_of(a)
     }
 
