@@ -166,6 +166,9 @@ impl Sandbox {
         for path in &tools {
             c.arg("--ro-bind").arg(path).arg(path);
         }
+        if let Some(rustup) = &rustup {
+            c.arg("--dir").arg(rustup.join("update-hashes"));
+        }
         c.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/dev/shm", "--remount-ro", "/dev"]);
         c.arg("--bind").arg(self.root.path().join("box")).arg("/box");
         c.arg("--bind").arg(self.root.path().join("tmp")).arg("/tmp");
