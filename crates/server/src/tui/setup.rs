@@ -117,6 +117,7 @@ pub fn load(home: &Path, cwd: &Path, model: Option<&str>, flags: Flags) -> Resul
         on_node: false,
         command_heavy: false,
         scratch_home: None,
+        target_dir: None,
     };
     Ok(Loaded { native, context })
 }

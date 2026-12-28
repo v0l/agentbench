@@ -62,6 +62,7 @@ pub struct Context {
     pub on_node: bool,
     pub command_heavy: bool,
     pub scratch_home: Option<PathBuf>,
+    pub target_dir: Option<PathBuf>,
 }
 
 /// A file the user sent with a message, written out where an agent can read it.
@@ -528,6 +529,10 @@ impl Context {
             .collect();
         env.extend(unsigned_git_env());
         set_own_bin(&mut env);
+        let env = match &self.target_dir {
+            Some(target) => node_area::own_target(target, env),
+            None => env,
+        };
         match &self.scratch_home {
             Some(home) => node_area::prepare(home, &self.session.to_string(), true, env),
             None => env,
@@ -639,6 +644,7 @@ pub fn context() -> Context {
         on_node: false,
         command_heavy: false,
         scratch_home: None,
+        target_dir: None,
     }
 }
 

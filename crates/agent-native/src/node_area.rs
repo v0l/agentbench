@@ -22,7 +22,7 @@ pub fn legacy_tmp_name(session: &str) -> String {
     }
 }
 
-fn tmp_name(session: &str) -> String {
+pub fn tmp_name(session: &str) -> String {
     match uuid::Uuid::parse_str(session) {
         Ok(id) => id.simple().to_string().split_off(22),
         Err(_) => {
@@ -67,11 +67,12 @@ pub fn prepare(home: &Path, session: &str, shared_targets: bool, mut env: Vec<(S
         env.retain(|(k, _)| k != "TMPDIR");
         env.push(("TMPDIR".into(), tmp.to_string_lossy().into_owned()));
     }
-    if !shared_targets && !env.iter().any(|(k, _)| k == "CARGO_TARGET_DIR") {
-        let target = target_for(home, session);
-        if private_dir(&target).is_ok() {
-            env.push(("CARGO_TARGET_DIR".into(), target.to_string_lossy().into_owned()));
-        }
+    if shared_targets { env } else { own_target(&target_for(home, session), env) }
+}
+
+pub fn own_target(target: &Path, mut env: Vec<(String, String)>) -> Vec<(String, String)> {
+    if !env.iter().any(|(k, _)| k == "CARGO_TARGET_DIR") && private_dir(target).is_ok() {
+        env.push(("CARGO_TARGET_DIR".into(), target.to_string_lossy().into_owned()));
     }
     env
 }

@@ -50,6 +50,18 @@ pub fn issue_dir(root: &Path, project: &str, issue: i64) -> PathBuf {
     root.join(format!("{project}-{issue}"))
 }
 
+pub fn session_dir(store: &Store, project: &str, issue: Option<i64>, session: SessionId) -> Option<PathBuf> {
+    let root = root(store);
+    if !root.is_dir() {
+        return None;
+    }
+    let tag = agent_native::node_area::tmp_name(&session.to_string());
+    Some(match issue {
+        Some(n) => root.join(format!("{project}-{n}-{tag}")),
+        None => root.join(format!("{project}-s{tag}")),
+    })
+}
+
 pub fn owned_issue(root: &Path, project: &str, path: &Path) -> Option<i64> {
     if path.parent()? != root {
         return None;

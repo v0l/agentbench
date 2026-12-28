@@ -2556,6 +2556,10 @@ impl Runner {
             .is_some_and(|i| i.labels.iter().any(|l| l.eq_ignore_ascii_case(agentbench_core::commands::COMMAND_HEAVY_LABEL)));
         Context {
             scratch_home: self.scratch_home.clone().filter(|_| !on_node),
+            target_dir: project
+                .as_ref()
+                .filter(|_| !on_node)
+                .and_then(|p| crate::target_dirs::session_dir(&self.store, &p.name, session.issue_id, session.id)),
             on_node,
             command_heavy,
             session: session.id,
@@ -7302,6 +7306,56 @@ mod deferred_tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn target_of(env: Vec<(String, String)>) -> Vec<String> {
+        env.into_iter().filter(|(k, _)| k == "CARGO_TARGET_DIR").map(|(_, v)| v).collect()
+    }
+
+    #[tokio::test]
+    async fn every_session_builds_in_its_own_folder_that_the_sweep_removes() {
+        let r = rig();
+        let p = r.worker.project_id;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cargo-target");
+        std::fs::create_dir_all(&root).unwrap();
+        r.store.set_setting(crate::target_dirs::ROOT_SETTING, &root.to_string_lossy()).unwrap();
+        let issue = r
+            .store
+            .add_issue(&agentbench_core::NewIssue { project_id: p, title: "x".into(), ..Default::default() })
+            .unwrap();
+        let session = |branch: &str| {
+            let tree = crate::projects::add_worktree(&r.store, p, branch, None).unwrap();
+            r.store.add_session(tree.id, "worker", branch, None, Some(issue.id)).unwrap()
+        };
+        let (one, two) = (session("one"), session("two"));
+        let first = target_of(r.runner.context(&one).env());
+        let second = target_of(r.runner.context(&two).env());
+        let plain = target_of(r.runner.context(&r.worker).env());
+        assert_eq!((first.len(), second.len(), plain.len()), (1, 1, 1));
+        assert!(first != second && first != plain, "{first:?} {second:?} {plain:?}");
+        for d in [&first[0], &second[0], &plain[0]] {
+            let d = std::path::Path::new(d);
+            assert!(d.parent() == Some(root.as_path()) && d.is_dir(), "{}", d.display());
+        }
+        let kept = vec![("CARGO_TARGET_DIR".to_string(), "/mine".to_string())];
+        let kept = agent_native::node_area::own_target(std::path::Path::new(&first[0]), kept);
+        assert_eq!(target_of(kept), ["/mine"]);
+
+        let patch = agentbench_core::IssuePatch { state: Some(agentbench_core::IssueState::Done), ..Default::default() };
+        r.store.update_issue(issue.id, &patch).unwrap();
+        r.store.delete_session(one.id).unwrap();
+        r.store.delete_session(two.id).unwrap();
+        let ctx = crate::target_dirs::Ctx {
+            root: root.clone(),
+            proc: dir.path().join("proc"),
+            now: crate::store::now() + crate::target_dirs::STALE_MS + 60_000,
+        };
+        crate::target_dirs::sweep(&r.store, &ctx);
+        for d in [&first[0], &second[0]] {
+            assert!(!std::path::Path::new(d).exists(), "{d} survived the sweep");
+        }
+        assert!(std::path::Path::new(&plain[0]).is_dir());
     }
 
     #[tokio::test]

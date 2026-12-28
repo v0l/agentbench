@@ -47,6 +47,7 @@ fn main() -> Result<(), String> {
         on_node: false,
         command_heavy: false,
         scratch_home: None,
+        target_dir: None,
     };
     let turn = Turn {
         prompt: "",
