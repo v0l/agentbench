@@ -45,6 +45,66 @@ fn delivered_with_head(store: &Store, supervisor: agentbench_core::SessionId, wo
     store.add_open_item(supervisor, "judge", target.as_deref(), head, text, log_id).unwrap();
 }
 
+fn watched(w: &World, text: &str) {
+    delivered(&w.store, w.boss.id, "watch", Some(w.worker.id), text);
+}
+
+fn watches(w: &World) -> Vec<String> {
+    w.store.open_items_targeting("watch", &w.worker.id.to_string()).unwrap().into_iter().map(|i| i.text).collect()
+}
+
+#[test]
+fn a_failed_watch_item_closes_when_the_session_runs_again_and_stays_while_it_is_failed() {
+    use agentbench_core::SessionStatus;
+    let w = world();
+    w.store.set_status(w.worker.id, SessionStatus::Failed).unwrap();
+    watched(&w, "changed state to failed");
+    sweep(&w.store, w.boss.id);
+    worker_resumed(&w.store, w.boss.id);
+    assert_eq!(watches(&w), ["changed state to failed"]);
+    worker_resumed(&w.store, w.worker.id);
+    assert!(watches(&w).is_empty(), "the resume closes it");
+    watched(&w, "changed state to failed");
+    w.store.set_status(w.worker.id, SessionStatus::Running).unwrap();
+    assert_eq!(pending_block(&w.store, w.boss.id, crate::store::now() + LATER), "");
+    assert!(watches(&w).is_empty(), "the sweep closes it");
+}
+
+#[test]
+fn a_watch_item_of_a_session_waiting_on_a_question_stays() {
+    let w = world();
+    w.store.set_status(w.worker.id, agentbench_core::SessionStatus::Waiting).unwrap();
+    watched(&w, "changed state to waiting on a question");
+    sweep(&w.store, w.boss.id);
+    assert_eq!(watches(&w).len(), 1);
+}
+
+#[test]
+fn a_newer_state_change_replaces_the_older_watch_item() {
+    let w = world();
+    watched(&w, "changed state to failed");
+    watched(&w, "changed state to idle");
+    assert_eq!(watches(&w), ["changed state to idle"]);
+    delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
+    assert!(watches(&w).is_empty());
+}
+
+#[test]
+fn a_judged_or_deleted_session_leaves_no_watch_item() {
+    let w = world();
+    watched(&w, "changed state to failed");
+    closed_by(&w.store, "judge_session", &serde_json::json!({"id": w.worker.id.to_string()}), w.boss.id, &Value::Null);
+    assert!(watches(&w).is_empty(), "the judge tool closes it");
+    watched(&w, "changed state to failed");
+    w.store.add_verdict(w.worker.id, None, None, "concluded_fail", "red", None, "", w.boss.id).unwrap();
+    sweep(&w.store, w.boss.id);
+    assert!(watches(&w).is_empty(), "a verdict recorded elsewhere closes it");
+    watched(&w, "changed state to failed again");
+    w.store.delete_session(w.worker.id).unwrap();
+    sweep(&w.store, w.boss.id);
+    assert!(watches(&w).is_empty(), "a deleted session closes it");
+}
+
 #[test]
 fn the_ledger_notices_classify_as_notices() {
     use agentbench_core::notice::{Item, classify};

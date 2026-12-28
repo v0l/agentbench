@@ -56,6 +56,11 @@ pub fn delivered(store: &Store, supervisor: SessionId, source: &str, worker: Opt
     }
     let tracked = is_tracked(kind);
     let target = worker.map(|w| w.to_string());
+    if matches!(kind, "watch" | "judge") && target.is_some() {
+        close_where(store, supervisor, &Closing::new("superseded").outcome(NEWER_STATE_OUTCOME), |i| {
+            i.kind == "watch" && i.target == target
+        });
+    }
     let already = tracked
         && store.open_items(supervisor).unwrap_or_default().iter().any(|i| {
             i.kind == kind && i.target == target && (kind != "user" && i.text == clip(text) || kind == "judge")
@@ -82,6 +87,8 @@ pub fn delivered(store: &Store, supervisor: SessionId, source: &str, worker: Opt
         .flatten();
     let _ = store.add_open_item(supervisor, kind, target.as_deref(), head.as_deref(), &clip(text), log_id);
 }
+
+const NEWER_STATE_OUTCOME: &str = "a newer notice about that session replaced this one";
 
 pub fn idle_delivered(store: &Store, supervisor: SessionId, projects: &[(agentbench_core::Id, String)]) {
     prune(store);
@@ -393,7 +400,9 @@ fn sweep_asks(store: &Store, supervisor: SessionId) {
 }
 
 pub fn worker_resumed(store: &Store, worker: SessionId) {
-    let stale = store.open_items_targeting("judge", &worker.to_string()).unwrap_or_default();
+    let target = worker.to_string();
+    let mut stale = store.open_items_targeting("judge", &target).unwrap_or_default();
+    stale.extend(store.open_items_targeting("watch", &target).unwrap_or_default());
     close_items(store, &stale, &Closing::new("resumed").outcome(RESUMED_OUTCOME));
 }
 
@@ -420,7 +429,7 @@ pub fn closed_by(store: &Store, tool: &str, args: &Value, supervisor: SessionId,
         })
     };
     match tool {
-        "judge_session" => on(&["judge"]),
+        "judge_session" => on(&["judge", "watch"]),
         "check_in" => {
             on(&["check_in"]);
             sweep_judged_judges(store, supervisor);
@@ -606,8 +615,26 @@ fn sweep_children(store: &Store, parent: SessionId) {
     }
 }
 
+fn sweep_watches(store: &Store, supervisor: SessionId) {
+    close_where(store, supervisor, &Closing::new("resumed").outcome("the session is running again"), |i| {
+        watched_session(i).is_some_and(|w| {
+            store.session(w).is_ok_and(|s| s.status == agentbench_core::SessionStatus::Running)
+        })
+    });
+    close_where(store, supervisor, &Closing::new("judged").outcome("the session was judged after this notice"), |i| {
+        watched_session(i).is_some_and(|w| {
+            store.latest_verdict(w).ok().flatten().is_some_and(|v| v.created_at >= i.delivered_at)
+        })
+    });
+}
+
+fn watched_session(item: &OpenItem) -> Option<SessionId> {
+    item.target.as_deref().filter(|_| item.kind == "watch")?.parse().ok()
+}
+
 pub fn sweep(store: &Store, supervisor: SessionId) {
     sweep_children(store, supervisor);
+    sweep_watches(store, supervisor);
     sweep_user_owned(store, supervisor);
     sweep_asks(store, supervisor);
     let settled: Vec<(OpenItem, SessionId)> = store
