@@ -12,18 +12,28 @@ pub fn area(home: &Path) -> PathBuf {
 }
 
 pub fn tmp_root(home: &Path) -> PathBuf {
-    area(home).join("tmp")
+    home.join(".a").join("t")
 }
 
-pub fn target_root(home: &Path) -> PathBuf {
-    area(home).join("target")
-}
-
-fn tmp_name(session: &str) -> String {
+pub fn legacy_tmp_name(session: &str) -> String {
     match uuid::Uuid::parse_str(session) {
         Ok(id) => id.simple().to_string().split_off(20),
         Err(_) => session.to_string(),
     }
+}
+
+fn tmp_name(session: &str) -> String {
+    match uuid::Uuid::parse_str(session) {
+        Ok(id) => id.simple().to_string().split_off(22),
+        Err(_) => {
+            let n = session.chars().count().saturating_sub(10);
+            session.chars().skip(n).collect()
+        }
+    }
+}
+
+pub fn target_root(home: &Path) -> PathBuf {
+    area(home).join("target")
 }
 
 pub fn tmp_for(home: &Path, session: &str) -> PathBuf {
@@ -31,8 +41,9 @@ pub fn tmp_for(home: &Path, session: &str) -> PathBuf {
 }
 
 pub fn remove_tmp(home: &Path, session: &str) {
-    for name in [tmp_name(session), session.to_string()] {
-        let _ = std::fs::remove_dir_all(tmp_root(home).join(name));
+    for name in [tmp_name(session), legacy_tmp_name(session), session.to_string()] {
+        let _ = std::fs::remove_dir_all(tmp_root(home).join(&name));
+        let _ = std::fs::remove_dir_all(area(home).join("tmp").join(&name));
     }
 }
 
@@ -112,8 +123,10 @@ pub fn sweep(home: &Path, keep: &HashSet<String>, grace: Duration) -> usize {
 }
 
 pub fn sweep_with_proc(home: &Path, proc: &Path, keep: &HashSet<String>, grace: Duration) -> usize {
-    let tmp_keep: HashSet<String> = keep.iter().flat_map(|s| [tmp_name(s), s.clone()]).collect();
-    sweep_root(&tmp_root(home), proc, &tmp_keep, grace) + sweep_root(&target_root(home), proc, keep, grace)
+    let tmp_keep: HashSet<String> = keep.iter().flat_map(|s| [tmp_name(s), legacy_tmp_name(s), s.clone()]).collect();
+    sweep_root(&tmp_root(home), proc, &tmp_keep, grace)
+        + sweep_root(&area(home).join("tmp"), proc, &tmp_keep, grace)
+        + sweep_root(&target_root(home), proc, keep, grace)
 }
 
 #[cfg(unix)]
@@ -177,7 +190,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let env = prepare(home.path(), "s1", true, vec![("TMPDIR".into(), "/tmp".into()), ("A".into(), "b".into())]);
         let tmp = env_of(&env, "TMPDIR").unwrap();
-        assert_eq!(Path::new(&tmp), home.path().join(".cache/agentbench/tmp/s1"));
+        assert_eq!(Path::new(&tmp), home.path().join(".a/t/s1"));
         assert!(Path::new(&tmp).is_dir());
         assert_eq!(env.iter().filter(|(k, _)| k == "TMPDIR").count(), 1);
         assert_eq!(env_of(&env, "A").as_deref(), Some("b"));
@@ -187,6 +200,14 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777, 0o700);
         }
+    }
+
+    #[test]
+    fn a_session_tmpdir_fits_a_chromium_singleton_socket() {
+        let id = "a397036d-d2f9-4556-9726-aff92287b5aa";
+        let home = "/Users/agentbench-super-long-username/home";
+        let sock = tmp_for(Path::new(home), id).join("org.chromium.Chromium.XXXXXX/SingletonSocket");
+        assert!(sock.as_os_str().len() < 108, "{} bytes: {}", sock.as_os_str().len(), sock.display());
     }
 
     #[test]
