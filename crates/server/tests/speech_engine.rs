@@ -69,6 +69,9 @@ async fn transcriptions(State(f): State<Fake>, h: HeaderMap, mut form: Multipart
     let model = fields.get("model").and_then(|m| m.as_str()).unwrap_or_default().to_string();
     f.used.lock().unwrap().push(model.clone());
     note(&f, json!({"route": "transcriptions", "fields": fields, "samples": samples, "rate": rate, "first": first}));
+    if samples == SLOW_SAMPLES {
+        tokio::time::sleep(Duration::from_secs(12)).await;
+    }
     if samples < 100 {
         return (StatusCode::NOT_FOUND, Json(json!({"error": {"message": "too short for the engine"}}))).into_response();
     }
@@ -162,6 +165,7 @@ struct Rig {
     url: String,
     token: String,
     seen: PathBuf,
+    models: PathBuf,
     _dir: tempfile::TempDir,
     _rt: tokio::runtime::Runtime,
 }
@@ -185,6 +189,10 @@ fn phonon(models: &Path) {
 }
 
 fn rig() -> Rig {
+    rig_idle(None)
+}
+
+fn rig_idle(idle_secs: Option<u64>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let models = dir.path().join("models");
     whisper(&models, "whisper-base.en");
@@ -206,13 +214,13 @@ fn rig() -> Rig {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let settings = Settings { program: program.display().to_string(), cpu: true, ..Default::default() };
-    let m = models;
+    let settings = Settings { program: program.display().to_string(), cpu: true, idle_secs, ..Default::default() };
+    let m = models.clone();
     let engine_dir = dir.path().join("engine");
     rt.spawn(async move {
         let _ = agentbench_server::serve_agents_with(store, Vec::new(), None, listener, m, settings, engine_dir, std::future::pending()).await;
     });
-    let r = Rig { url, token, seen, _dir: dir, _rt: rt };
+    let r = Rig { url, token, seen, models, _dir: dir, _rt: rt };
     for _ in agent_core::testing::polls() {
         if std::net::TcpStream::connect(r.url.trim_start_matches("http://")).is_ok() {
             break;
@@ -247,6 +255,56 @@ impl Rig {
         let mut r = self.agent().get(format!("{}{path}", self.url)).header("authorization", &format!("Bearer {}", self.token)).call().unwrap();
         r.body_mut().read_json().unwrap()
     }
+}
+
+const SLOW_SAMPLES: usize = 8000;
+
+fn slow_read(r: &Rig) -> (u16, Value) {
+    let body = agentbench_server::audio::form(&[("model", "whisper-base.en")], &pcm16_wav(0.5, 16_000), "slow");
+    r.post_form(body, "slow", &r.token)
+}
+
+#[test]
+fn the_idle_timer_does_not_stop_the_engine_under_a_running_request() {
+    let r = rig_idle(Some(1));
+    let (code, v) = slow_read(&r);
+    assert_eq!(code, 200, "{v}");
+}
+
+#[test]
+fn a_request_that_adds_a_model_waits_for_the_running_one() {
+    let r = rig();
+    std::thread::scope(|s| {
+        let slow = s.spawn(|| slow_read(&r));
+        for _ in agent_core::testing::polls() {
+            if r.seen().iter().any(|v| v["samples"] == SLOW_SAMPLES) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        whisper(&r.models, "whisper-tiny.en");
+        let body = agentbench_server::audio::form(&[("model", "whisper-tiny.en")], &pcm16_wav(1.0, 16_000), "next");
+        let (code, v) = r.post_form(body, "next", &r.token);
+        assert_eq!(code, 200, "{v}");
+        let (code, v) = slow.join().unwrap();
+        assert_eq!(code, 200, "{v}");
+    });
+}
+
+#[test]
+fn a_sound_read_on_the_cpu_uses_a_model_no_bigger_than_the_small_default() {
+    use agent_native::native::Ears as _;
+    let r = rig();
+    let settings = Settings { program: r._dir.path().join("inference-bench-server").display().to_string(), cpu: true, ..Default::default() };
+    r._rt.block_on(async {
+        let engines = agentbench_server::engine::Engines::new(settings, r.models.clone(), "whisper-large-v3-turbo", r._dir.path().join("ears"));
+        let ears = agentbench_server::audio::Ears(engines);
+        let picked = ears.pick("");
+        assert_eq!(picked, "whisper-large-v3-turbo");
+        let (text, model, on) = ears.read(&picked, vec![0.1; 16_000]).await.unwrap();
+        assert_eq!((model.as_str(), on), ("whisper-base.en", "CPU"));
+        assert_eq!(text, "heard 16000 samples with whisper-base.en");
+    });
 }
 
 fn pcm16_wav(seconds: f32, rate: u32) -> Vec<u8> {
