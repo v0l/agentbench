@@ -566,6 +566,26 @@ async fn a_placed_bash_call_gets_a_tmpdir_under_the_node_home_and_the_primary_do
     assert!(!out.contains(".cache/agentbench"), "{out}");
 }
 
+#[tokio::test]
+async fn a_node_session_env_holds_the_nodes_binary_and_short_tmpdir_not_the_primarys() {
+    pin_primary_identity();
+    let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (primary, far) = loopback();
+    tokio::spawn(Node::at_home(home.path().to_path_buf()).serve(far));
+    let placed = RemoteHost::new("home", primary);
+    let primarys = [("AGENTBENCH_BIN", "/primary/only/agentbench-server"), ("TMPDIR", "/primary/only/tmp")];
+    let env = primarys.map(|(k, v)| (k.to_string(), v.to_string())).to_vec();
+    let at = Place { env, ..at(root.path()) };
+    let out = placed
+        .bash(&at, "printf '%s\\n' \"$AGENTBENCH_BIN\" \"$TMPDIR\"", Duration::from_secs(20), Limits::default(), Shell::Posix, &|_c: Chunk| {}, &CancellationToken::new())
+        .await
+        .unwrap();
+    let bin = agent_core::program::running();
+    let tmp = agent_native::node_area::tmp_for(home.path(), &session().to_string());
+    assert_eq!(out.lines().take(2).collect::<Vec<_>>(), vec![bin.to_str().unwrap(), tmp.to_str().unwrap()], "{out}");
+    assert_eq!(tmp.strip_prefix(home.path()).unwrap().parent().unwrap(), Path::new(".a/t"));
+}
+
 fn host_file_operations_the_primary_asks_for() -> Vec<String> {
     let source = include_str!("../src/native.rs");
     let source = source.split("\nmod tests {").next().unwrap();
