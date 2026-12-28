@@ -10,6 +10,7 @@ usage() {
 bin=$1
 [ -d "$bin" ] && bin=$bin/agentbench-server
 [ -x "$bin" ] || { echo "FAIL: $bin is not an executable" >&2; exit 2; }
+command -v pgrep >/dev/null || { echo "FAIL: pgrep is needed" >&2; exit 2; }
 
 LIVE_PORT=${AGENTBENCH_LIVE_PORT:-7420}
 LIMIT=${AGENTBENCH_CHECK_LIMIT:-3}
@@ -19,11 +20,19 @@ ENDPOINTS="/health /api/overview /api/autopilot /api/sessions /api/projects /api
 work=$(mktemp -d /tmp/agentbench-install-check.XXXXXX)
 pids=()
 cleanup() {
+  local status=$? left
   for p in "${pids[@]:-}"; do
     [ -n "$p" ] && kill "$p" 2>/dev/null
   done
   wait 2>/dev/null
+  left=$(pgrep -f -- "--home $work/")
+  if [ -n "$left" ]; then
+    echo "FAIL: test servers still running after cleanup:" $left
+    kill $left 2>/dev/null
+    status=1
+  fi
   rm -rf "$work"
+  exit "$status"
 }
 trap cleanup EXIT
 
@@ -41,7 +50,7 @@ free_port() {
 }
 
 clean_env() {
-  env -i PATH="$PATH" HOME="$1" XDG_DATA_HOME="$1/data" XDG_CONFIG_HOME="$1/config" AGENTBENCH_MEMORY="$1/memory" AGENTBENCH_NO_RESUME=1 RUST_LOG=info "${@:2}"
+  exec env -i PATH="$PATH" HOME="$1" XDG_DATA_HOME="$1/data" XDG_CONFIG_HOME="$1/config" AGENTBENCH_MEMORY="$1/memory" AGENTBENCH_NO_RESUME=1 RUST_LOG=info "${@:2}"
 }
 
 start_server() {
