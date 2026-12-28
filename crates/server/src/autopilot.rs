@@ -665,9 +665,14 @@ fn human_mark(store: &Store, session: &Session) -> Option<(i64, String)> {
 
 pub fn user_driven(store: &Store, session: &Session) -> bool {
     let Some((at, head)) = human_mark(store, session) else { return false };
-    if head != head_of(store, session).unwrap_or_default() {
-        return false;
-    }
+    head == head_of(store, session).unwrap_or_default() && unjudged_since(store, session, at)
+}
+
+fn typed_since_verdict(store: &Store, session: &Session) -> bool {
+    human_mark(store, session).is_some_and(|(at, _)| unjudged_since(store, session, at))
+}
+
+fn unjudged_since(store: &Store, session: &Session, at: i64) -> bool {
     store.latest_verdict(session.id).ok().flatten().is_none_or(|v| v.created_at < at)
 }
 
@@ -696,6 +701,9 @@ pub fn tell_user_driven_finish(runner: &Runner, session: &Session) {
         return;
     }
     if store.project(session.project_id).is_ok_and(|p| p.supervisor) {
+        return;
+    }
+    if session.parent.is_some_and(|p| store.session(p).is_ok()) && !typed_since_verdict(store, session) {
         return;
     }
     let Ok(issue) = store.issue(issue_id) else { return };
@@ -7765,6 +7773,40 @@ pub(crate) mod tests {
         idle(&r, mine.id).await;
         idle(&r, r.boss.unwrap()).await;
         assert_eq!(notices().len(), 1, "same head, no second notice");
+    }
+
+    #[tokio::test]
+    async fn a_child_its_parent_messaged_raises_no_user_driven_notice_until_the_user_types() {
+        let r = rig(r#"read p; echo '{"text":"done"}'"#);
+        let a = todo(&r, "a", 0, &[]);
+        r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Doing), ..Default::default() }).unwrap();
+        let boss = r.boss.unwrap();
+        let child = r
+            .ap
+            .runner
+            .start_session(NewSession {
+                project_id: r.project,
+                agent: "echo".into(),
+                place: Place::New { branch: String::new() },
+                issue_id: Some(a),
+                prompt: Some("go".into()),
+                parent: Some(boss),
+                ..Default::default()
+            })
+            .unwrap();
+        idle(&r, child.id).await;
+        let args = serde_json::json!({"id": child.id.to_string(), "text": "carry on"});
+        r.ap.runner.tools().call("send_message", &args, boss).unwrap();
+        idle(&r, child.id).await;
+        idle(&r, boss).await;
+        let notices = || said_to_boss(&r).into_iter().filter(|t| t.contains("user driven")).count();
+        assert!(!user_driven(&r.store, &r.store.session(child.id).unwrap()));
+        assert_eq!(notices(), 0, "{:?}", said_to_boss(&r));
+        let typed = r.store.session(child.id).unwrap();
+        mark_human(&r.store, &typed);
+        r.ap.runner.send(&typed, "do this instead").unwrap();
+        idle(&r, child.id).await;
+        assert!(until_s(|| notices() == 1).await, "{:?}", said_to_boss(&r));
     }
 
     #[tokio::test]
