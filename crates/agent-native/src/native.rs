@@ -3280,7 +3280,7 @@ async fn ask_limits(url: &str, key: &str, model: &str) -> Limits {
 #[async_trait]
 pub trait Ears: Send + Sync {
     fn pick(&self, asked: &str) -> String;
-    async fn read(&self, id: &str, pcm: Vec<f32>) -> Result<(String, &'static str), String>;
+    async fn read(&self, id: &str, pcm: Vec<f32>) -> Result<(String, String, &'static str), String>;
 }
 
 /// A sound file read as the words in it, with Whisper. The model is told it is a transcript, so it
@@ -3293,8 +3293,7 @@ async fn transcribe(
 ) -> Result<String, String> {
     let (shown, pcm) = host.samples(at, args).await?;
     let seconds = pcm.len() as f32 / SPEECH_RATE as f32;
-    let model = speech.pick("");
-    let (text, on) = speech.read(&model, pcm).await?;
+    let (text, model, on) = speech.read(&speech.pick(""), pcm).await?;
     let text = text.trim();
     let words = if text.is_empty() { "(no speech heard)" } else { text };
     Ok(format!(
@@ -6542,9 +6541,9 @@ for line in sys.stdin:
             "whisper-base.en".into()
         }
 
-        async fn read(&self, _id: &str, pcm: Vec<f32>) -> Result<(String, &'static str), String> {
+        async fn read(&self, id: &str, pcm: Vec<f32>) -> Result<(String, String, &'static str), String> {
             assert_eq!(pcm.len(), 1600);
-            Ok(("hello from agentbench".into(), "CPU"))
+            Ok(("hello from agentbench".into(), id.into(), "CPU"))
         }
     }
 

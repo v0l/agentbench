@@ -48,9 +48,19 @@ pub struct Child {
     pub url: String,
     pub key: String,
     pub model: String,
+    pub lease: Option<Lease>,
+}
+
+pub struct Lease(Arc<Mutex<State>>);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).busy -= 1;
+    }
 }
 
 struct State {
+    busy: usize,
     engine: Engine,
     plan: Option<Plan>,
     last: Instant,
@@ -77,7 +87,7 @@ impl Engines {
         let engines = Engines {
             settings,
             models,
-            state: Arc::new(Mutex::new(State { engine: Engine::in_dir(dir), plan: None, last: Instant::now() })),
+            state: Arc::new(Mutex::new(State { engine: Engine::in_dir(dir), plan: None, last: Instant::now(), busy: 0 })),
             fetching: Arc::new(tokio::sync::Mutex::new(())),
             default: Arc::new(Mutex::new(default.to_string())),
         };
@@ -191,26 +201,32 @@ impl Engines {
 
     pub async fn child(&self, need: Need) -> Result<Child, String> {
         self.fetch(&need).await?;
-        let plan = self.wanted(need.clone());
         let model = match &need {
             Need::Whisper(id) => id.clone(),
             Need::Speech => PHONON.to_string(),
         };
-        let started = Instant::now();
+        let mut started = Instant::now();
         loop {
+            let plan = self.wanted(need.clone());
             {
                 let mut s = self.state();
                 s.last = Instant::now();
-                s.plan = Some(plan.clone());
-                let idle = self.settings.idle();
-                if let Some(n) = s.engine.sync(Want::Use(plan.clone()), idle, Instant::now()) {
-                    tracing::warn!("speech engine: {n}");
-                }
-                if let Some((url, key)) = s.engine.endpoint() {
-                    return Ok(Child { url, key, model });
-                }
-                if let Some(why) = s.engine.failed() {
-                    return Err(why.to_string());
+                if s.busy > 0 && s.plan.as_ref() != Some(&plan) {
+                    started = Instant::now();
+                } else {
+                    s.plan = Some(plan.clone());
+                    let idle = self.settings.idle();
+                    if let Some(n) = s.engine.sync(Want::Use(plan), idle, Instant::now()) {
+                        tracing::warn!("speech engine: {n}");
+                    }
+                    if let Some((url, key)) = s.engine.endpoint() {
+                        s.busy += 1;
+                        let lease = Some(Lease(self.state.clone()));
+                        return Ok(Child { url, key, model, lease });
+                    }
+                    if let Some(why) = s.engine.failed() {
+                        return Err(why.to_string());
+                    }
                 }
             }
             if started.elapsed() > READY_WAIT {
@@ -223,7 +239,7 @@ impl Engines {
     pub fn running(&self) -> Option<Child> {
         let s = self.state();
         let (url, key) = s.engine.endpoint()?;
-        Some(Child { url, key, model: String::new() })
+        Some(Child { url, key, model: String::new(), lease: None })
     }
 
     pub fn device(&self) -> Option<String> {
@@ -249,7 +265,8 @@ impl Engines {
                 let mut s = me.state();
                 let Some(plan) = s.plan.clone() else { continue };
                 let idle = me.settings.idle();
-                if let Some(n) = s.engine.sync(Want::Idle(plan), idle, Instant::now()) {
+                let want = if s.busy > 0 { Want::Use(plan) } else { Want::Idle(plan) };
+                if let Some(n) = s.engine.sync(want, idle, Instant::now()) {
                     tracing::warn!("speech engine: {n}");
                 }
             }

@@ -3,6 +3,7 @@ use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use std::time::Duration;
+use futures_util::StreamExt as _;
 
 pub type Failure = (StatusCode, String);
 
@@ -135,7 +136,12 @@ pub async fn speak(engines: &Engines, input: &str, voice: &str, stream: bool, se
             headers.insert(name, v.clone());
         }
     }
-    Ok((headers, axum::body::Body::from_stream(res.bytes_stream())).into_response())
+    let lease = child.lease;
+    let body = res.bytes_stream().map(move |chunk| {
+        let _ = &lease;
+        chunk
+    });
+    Ok((headers, axum::body::Body::from_stream(body)).into_response())
 }
 
 async fn get_json(child: &Child, path: &str) -> Option<Value> {
@@ -208,16 +214,25 @@ async fn device(engines: &Engines) -> String {
 #[derive(Clone)]
 pub struct Ears(pub Engines);
 
+fn on_cpu(id: &str) -> &str {
+    use agent_voice::voice as models;
+    let size = |id| models::model(id).map_or(0, |m| m.3);
+    if size(id) > size(models::DEFAULT_MODEL) { models::DEFAULT_MODEL } else { id }
+}
+
 #[agent_core::async_trait]
 impl agent_native::native::Ears for Ears {
     fn pick(&self, asked: &str) -> String {
         self.0.pick(asked)
     }
 
-    async fn read(&self, id: &str, pcm: Vec<f32>) -> Result<(String, &'static str), String> {
-        let (h, _) = read(&self.0, id, &pcm, &[]).await.map_err(|e| e.1)?;
+    async fn read(&self, id: &str, pcm: Vec<f32>) -> Result<(String, String, &'static str), String> {
+        let probe = self.0.child(Need::Whisper(id.to_string())).await?;
         let on = if self.0.device().as_deref() == Some("CPU") { "CPU" } else { "GPU" };
-        Ok((h.text, on))
+        drop(probe);
+        let id = if on == "CPU" { on_cpu(id) } else { id };
+        let (h, child) = read(&self.0, id, &pcm, &[]).await.map_err(|e| e.1)?;
+        Ok((h.text, child.model, on))
     }
 }
 
