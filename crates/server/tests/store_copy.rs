@@ -138,6 +138,6 @@ fn the_no_resume_env_disables_agents_on_any_store() {
 #[test]
 fn the_install_check_starts_every_server_with_agents_disabled() {
     let script = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-check.sh")).unwrap();
-    let env_line = script.lines().find(|l| l.trim_start().starts_with("env -i")).expect("the clean env line");
+    let env_line = script.lines().find(|l| l.trim_start().trim_start_matches("exec ").starts_with("env -i")).expect("the clean env line");
     assert!(env_line.contains("AGENTBENCH_NO_RESUME=1"), "{env_line}");
 }
