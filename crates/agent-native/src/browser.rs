@@ -1,5 +1,6 @@
 use super::screenshot;
 use agent_core::grants::Access;
+use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -724,6 +725,30 @@ async fn start(chrome: &std::path::Path, dir: &std::path::Path) -> Result<Live, 
         used: Instant::now(),
         settle_max: SETTLE_MAX,
     })
+}
+
+pub(super) async fn photograph(
+    chrome: &std::path::Path,
+    dir: &std::path::Path,
+    url: &str,
+    (width, height): (u32, u32),
+    least: Duration,
+) -> Result<(Vec<u8>, bool), String> {
+    let live = start(chrome, dir).await?;
+    live.send(
+        "Emulation.setDeviceMetricsOverride",
+        json!({ "width": width, "height": height, "deviceScaleFactor": 1, "mobile": false }),
+    )
+    .await?;
+    let started = Instant::now();
+    live.goto(url).await?;
+    tokio::time::sleep(least.saturating_sub(started.elapsed())).await;
+    let loaded = live.eval("document.readyState").await? == "complete";
+    let shot = live.send("Page.captureScreenshot", json!({ "format": "png" })).await?;
+    let data = shot["data"].as_str().ok_or("the browser took no picture")?;
+    let png = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?;
+    tracing::info!(ms = started.elapsed().as_millis() as u64, loaded, width, height, "screenshot");
+    Ok((png, loaded))
 }
 
 pub fn looks_like_challenge(title: &str, body: &str) -> bool {

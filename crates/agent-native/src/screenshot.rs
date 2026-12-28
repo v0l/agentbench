@@ -9,7 +9,6 @@ use agent_core::workspace::Workspace;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
-use tokio::process::Command;
 
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 800;
@@ -151,9 +150,17 @@ pub async fn take(
     let (w, h) = (size(args, "width", WIDTH), size(args, "height", HEIGHT));
     let settle = args.get("wait_ms").and_then(Value::as_u64).unwrap_or(SETTLE).min(SETTLE_MAX);
     let dir = temp_dir("agentbench-shot-").map_err(|e| format!("temp directory: {e}"))?;
-    let result = shoot(&browser, &url, dir.path(), w, h, settle, stop).await;
-    let media = result.and_then(|png| {
-        let shown = format!("screenshot of {target}");
+    let least = Duration::from_millis(settle);
+    let result = tokio::select! {
+        r = super::browser::photograph(&browser, dir.path(), &url, (w, h), least) => r,
+        _ = stop.cancelled() => Err("stopped".into()),
+    };
+    let media = result.and_then(|(bytes, loaded)| {
+        let out = temp_dir("agentbench-png-").map_err(|e| format!("temp directory: {e}"))?;
+        let png = out.path().join("shot.png");
+        std::fs::write(&png, bytes).map_err(|e| format!("{}: {e}", png.display()))?;
+        let still = if loaded { "" } else { " (the page was still loading)" };
+        let shown = format!("screenshot of {target}{still}");
         if let Some(save) = args.get("save_to").and_then(Value::as_str) {
             let save = &crate::files::expand(save, env)?;
             let dest = ws.resolve_for(save, Access::Write)?;
@@ -169,66 +176,6 @@ pub async fn take(
     });
     drop(dir);
     media
-}
-
-async fn shoot(
-    browser: &std::path::Path,
-    url: &str,
-    dir: &std::path::Path,
-    w: u32,
-    h: u32,
-    settle: u64,
-    stop: &tokio_util::sync::CancellationToken,
-) -> Result<PathBuf, String> {
-    let png = dir.join("shot.png");
-    let log = dir.join("browser.log");
-    let mut cmd = Command::new(browser);
-    cmd.arg("--headless=new")
-        .arg("--disable-gpu")
-        .arg("--no-first-run")
-        .arg("--no-default-browser-check")
-        .arg("--hide-scrollbars")
-        .arg("--disable-extensions")
-        .arg("--no-sandbox")
-        .arg(format!("--user-data-dir={}", dir.join("profile").display()))
-        .arg(format!("--window-size={w},{h}"))
-        .arg(format!("--virtual-time-budget={settle}"))
-        .arg(format!("--screenshot={}", png.display()))
-        .arg(url)
-        .env("TMPDIR", dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?)
-        .kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", browser.display()))?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    let mut written_at = None;
-    loop {
-        tokio::select! {
-            r = child.wait() => {
-                r.map_err(|e| e.to_string())?;
-                break;
-            }
-            _ = stop.cancelled() => return Err("stopped".into()),
-            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
-        }
-        if png.is_file() {
-            let since = *written_at.get_or_insert_with(tokio::time::Instant::now);
-            if since.elapsed() >= Duration::from_secs(1) {
-                let _ = child.kill().await;
-                break;
-            }
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err("the browser took over 60s to load the page".into());
-        }
-    }
-    if png.is_file() {
-        return Ok(png);
-    }
-    let said = std::fs::read_to_string(&log).unwrap_or_default();
-    let said = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output");
-    Err(format!("the browser took no picture of {url}: {}", said.trim()))
 }
 
 #[cfg(test)]
@@ -266,6 +213,45 @@ mod tests {
         let m = take(&ws, &args, &[], &stop).await.unwrap();
         assert!(m.note.contains("screenshot of a.html"), "{}", m.note);
         assert_eq!(m.parts.iter().filter(|p| p["type"] == "image_url").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_page_with_a_request_that_never_ends_is_photographed() {
+        if browser().is_none() {
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut head = [0u8; 2048];
+                let n = std::io::Read::read(&mut stream, &mut head).unwrap_or(0);
+                if head[..n].starts_with(b"GET / ") {
+                    let body = "<body><h1>live</h1><img src='/never'><script>fetch('/never2')</script></body>";
+                    let _ = std::io::Write::write_all(
+                        &mut stream,
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    );
+                } else {
+                    held.push(stream);
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::open(dir.path()).unwrap();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let args = serde_json::json!({"url": url, "width": 390, "height": 844, "save_to": "live.png"});
+        let m = take(&ws, &args, &[], &stop).await.unwrap();
+        assert!(m.note.contains("still loading"), "{}", m.note);
+        let png = std::fs::read(dir.path().join("live.png")).unwrap();
+        let side = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+        assert_eq!((side(16), side(20)), (390, 844));
     }
 
     #[test]
