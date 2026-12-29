@@ -48,7 +48,7 @@ async fn the_overview_reads_each_issue_once_however_many_projects_there_are() {
     crate::store::ISSUE_ROWS.with(|n| n.set(0));
     let (status, body) = call(&f.app, "GET", "/api/overview", None, T).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["cards"]["outside"].as_array().map(Vec::len), Some(0));
+    assert_eq!(body["issues"].as_array().map(Vec::len), Some(PROJECTS * ISSUES_EACH));
     let read = crate::store::ISSUE_ROWS.with(|n| n.get());
     assert!(read <= PROJECTS * ISSUES_EACH + PROJECTS, "{read} issue rows read for {} issues", PROJECTS * ISSUES_EACH);
 }
