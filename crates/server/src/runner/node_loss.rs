@@ -627,8 +627,8 @@ mod tests {
         }
         async fn run(&self, turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
             self.saw(turn.prompt);
-            if turn.prompt == "ask" {
-                let question = agentbench_core::Question { text: "next?".into(), ..Default::default() };
+            if turn.prompt == "ask" || turn.prompt == "secret" {
+                let question = agentbench_core::Question { text: "next?".into(), secret: turn.prompt == "secret", ..Default::default() };
                 let answer = io.ask(question).await?;
                 self.saw(&answer);
             } else if turn.prompt == "wait" {
@@ -707,22 +707,31 @@ mod tests {
         assert_refreshed_and_told(&got, &tip, &log);
     }
 
+    fn answer_merge_main(runner: &Runner, s: &Session) {
+        let find = || {
+            runner.store().messages(s.id, 0).unwrap().into_iter().find_map(|m| match m.entry {
+                Entry::Question { id, .. } => Some(id),
+                _ => None,
+            })
+        };
+        let began = std::time::Instant::now();
+        while find().is_none() {
+            assert!(began.elapsed() < agent_core::testing::LOADED_CEILING, "never asked");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        runner.answer(s.id, &find().unwrap(), vec!["merge main".into()]).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_secret_answered_on_a_node_is_passed_on_untouched() {
+        let (got, tip, log) = primary_moves_while(true, "secret", answer_merge_main).await;
+        assert_refreshed_and_told(&got, &tip, &log);
+        assert_eq!(got[1].0, "merge main");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn an_answer_to_a_node_question_finds_the_primarys_main() {
-        let (got, tip, log) = primary_moves_while(true, "ask", |runner, s| {
-            let id = runner
-                .store()
-                .messages(s.id, 0)
-                .unwrap()
-                .into_iter()
-                .find_map(|m| match m.entry {
-                    Entry::Question { id, .. } => Some(id),
-                    _ => None,
-                })
-                .unwrap();
-            runner.answer(s.id, &id, vec!["merge main".into()]).unwrap();
-        })
-        .await;
+        let (got, tip, log) = primary_moves_while(true, "ask", answer_merge_main).await;
         assert_refreshed_and_told(&got, &tip, &log);
         assert!(got[1].0.starts_with("merge main") && got[1].0.contains("git merge main"), "{}", got[1].0);
     }

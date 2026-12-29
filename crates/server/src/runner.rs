@@ -2143,6 +2143,19 @@ impl Runner {
             self.changed.notify_waiters();
             return Ok(());
         }
+        if !self.draining() {
+            drop(all);
+            self.refresh_node_main(session.id);
+            all = self.live();
+            if let Some(l) = all.get(&session.id) {
+                l.inbox.lock().unwrap_or_else(|e| e.into_inner()).push(first);
+                drop(all);
+                self.wake_paused_session(session.id);
+                self.store.touch_session(session.id)?;
+                self.changed.notify_waiters();
+                return Ok(());
+            }
+        }
         if self.draining() {
             drop(all);
             if mode == Mode::Compact {
@@ -2183,6 +2196,9 @@ impl Runner {
         if next.is_none() {
             runner.fold_sections(agent.as_ref(), session_id, &stop, true).await;
             next = runner.next_message(session_id, &inbox, &mut gone);
+            if next.is_some() {
+                runner.refresh_node_main(session_id);
+            }
         }
         while let Some(prompt) = next.take() {
             if stop.is_cancelled() {
@@ -2227,6 +2243,9 @@ impl Runner {
                 && let Some(msg) = next.take()
             {
                 runner.hold(session_id, msg);
+            }
+            if next.is_some() {
+                runner.refresh_node_main(session_id);
             }
         }
         // A turn that failed or was stopped never reads what was waiting.
@@ -2587,7 +2606,6 @@ impl Runner {
         questions: &Waiting,
         mode: Mode,
     ) -> SessionStatus {
-        self.refresh_node_main(session.id);
         let history: Vec<Entry> = self
             .store
             .messages_since_summary(session.id)
@@ -3598,7 +3616,12 @@ impl Io for Sink {
     }
 
     async fn ask(&self, question: Question) -> Result<String, String> {
+        let secret = question.secret;
         let answer = self.ask_one(question).await?;
+        if secret {
+            self.runner.refresh_node_main(self.session);
+            return Ok(answer);
+        }
         Ok(self.runner.with_node_news(self.session, answer))
     }
 
@@ -3633,11 +3656,12 @@ impl Io for Sink {
         let id = uuid::Uuid::new_v4().to_string();
         let open = Entry::Questions { id: id.clone(), questions: questions.clone(), answers: None };
         let n = questions.len();
+        let secret = questions.last().is_some_and(|q| q.secret);
         let row = id.clone();
         let answered = move |a: &[String]| Entry::Questions { id: row, questions, answers: Some(a.to_vec()) };
         let mut answers = self.wait(&id, open, answered, None, None).await?;
         answers.resize(n, String::new());
-        if let Some(last) = answers.last_mut() {
+        if let Some(last) = answers.last_mut().filter(|_| !secret) {
             *last = self.runner.with_node_news(self.session, std::mem::take(last));
         }
         Ok(answers)
