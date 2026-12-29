@@ -117,10 +117,8 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
             tracing::info!("merge gate: `{command}` started for {}, log {}", record.tip, log.display());
             let limit = Duration::from_secs(minutes * 60);
             let ran = Run { main: &main, base: &record.base, dir: &tree.path, target: &target, log: &log, limit, deadline: began + limit, setup: setup.as_deref() }.gate(&command);
-            for name in &ran.old {
-                if let Err(e) = file_once(&store, project, name, &record.base) {
-                    tracing::error!("merge gate: no issue could be filed for {name}: {e}");
-                }
+            if let Err(e) = file_once(&store, project, &ran.old, &record.base) {
+                tracing::error!("merge gate: no issue could be filed for {}: {e}", ran.old.join(", "));
             }
             if !ran.flaky.is_empty() {
                 let text = format!("merge gate: load flaky on {branch}, passed alone: {}", ran.flaky.join(", "));
@@ -147,15 +145,31 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
         .map_err(|e| e.to_string())
 }
 
-fn file_once(store: &Store, project: Id, name: &str, base: &str) -> Result<(), String> {
-    let title = format!("Test fails on the default branch: {name}");
-    if store.issues().map_err(|e| e.0)?.iter().any(|i| i.project_id == project && i.title == title) {
-        return Ok(());
-    }
+const FILED_BODY: &str = "The merge gate ran ";
+
+fn file_once(store: &Store, project: Id, names: &[String], base: &str) -> Result<(), String> {
+    let issues = store.issues().map_err(|e| e.0)?;
+    let one_title = |name: &str| format!("Test fails on the default branch: {name}");
+    let filed = |name: &str| {
+        let (title, quoted) = (one_title(name), format!("`{name}`"));
+        issues.iter().any(|i| i.project_id == project && (i.title == title || i.body.starts_with(FILED_BODY) && i.body.contains(&quoted)))
+    };
+    let new: Vec<&str> = names.iter().map(String::as_str).filter(|n| !filed(n)).collect();
+    let (title, body) = match new[..] {
+        [] => return Ok(()),
+        [name] => (one_title(name), format!("{FILED_BODY}`{name}` alone at {base} and it failed there too, so it did not block the merge.")),
+        [first, ..] => (
+            format!("{} tests fail on the default branch: {first} and {} more", new.len(), new.len() - 1),
+            format!(
+                "{FILED_BODY}each of these alone at {base} and each failed there too, so they did not block the merge.\n\n{}",
+                new.iter().map(|n| format!("- `{n}`")).collect::<Vec<_>>().join("\n")
+            ),
+        ),
+    };
     let new = NewIssue {
         project_id: project,
         title,
-        body: format!("The merge gate ran `{name}` alone at {base} and it failed there too, so it did not block the merge."),
+        body,
         state: Some(IssueState::Backlog),
         labels: vec!["bug".into()],
         ..Default::default()

@@ -102,6 +102,36 @@ fn a_test_that_already_fails_on_the_default_branch_merges_is_named_and_filed_onc
 }
 
 #[test]
+fn the_old_failures_of_a_gate_run_share_one_issue_and_only_new_ones_are_filed_later() {
+    let cargo = fake_cargo(
+        "cat names | while read n; do echo \"test $n ... FAILED\"; done",
+        "for n in a::one a::two a::three; do case \"$*\" in *$n*) echo \"test $n ... FAILED\";; esac; done; false",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (store, project, repo, _) = branch_to_merge(dir.path());
+    let run = |names: &str| {
+        std::fs::write(repo.join("names"), names).unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "names"]);
+        let tip = crate::git::log_one(&repo, &["rev-parse", "work"]).unwrap();
+        let merge = Merge { project: &project, main: &repo, main_name: "main", branch: "work", source: "refs/heads/work", tip: &tip };
+        finished(&store, &merge, &format!("{cargo}cargo test"));
+        let mut filed = store.issues().unwrap();
+        filed.sort_by_key(|i| i.id);
+        filed
+    };
+    let filed = run("a::one\na::two\n");
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    assert_eq!(filed[0].title, "2 tests fail on the default branch: a::one and 1 more");
+    assert!(filed[0].body.contains("- `a::one`\n- `a::two`"), "{}", filed[0].body);
+    assert_eq!(run("a::two\na::one\n").len(), 1);
+    let filed = run("a::one\na::two\na::three\n");
+    assert_eq!(filed.len(), 2, "{filed:?}");
+    assert_eq!(filed[1].title, "Test fails on the default branch: a::three");
+    assert!(!filed[1].body.contains("a::one"), "{}", filed[1].body);
+}
+
+#[test]
 fn a_test_that_fails_only_with_the_branch_still_blocks() {
     let cargo = fake_cargo(
         "echo 'test a::old ... FAILED'; echo 'test a::new ... FAILED'",
