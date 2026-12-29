@@ -823,6 +823,8 @@ pub enum ProjectsAction {
     Rename { project: String, name: String },
     #[command(about = "Pin a project to hosts with these capabilities, like gpu,fonts; an empty list clears the default pin")]
     SetNeeds { project: String, needs: String },
+    #[command(about = "List the git dependencies a worker node gets from this machine, and fetch each to check this machine can")]
+    NodeDeps { project: String },
     #[command(about = "Name the branch work merges into and starts from, for a repo whose default is not main or master; an empty name clears it")]
     SetDefaultBranch { project: String, branch: String },
     #[command(about = "Name the shared devices of a project as name=pattern, the pattern a regular expression for the commands that touch it; none clears the list")]
@@ -2367,6 +2369,25 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                     let parsed = agentbench_core::OpenPullRequests::parse(&mode).ok_or_else(|| format!("{mode} is not a mode: never, protected_only or always"))?;
                     let set = crate::autopilot::set_project(&store, p.id, &agentbench_core::ProjectPatch { open_pull_requests: Some(parsed), ..Default::default() }).map_err(|e| e.0)?;
                     println!("{} opens pull requests: {}", project, set.open_pull_requests.as_str());
+                }
+                ProjectsAction::NodeDeps { project } => {
+                    let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;
+                    let main = std::path::Path::new(&p.path);
+                    let default = crate::git::default_branch(main, p.default_branch.as_deref()).ok_or("the project has no default branch")?;
+                    let mut failed = 0;
+                    for dep in crate::node_deps::locked(main, &format!("refs/heads/{default}"))? {
+                        let state = match crate::node_deps::obtain(main, &dep) {
+                            Ok(_) => "ok".to_string(),
+                            Err(e) => {
+                                failed += 1;
+                                e
+                            }
+                        };
+                        println!("{} {} {} {state}", dep.url, dep.reference, dep.rev);
+                    }
+                    if failed > 0 {
+                        return Err(format!("{failed} dependencies cannot be fetched"));
+                    }
                 }
                 ProjectsAction::SetNeeds { project, needs } => {
                     let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;

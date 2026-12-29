@@ -52,6 +52,7 @@ pub mod maindirty;
 pub mod memory;
 pub mod models;
 pub mod nodes;
+pub mod node_deps;
 pub mod node_git;
 #[cfg(test)]
 mod cluster_tests;

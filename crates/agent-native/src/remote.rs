@@ -674,7 +674,7 @@ const GIT_OPTIONS_REFUSED: &[&str] = &[
 
 pub fn git_refusal(home: &str, root: &str, args: &[String]) -> Option<String> {
     let sub = args.first()?.as_str();
-    if sub == "@home" || sub == "@mtime" || sub == "@sweep" {
+    if sub == "@home" || sub == "@mtime" || sub == "@sweep" || sub == "@dep" {
         return None;
     }
     if !GIT_ALLOWED.contains(&sub) {
@@ -766,6 +766,10 @@ async fn serve_git(home: &str, root: &str, args: Vec<String>, tail: Vec<u8>, raw
         std::fs::write(file.path(), &tail).map_err(|e| e.to_string())?;
         Some(file)
     };
+    if args.first().map(String::as_str) == Some("@dep") {
+        let said = crate::node_deps::serve(Path::new(home), &args[1..], spool.as_ref().map(|f| f.path())).await?;
+        return Ok((said, Vec::new()));
+    }
     let spooled = spool.as_ref().map(|f| f.path().to_string_lossy().into_owned()).unwrap_or_default();
     let mut cmd = tokio::process::Command::new("git");
     if !root.is_empty() {
@@ -1252,7 +1256,7 @@ impl Node {
             None => env,
         };
         let env = match &self.tree_home {
-            Some(home) => crate::node_area::prepare(home, session, crate::node_area::shared_targets_here(), env),
+            Some(home) => crate::node_deps::env(home, crate::node_area::prepare(home, session, crate::node_area::shared_targets_here(), env)),
             None => env,
         };
         let at = Place { session: sid, root: PathBuf::from(root), env };

@@ -195,6 +195,7 @@ pub fn refresh_default(host: &RemoteHost, dest: &Path, project: &Project) -> Res
 pub fn send_branch(host: &Arc<RemoteHost>, project: &Project, branch: &str) -> Result<(), String> {
     let (dest, _) = onboard(host, project)?;
     refresh_default(host, &dest, project)?;
+    supply_deps(host, project);
     let default = default_of(project)?;
     if branch == default {
         return Ok(());
@@ -216,7 +217,14 @@ pub fn refresh_tree(store: &Store, tree: &Worktree) -> Result<Option<Refreshed>,
     let Some(host) = remote(Path::new(&tree.path)) else { return Ok(None) };
     let project = store.project(tree.project_id).map_err(|e| e.0)?;
     let dest = main_of(Path::new(&tree.path)).ok_or_else(|| "bad worktree path".to_string())?;
-    refresh_default(&host, &dest, &project)
+    let refreshed = refresh_default(&host, &dest, &project);
+    supply_deps(&host, &project);
+    refreshed
+}
+
+fn supply_deps(host: &RemoteHost, project: &Project) {
+    let Ok(default) = default_of(project) else { return };
+    crate::node_deps::supply(host, Path::new(&project.path), &format!("refs/heads/{default}"));
 }
 
 pub fn behind_primary_main(store: &Store, tree: &Worktree) -> usize {
@@ -243,6 +251,7 @@ fn checked_out_on_primary(main: &Path, branch: &str) -> bool {
 pub fn add_worktree(store: &Store, host: &Arc<RemoteHost>, node: Id, project: &Project, branch: &str, base: Option<&str>) -> Result<Worktree, String> {
     let (dest, _) = onboard(host, project)?;
     refresh_default(host, &dest, project)?;
+    supply_deps(host, project);
     let default_name = default_of(project)?;
     let path = crate::git::sibling_path(&dest, branch);
     let target = path.to_string_lossy().into_owned();
@@ -367,6 +376,65 @@ mod tests {
         tokio::spawn(agent_native::remote::Node::at_home(home.path().to_path_buf()).serve(theirs));
         let host = Arc::new(RemoteHost::new("box", mine));
         Rig { store, host, project, main, home, _src: src }
+    }
+
+    const PRIVATE: &str = "https://private.invalid/v0l/radiobench";
+
+    fn lock_to(r: &Rig, dep: &Path, body: &str) -> String {
+        std::fs::write(dep.join("src/lib.rs"), body).unwrap();
+        sh(dep, &["add", "-A"]);
+        sh(dep, &["commit", "-qm", "dep"]);
+        let rev = String::from_utf8_lossy(&local(dep, &["rev-parse", "HEAD"]).unwrap()).trim().to_string();
+        std::fs::write(r.main.join("Cargo.toml"), format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nstationkit = {{ git = \"{PRIVATE}\" }}\n")).unwrap();
+        std::fs::write(r.main.join("Cargo.lock"), format!("version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"stationkit\",\n]\n\n[[package]]\nname = \"stationkit\"\nversion = \"0.1.0\"\nsource = \"git+{PRIVATE}#{rev}\"\n")).unwrap();
+        std::fs::create_dir_all(r.main.join("src")).unwrap();
+        std::fs::write(r.main.join("src/lib.rs"), "").unwrap();
+        sh(&r.main, &["add", "-A"]);
+        sh(&r.main, &["commit", "-qm", "lock"]);
+        rev
+    }
+
+    fn cargo_fetch(r: &Rig, at: &str, cargo_home: &Path) -> Result<(), String> {
+        let env = agent_native::node_deps::env(r.home.path(), Vec::new());
+        let out = Command::new(env!("CARGO")).args(["fetch", "--locked"]).current_dir(at).envs(env).env("CARGO_HOME", cargo_home).output().unwrap();
+        if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).into_owned()) }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_builds_with_a_private_git_dependency_it_cannot_reach() {
+        let r = rig().await;
+        let secret = tempfile::tempdir().unwrap();
+        let dep = secret.path().join("radiobench");
+        std::fs::create_dir_all(dep.join("src")).unwrap();
+        std::fs::write(dep.join("Cargo.toml"), "[package]\nname = \"stationkit\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+        sh(&dep, &["init", "-q", "-b", "main"]);
+        sh(&dep, &["config", "user.email", "t@t"]);
+        sh(&dep, &["config", "user.name", "t"]);
+        let cache = r.main.join(".git/agentbench-deps");
+        sh(&r.main, &["init", "-q", "--bare", cache.to_str().unwrap()]);
+        sh(&cache, &["config", &format!("url.{}.insteadOf", dep.display()), PRIVATE]);
+        let first = lock_to(&r, &dep, "pub fn one() {}\n");
+
+        let tree = add_worktree(&r.store, &r.host, node_id(&r), &r.project, "w", None).unwrap();
+        cargo_fetch(&r, &tree.path, &secret.path().join("cargo1")).unwrap();
+
+        let second = lock_to(&r, &dep, "pub fn two() {}\n");
+        refresh_tree(&r.store, &tree).unwrap().unwrap();
+        run_text(&r.host, Path::new(&tree.path), &["merge", "-q", "main"]).unwrap();
+        cargo_fetch(&r, &tree.path, &secret.path().join("cargo1")).unwrap();
+        cargo_fetch(&r, &tree.path, &secret.path().join("cargo2")).unwrap();
+
+        sh(&r.main, &["checkout", "-qb", "worker-written"]);
+        let unmerged = lock_to(&r, &dep, "pub fn three() {}\n");
+        sh(&r.main, &["checkout", "-q", "main"]);
+        send_branch(&r.host, &r.project, "worker-written").unwrap();
+        assert!(local(&agent_native::node_deps::mirror_of(r.home.path(), PRIVATE), &["cat-file", "-e", &unmerged]).is_err());
+
+        let mirror = agent_native::node_deps::mirror_of(r.home.path(), PRIVATE);
+        for rev in [first, second] {
+            local(&mirror, &["cat-file", "-e", &rev]).unwrap();
+        }
+        assert!(!std::fs::read_to_string(mirror.join("config")).unwrap().contains(dep.to_str().unwrap()));
     }
 
     fn node_id(rig: &Rig) -> Id {
