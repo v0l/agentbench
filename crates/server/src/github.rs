@@ -23,6 +23,27 @@ pub mod webhook;
 pub use sync::{Outcome, SyncState, load_state, sync_project};
 
 pub const POLL_SETTING: &str = "github_poll_secs";
+pub const MODEL_SETTING: &str = "github_model";
+pub const DEFAULT_MODEL: &str = "code";
+
+pub fn model_name(store: &crate::store::Store) -> String {
+    store
+        .setting(MODEL_SETTING)
+        .ok()
+        .flatten()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| DEFAULT_MODEL.to_string())
+}
+
+pub fn model_target(store: &crate::store::Store, main: &crate::agent::native::Model) -> Option<crate::titles::Target> {
+    let m = main.choose(&model_name(store));
+    (!m.url.trim().is_empty() && !m.model.trim().is_empty()).then_some(crate::titles::Target { url: m.url, model: m.model, key: m.key })
+}
+
+pub fn target(runner: &crate::runner::Runner) -> Option<crate::titles::Target> {
+    model_target(runner.store(), &runner.titles()?.main())
+}
 
 pub fn poll_secs(store: &crate::store::Store) -> i64 {
     store
@@ -153,6 +174,39 @@ pub static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_work_runs_on_the_code_model_unless_the_setting_names_another() {
+        let store = crate::store::Store::memory().unwrap();
+        let mut main = crate::agent::native::Model { url: "http://m/v1".into(), model: "code-high".into(), key: "k".into(), ..Default::default() };
+        main.high.model = "code-x-high".into();
+        let asked = |store: &crate::store::Store| model_target(store, &main).map(|t| (t.url, t.model, t.key));
+        let on = |model: &str| Some(("http://m/v1".to_string(), model.to_string(), "k".to_string()));
+        for (setting, model) in [(None, "code"), (Some(""), "code"), (Some("high"), "code-x-high"), (Some("other"), "other")] {
+            if let Some(v) = setting {
+                store.set_setting(MODEL_SETTING, v).unwrap();
+            }
+            assert_eq!(asked(&store), on(model), "{setting:?}");
+        }
+    }
+
+    #[test]
+    fn no_github_handler_picks_a_model_of_its_own() {
+        let sources = [
+            ("api/github.rs", include_str!("api/github.rs")),
+            ("autopilot.rs", include_str!("autopilot.rs")),
+            ("tools.rs", include_str!("tools.rs")),
+            ("github/review.rs", include_str!("github/review.rs")),
+            ("github/webhook.rs", include_str!("github/webhook.rs")),
+            ("github/flow.rs", include_str!("github/flow.rs")),
+        ];
+        for (file, text) in sources {
+            for own in ["t.target()", "level(\"high\")"] {
+                let found = text.lines().filter(|l| l.contains(own) && !l.contains("level_model")).count();
+                assert_eq!(found, 0, "{file} uses {own}: GitHub work asks github::target");
+            }
+        }
+    }
 
     #[test]
     fn repo_from_remote_reads_github_remotes() {

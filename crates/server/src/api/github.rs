@@ -45,6 +45,7 @@ pub(super) fn github_settings_now(store: &crate::store::Store) -> agentbench_cor
     agentbench_core::GithubSettings {
         poll_secs: Some(crate::github::poll_secs(store)),
         webhook_base: crate::github::webhook::base(store),
+        model: Some(crate::github::model_name(store)),
     }
 }
 
@@ -59,6 +60,9 @@ pub(super) async fn put_github_settings(State(api): State<Api>, Json(s): Json<ag
             return Err(bad("the poll interval is at least 5 seconds"));
         }
         store.set_setting(crate::github::POLL_SETTING, &p.to_string())?;
+    }
+    if let Some(m) = s.model {
+        store.set_setting(crate::github::MODEL_SETTING, m.trim())?;
     }
     if let Some(b) = s.webhook_base {
         let b = b.trim();
@@ -86,7 +90,7 @@ pub(super) async fn github_webhook(State(api): State<Api>, Path(id): Path<Id>, h
         Ok(Received::Unauthorized) => StatusCode::UNAUTHORIZED,
         Ok(Received::Refetched) => {
             changed(&api);
-            if let Some(target) = api.runner.titles().and_then(|t| t.target()) {
+            if let Some(target) = crate::github::target(&api.runner) {
                 tokio::spawn(async move {
                     let store = again.runner.store().clone();
                     let gh = crate::github::gh_program();

@@ -1857,7 +1857,7 @@ impl Autopilot {
             let line = verdict_line(&v);
             match ship(store, s) {
                 Ok(shipped) if shipped.pr.is_some() => {
-                    after_pr(store, s, &shipped, self.runner.titles().and_then(|t| t.target()));
+                    after_pr(store, s, &shipped, crate::github::target(&self.runner));
                     let _ = store.settle_verdicts(s.id);
                     self.log(Some(s.project_id), s.issue_id, &format!("{name} {}", shipped.describe()));
                 }
@@ -2512,7 +2512,7 @@ impl Autopilot {
         match ship(store, session) {
             Ok(shipped) if shipped.pr.is_some() => {
                 self.merge_ok(w.session);
-                after_pr(store, session, &shipped, self.runner.titles().and_then(|t| t.target()));
+                after_pr(store, session, &shipped, crate::github::target(&self.runner));
                 let _ = store.settle_verdicts(w.session);
                 let _ = store.remove_worker(w.session);
                 self.log(Some(w.project), Some(w.issue), &format!("#{}: {}", w.issue, shipped.describe()));

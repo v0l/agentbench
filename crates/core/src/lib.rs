@@ -853,6 +853,8 @@ pub struct GithubSettings {
     pub poll_secs: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
