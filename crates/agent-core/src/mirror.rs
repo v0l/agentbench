@@ -52,7 +52,30 @@ fn secret_target(real: &Path, vault: Option<&Path>) -> bool {
 
 pub const PROXY_DEFAULT: [&str; 7] = ["gh", "ssh", "scp", "kubectl", "docker", "helm", "virsh"];
 pub const MEMORY_SHIM: &str = "agent-memory";
-pub const SHIM: &str = "#!/bin/sh\nbin=${AGENTBENCH_PROXY_BIN:-}\n[ -n \"$bin\" ] && [ ! -x \"$bin\" ] && bin=\nexec \"${bin:-agentbench-server}\" node-proxy \"${0##*/}\" \"$@\"\n";
+pub const SHIM: &str = r#"#!/bin/sh
+if [ "${0##*/}" = docker ]; then
+    local=
+    IFS=:
+    for d in $PATH; do
+        if [ -x "$d/docker" ] && ! [ "$d/docker" -ef "$0" ]; then local=$d/docker; break; fi
+    done
+    unset IFS
+    if [ -n "$local" ]; then
+        "$local" version </dev/null >/dev/null 2>&1 && exec "$local" "$@"
+        case " $(id -nG "$(id -un)") " in
+        *" docker "*)
+            if sg docker -c "'$local' version" </dev/null >/dev/null 2>&1; then
+                cmd="exec '$local'"
+                for a; do q=$(printf '%s.' "$a" | sed "s/'/'\\\\''/g"); cmd="$cmd '${q%.}'"; done
+                exec sg docker -c "$cmd"
+            fi ;;
+        esac
+    fi
+fi
+bin=${AGENTBENCH_PROXY_BIN:-}
+[ -n "$bin" ] && [ ! -x "$bin" ] && bin=
+exec "${bin:-agentbench-server}" node-proxy "${0##*/}" "$@"
+"#;
 
 pub fn pack(dir: &Path) -> Packed {
     pack_with(dir, &[])
@@ -309,6 +332,50 @@ mod tests {
         assert_eq!(fs::read_to_string(to.join("ssh")).unwrap(), SHIM);
         assert_eq!(fs::metadata(to.join("ssh")).unwrap().permissions().mode() & 0o111, 0o111);
         unlock(out.path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_docker_shim_runs_the_nodes_own_docker_and_proxies_only_without_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (shims, bin) = (d.path().join("shims"), d.path().join("bin"));
+        fs::create_dir_all(&shims).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        let script = |path: PathBuf, body: &str| {
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        script(shims.join("docker"), SHIM.trim_start_matches("#!/bin/sh\n"));
+        script(shims.join("gh"), SHIM.trim_start_matches("#!/bin/sh\n"));
+        script(bin.join("agentbench-server"), "echo proxy \"$@\"");
+        script(bin.join("gh"), "echo local");
+        script(bin.join("id"), "case $1 in -un) echo me;; *) echo me $GROUPS_OF_ME;; esac");
+        script(bin.join("sg"), "IN_GROUP=1 exec sh -c \"$3\"");
+        let run = |name: &str, needs_group: bool, groups: &str, up: bool| {
+            let ready = match (up, needs_group) {
+                (false, _) => "false",
+                (true, false) => "true",
+                (true, true) => "[ -n \"$IN_GROUP\" ]",
+            };
+            script(bin.join("docker"), &format!("[ \"$1\" = version ] && {{ {ready}; exit; }}\nfor a; do printf '<%s>' \"$a\"; done"));
+            let out = std::process::Command::new(name)
+                .args(["run", "a b", "it's $HOME *", ""])
+                .env_remove("AGENTBENCH_PROXY_BIN")
+                .env("GROUPS_OF_ME", groups)
+                .env("PATH", format!("{}:{}:/usr/bin:/bin", shims.display(), bin.display()))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{:?}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let local = "<run><a b><it's $HOME *><>";
+        let proxied = |name: &str| format!("proxy node-proxy {name} run a b it's $HOME *");
+        assert_eq!(run("docker", false, "", true), local);
+        assert_eq!(run("docker", true, "docker", true), local);
+        assert_eq!(run("docker", true, "video", true), proxied("docker"));
+        assert_eq!(run("docker", false, "docker", false), proxied("docker"));
+        assert_eq!(run("gh", false, "", true), proxied("gh"));
     }
 
     #[cfg(unix)]
