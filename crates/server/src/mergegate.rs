@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{LazyLock, Mutex};
@@ -14,7 +14,7 @@ const DEFAULT_MINUTES: u64 = 60;
 const TAIL_LINES: usize = 40;
 const UNREACHABLE: [&str; 4] = ["PoolTimedOut", "pool timed out while waiting", "Connection refused", "ECONNREFUSED"];
 
-static RUNNING: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+static RUNNING: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Default::default);
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Record {
@@ -31,6 +31,7 @@ struct Record {
 pub enum Gate {
     Green(Vec<String>),
     Running(String),
+    Queued(String),
     Red(String),
     SetupFailed(String),
 }
@@ -63,7 +64,7 @@ pub struct Merge<'a> {
     pub tip: &'a str,
 }
 
-fn running() -> std::sync::MutexGuard<'static, HashSet<PathBuf>> {
+fn running() -> std::sync::MutexGuard<'static, HashMap<PathBuf, String>> {
     RUNNING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -91,15 +92,19 @@ pub fn check(store: &Store, merge: &Merge, command: &str) -> Result<Gate, String
         store.set_setting(&key, "").map_err(|e| e.0)?;
         return Ok(Gate::Red(why));
     }
-    if !busy.insert(merge.main.to_path_buf()) {
-        return Ok(Gate::Running(format!("the whole test run for {} waits its turn", merge.branch)));
-    }
+    let turn = format!("{key}@{}", merge.tip);
+    let going = format!("running `{command}` on {} merged into {} before the merge", merge.branch, merge.main_name);
+    match busy.get(merge.main) {
+        Some(held) if *held == turn => return Ok(Gate::Running(going)),
+        Some(_) => return Ok(Gate::Queued(format!("the whole test run for {} waits its turn", merge.branch))),
+        None => busy.insert(merge.main.to_path_buf(), turn),
+    };
     drop(busy);
     let started = start(store, merge, command, base, key);
     if started.is_err() {
         running().remove(merge.main);
     }
-    started.map(|()| Gate::Running(format!("running `{command}` on {} merged into {} before the merge", merge.branch, merge.main_name)))
+    started.map(|()| Gate::Running(going))
 }
 
 fn target_dir(store: &Store, merge: &Merge) -> PathBuf {

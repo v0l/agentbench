@@ -627,7 +627,11 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
         Some(SessionStatus::Unavailable) => {
             left.push(("provider unavailable".into(), Style::default().fg(Color::Red)))
         }
-        _ => {}
+        _ => {
+            if let Some(m) = app.session.as_ref().and_then(|s| s.merging.as_ref()) {
+                left.push((m.label(agentbench_core::now_ms()), Style::default().fg(Color::Yellow)));
+            }
+        }
     }
     if !app.online {
         left.push(("  offline".into(), Style::default().fg(Color::Red)));
@@ -794,7 +798,7 @@ fn overlay_lines(app: &App, width: usize) -> Vec<Line<'static>> {
                     (truncate(&s.title, width.saturating_sub(used)), style),
                     (format!("  {kids}"), Style::default().fg(Color::Yellow)),
                     (format!("  {}", s.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| s.agent.clone())), dim()),
-                    (format!("  {}", s.status.as_str()), dim()),
+                    (format!("  {}", s.merging.as_ref().map_or_else(|| s.status.as_str().to_string(), |m| m.label(agentbench_core::now_ms()))), dim()),
                 ]));
             }
             rows

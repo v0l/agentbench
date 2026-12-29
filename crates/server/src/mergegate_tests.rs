@@ -14,7 +14,7 @@ fn git(dir: &Path, args: &[&str]) {
 fn finished(store: &Store, merge: &Merge, command: &str) -> Gate {
     loop {
         match check(store, merge, command).unwrap() {
-            Gate::Running(_) => std::thread::sleep(Duration::from_millis(20)),
+            Gate::Running(_) | Gate::Queued(_) => std::thread::sleep(Duration::from_millis(20)),
             done => return done,
         }
     }

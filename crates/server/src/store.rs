@@ -737,6 +737,7 @@ fn pull_request_row(r: &Row) -> rusqlite::Result<PullRequest> {
         ci_sent_sha: r.get("ci_sent_sha")?,
         created_at: r.get("created_at")?,
         updated_at: r.get("updated_at")?,
+        stage: None,
     })
 }
 
@@ -1176,6 +1177,7 @@ fn session_row(row: &Row) -> rusqlite::Result<Session> {
             verdict: None,
             node: row.get::<_, Option<String>>("node")?.unwrap_or_default(),
             node_lost: false,
+            merging: None,
             released: row.get::<_, i64>("released")? != 0,
             stopped_by: row.get::<_, Option<String>>("stopped_by")?,
     })

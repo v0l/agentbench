@@ -241,7 +241,7 @@ impl App {
             w => format!(", {w}"),
         };
         let down = self.server_down(s.project_id);
-        let (tint, word) = status_look(s.status);
+        let (tint, word) = session_look(s);
         let tint = if down { LEGEND } else { tint };
         let tint = if s.node_lost || self.node_lost(&s.node) { FAULT } else { tint };
         let (mut row, _) =
@@ -253,8 +253,9 @@ impl App {
         }
         let resp = ui.interact(row, ui.scope_id().with(("chat-row", s.id)), Sense::click());
         let released = if s.released { ", user controlled" } else { "" };
+        let merging = s.merging.as_ref().map(|_| format!(", {word}")).unwrap_or_default();
         resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("chat {}{released}{}{}", s.title, self.server_note(s.project_id), node_note))
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("chat {}{released}{}{}{merging}", s.title, self.server_note(s.project_id), node_note))
         });
         let tiled =
             self.grid_now().slots() > 1 && self.tab == Tab::Chat && self.shown().contains(&s.id);
@@ -317,7 +318,7 @@ impl App {
         } else {
             format!("{project} / {branch}")
         };
-        let when = if s.status.busy() { word.to_string() } else { ago(s.updated_at) };
+        let when = if s.status.busy() || s.merging.is_some() { word.to_string() } else { ago(s.updated_at) };
         let model = s.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| s.agent.clone());
         let on_server = self.server_note(s.project_id);
         let memory = match self.memory_note(s.id) {

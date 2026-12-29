@@ -516,6 +516,8 @@ pub struct PullRequest {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
 }
 
 pub const REVIEW_ATTEMPTS: u32 = 3;
@@ -1284,6 +1286,46 @@ pub struct Session {
     pub node_lost: bool,
     #[serde(default)]
     pub stopped_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merging: Option<Merging>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergePhase {
+    Queued,
+    Testing,
+    Merging,
+    Failed,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Merging {
+    #[serde(default)]
+    pub phase: MergePhase,
+    #[serde(default)]
+    pub since: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+impl Merging {
+    pub fn label(&self, now_ms: i64) -> String {
+        let step = match self.phase {
+            MergePhase::Queued => "queued",
+            MergePhase::Testing => "testing",
+            MergePhase::Merging => "pushing",
+            MergePhase::Failed => {
+                let why = self.why.as_deref().and_then(|w| w.lines().next()).unwrap_or_default();
+                return format!("merge failed: {why}");
+            }
+            MergePhase::Unknown => return "merging".to_string(),
+        };
+        format!("merging, {step} {}", span((now_ms - self.since).max(0)))
+    }
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -3672,7 +3714,8 @@ pub struct CardState {
 
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
 pub const ROW_TEXT_CHARS: usize = 160;
-pub const API_VERSION: u32 = 49;
+pub const API_VERSION: u32 = 50;
+pub const API_MERGING: u32 = 50;
 pub const API_GITHUB_ISSUES: u32 = 49;
 pub const API_MESSAGE_DISCARD: u32 = 48;
 pub const API_CONDITIONAL_GET: u32 = 47;

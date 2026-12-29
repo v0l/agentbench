@@ -96,7 +96,10 @@ pub(crate) fn drive(runner: &Runner) {
                 let text = match finish(runner, &pending) {
                     Ok(None) => continue,
                     Ok(Some(done)) => format!("merge_branch of {} finished: {done}", pending.branch),
-                    Err(why) => format!("merge_branch of {} did not merge: {why}", pending.branch),
+                    Err(why) => {
+                        crate::merging::abandon(store, pending.session, &why);
+                        format!("merge_branch of {} did not merge: {why}", pending.branch)
+                    }
                 };
                 tracing::info!("{text} (last step {:?})", began.elapsed());
                 pending.report = Some(text.clone());

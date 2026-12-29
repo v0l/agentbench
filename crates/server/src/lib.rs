@@ -18,6 +18,9 @@ pub mod gatescope;
 pub mod sccache;
 pub mod gatepass;
 pub mod mergegate;
+mod merging;
+#[cfg(test)]
+mod merging_tests;
 mod pendingmerge;
 pub mod git;
 pub mod gitfs;

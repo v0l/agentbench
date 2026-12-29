@@ -1,7 +1,7 @@
 use crate::runner::{Origin, Runner};
 use crate::store::{Judged, Store, StoreError, Worker};
 use agentbench_core::{
-    Automation, AutopilotPatch, AutopilotState, Entry, Id, Issue, IssuePatch, IssueState,
+    Automation, AutopilotPatch, AutopilotState, Entry, Id, Issue, IssuePatch, IssueState, MergePhase,
     NewComment, NewSession, Place, Project, ProjectPatch, Risky, Session, SessionId, SessionStatus,
     issue_prompt,
 };
@@ -3135,6 +3135,15 @@ pub fn ship(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         Err(un) => format!("not merged: {}", clip(&un.why(), 300)),
     };
     let _ = store.set_log_merge(session.id, &line);
+    match &done {
+        Ok(Shipped { pushed: Some(Err(e)), .. }) => crate::merging::failed(store, session, &format!("not pushed: {e}")),
+        Ok(_)
+        | Err(Unshipped::NoBranch | Unshipped::Held(_) | Unshipped::MainDirty(..) | Unshipped::WorktreeDirty(_) | Unshipped::MissingBranch(_)) => {
+            crate::merging::clear(store, session.id)
+        }
+        Err(Unshipped::Gating(_)) => {}
+        Err(un) => crate::merging::failed(store, session, &un.why()),
+    }
     done
 }
 
@@ -3250,7 +3259,14 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         let merge = crate::mergegate::Merge { project: &project, main, main_name: &main_name, branch: &branch, source: &source, tip: &tip };
         match crate::mergegate::check(store, &merge, &gate) {
             Ok(crate::mergegate::Gate::Green(old)) => old_failures = old,
-            Ok(crate::mergegate::Gate::Running(why)) => return Err(Unshipped::Gating(why)),
+            Ok(crate::mergegate::Gate::Running(why)) => {
+                crate::merging::enter(store, session, MergePhase::Testing);
+                return Err(Unshipped::Gating(why));
+            }
+            Ok(crate::mergegate::Gate::Queued(why)) => {
+                crate::merging::enter(store, session, MergePhase::Queued);
+                return Err(Unshipped::Gating(why));
+            }
             Ok(crate::mergegate::Gate::Red(why)) => return Err(Unshipped::Red(why)),
             Ok(crate::mergegate::Gate::SetupFailed(why)) => return Err(Unshipped::SetupFailed(why)),
             Err(e) => {
@@ -3261,6 +3277,7 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
             }
         }
     }
+    crate::merging::enter(store, session, MergePhase::Merging);
     if project.tracker.is_github()
         && project.merge_mode == agentbench_core::MergeMode::Direct
         && project.open_pull_requests == agentbench_core::OpenPullRequests::Always
@@ -5625,6 +5642,67 @@ pub(crate) mod tests {
             idle(r, r.boss.unwrap()).await;
         }
         reports()
+    }
+
+    #[tokio::test]
+    async fn merge_branch_shows_merging_until_the_run_passes() {
+        let (r, _, sid, _) = asked_to_merge("sleep 1 || cargo test").await;
+        let shown = listed(&r, sid);
+        assert_eq!(shown["status"], "merging", "{shown}");
+        assert!(shown["merge"].as_str().unwrap().starts_with("merging, testing "), "{shown}");
+        let row = r.ap.runner.with_queued(vec![r.store.session(sid).unwrap()]).remove(0);
+        assert_eq!(row.merging.unwrap().phase, MergePhase::Testing);
+        merge_reports(&r).await;
+        assert!(r.store.setting(&format!("merging/{sid}")).unwrap().is_none_or(|v| v.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_red_run_leaves_the_session_showing_the_failure_until_its_branch_moves() {
+        let (r, _, sid, _) = asked_to_merge("echo the-failing-line; false && cargo test").await;
+        merge_reports(&r).await;
+        let shown = listed(&r, sid);
+        assert_eq!(shown["status"], "idle", "{shown}");
+        assert!(shown["merge"].as_str().unwrap().starts_with("merge failed: "), "{shown}");
+        let session = r.store.session(sid).unwrap();
+        let tree = r.store.worktree(session.worktree_id).unwrap();
+        std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "fix"])
+            .current_dir(&tree.path)
+            .status()
+            .unwrap();
+        assert_eq!(listed(&r, sid).get("merge"), None);
+    }
+
+    #[tokio::test]
+    async fn an_autopilot_merge_shows_merging_and_stays_testing_across_ticks() {
+        let r = rig(DONE);
+        let (issue, sid) = worked_on(&r).await;
+        passed(&r, sid).await;
+        std::fs::write(r.repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        r.store.set_setting(&format!("{}{}", crate::finish::GATE_SETTING_PREFIX, r.project), "sleep 2 || cargo test").unwrap();
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let phase = || r.store.session(sid).ok().and_then(|s| crate::merging::shown(&r.store, &s)).map(|m| m.phase);
+        for _ in agent_core::testing::polls() {
+            r.ap.tick();
+            if phase().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        r.ap.tick();
+        assert_eq!(phase(), Some(MergePhase::Testing), "{:#?}", feed(&r));
+        for _ in agent_core::testing::polls() {
+            r.ap.tick();
+            if r.store.issue(issue).unwrap().state == IssueState::Done {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(phase(), None, "{:#?}", feed(&r));
+    }
+
+    fn listed(r: &Rig, sid: agentbench_core::SessionId) -> serde_json::Value {
+        r.ap.runner.tools().call("session_status", &serde_json::json!({"id": sid.to_string()}), r.boss.unwrap()).unwrap()
     }
 
     #[tokio::test]
