@@ -1105,7 +1105,14 @@ pub struct IssuePage {
     pub summary: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ISSUE_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn issue_row(row: &Row) -> rusqlite::Result<Issue> {
+    #[cfg(test)]
+    ISSUE_ROWS.with(|n| n.set(n.get() + 1));
     let state: String = row.get("state")?;
     let labels: String = row.get("labels")?;
     Ok(Issue {
@@ -1297,11 +1304,12 @@ fn fill_rows(conn: &Connection, rows: &mut [agentbench_core::IssueList]) -> rusq
     )?;
     let edges: Vec<(Id, Id, String)> =
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
-    for row in rows.iter_mut() {
-        for (from, on, state) in &edges {
-            if *from == row.id && state != "done" {
-                row.waiting_on.push(*on);
-            }
+    let at: HashMap<Id, usize> = rows.iter().enumerate().map(|(n, row)| (row.id, n)).collect();
+    for (from, on, state) in &edges {
+        if let Some(&n) = at.get(from)
+            && state != "done"
+        {
+            rows[n].waiting_on.push(*on);
         }
     }
     Ok(())
@@ -1313,18 +1321,19 @@ fn fill_deps(conn: &Connection, issues: &mut [Issue]) -> rusqlite::Result<()> {
     )?;
     let edges: Vec<(Id, Id, String)> =
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
-    for issue in issues.iter_mut() {
-        for (from, on, state) in &edges {
-            if *from == issue.id {
-                issue.depends_on.push(*on);
-                if state != "done" {
-                    issue.waiting_on.push(*on);
-                }
-            }
-            if *on == issue.id {
-                issue.blocks.push(*from);
+    let at: HashMap<Id, usize> = issues.iter().enumerate().map(|(n, i)| (i.id, n)).collect();
+    for (from, on, state) in &edges {
+        if let Some(&n) = at.get(from) {
+            issues[n].depends_on.push(*on);
+            if state != "done" {
+                issues[n].waiting_on.push(*on);
             }
         }
+        if let Some(&n) = at.get(on) {
+            issues[n].blocks.push(*from);
+        }
+    }
+    for issue in issues.iter_mut() {
         issue.blocks.sort_unstable();
     }
     Ok(())
@@ -2958,7 +2967,16 @@ impl Store {
     }
 
     pub fn mirrored_issues(&self, project_id: Id) -> Result<Vec<Issue>> {
-        Ok(self.issues()?.into_iter().filter(|i| i.project_id == project_id && i.source == IssueSource::Github).collect())
+        let db = self.read_db();
+        let mut stmt = db.prepare(
+            "SELECT * FROM issues WHERE project_id = ?1 AND source = 'github' ORDER BY priority DESC, updated_at DESC",
+        )?;
+        let mut issues: Vec<Issue> = stmt.query_map([project_id], issue_row)?.collect::<rusqlite::Result<_>>()?;
+        drop(stmt);
+        if !issues.is_empty() {
+            fill_deps(&db, &mut issues)?;
+        }
+        Ok(issues)
     }
 
     pub fn mirrored_issue(&self, project_id: Id, number: i64) -> Result<Option<Issue>> {

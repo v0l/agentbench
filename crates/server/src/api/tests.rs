@@ -29,6 +29,30 @@ async fn the_spawn_counts_need_the_bearer_token_and_name_no_directories() {
     assert!(body["by_call"].as_array().unwrap().iter().any(|r| r["call"] == "worktree"), "{text}");
 }
 
+#[tokio::test]
+async fn the_overview_reads_each_issue_once_however_many_projects_there_are() {
+    const PROJECTS: usize = 12;
+    const ISSUES_EACH: usize = 10;
+    let f = fixture();
+    let store = f.api.runner.store();
+    for p in 0..PROJECTS {
+        let (project, _) = crate::store::testing::project(store, &format!("/p{p}"));
+        for i in 0..ISSUES_EACH {
+            let new = agentbench_core::NewIssue { project_id: project.id, title: format!("{i}"), state: Some(agentbench_core::IssueState::Backlog), ..Default::default() };
+            let issue = store.add_issue(&new).unwrap();
+            if i == 0 {
+                store.db_for_test().execute("UPDATE issues SET source = 'github', external_number = 1 WHERE id = ?1", [issue.id]).unwrap();
+            }
+        }
+    }
+    crate::store::ISSUE_ROWS.with(|n| n.set(0));
+    let (status, body) = call(&f.app, "GET", "/api/overview", None, T).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["issues"].as_array().map(Vec::len), Some(PROJECTS * ISSUES_EACH));
+    let read = crate::store::ISSUE_ROWS.with(|n| n.get());
+    assert!(read <= PROJECTS * ISSUES_EACH + PROJECTS, "{read} issue rows read for {} issues", PROJECTS * ISSUES_EACH);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_overview_answers_while_the_writer_is_busy_with_a_long_chat_job() {
     const LIVE_SUPERVISOR_ROWS: usize = 49_314;
