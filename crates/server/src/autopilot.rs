@@ -1526,6 +1526,7 @@ impl Autopilot {
     pub fn tick_at(&self, now: i64) {
         let store = self.store();
         let _ = crate::parking::migrate(&self.runner);
+        crate::pendingmerge::drive(&self.runner);
         let watched: Vec<Id> = self.dirty.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
         for p in watched {
             let clean = store.project(p).is_ok_and(|p| !crate::git::is_dirty(Path::new(&p.path)).unwrap_or(true));
@@ -1843,6 +1844,7 @@ impl Autopilot {
             if Some(s.project_id) == supervisor
                 || s.parent.is_none()
                 || tracked.contains(&s.id)
+                || crate::pendingmerge::waiting(store, s.id)
                 || self.runner.is_running(s.id)
                 || level(store, s.project_id) < Automation::Ship
             {
@@ -2506,7 +2508,7 @@ impl Autopilot {
 
     fn merge(&self, w: &Worker, session: &Session, v: &Judged, now: i64) {
         let store = self.store();
-        if !self.merge_due(w.session, now) {
+        if crate::pendingmerge::holds(store, session) || !self.merge_due(w.session, now) {
             return;
         }
         match ship(store, session) {
@@ -5596,6 +5598,73 @@ pub(crate) mod tests {
         }
         assert!(told(), "{:#?}", feed(&r));
         assert_ne!(r.store.issue(issue).unwrap().state, IssueState::Done);
+    }
+
+    async fn asked_to_merge(gate: &str) -> (Rig, Id, agentbench_core::SessionId, serde_json::Value) {
+        let r = rig(DONE);
+        let (issue, sid) = worked_on(&r).await;
+        passed(&r, sid).await;
+        std::fs::write(r.repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        r.store.set_setting(&format!("{}{}", crate::finish::GATE_SETTING_PREFIX, r.project), gate).unwrap();
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let out = r.ap.runner.tools().call("merge_branch", &serde_json::json!({"id": sid.to_string()}), r.boss.unwrap()).unwrap();
+        (r, issue, sid, out)
+    }
+
+    async fn merge_reports(r: &Rig) -> Vec<String> {
+        let reports = || said_to_boss(r).into_iter().filter(|t| t.contains("merge_branch of ")).collect::<Vec<_>>();
+        for _ in agent_core::testing::polls() {
+            r.ap.tick();
+            if !reports().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        for _ in 0..3 {
+            r.ap.tick();
+            idle(r, r.boss.unwrap()).await;
+        }
+        reports()
+    }
+
+    #[tokio::test]
+    async fn one_merge_branch_call_merges_after_a_green_run_and_tells_the_caller() {
+        let (r, issue, sid, out) = asked_to_merge("true || cargo test").await;
+        assert!(out["running"].as_str().unwrap().contains("do not call it again"), "{out}");
+        let told = merge_reports(&r).await;
+        assert_eq!(told.len(), 1, "{told:#?} {:#?}", feed(&r));
+        assert!(told[0].contains("finished"), "{told:#?}");
+        assert_eq!(r.store.issue(issue).unwrap().state, IssueState::Done);
+        assert!(r.store.session(sid).is_err());
+        assert!(!crate::pendingmerge::waiting(&r.store, sid));
+    }
+
+    #[tokio::test]
+    async fn a_red_run_after_merge_branch_tells_the_caller_the_failing_lines_once() {
+        let (r, issue, sid, _) = asked_to_merge("echo the-failing-line; false && cargo test").await;
+        let told = merge_reports(&r).await;
+        assert_eq!(told.len(), 1, "{told:#?} {:#?}", feed(&r));
+        assert!(told[0].contains("did not merge") && told[0].contains("the-failing-line"), "{told:#?}");
+        assert_ne!(r.store.issue(issue).unwrap().state, IssueState::Done);
+        assert!(r.store.session(sid).is_ok());
+        assert!(!crate::pendingmerge::waiting(&r.store, sid));
+    }
+
+    #[tokio::test]
+    async fn a_merge_still_pending_after_a_restart_runs_its_gate_again_and_reports() {
+        let r = rig(DONE);
+        let (issue, sid) = worked_on(&r).await;
+        passed(&r, sid).await;
+        std::fs::write(r.repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        r.store.set_setting(&format!("{}{}", crate::finish::GATE_SETTING_PREFIX, r.project), "true || cargo test").unwrap();
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let pending = crate::pendingmerge::Pending { session: sid, by: r.boss.unwrap(), branch: "b".into(), at_ship: true, report: None };
+        crate::pendingmerge::add(&r.store, pending).unwrap();
+        let agents = vec![script_agent(DONE), named_agent("boss", r#"cat >/dev/null; echo '{"text":"noted"}'"#)];
+        let r = Rig { ap: Autopilot::new(Runner::new(r.store.clone(), agents)), ..r };
+        let told = merge_reports(&r).await;
+        assert_eq!(told.len(), 1, "{told:#?} {:#?}", feed(&r));
+        assert_eq!(r.store.issue(issue).unwrap().state, IssueState::Done);
     }
 
     #[tokio::test]

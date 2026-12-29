@@ -17,6 +17,7 @@ pub mod finish;
 pub mod gatescope;
 pub mod sccache;
 pub mod mergegate;
+mod pendingmerge;
 pub mod git;
 pub mod gitfs;
 pub mod fdlimit;

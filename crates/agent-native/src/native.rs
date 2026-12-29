@@ -1113,7 +1113,7 @@ fn agentbench_specs() -> Vec<Spec> {
         ),
         Spec::new(
             "merge_branch",
-            "At ship or above. Merge the branch of a session you started into its project's default branch in the main checkout, verify it, and push. Needs your concluded_pass verdict (judge_session) for the branch's current head. Refuses a dirty checkout. Below ship it becomes a proposal the user can approve.",
+            "At ship or above. Merge the branch of a session you started into its project's default branch in the main checkout, verify it, and push. Needs your concluded_pass verdict (judge_session) for the branch's current head. Refuses a dirty checkout. Call it once: when the whole test run has to happen first, it answers at once and the server merges and pushes by itself, then sends you the result or the failing lines. Below ship it becomes a proposal the user can approve.",
             object(json!({ "id": string("The session whose branch to merge, as list_sessions gives it") }), &["id"]),
         ),
         Spec::new(

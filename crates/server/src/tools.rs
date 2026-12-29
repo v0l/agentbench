@@ -1441,6 +1441,87 @@ impl StoreApi {
     }
 }
 
+pub(crate) enum Merged {
+    Done(Value),
+    Running(String),
+    Red(String),
+}
+
+impl StoreApi {
+    pub(crate) fn merge_for(&self, me: &agentbench_core::Session, other: &agentbench_core::Session) -> Result<Merged, String> {
+        let s = &self.store;
+        let other = &self.managed(me, &json!({ "id": other.id.to_string() }))?;
+        if !self.supervises(me) && other.worktree_id == me.worktree_id {
+            return Err("that session works in your own worktree; its commits are already on your branch".into());
+        }
+        if !crate::autopilot::current_verdict(s, other)
+            .is_some_and(|v| v.verdict == crate::autopilot::Verdict::ConcludedPass.as_str())
+        {
+            return Err("that branch has no concluded_pass verdict for its current head; judge it with judge_session first".into());
+        }
+        let tree = s.worktree(other.worktree_id).map_err(|e| e.0)?;
+        let out = match crate::autopilot::ship(s, other) {
+            Ok(done) if done.pr.is_some() => {
+                let target = self.runner.get().ok().and_then(|r| crate::github::target(&r));
+                crate::autopilot::after_pr(s, other, &done, target);
+                let _ = s.settle_verdicts(other.id);
+                let _ = s.remove_worker(other.id);
+                json!({ "branch": done.branch, "pull_request": done.pr.as_ref().map(|p| p.url.clone()), "summary": done.describe() })
+            }
+            Ok(done) => {
+                let mut out = json!({
+                    "branch": done.branch,
+                    "pushed": done.pushed.as_ref().map(|r| r.is_ok()),
+                    "deployed": done.deployed.as_ref().map(|r| r.is_ok()),
+                    "summary": done.describe(),
+                });
+                if done.already.is_some() {
+                    out["already_merged"] = json!(true);
+                }
+                if let (Some(Err(_)), Some(i)) = (&done.pushed, other.issue_id) {
+                    let _ = s.add_comment(
+                        i,
+                        &NewComment { author: Some("supervisor".into()), body: format!("merge_branch: {}", done.describe()) },
+                    );
+                }
+                if !matches!(done.pushed, Some(Err(_))) {
+                    if let Some(i) = other.issue_id {
+                        s.update_issue(i, &IssuePatch { state: Some(IssueState::Done), ..Default::default() })
+                            .map_err(|e| e.0)?;
+                        let _ = s.add_comment(
+                            i,
+                            &NewComment { author: Some("supervisor".into()), body: format!("merge_branch: {}", done.describe()) },
+                        );
+                    }
+                    let _ = s.remove_worker(other.id);
+                    if let Ok(runner) = self.runner.get() {
+                        runner.interrupt_by(other.id, crate::runner::StopBy::Supervisor);
+                        runner.end(other.id);
+                    }
+                    s.delete_session(other.id).map_err(|e| e.0)?;
+                    if !tree.main && tree.id != me.worktree_id {
+                        let tidy = self.tidy_json(tree.id, false, Some(me.worktree_id))?;
+                        out["closed"] = json!(other.id);
+                        out["worktree_removed"] = tidy["worktree_removed"].clone();
+                        out["branch_deleted"] = tidy["branch_deleted"].clone();
+                    }
+                }
+                out
+            }
+            Err(crate::autopilot::Unshipped::NoBranch) => {
+                return Err("that session works in the main checkout; there is no branch to merge".into());
+            }
+            Err(crate::autopilot::Unshipped::Conflict(files)) => {
+                return Err(format!("merge conflict with the main branch ({files}); send the worker a needs_followup asking it to rebase"));
+            }
+            Err(crate::autopilot::Unshipped::Gating(why)) => return Ok(Merged::Running(why)),
+            Err(e @ crate::autopilot::Unshipped::Red(_)) => return Ok(Merged::Red(format!("merge failed: {}", e.why()))),
+            Err(e) => return Err(format!("merge failed: {}", e.why())),
+        };
+        Ok(Merged::Done(out))
+    }
+}
+
 fn tidied_json(t: crate::projects::Tidied) -> Value {
     let mut out = json!({
         "worktree_removed": t.removed,
@@ -2717,71 +2798,32 @@ impl Api for StoreApi {
             }
             "merge_branch" => {
                 let other = self.managed(&me, args)?;
-                if !sup && other.worktree_id == me.worktree_id {
-                    return Err("that session works in your own worktree; its commits are already on your branch".into());
-                }
-                if !crate::autopilot::current_verdict(s, &other)
-                    .is_some_and(|v| v.verdict == crate::autopilot::Verdict::ConcludedPass.as_str())
-                {
-                    return Err("that branch has no concluded_pass verdict for its current head; judge it with judge_session first".into());
-                }
-                let tree = s.worktree(other.worktree_id).map_err(|e| e.0)?;
-                match crate::autopilot::ship(s, &other) {
-                    Ok(done) if done.pr.is_some() => {
-                        let target = self.runner.get().ok().and_then(|r| crate::github::target(&r));
-                        crate::autopilot::after_pr(s, &other, &done, target);
-                        let _ = s.settle_verdicts(other.id);
-                        let _ = s.remove_worker(other.id);
-                        json!({ "branch": done.branch, "pull_request": done.pr.as_ref().map(|p| p.url.clone()), "summary": done.describe() })
-                    }
-                    Ok(done) => {
-                        let mut out = json!({
-                            "branch": done.branch,
-                            "pushed": done.pushed.as_ref().map(|r| r.is_ok()),
-                            "deployed": done.deployed.as_ref().map(|r| r.is_ok()),
-                            "summary": done.describe(),
-                        });
-                        if done.already.is_some() {
-                            out["already_merged"] = json!(true);
-                        }
-                        if let (Some(Err(_)), Some(i)) = (&done.pushed, other.issue_id) {
-                            let _ = s.add_comment(
-                                i,
-                                &NewComment { author: Some("supervisor".into()), body: format!("merge_branch: {}", done.describe()) },
-                            );
-                        }
-                        if !matches!(done.pushed, Some(Err(_))) {
-                            if let Some(i) = other.issue_id {
-                                s.update_issue(i, &IssuePatch { state: Some(IssueState::Done), ..Default::default() })
-                                    .map_err(|e| e.0)?;
-                                let _ = s.add_comment(
-                                    i,
-                                    &NewComment { author: Some("supervisor".into()), body: format!("merge_branch: {}", done.describe()) },
-                                );
-                            }
-                            let _ = s.remove_worker(other.id);
-                            if let Ok(runner) = self.runner.get() {
-                                runner.interrupt_by(other.id, crate::runner::StopBy::Supervisor);
-                                runner.end(other.id);
-                            }
-                            s.delete_session(other.id).map_err(|e| e.0)?;
-                            if !tree.main && tree.id != me.worktree_id {
-                                let tidy = self.tidy_json(tree.id, false, Some(me.worktree_id))?;
-                                out["closed"] = json!(other.id);
-                                out["worktree_removed"] = tidy["worktree_removed"].clone();
-                                out["branch_deleted"] = tidy["branch_deleted"].clone();
-                            }
-                        }
+                let Some(_claim) = crate::pendingmerge::claim(other.id) else {
+                    return Ok(json!({ "merged": false, "running": "that branch is being merged now; the result follows" }));
+                };
+                match self.merge_for(&me, &other)? {
+                    Merged::Done(out) => {
+                        crate::pendingmerge::remove(s, other.id);
                         out
                     }
-                    Err(crate::autopilot::Unshipped::NoBranch) => {
-                        return Err("that session works in the main checkout; there is no branch to merge".into());
+                    Merged::Red(why) => {
+                        crate::pendingmerge::remove(s, other.id);
+                        return Err(why);
                     }
-                    Err(crate::autopilot::Unshipped::Conflict(files)) => {
-                        return Err(format!("merge conflict with the main branch ({files}); send the worker a needs_followup asking it to rebase"));
+                    Merged::Running(why) => {
+                        let tree = s.worktree(other.worktree_id).map_err(|e| e.0)?;
+                        crate::pendingmerge::add(
+                            s,
+                            crate::pendingmerge::Pending {
+                                session: other.id,
+                                by: me.id,
+                                branch: tree.branch.unwrap_or_default(),
+                                report: None,
+                                at_ship: crate::autopilot::level(s, other.project_id) >= Automation::Ship,
+                            },
+                        )?;
+                        json!({ "merged": false, "running": format!("{why}; it merges and pushes by itself when the run passes and you are told the result, so do not call it again") })
                     }
-                    Err(crate::autopilot::Unshipped::Gating(why)) => json!({ "merged": false, "running": format!("{why}; call merge_branch again when it has finished") }),
-                    Err(e) => return Err(format!("merge failed: {}", e.why())),
                 }
             }
             "groom_done" => {
