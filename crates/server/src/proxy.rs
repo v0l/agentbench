@@ -2,6 +2,9 @@ use crate::store::Store;
 use crate::tools::StoreApi;
 use agentbench_core::nodes::{Frame, Wire};
 use agentbench_core::{Entry, Id, Risky, SessionStatus};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use regex::Regex;
+use std::sync::LazyLock;
 use crate::proxy_policy::{Class, vet};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -75,8 +78,65 @@ pub fn command_line(name: &str, args: &[String]) -> String {
     std::iter::once(name).chain(args.iter().map(String::as_str)).map(quote).collect::<Vec<_>>().join(" ")
 }
 
+const BYTE_ESCAPE: u32 = 0xE000;
+
+static BASE64_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/]{64,}={0,2}").unwrap());
+
+fn is_media(bytes: &[u8]) -> bool {
+    use infer::MatcherType::{Audio, Image, Video};
+    infer::get(bytes).is_some_and(|k| matches!(k.matcher_type(), Image | Video | Audio))
+}
+
+fn base64_end(text: &str, start: usize, end: usize) -> usize {
+    let width = end - start;
+    let mut end = end;
+    loop {
+        let rest = &text[end..];
+        let Some(next) = rest.strip_prefix("\r\n").or_else(|| rest.strip_prefix('\n')) else { return end };
+        let line = next.split(['\r', '\n']).next().unwrap_or_default();
+        let encoded = line.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b));
+        if line.is_empty() || line.len() > width || line.len() % 4 != 0 || !encoded {
+            return end;
+        }
+        end = text.len() - next.len() + line.len();
+        if line.len() < width {
+            return end;
+        }
+    }
+}
+
+fn scrubbed_around_media(text: &str) -> String {
+    let mut out = String::new();
+    let mut done = 0;
+    for run in BASE64_RUN.find_iter(text) {
+        if run.start() < done || !STANDARD.decode(&run.as_str()[..64]).is_ok_and(|head| is_media(&head)) {
+            continue;
+        }
+        let end = base64_end(text, run.start(), run.end());
+        out.push_str(&crate::compact::scrub(&text[done..run.start()]).0);
+        out.push_str(&text[run.start()..end]);
+        done = end;
+    }
+    out.push_str(&crate::compact::scrub(&text[done..]).0);
+    out
+}
+
 fn scrubbed(bytes: &[u8]) -> Vec<u8> {
-    crate::compact::scrub(&String::from_utf8_lossy(bytes)).0.into_bytes()
+    if std::str::from_utf8(bytes).is_err() && is_media(bytes) {
+        return bytes.to_vec();
+    }
+    let as_text: String = bytes
+        .iter()
+        .filter_map(|&b| if b.is_ascii() { Some(b as char) } else { char::from_u32(BYTE_ESCAPE + u32::from(b)) })
+        .collect();
+    let mut utf8 = [0u8; 4];
+    scrubbed_around_media(&as_text)
+        .chars()
+        .flat_map(|c| match u32::from(c).checked_sub(BYTE_ESCAPE).and_then(|b| u8::try_from(b).ok()) {
+            Some(byte) => vec![byte],
+            None => c.encode_utf8(&mut utf8).as_bytes().to_vec(),
+        })
+        .collect()
 }
 
 struct Kept {
@@ -477,6 +537,42 @@ mod tests {
         r.store.set_status(r.session, SessionStatus::Idle).unwrap();
         let idle = r.ask("gh", &["pr", "view"]).await;
         assert!(idle.err.contains("not live"), "{}", idle.err);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pictures_and_other_binary_output_come_back_byte_for_byte() {
+        let r = rig().await;
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend((0..=255u8).cycle().take(4096));
+        png.extend_from_slice(b" Aa1Bb2Cc3Dd4Ee5Ff6Gg7Hh8Ii9Jj0Kk1Ll2Mm ");
+        let mut jpg = b"\xff\xd8\xff\xe0".to_vec();
+        jpg.extend((0..3000u32).map(|i| (i * 7919 % 251) as u8));
+        let encoded = STANDARD.encode(&jpg);
+        let wrapped = encoded.as_bytes().chunks(76).collect::<Vec<_>>().join(&b'\n');
+        let listed = [b"-rw-r--r--  1 kieran  wheel  66136 29 Dec 20:29 /tmp/zg-home.jpg\n".as_slice(), &wrapped, b"\ndone\n"].concat();
+        let binary: Vec<u8> = (0..=255u8).collect();
+        for (what, bytes) in [("png", png), ("jpg", jpg), ("base64", encoded.into_bytes()), ("wrapped base64", wrapped), ("listing then base64", listed), ("binary", binary)] {
+            let file = r.bin.join("sent");
+            script(&r.bin, "ssh", &format!("cat {}", file.display()));
+            std::fs::write(&file, &bytes).unwrap();
+            let got = r.ask("ssh", &["mac", "cat shot"]).await;
+            assert_eq!(got.exit, 0, "{what}: {}", got.err);
+            assert!(got.out == bytes, "{what}: {} bytes came back for {}", got.out.len(), bytes.len());
+        }
+    }
+
+    #[test]
+    fn a_token_beside_bytes_that_are_not_text_is_still_scrubbed() {
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        let mut body = b"\xff\xfe \xc3".to_vec();
+        body.extend_from_slice(token.as_bytes());
+        body.extend_from_slice(b"\x80 end \xf0\n");
+        body.extend_from_slice(STANDARD.encode([b"\x89PNG\r\n\x1a\n".as_slice(), &[7u8; 100]].concat()).as_bytes());
+        body.extend_from_slice(format!("\n{token}\n").as_bytes());
+        let out = scrubbed(&body);
+        assert!(!out.windows(token.len()).any(|w| w == token.as_bytes()));
+        assert!(out.starts_with(b"\xff\xfe \xc3[secret"), "{out:?}");
+        assert!(out.windows(8).any(|w| w == b"\x80 end \xf0\n"), "{out:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
