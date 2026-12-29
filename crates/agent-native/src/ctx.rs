@@ -2,10 +2,11 @@ use serde_json::Value;
 
 pub const STORED_MARK: &str = "[result stored as ";
 
-pub fn context_notice(percent: u64) -> String {
+pub fn context_notice(percent: u64, has_issue: bool) -> String {
     let pct = percent.min(100);
+    let place = if has_issue { "to the issue as a comment" } else { "in your reply" };
     format!(
-        "{}{pct} percent of the model window: commit now, write a handover note (what is done, the exact next step, the commands) to the issue as a comment, then continue with short output only (head -30 on every command, no whole file reads)",
+        "{}{pct} percent of the model window: commit now, write a handover note (what is done, the exact next step, the commands) {place}, then continue with short output only (head -30 on every command, no whole file reads)",
         agentbench_core::notice::CONTEXT_AT
     )
 }
@@ -19,7 +20,7 @@ pub fn context_stop_notice(percent: u64) -> String {
 }
 
 pub fn context_stop_ending() -> String {
-    "the turn ended cleanly: the context reached the stop share, so a fresh session continues from the handover note on the issue".to_string()
+    "the turn ended cleanly: the context reached the stop share, so a fresh session continues from the handover note".to_string()
 }
 
 pub const STORED_RESULTS: &str = "A long tool result is not put in the conversation whole. You get a short reply that starts with `[result stored as rN`: rN is the handle, and the full text is kept for this session. \

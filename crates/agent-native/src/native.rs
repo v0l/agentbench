@@ -2584,14 +2584,14 @@ impl Agent for Native {
             }
             let watched_usage = Usage { context: crowded.context, window, ..Usage::default() };
             let before_compaction = if base.compact_at > 0 { base.compact_at } else { base.context_stop_share };
-            if base.context_warn_share > 0 && !warned_context && !(before_compaction > 0 && watched_usage.past(before_compaction)) && watched_usage.past(base.context_warn_share) {
+            if !turn.context.supervisor && base.context_warn_share > 0 && !warned_context && !(before_compaction > 0 && watched_usage.past(before_compaction)) && watched_usage.past(base.context_warn_share) {
                 warned_context = true;
                 let percent = watched_usage
                     .context
                     .saturating_mul(100)
                     .checked_div(window)
                     .unwrap_or(base.context_warn_share);
-                let text = super::ctx::context_notice(percent);
+                let text = super::ctx::context_notice(percent, turn.context.issue.is_some());
                 io.emit(Event::Notice(text.clone()));
                 messages.push(json!({ "role": "user", "content": text }));
             }
@@ -3713,11 +3713,11 @@ fn nearest_effort(current: &str, accepted: &[String]) -> Option<&'static str> {
 const OUTPUT_LIMIT: &str = "the model hit its output limit before it finished, even with less thinking; send /thinking low, ask for the work in parts, or raise max tokens for this model in the settings";
 
 pub const CONTEXT_WINDOW_NOTE: &str =
-    "the turn ended cleanly: the model route filled its context window, so a fresh session continues from the handover note on the issue";
+    "the turn ended cleanly: the model route filled its context window, so a fresh session continues from the handover note";
 
 fn degenerate_ending(count: usize) -> String {
     format!(
-        "I stopped because the route was misbehaving: it completed with the same text {count} times in a row; the turn ended cleanly so a fresh session on another route can continue from the handover note on the issue"
+        "I stopped because the route was misbehaving: it completed with the same text {count} times in a row; the turn ended cleanly so a fresh session on another route can continue from the handover note"
     )
 }
 
@@ -5090,7 +5090,10 @@ mod tests {
     }
 
     async fn run(native: &Native, dir: &Path, prompt: &str, io: &TestIo) -> Result<(), String> {
-        let c = context();
+        run_as(&context(), native, dir, prompt, io).await
+    }
+
+    async fn run_as(c: &Context, native: &Native, dir: &Path, prompt: &str, io: &TestIo) -> Result<(), String> {
         let turn = Turn {
             prompt,
             files: &[],
@@ -6886,6 +6889,35 @@ for line in sys.stdin:
         let last = asked.try_iter().last().unwrap();
         let in_transcript = last["messages"].as_array().unwrap().iter().filter(|m| m["content"].as_str().is_some_and(|c| c.contains("context at"))).count();
         assert_eq!(in_transcript, 1);
+    }
+
+    #[tokio::test]
+    async fn the_supervisor_is_not_asked_to_commit_or_write_a_handover_when_its_context_fills() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "alpha").unwrap();
+        let at = |call: Value| {
+            let mut v = call;
+            v["usage"] = json!({"prompt_tokens": 700_000, "completion_tokens": 5});
+            v
+        };
+        let (url, asked) = stub(vec![vec![at(call("c1", "read_file", json!({"path": "a.txt"})))], vec![say("done")]]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        let c = Context { supervisor: true, issue: None, ..context() };
+        run_as(&c, &native, dir.path(), "go", &io).await.unwrap();
+        assert!(!io.events().iter().any(|e| matches!(e, Event::Notice(n) if n.contains("context at"))));
+        let last = asked.try_iter().last().unwrap();
+        assert!(!last["messages"].to_string().contains("write a handover"), "{last}");
+    }
+
+    #[test]
+    fn only_a_session_with_an_issue_is_told_to_hand_over_on_it() {
+        assert!(crate::ctx::context_notice(61, true).contains("to the issue as a comment"));
+        let chat = crate::ctx::context_notice(61, false);
+        assert!(chat.contains("in your reply") && !chat.contains("issue"), "{chat}");
+        for ending in [crate::ctx::context_stop_ending(), CONTEXT_WINDOW_NOTE.to_string(), degenerate_ending(3)] {
+            assert!(!ending.contains("issue"), "{ending}");
+        }
     }
 
     #[tokio::test]

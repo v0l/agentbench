@@ -3702,7 +3702,7 @@ mod tests {
             assert!(!items.is_empty() && items.iter().all(|i| matches!(i, Item::Notice(_))), "{what}: {items:?} for {text}");
         };
         only_notice("restart", &restart_note(1_000_000));
-        only_notice("context", &agent_native::ctx::context_notice(70));
+        only_notice("context", &agent_native::ctx::context_notice(70, true));
         only_notice("context stop", &agent_native::ctx::context_stop_notice(90));
         only_notice("media", &agent_native::native::media_note());
         only_notice("todo", crate::ledger::TODO_CONTINUE);
@@ -4048,7 +4048,7 @@ mod tests {
             false
         }
         async fn run(&self, _turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
-            io.emit(Event::Notice(crate::agent::ctx::context_notice(60)));
+            io.emit(Event::Notice(crate::agent::ctx::context_notice(60, true)));
             io.emit(Event::NeedsFreshSession);
             io.emit(Event::Text { delta: crate::agent::ctx::context_stop_ending() });
             Ok(())
