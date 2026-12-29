@@ -11,7 +11,7 @@ use std::time::Duration;
 fn session() -> agentbench_core::SessionId {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0xaa);
     thread_local!(static MINE: u64 = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    MINE.with(|n| format!("00000000-0000-4000-8000-{n:012x}").parse().unwrap())
+    MINE.with(|n| format!("00000000-0000-4000-8000-{:012x}", u64::from(std::process::id()) << 16 | n).parse().unwrap())
 }
 
 #[cfg(target_os = "linux")]
