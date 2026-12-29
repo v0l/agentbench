@@ -2127,13 +2127,14 @@ impl<'a> Log<'a> {
         self.messages.push(message);
     }
 
-    fn strip_pictures(&mut self) -> bool {
+    fn strip_pictures(&mut self, reason: &str) -> bool {
+        let note = agentbench_core::picture_refused(reason);
         let removed = self
             .messages
             .iter_mut()
-            .fold(false, |any, m| agentbench_core::remove_pictures(m) | any);
+            .fold(false, |any, m| agentbench_core::remove_pictures(m, &note) | any);
         if removed {
-            self.io.emit(Event::PicturesRemoved);
+            self.io.emit(Event::PicturesRemoved(note));
         }
         removed
     }
@@ -2406,7 +2407,7 @@ impl Agent for Native {
         let upto = crate::fold::head_len(&raw) + folded + covers;
         let mut ask = crate::fold::apply(&raw[..upto], &sections);
         ask.iter_mut().for_each(|m| {
-            agentbench_core::remove_pictures(m);
+            agentbench_core::remove_pictures(m, agentbench_core::PICTURE_LEFT_OUT);
         });
         ask.push(json!({ "role": "user", "content": crate::fold::FOLD_PROMPT }));
         let reply = complete(&model, session, &ask, &json!([]), self.patience, &self.pace, &Quiet(stop)).await?;
@@ -2552,7 +2553,7 @@ impl Agent for Native {
             let reply = loop {
                 match complete(&model, turn.context.session, &messages, &tools, self.patience, &self.pace, io).await {
                     Ok(reply) => break reply,
-                    Err(e) if refused_picture(&e) && messages.strip_pictures() => {
+                    Err(e) if refused_picture(&e) && messages.strip_pictures(&e) => {
                         io.emit(Event::Warning(format!(
                             "the model server refused a picture; removed it and sending the request again: {e}"
                         )));
@@ -3081,7 +3082,7 @@ async fn roll(
     let cut = tail_start(messages, window).unwrap_or(messages.len());
     let mut ask: Vec<Value> = messages[..cut].to_vec();
     ask.iter_mut().for_each(|m| {
-        agentbench_core::remove_pictures(m);
+        agentbench_core::remove_pictures(m, agentbench_core::PICTURE_LEFT_OUT);
     });
     ask.push(json!({ "role": "user", "content": ROLLING_PROMPT }));
     let reply = complete(model, session, &ask, &json!([]), patience, pace, &Silent(io)).await?;
@@ -6619,9 +6620,9 @@ for line in sys.stdin:
         for e in io.events() {
             match e {
                 Event::Sent(messages) => rows.push(Entry::Wire { messages }),
-                Event::PicturesRemoved => {
+                Event::PicturesRemoved(note) => {
                     rows.iter_mut().for_each(|r| {
-                        agentbench_core::remove_pictures_from(r);
+                        agentbench_core::remove_pictures_from(r, &note);
                     });
                 }
                 Event::Trimmed(trims) => {
@@ -6841,6 +6842,7 @@ for line in sys.stdin:
         let (refused, retry) = (asked.recv().unwrap(), asked.recv().unwrap());
         assert!(refused.to_string().contains("image_url"));
         assert!(!retry.to_string().contains("image_url"));
+        assert!(retry.to_string().contains("the model server refused it: ") && retry.to_string().contains("image dimensions exceed max allowed size"), "{retry}");
         let rows = stored(&first);
         let second = TestIo::new(Arc::new(FakeApi));
         native.run(&turn("more", &[], &rows), &second).await.unwrap();

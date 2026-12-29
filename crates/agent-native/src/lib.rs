@@ -149,7 +149,7 @@ pub enum Event {
     Unavailable,
     NeedsFreshSession,
     RouteMisbehaving(String),
-    PicturesRemoved,
+    PicturesRemoved(String),
     Trimmed(Vec<agentbench_core::Trim>),
     Diagnostics { text: String, broken: Vec<String> },
     Sent(Vec<agentbench_core::Sent>),

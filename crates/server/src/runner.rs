@@ -3054,8 +3054,8 @@ impl Sink {
         self.runner.digest(self.session, |d| d.urgent)
     }
 
-    fn pictures_removed(&self) {
-        self.rewrite(agentbench_core::remove_pictures_from);
+    fn pictures_removed(&self, note: &str) {
+        self.rewrite(|entry| agentbench_core::remove_pictures_from(entry, note));
     }
 
     fn trimmed(&self, trims: &[agentbench_core::Trim]) {
@@ -3538,7 +3538,7 @@ impl Io for Sink {
                 }
                 self.entry(Entry::Warning { text });
             }
-            Event::PicturesRemoved => self.pictures_removed(),
+            Event::PicturesRemoved(note) => self.pictures_removed(&note),
             Event::Trimmed(trims) => self.trimmed(&trims),
             Event::Diagnostics { text, broken } => {
                 self.entry(Entry::Diagnostics { text, broken });
@@ -6086,7 +6086,7 @@ mod tests {
                 ]}),
                 said: agentbench_core::Said::Plain,
             }]));
-            io.emit(Event::PicturesRemoved);
+            io.emit(Event::PicturesRemoved(agentbench_core::picture_refused("bad image")));
             io.emit(Event::Warning("retrying in 2s (1/3)".into()));
             io.emit(Event::Done);
             Ok(())

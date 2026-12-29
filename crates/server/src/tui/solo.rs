@@ -323,7 +323,7 @@ impl Io for Sink {
             Event::Error(text) => {
                 chat.entry(Entry::Error { text });
             }
-            Event::PicturesRemoved => chat.rewrite(agentbench_core::remove_pictures_from),
+            Event::PicturesRemoved(note) => chat.rewrite(|entry| agentbench_core::remove_pictures_from(entry, &note)),
             Event::Trimmed(trims) => {
                 chat.rewrite(|entry| agentbench_core::apply_trims_to(entry, &trims))
             }

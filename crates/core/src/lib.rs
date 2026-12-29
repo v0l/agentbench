@@ -1755,21 +1755,25 @@ pub enum Said {
     Kept,
 }
 
-pub const PICTURE_REMOVED: &str = "(picture removed: the model server refused it)";
+pub const PICTURE_LEFT_OUT: &str = "(picture left out of this summary request)";
 
-pub fn remove_pictures(message: &mut Value) -> bool {
+pub fn picture_refused(reason: &str) -> String {
+    format!("(picture removed: the model server refused it: {reason})")
+}
+
+pub fn remove_pictures(message: &mut Value, note: &str) -> bool {
     let mut removed = false;
     let Some(parts) = message["content"].as_array_mut() else { return false };
     for part in parts.iter_mut().filter(|p| p["type"] == "image_url") {
-        *part = serde_json::json!({ "type": "text", "text": PICTURE_REMOVED });
+        *part = serde_json::json!({ "type": "text", "text": note });
         removed = true;
     }
     removed
 }
 
-pub fn remove_pictures_from(entry: &mut Entry) -> bool {
+pub fn remove_pictures_from(entry: &mut Entry, note: &str) -> bool {
     let Entry::Wire { messages } = entry else { return false };
-    messages.iter_mut().fold(false, |any, s| remove_pictures(&mut s.message) | any)
+    messages.iter_mut().fold(false, |any, s| remove_pictures(&mut s.message, note) | any)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
