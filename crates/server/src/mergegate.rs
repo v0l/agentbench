@@ -12,6 +12,7 @@ const MINUTES_SETTING: &str = "merge_gate_minutes";
 const SETUP_SETTING_PREFIX: &str = "merge_gate_setup/";
 const DEFAULT_MINUTES: u64 = 60;
 const TAIL_LINES: usize = 40;
+const UNREACHABLE: [&str; 4] = ["PoolTimedOut", "pool timed out while waiting", "Connection refused", "ECONNREFUSED"];
 
 static RUNNING: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
@@ -285,6 +286,10 @@ fn alone(part: &str, head: &str, test: &Failed) -> String {
     }
 }
 
+fn unreachable(text: &str) -> bool {
+    UNREACHABLE.iter().any(|said| text.contains(said))
+}
+
 fn passed(text: &str, test: &Failed) -> bool {
     text.lines().map(str::trim).any(|l| l.contains(&test.name) && (l.starts_with("PASS [") || l.ends_with("... ok")))
 }
@@ -365,22 +370,36 @@ impl Run<'_> {
             for test in tests {
                 match self.shell(&script(&test), &self.log.with_extension("alone.log"), &env) {
                     Ok((status, text)) if status.success() && passed(&text, &test) => ran.flaky.push(test.to_string()),
-                    _ => failing.push(test),
+                    Ok((_, text)) => failing.push((test, unreachable(&text))),
+                    Err(_) => failing.push((test, false)),
                 }
             }
             let mut real = Vec::new();
+            let all_unreachable = failing.iter().all(|(_, cut_off)| *cut_off);
+            let mut base_unreachable = Vec::new();
+            let old_before = ran.old.len();
             if !failing.is_empty() {
                 let tree = crate::git::TempTree::detached(self.main, self.base).inspect_err(|e| tracing::warn!("merge gate: no tree of {}: {e}", self.base));
-                for test in failing {
+                for (test, _) in failing {
                     let there = tree.as_ref().is_ok_and(|t| {
                         let base = Run { dir: &t.path, ..*self };
-                        matches!(base.shell(&script(&test), &self.log.with_extension("base.log"), &env), Ok((status, text)) if !status.success() && !broke_outside_a_test(&text) && failed_tests(&text).contains(&test))
+                        let Ok((status, text)) = base.shell(&script(&test), &self.log.with_extension("base.log"), &env) else { return false };
+                        let failed = !status.success() && !broke_outside_a_test(&text) && failed_tests(&text).contains(&test);
+                        if failed && unreachable(&text) {
+                            base_unreachable.push(test.to_string());
+                        }
+                        failed
                     });
                     let list = if there { &mut ran.old } else { &mut real };
                     if !list.contains(&test.to_string()) {
                         list.push(test.to_string());
                     }
                 }
+            }
+            if all_unreachable && !base_unreachable.is_empty() {
+                ran.old.truncate(old_before);
+                ran.setup_failed = Some(format!("the test database or service is unreachable, also on the default branch: {}\n{red}", base_unreachable.join(", ")));
+                return ran;
             }
             if !real.is_empty() {
                 let mut why = format!("real, failed alone too: {}", real.join(", "));
