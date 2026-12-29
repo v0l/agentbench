@@ -296,17 +296,76 @@ fn values(args: &Value, tool: &str, name: &str) -> Vec<String> {
     vec![field(args, name)]
 }
 
+fn scratch(path: &str, inside: bool) -> bool {
+    if path.contains("..") {
+        return false;
+    }
+    let named = ["$TMPDIR", "${TMPDIR}", "/tmp", "/dev"]
+        .iter()
+        .any(|p| path.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')));
+    named || path.contains("/.cache/agentbench/tmp/") || (inside && !path.starts_with(['/', '~', '$', '-']))
+}
+
+fn without_scratch_writes(command: &str) -> String {
+    let Ok(tokens) = brush_parser::tokenize_str(command) else {
+        return command.to_string();
+    };
+    let mut drop = vec![false; command.len()];
+    let mut inside = false;
+    let mut outer = Vec::new();
+    let mut name: Option<String> = None;
+    let mut redirect: Option<(&str, usize)> = None;
+    for token in &tokens {
+        let span = token.location();
+        let (start, end) = (span.start.byte_offset, span.end.byte_offset);
+        let text = token.to_str();
+        if let brush_parser::Token::Operator(..) = token {
+            redirect = None;
+            match text {
+                ">" | ">>" | ">|" | "&>" | "&>>" | ">&" => redirect = Some((text, start)),
+                "(" => outer.push(inside),
+                ")" => inside = outer.pop().unwrap_or(false),
+                _ => {}
+            }
+            if matches!(text, ";" | "&&" | "||" | "&" | "|" | "\n" | "(" | ")") {
+                name = None;
+            }
+            continue;
+        }
+        let word: String = text.chars().filter(|c| !matches!(c, '"' | '\'')).collect();
+        let target = redirect.take();
+        let from = match (target, name.as_deref()) {
+            (Some((_, from)), _) => Some(from),
+            (None, Some("tee")) if !word.starts_with('-') => Some(start),
+            _ => None,
+        };
+        if let Some(from) = from {
+            if scratch(&word, inside) {
+                drop.iter_mut().take(end).skip(from).for_each(|d| *d = true);
+            }
+        } else if name.as_deref() == Some("cd") {
+            inside = scratch(&word, inside);
+        } else if name.is_none() && !word.contains('=') && !matches!(word.as_str(), "then" | "do" | "else" | "{" | "!") {
+            name = Some(word);
+        }
+    }
+    command.char_indices().filter(|(i, _)| !drop.get(*i).is_some_and(|d| *d)).map(|(_, c)| c).collect()
+}
+
 pub fn matches(rules: &Rules, tool: &str, args: &Value) -> Option<Hit> {
     rules.rules.iter().find_map(|r| {
         if !r.tools.iter().any(|t| t == tool) {
             return None;
         }
         let pattern = regex::Regex::new(&r.pattern).ok()?;
-        let text: Vec<String> = if r.fields.is_empty() {
+        let mut text: Vec<String> = if r.fields.is_empty() {
             vec![args.to_string()]
         } else {
             r.fields.iter().flat_map(|f| values(args, tool, f)).collect()
         };
+        if r.id == "no-bash-file-edits" {
+            text = text.iter().map(|t| without_scratch_writes(t)).collect();
+        }
         if !text.iter().any(|t| pattern.is_match(t)) {
             return None;
         }
@@ -354,6 +413,35 @@ mod tests {
         for cmd in ["cat /tmp/x.json > fixtures/a.json", "python3 -c \"open('a.json','w').write('x')\""] {
             let hit = matches(&all, "bash", &json!({"command": cmd})).expect(cmd);
             assert!(hit.refusal().contains("save_file from= to="), "{}", hit.refusal());
+        }
+    }
+
+    #[test]
+    fn scratch_output_is_not_a_file_edit() {
+        for cmd in [
+            "cd $TMPDIR/d && echo $TMPDIR && jq -R . ref > q.jsonl; jq -n . > corpus.json; wc -c corpus.json",
+            "cd $TMPDIR/d && jq -n --slurpfile t ev.jsonl '($t|unique_by(.id)) as $t | {at:1}' > corpus.json",
+            "cd \"$TMPDIR/d\"; (set -a; . ~/env; newsbench fetch 2>err.log > before.json); echo rc=$?",
+            "echo hi > $TMPDIR/a.json",
+            "echo hi > \"${TMPDIR}/a.json\"",
+            "cat > /tmp/a.py <<'EOF'\nx\nEOF",
+            "cd /tmp/x\necho é | tee out.json",
+            "cd /tmp/x && echo ééééé > a.json",
+        ] {
+            assert_eq!(id("bash", json!({"command": cmd})), None, "{cmd}");
+        }
+        for cmd in [
+            "echo hi > src/a.rs",
+            "cd $TMPDIR && cd ~/git/x && jq . a > a.json",
+            "(cd $TMPDIR && ls); jq . a > a.json",
+            "cd $TMPDIR; cd -; jq . a > a.json",
+            "cd $TMPDIR; echo x > ../a.json",
+            "cd $TMPDIR; echo x > ~/a.json",
+            "echo cd $TMPDIR; echo x > a.json",
+            "echo x > $TMPDIR/a.json; echo y > b.json",
+            "echo x | tee b.json",
+        ] {
+            assert_eq!(id("bash", json!({"command": cmd})).as_deref(), Some("no-bash-file-edits"), "{cmd}");
         }
     }
 
