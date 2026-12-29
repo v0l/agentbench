@@ -11,6 +11,7 @@ bin=$1
 [ -d "$bin" ] && bin=$bin/agentbench-server
 [ -x "$bin" ] || { echo "FAIL: $bin is not an executable" >&2; exit 2; }
 command -v pgrep >/dev/null || { echo "FAIL: pgrep is needed" >&2; exit 2; }
+command -v sqlite3 >/dev/null || { echo "FAIL: sqlite3 is needed" >&2; exit 2; }
 
 LIVE_PORT=${AGENTBENCH_LIVE_PORT:-7420}
 LIMIT=${AGENTBENCH_CHECK_LIMIT:-3}
@@ -68,7 +69,7 @@ start_server() {
 }
 
 token_of() {
-  clean_env "$work" "$bin" --home "$1" token | tail -n 1
+  sqlite3 -cmd '.timeout 5000' "$1/agentbench.db" "select value from settings where key='token'"
 }
 
 request() {
@@ -127,13 +128,11 @@ echo "== 2. a copy of the live store =="
 live_db=$LIVE_HOME/agentbench.db
 if [ ! -f "$live_db" ]; then
   echo "skip: no live store at $live_db"
-elif ! command -v sqlite3 >/dev/null; then
-  echo "FAIL: sqlite3 is needed to copy the live store safely"
-  failed=1
 else
   copy=$work/copy
   mkdir -p "$copy"
-  if sqlite3 "file:$live_db?mode=ro" ".backup '$copy/agentbench.db'"; then
+  if sqlite3 "file:$live_db?mode=ro" ".backup '$copy/agentbench.db'" &&
+    sqlite3 "$copy/agentbench.db" "insert or replace into settings(key,value) values('token',lower(hex(randomblob(24))))"; then
     for f in agentbench.toml; do [ -f "$LIVE_HOME/$f" ] && cp "$LIVE_HOME/$f" "$copy/$f"; done
     port=$(free_port) || { echo "FAIL: no free port"; exit 1; }
     if start_server "$copy" "$port" "$work/copy.log"; then

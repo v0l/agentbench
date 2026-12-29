@@ -136,6 +136,37 @@ fn the_no_resume_env_disables_agents_on_any_store() {
 }
 
 #[test]
+fn the_install_check_passes_when_run_from_an_agent_session() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("live");
+    let first = start(dir.path(), &live, &[]);
+    let live_token = first.token.clone();
+    stop(first);
+
+    let binary = dir.path().join("agentbench-server");
+    std::fs::write(&binary, format!("#!/bin/sh\nAGENTBENCH_SESSION=worker AGENTBENCH_WORKERS_SLICE=agentbenchtest exec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_agentbench-server"))).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new("bash")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-check.sh"))
+        .arg(&binary)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", dir.path())
+        .env("AGENTBENCH_HOME", &live)
+        .env("AGENTBENCH_CHECK_LIMIT", "60")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(said.contains("ok   [fresh] GET /api/overview"), "{said}");
+    assert!(said.contains("ok   [copy] GET /api/overview"), "{said}");
+
+    let after = command(dir.path(), &live, &[]).arg("token").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&after.stdout).trim(), live_token, "the live store keeps its token");
+}
+
+#[test]
 fn the_install_check_starts_every_server_with_agents_disabled() {
     let script = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-check.sh")).unwrap();
     let env_line = script.lines().find(|l| l.trim_start().trim_start_matches("exec ").starts_with("env -i")).expect("the clean env line");
