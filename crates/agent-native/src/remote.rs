@@ -770,6 +770,10 @@ async fn serve_git(home: &str, root: &str, args: Vec<String>, tail: Vec<u8>, raw
         let said = crate::node_deps::serve(Path::new(home), &args[1..], spool.as_ref().map(|f| f.path())).await?;
         return Ok((said, Vec::new()));
     }
+    let removed = match args.as_slice() {
+        [a, b, .., dir] if a == "worktree" && b == "remove" => std::fs::canonicalize(Path::new(root).join(dir)).ok(),
+        _ => None,
+    };
     let spooled = spool.as_ref().map(|f| f.path().to_string_lossy().into_owned()).unwrap_or_default();
     let mut cmd = tokio::process::Command::new("git");
     if !root.is_empty() {
@@ -780,6 +784,9 @@ async fn serve_git(home: &str, root: &str, args: Vec<String>, tail: Vec<u8>, raw
     cmd.env("GIT_TERMINAL_PROMPT", "0").env("GPG_TTY", "").env("GIT_ALLOW_PROTOCOL", "file:git:http:https:ssh").stdin(std::process::Stdio::null());
     let out = cmd.output().await.map_err(|e| format!("could not run git: {e}"))?;
     if out.status.success() {
+        if let Some(dir) = removed {
+            agent_core::leftovers::stop_in_dir(&dir);
+        }
         if raw {
             Ok((String::new(), out.stdout))
         } else {
@@ -1392,6 +1399,29 @@ mod tests {
         let mut env = vec![("AGENTBENCH_BIN".to_string(), "/primary/only/agentbench".to_string())];
         crate::set_own_bin(&mut env);
         assert_eq!(env, vec![("AGENTBENCH_BIN".to_string(), agent_core::program::running().to_string_lossy().into_owned())]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_node_removing_a_worktree_stops_the_agent_processes_working_in_it() {
+        let d = tempfile::tempdir().unwrap();
+        let main = d.path().join("r");
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&main).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).status().unwrap().success());
+        std::fs::create_dir(&main).unwrap();
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&["worktree", "add", "-q", "-b", "served", "../wt"]);
+        let mut inside = std::process::Command::new("sleep").arg("600").current_dir(d.path().join("wt")).env("AGENTBENCH_SESSION", "gone").spawn().unwrap();
+        let tree = d.path().join("wt").to_string_lossy().into_owned();
+        let args = vec!["worktree".into(), "remove".into(), tree];
+        let said = serve_git(&d.path().to_string_lossy(), &main.to_string_lossy(), args, Vec::new(), false).await;
+        let stopped = agent_core::testing::polls().into_iter().any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            inside.try_wait().unwrap().is_some()
+        });
+        let _ = (inside.kill(), inside.wait());
+        said.unwrap();
+        assert!(stopped, "the server started in the removed worktree is stopped");
     }
 
     #[test]

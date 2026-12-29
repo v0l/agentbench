@@ -90,6 +90,7 @@ pub fn sweep(store: &Store, s: &Sweep) -> Swept {
             out.pruned.extend(listed_gone.into_iter().map(|p| (project.id, p)));
         }
         for w in &gone {
+            agent_core::leftovers::stop_in_dir(Path::new(&w.path));
             let users: Vec<&Session> = sessions.iter().filter(|o| o.worktree_id == w.id).collect();
             if users.iter().all(|o| !(s.running)(o.id) && o.parent.is_some() && !(s.worked)(o.id)) {
                 out.ended.extend(users.iter().map(|o| o.id));

@@ -105,6 +105,37 @@ pub fn find(procs: &[Proc], root: &str, closed: &HashSet<String>, tree_roots: &[
     out
 }
 
+pub fn in_dir(procs: &[Proc], root: &str, dir: &str) -> Vec<Leftover> {
+    let inside = |cwd: &str| {
+        let cwd = deleted_dir(cwd).unwrap_or(cwd);
+        cwd.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    procs
+        .iter()
+        .filter(|p| p.env_session.is_some() || in_worker_slice(&p.cgroup, root))
+        .filter(|p| p.cwd.as_deref().is_some_and(inside))
+        .map(|p| Leftover { pid: p.pid, session: p.env_session.clone().unwrap_or_default(), cpu_secs: p.cpu_secs, age_secs: p.age_secs })
+        .collect()
+}
+
+pub fn stop_in_dir(dir: &std::path::Path) -> usize {
+    let found = in_dir(&read_procs(), crate::cap::root_slice(), &dir.to_string_lossy());
+    kill(found.iter().map(|l| l.pid));
+    if !found.is_empty() {
+        tracing::info!(dir = %dir.display(), pids = ?found.iter().map(|l| l.pid).collect::<Vec<_>>(), "stopped processes of a removed worktree");
+    }
+    found.len()
+}
+
+fn kill(pids: impl Iterator<Item = u32>) {
+    #[cfg(unix)]
+    for pid in pids {
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
+    #[cfg(not(unix))]
+    pids.for_each(drop);
+}
+
 pub fn cores(found: &[Leftover]) -> f64 {
     found.iter().map(|l| if l.age_secs > 0.0 { l.cpu_secs / l.age_secs } else { 0.0 }).sum()
 }
@@ -230,10 +261,7 @@ pub fn stop(procs: &[Proc], found: &[Leftover], root: &str) -> usize {
     for u in &units {
         systemctl_stop(u);
     }
-    #[cfg(unix)]
-    for pid in &pids {
-        unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
-    }
+    kill(pids.iter().copied());
     pids.len()
 }
 
@@ -284,6 +312,26 @@ mod tests {
         for outside in ["", "/user.slice/agentbench.service", "/user.slice/other-abc.slice/app.scope", "/user.slice/agentbench-workers.slice"] {
             assert!(!in_worker_slice(outside, root), "{outside}");
         }
+    }
+
+    #[test]
+    fn a_removed_worktree_takes_the_agent_processes_working_in_it() {
+        let slice = "/u/w.slice/w-live.slice/x.scope";
+        let env = |mut p: Proc| {
+            p.env_session = Some("abc".into());
+            p
+        };
+        let procs = vec![
+            proc(1, slice, Some("/w/gone (deleted)")),
+            proc(2, slice, Some("/w/gone/packages/app (deleted)")),
+            env(proc(3, "/u/agentbench.service", Some("/w/gone/packages/app"))),
+            proc(4, "/u/session-2.scope", Some("/w/gone (deleted)")),
+            proc(5, slice, Some("/w/gone2")),
+            env(proc(6, slice, Some("/w"))),
+            env(proc(7, slice, None)),
+        ];
+        let pids: Vec<u32> = in_dir(&procs, "w", "/w/gone").iter().map(|l| l.pid).collect();
+        assert_eq!(pids, vec![1, 2, 3]);
     }
 
     #[test]
