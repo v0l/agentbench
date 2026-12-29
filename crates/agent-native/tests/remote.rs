@@ -9,7 +9,23 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn session() -> agentbench_core::SessionId {
-    "00000000-0000-4000-8000-0000000000aa".parse().unwrap()
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0xaa);
+    thread_local!(static MINE: u64 = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    MINE.with(|n| format!("00000000-0000-4000-8000-{n:012x}").parse().unwrap())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn ending_a_session_on_a_node_stops_the_processes_it_left() {
+    let id = "00000000-0000-4000-8000-00000000dead";
+    let mut left = std::process::Command::new("sleep").arg("600").env("AGENTBENCH_SESSION", id).spawn().unwrap();
+    node().end(id.parse().unwrap()).await;
+    let stopped = agent_core::testing::polls().into_iter().any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        left.try_wait().unwrap().is_some()
+    });
+    let _ = (left.kill(), left.wait());
+    assert!(stopped, "the server the session left running is stopped");
 }
 
 fn pin_primary_identity() {

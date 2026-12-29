@@ -343,6 +343,15 @@ fn create_worktree(
 pub const NOT_REMOVED_NOTE: &str = "AGENTBENCH-NOT-REMOVED.txt";
 
 pub fn remove_worktree(main: &Path, path: &Path, force: bool) -> Result<(), String> {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let removed = delete_worktree(main, path, force);
+    if removed.is_ok() || path.join(NOT_REMOVED_NOTE).exists() {
+        agent_core::leftovers::stop_in_dir(&real);
+    }
+    removed
+}
+
+fn delete_worktree(main: &Path, path: &Path, force: bool) -> Result<(), String> {
     let target = path.to_string_lossy().into_owned();
     let mut args = vec!["worktree", "remove"];
     if force {
@@ -1319,6 +1328,27 @@ mod tests {
         assert!(branch_exists(&main, "fix-login"), "the branch outlives its worktree");
         let again = add_worktree(&main, "fix-login", None).unwrap();
         assert!(again.is_dir(), "an existing branch can be checked out again");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn removing_a_worktree_stops_the_agent_processes_working_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("r");
+        testing::repo(&main);
+        let wt = add_worktree(&main, "served", None).unwrap();
+        std::fs::create_dir(wt.join("app")).unwrap();
+        let serve = |cwd: &Path| std::process::Command::new("sleep").arg("600").current_dir(cwd).env("AGENTBENCH_SESSION", "gone").spawn().unwrap();
+        let (mut inside, mut outside) = (serve(&wt.join("app")), serve(&main));
+        remove_worktree(&main, &wt, true).unwrap();
+        let stopped = agent_core::testing::polls().into_iter().any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            inside.try_wait().unwrap().is_some()
+        });
+        let untouched = outside.try_wait().unwrap().is_none();
+        let _ = (inside.kill(), inside.wait(), outside.kill(), outside.wait());
+        assert!(stopped, "the server started in the removed worktree is stopped");
+        assert!(untouched, "a process outside it keeps running");
     }
 
     #[cfg(unix)]
