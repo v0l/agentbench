@@ -74,6 +74,10 @@ fn started(store: &Store, session: SessionId, input: &serde_json::Value) -> Opti
     }
     let session = store.session(session).ok()?;
     let tree = store.worktree(session.worktree_id).ok().filter(|t| t.node == 0)?;
+    let shell_keeps_its_folder = session.agent != "native";
+    if shell_keeps_its_folder && !command.trim_start().strip_prefix("cd ").is_some_and(|to| to.trim_start().starts_with(&tree.path)) {
+        return None;
+    }
     let hash = clean_tree(Path::new(&tree.path))?;
     Some(Started { project: session.project_id, command: normalized(command, &tree.path), tree: hash, path: tree.path })
 }
@@ -101,7 +105,7 @@ pub fn tool_ended(store: &Store, session: SessionId, call: &str, name: &str, inp
             return;
         }
         let summed = output.lines().map(str::trim_start).any(|l| l.starts_with("test result: ok") || l.starts_with("Summary ["));
-        Some(run).filter(|_| !error && summed)
+        (!error && summed).then_some(run)
     };
     let Some(run) = run.filter(|_| !crate::finish::is_red(output)) else { return };
     if clean_tree(Path::new(&run.path)).as_ref() != Some(&run.tree) {

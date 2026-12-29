@@ -82,6 +82,17 @@ fn a_background_run_counts_once_its_job_exits_cleanly() {
 }
 
 #[test]
+fn a_shell_that_keeps_its_folder_counts_only_when_the_command_names_the_worktree() {
+    let mut f = fixture();
+    let tree = f.store.session(f.session).unwrap().worktree_id;
+    f.session = f.store.add_session(tree, "claude", "t", None, None).unwrap().id;
+    f.ran("cargo test", OK, false);
+    assert!(!f.reused());
+    f.ran(&format!("cd {} && cargo test", f.repo.display()), OK, false);
+    assert!(f.reused());
+}
+
+#[test]
 fn a_moved_main_runs_again_until_the_worker_merges_it() {
     let f = fixture();
     f.ran("cargo test", OK, false);
