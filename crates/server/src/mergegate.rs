@@ -83,6 +83,12 @@ pub fn check(store: &Store, merge: &Merge, command: &str) -> Result<Gate, String
         store.set_setting(&key, "").map_err(|e| e.0)?;
         return Ok(Gate::Red(why));
     }
+    if let Some(tree) = crate::gatepass::reusable(store, merge.project.id, merge.main, &base, merge.source, command) {
+        let text = format!("merge gate: reused the passed run on tree {tree} for {}, tests not run again", merge.branch);
+        tracing::info!("{text}");
+        store.log_autopilot(Some(merge.project.id), None, &text).map_err(|e| e.0)?;
+        return Ok(Gate::Green(Vec::new()));
+    }
     if !running().insert(merge.main.to_path_buf()) {
         return Ok(Gate::Running(format!("the whole test run for {} waits its turn", merge.branch)));
     }
@@ -177,7 +183,7 @@ fn file_once(store: &Store, project: Id, names: &[String], base: &str) -> Result
     store.add_issue(&new).map(|_| ()).map_err(|e| e.0)
 }
 
-fn narrowed(tree: &Path, base: &str, command: &str) -> String {
+pub(crate) fn narrowed(tree: &Path, base: &str, command: &str) -> String {
     if !crate::gatescope::applies(tree, command) {
         return command.to_string();
     }

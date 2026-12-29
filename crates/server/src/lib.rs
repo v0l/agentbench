@@ -16,6 +16,7 @@ pub mod devices;
 pub mod finish;
 pub mod gatescope;
 pub mod sccache;
+pub mod gatepass;
 pub mod mergegate;
 pub mod git;
 pub mod gitfs;

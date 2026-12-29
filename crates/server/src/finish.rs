@@ -628,7 +628,7 @@ fn outside_any_repo(path: &str) -> bool {
     path.is_absolute() && known_here && !path.ancestors().any(|a| a.join(".git").exists())
 }
 
-fn is_red(output: &str) -> bool {
+pub(crate) fn is_red(output: &str) -> bool {
     output.contains("test result: FAILED") || output.contains("error: test failed") || output.lines().any(|l| l.trim_start().starts_with("error[") || l.trim_end().ends_with("FAILED") || is_red_nextest_summary(l) || is_red_js_summary(l))
 }
 
