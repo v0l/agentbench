@@ -478,6 +478,24 @@ fn a_bug_fix_needs_the_same_test_red_then_green() {
     assert!(matches!(evaluate(&i).red_then_green, Check::NotRequired(_)));
 }
 
+#[test]
+fn playwright_and_other_js_runs_count_as_red_then_green() {
+    let red = "  4 failed\n    [chromium] › e2e/relay.e2e.ts:3:1 › relay\n  11 passed (30.1s)";
+    let green = "  15 passed (28.0s)";
+    let cases = [
+        ("bun run test:e2e -c pw-tmp.config.ts -g relay --reporter=dot", red, green, true),
+        ("cd packages/app && bunx playwright test -g relay 2>&1 | tail -20", red, green, false),
+        ("bunx vitest run src/a.test.ts 2>&1 | tail -5", "      Tests  1 failed | 2 passed (3)", "      Tests  3 passed (3)", false),
+        ("npx jest a.test.ts | tail -5", "Tests:       1 failed, 2 passed, 3 total", "Tests:       3 passed, 3 total", false),
+    ];
+    for (command, red, green, error) in cases {
+        let runs = runs_from(vec![bash(command, red, error), bash(command, green, false)]);
+        assert!(bug_fix_check(&runs).missing().is_none(), "{command}: {:?}", bug_fix_check(&runs));
+        let never_green = runs_from(vec![bash(command, red, error), bash(command, red, error)]);
+        assert!(bug_fix_check(&never_green).missing().is_some(), "{command}");
+    }
+}
+
 const NEXTEST: &str = "cargo nextest run -p tv-store --test guard";
 const NEXTEST_RED: &str = "        FAIL [   0.010s] (1/2) tv-store::guard marks_root\n     Summary [   0.020s] 2 tests run: 1 passed, 1 failed, 0 skipped";
 const NEXTEST_GREEN: &str = "        PASS [   0.010s] (2/2) tv-store::guard marks_root\n     Summary [   0.020s] 2 tests run: 2 passed, 0 skipped";

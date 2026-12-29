@@ -334,17 +334,40 @@ fn js_weight(prog: &str, args: &[&str]) -> Weight {
     let Some(sub) = args.first() else { return Weight::Other };
     let rest = &args[1..];
     match (prog, *sub) {
-        ("bun", "test") => {
-            let named = rest.iter().any(|a| is_source_file(a) || matches!(*a, "-t" | "--test-name-pattern"));
-            if named { Weight::Narrow } else { Weight::Broad }
-        }
+        (_, "x" | "exec" | "dlx") => js_runner_weight(rest),
+        (_, "test") if prog == "bun" => js_test_weight(rest),
         (_, "test") => Weight::Broad,
-        (_, "run") => match rest.first() {
-            Some(s) if matches!(*s, "test" | "build" | "check" | "lint" | "typecheck" | "tsc") => Weight::Broad,
+        (_, "run") => match rest.split_first() {
+            Some((s, more)) if s.starts_with("test:") => js_test_weight(more),
+            Some((&"test" | &"build" | &"check" | &"lint" | &"typecheck" | &"tsc", _)) => Weight::Broad,
             _ => Weight::Other,
         },
+        (_, s) if s.starts_with("test:") => js_test_weight(rest),
+        _ => js_runner_weight(args),
+    }
+}
+
+fn js_runner_weight(words: &[&str]) -> Weight {
+    let Some((first, rest)) = words.split_first() else { return Weight::Other };
+    match (base(first), rest.first()) {
+        ("playwright", Some(&"test")) => js_test_weight(&rest[1..]),
+        ("vitest" | "jest", _) => js_test_weight(rest.strip_prefix(&["run"]).unwrap_or(rest)),
         _ => Weight::Other,
     }
+}
+
+fn js_test_weight(args: &[&str]) -> Weight {
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        match a.split('=').next().unwrap_or(a) {
+            "-c" | "--config" if !a.contains('=') => _ = args.next(),
+            "-c" | "--config" => {}
+            "-t" | "-g" | "--grep" | "--testNamePattern" | "--test-name-pattern" => return Weight::Narrow,
+            _ if is_source_file(a) => return Weight::Narrow,
+            _ => {}
+        }
+    }
+    Weight::Broad
 }
 
 fn bare<'a, 'b>(words: &'b [&'a str]) -> &'b [&'a str] {
@@ -393,6 +416,7 @@ fn weight_of(words: &[&str]) -> Weight {
         "cargo" => cargo_weight(args),
         "rustfmt" => Weight::Narrow,
         "bun" | "npm" | "pnpm" | "yarn" => js_weight(prog, args),
+        "playwright" | "vitest" | "jest" => js_runner_weight(w),
         "tsc" => {
             if args.iter().any(|a| is_source_file(a)) { Weight::Narrow } else { Weight::Broad }
         }

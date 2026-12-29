@@ -52,6 +52,27 @@ const WRAPPED: [(&str, Weight); 10] = [
     (r#"if cargo check -p one 2>&1 | grep -q error; then echo bad; fi"#, Weight::Narrow),
 ];
 
+const JS_RUNNERS: [(&str, Weight); 12] = [
+    ("bun run test:e2e -c pw-tmp.config.ts -g relay --reporter=dot", Weight::Narrow),
+    ("bun run test:e2e", Weight::Broad),
+    ("yarn test:unit", Weight::Broad),
+    ("cd packages/app; bunx playwright test -c pw-tmp.config.ts -g \"added relay loads\" > $TMPDIR/e2e.log 2>&1", Weight::Narrow),
+    ("npx playwright test", Weight::Broad),
+    ("pnpm exec playwright test e2e/relay.e2e.ts", Weight::Narrow),
+    ("node_modules/.bin/playwright test --grep=relay", Weight::Narrow),
+    ("bunx vitest run src/a.test.ts", Weight::Narrow),
+    ("bun x vitest", Weight::Broad),
+    ("yarn jest -t relay", Weight::Narrow),
+    ("bunx playwright install chromium", Weight::Other),
+    ("bun run dev", Weight::Other),
+];
+
+#[test]
+fn js_test_runners_are_test_runs() {
+    let wrong: Vec<String> = JS_RUNNERS.iter().filter(|(c, want)| classify(c) != *want).map(|(c, want)| format!("{want:?} expected, got {:?}: {c}", classify(c))).collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 const VERBATIM: [(&str, Weight); 26] = [
     (r#"TMPDIR=$TMPDIR nice -n 19 $TMPDIR/gate.sh"#, Weight::Broad),
     (r#"$HOME/.agents/bin/gpu-run any --min-free 4000 -- cargo test -p a"#, Weight::Broad),

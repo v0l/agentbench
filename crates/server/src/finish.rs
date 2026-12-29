@@ -629,7 +629,16 @@ fn outside_any_repo(path: &str) -> bool {
 }
 
 fn is_red(output: &str) -> bool {
-    output.contains("test result: FAILED") || output.contains("error: test failed") || output.lines().any(|l| l.trim_start().starts_with("error[") || l.trim_end().ends_with("FAILED") || is_red_nextest_summary(l))
+    output.contains("test result: FAILED") || output.contains("error: test failed") || output.lines().any(|l| l.trim_start().starts_with("error[") || l.trim_end().ends_with("FAILED") || is_red_nextest_summary(l) || is_red_js_summary(l))
+}
+
+fn is_red_js_summary(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    let first = words.next().unwrap_or_default();
+    if matches!(first, "Tests" | "Tests:") {
+        return words.next().is_some_and(|n| n != "0" && n.parse::<u64>().is_ok()) && words.next().is_some_and(|w| w.trim_end_matches(',') == "failed");
+    }
+    first != "0" && first.parse::<u64>().is_ok() && matches!(words.next(), Some("failed" | "fail")) && words.next().is_none()
 }
 
 fn is_red_nextest_summary(line: &str) -> bool {
