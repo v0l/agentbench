@@ -7810,6 +7810,31 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_worker_the_supervisor_restarts_on_another_model_is_not_reported_as_user_driven() {
+        let r = rig(DONE);
+        let a = todo(&r, "a", 0, &[]);
+        let sid = started_by_boss(&r, a).await;
+        idle(&r, sid).await;
+        r.store.remove_worker(sid).unwrap();
+        r.ap.runner.shared_model().set(crate::agent::native::Model {
+            model: "code".into(),
+            low: crate::agent::native::Level { model: "code-low".into(), ..Default::default() },
+            ..Default::default()
+        });
+        let boss = r.boss.unwrap();
+        let tools = r.ap.runner.tools();
+        let id = sid.to_string();
+        tools.call("set_model", &serde_json::json!({"id": id, "model": "code-low"}), boss).unwrap();
+        tools.call("send_message", &serde_json::json!({"id": id, "text": "start again"}), boss).unwrap();
+        idle(&r, sid).await;
+        tell_user_driven_finish(&r.ap.runner, &r.store.session(sid).unwrap());
+        idle(&r, boss).await;
+        assert!(!user_driven(&r.store, &r.store.session(sid).unwrap()));
+        let notices: Vec<String> = said_to_boss(&r).into_iter().filter(|t| t.contains("(user driven)")).collect();
+        assert!(notices.is_empty(), "{notices:?}");
+    }
+
+    #[tokio::test]
     async fn a_session_without_a_worker_row_that_has_no_open_issue_or_is_a_worker_tells_nobody() {
         let r = rig(r#"read p; echo '{"text":"done"}'"#);
         let a = todo(&r, "a", 0, &[]);
