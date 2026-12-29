@@ -387,10 +387,10 @@ impl App {
             {
                 {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let (_, word) = status_look(s.status);
+                    let (_, word) = session_look(s);
                     lamp(
                         ui,
-                        word,
+                        &word,
                         s.status != SessionStatus::Stopped,
                         s.status == SessionStatus::Failed,
                     );
@@ -807,8 +807,8 @@ impl App {
             let key = ui.add(Key::new(if open { "v" } else { ">" }).outline(VALUE));
             key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "status"));
             toggle = key.clicked();
-            let (_, word) = status_look(s.status);
-            lamp(ui, word, s.status != SessionStatus::Stopped, s.status == SessionStatus::Failed);
+            let (_, word) = session_look(s);
+            lamp(ui, &word, s.status != SessionStatus::Stopped, s.status == SessionStatus::Failed);
             if supervisor {
                 self.talk_chip(ui);
             }

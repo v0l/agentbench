@@ -81,6 +81,15 @@ pub(super) fn grid_picker(ui: &mut Ui, grid: Grid) -> Option<Grid> {
     picked
 }
 
+pub(super) fn session_look(s: &Session) -> (egui::Color32, String) {
+    let (tint, word) = status_look(s.status);
+    match &s.merging {
+        Some(m) if m.phase == MergePhase::Failed => (FAULT, m.label(agentbench_core::now_ms())),
+        Some(m) => (TRACE, m.label(agentbench_core::now_ms())),
+        None => (tint, word.to_string()),
+    }
+}
+
 pub(super) fn status_look(status: SessionStatus) -> (egui::Color32, &'static str) {
     match status {
         SessionStatus::Running => (TRACE, "working"),
@@ -106,17 +115,25 @@ pub fn status_counts(sessions: &[Session]) -> Vec<(SessionStatus, usize)> {
         SessionStatus::Unknown,
     ]
     .into_iter()
-    .map(|st| (st, sessions.iter().filter(|s| s.status == st).count()))
+    .map(|st| (st, sessions.iter().filter(|s| s.status == st && !in_gate(s)).count()))
     .filter(|(_, n)| *n > 0)
     .collect()
 }
 
 /// A chip per status across every project, so the whole fleet reads at a glance.
+fn in_gate(s: &Session) -> bool {
+    s.merging.as_ref().is_some_and(|m| m.phase != MergePhase::Failed)
+}
+
 pub(super) fn status_badge(ui: &mut Ui, sessions: &[Session]) {
     let counts = status_counts(sessions);
-    if counts.is_empty() {
+    let merging = sessions.iter().filter(|s| in_gate(s)).count();
+    if counts.is_empty() && merging == 0 {
         chip(ui, "no agents", LEGEND, false);
         return;
+    }
+    if merging > 0 {
+        chip(ui, &format!("{merging} merging"), TRACE, true);
     }
     // Right to left, so add them reversed to read left to right.
     for (status, n) in counts.into_iter().rev() {

@@ -83,6 +83,7 @@ pub const SOURCES: &[&str] = &[
     "session",
     "ledger",
     "server",
+    "merge",
 ];
 
 pub const FIXED_NOTICES: &[(&str, &str)] = &[

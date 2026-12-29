@@ -388,9 +388,9 @@ impl App {
             }
             for s in mine.iter().take(12) {
                 let r = clickable(ui, ("project-chat", s.id), |ui| {
-                    let (tint, word) = status_look(s.status);
+                    let (tint, word) = session_look(s);
                     ui.horizontal_wrapped(|ui| {
-                        chip(ui, word, tint, s.status.busy());
+                        chip(ui, &word, tint, s.status.busy());
                         if s.stuck {
                             chip(ui, "stuck", FAULT, true);
                         }

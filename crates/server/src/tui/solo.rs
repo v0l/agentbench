@@ -176,6 +176,7 @@ impl Chat {
             verdict: None,
             node: String::new(),
             node_lost: false,
+            merging: None,
             stopped_by: None,
         }
     }

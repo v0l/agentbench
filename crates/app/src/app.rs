@@ -5,7 +5,7 @@ use agent_ui::form::{field, field_then, prose, secret};
 use crate::picker::ModelPicker;
 use crate::scan::Scan;
 use agentbench_core::{
-    Comment, Entry, Id, Issue, IssuePatch, IssueState, Lsp, LspHealth, Message, NewComment,
+    Comment, Entry, Id, Issue, IssuePatch, IssueState, Lsp, LspHealth, MergePhase, Message, NewComment,
     NewIssue, NewProject, NewSession, NewWorktree, Overview, Place, Project, ProjectPatch,
     Question, Session, SessionId, SessionStatus, Worktree,
 };
@@ -4896,10 +4896,7 @@ impl App {
                 READOUT,
                 format!("paused for quota until {}", agentbench_core::clock_hm(t)),
             ),
-            _ => {
-                let (tint, word) = status_look(s.status);
-                (tint, word.to_string())
-            }
+            _ => session_look(s),
         };
         let model = if s.usage.model.is_empty() {
             s.model.clone().unwrap_or_default()
@@ -5056,7 +5053,7 @@ impl App {
                         c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "off vision"));
                     }
                     for s in &mine {
-                        let (tint, word) = status_look(s.status);
+                        let (tint, word) = session_look(s);
                         let waiting = s.status == SessionStatus::Waiting;
                         let text = if waiting {
                             format!("? {} {word}", s.agent)
@@ -5921,6 +5918,7 @@ mod tests {
             parent: None,
             node: String::new(),
             node_lost: false,
+            merging: None,
             stopped_by: None,
         };
         let all = [

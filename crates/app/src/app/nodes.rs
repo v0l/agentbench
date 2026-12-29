@@ -394,7 +394,7 @@ fn node_card(
             ui.add_space(2.0);
             Line::new().legend("sessions").measured(sessions.len().to_string()).gap(8.0).size(10.0).show(ui);
             for s in sessions.iter().take(SHOWN_SESSIONS) {
-                let (dot, _) = if n.lost { (FAULT, "") } else { status_look(s.status) };
+                let (dot, _) = if n.lost { (FAULT, String::new()) } else { session_look(s) };
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("node session {}", s.title)));
                 if resp.hovered() {

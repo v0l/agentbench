@@ -1951,7 +1951,7 @@ impl Api for StoreApi {
                     .map(|x| {
                         let branch =
                             trees.iter().find(|w| w.id == x.worktree_id).map(|w| w.label());
-                        json!({
+                        let row = json!({
                             "id": x.id,
                             "project": x.project_id,
                             "updated_at": x.updated_at,
@@ -1965,7 +1965,8 @@ impl Api for StoreApi {
                             "parent": x.parent,
                             "children": all.iter().filter(|c| c.parent == Some(x.id)).map(|c| c.id).collect::<Vec<_>>(),
                             "you": x.id == session,
-                        })
+                        });
+                        crate::merging::mark(s, x, row)
                     })
                     .collect();
                 paged_rows(sessions, args)
@@ -1989,7 +1990,7 @@ impl Api for StoreApi {
                         e => json!({ "kind": kind(e), "text": clip(e.text(), each) }),
                     })
                     .collect();
-                json!({ "session": other.id, "title": other.title, "status": other.status, "messages": lines })
+                crate::merging::mark(s, &other, json!({ "session": other.id, "title": other.title, "status": other.status, "messages": lines }))
             }
             "watch_session" => {
                 let other = s.session(session_id(args)?).map_err(|e| e.0)?;
@@ -2064,7 +2065,7 @@ impl Api for StoreApi {
                         continue;
                     }
                     let skip = asks.len().saturating_sub(per);
-                    out.push(json!({
+                    let row = json!({
                         "session": x.id,
                         "project": x.project_id,
                         "title": x.title,
@@ -2072,7 +2073,8 @@ impl Api for StoreApi {
                         "issue": x.issue_id,
                         "updated_at": x.updated_at,
                         "asks": asks[skip..],
-                    }));
+                    });
+                    out.push(crate::merging::mark(s, &x, row));
                 }
                 json!(out)
             }
@@ -2087,13 +2089,14 @@ impl Api for StoreApi {
                         _ => None,
                     })
                     .unwrap_or_default();
-                json!({
+                let row = json!({
                     "session": other.id,
                     "title": other.title,
                     "status": other.status,
                     "busy": other.status.busy(),
                     "last_reply": clip(&last, 4000),
-                })
+                });
+                crate::merging::mark(s, &other, row)
             }
             "list_projects" => {
                 let all: Vec<Value> = s

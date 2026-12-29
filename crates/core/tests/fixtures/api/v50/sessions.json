@@ -1,0 +1,42 @@
+[
+  {
+    "agent": "echo",
+    "agent_session": null,
+    "created_at": 1798572649746,
+    "cwd": "/home/agentbench/.cache/agentbench/tmp/868a1344-d0f7-4c20-8124-ebf566b8927b/.tmpoTcTwX/demo",
+    "effort": null,
+    "id": "c2782f06-8966-469d-8dbd-86ca1e4f7a2b",
+    "issue_id": null,
+    "model": null,
+    "node": "",
+    "parent": null,
+    "project_id": 1,
+    "status": "idle",
+    "stopped_by": null,
+    "title": "hello",
+    "updated_at": 1798572649808,
+    "usage": {
+      "bash_edits": 0,
+      "bash_sleeps": 0,
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 0,
+      "context": 0,
+      "cost_usd": 0.0,
+      "ctx_kept_bytes": 0,
+      "ctx_resumed_bytes": 0,
+      "ctx_saved_bytes": 0,
+      "ctx_searched_bytes": 0,
+      "effort": "",
+      "file_edits": 0,
+      "host": "",
+      "input_tokens": 0,
+      "lsp": [],
+      "max_tokens": 0,
+      "model": "",
+      "output_tokens": 0,
+      "turns": 0,
+      "window": 0
+    },
+    "worktree_id": 1
+  }
+]

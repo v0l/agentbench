@@ -1153,6 +1153,7 @@ impl Runner {
             s.paused_until = key("quota_pause").and_then(|t| t.parse().ok());
             s.stuck = key("check_in_stuck").as_deref() == Some("1");
             s.node_lost = !s.node.is_empty() && self.node_lost_for(s.id);
+            s.merging = crate::merging::shown(&self.store, s);
             s.verdict = self
                 .store
                 .latest_verdict(s.id)

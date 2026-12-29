@@ -1235,6 +1235,7 @@ pub mod tests {
             verdict: None,
             node: String::new(),
             node_lost: false,
+            merging: None,
             no_plan_reads: None,
             parent: None,
             stopped_by: None,

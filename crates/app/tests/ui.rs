@@ -5566,6 +5566,24 @@ fn a_waiting_gpu_issue_shows_a_chip_and_the_projects_view_counts_them() {
 }
 
 #[test]
+fn a_merging_session_says_so_in_the_list_at_both_widths() {
+    for (size, name) in [([1280.0, 800.0], "merging-desktop"), ([390.0, 844.0], "merging-phone")] {
+        let mut o = recorded_overview();
+        o["sessions"][0]["status"] = "idle".into();
+        o["sessions"][0]["merging"] = serde_json::json!({"phase": "testing", "since": agentbench_core::now_ms()});
+        let mut h = harness_at(canned_server(o.to_string()), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.run_steps(8);
+        if size[0] < 500.0 {
+            h.get_by_label("projects").click();
+            h.run_steps(8);
+        }
+        shot(&mut h, name);
+        h.get_by_label_contains("merging, testing");
+    }
+}
+
+#[test]
 fn an_issue_no_host_can_take_shows_a_waiting_for_a_host_chip_at_both_widths() {
     for (size, name) in [([1280.0, 800.0], "waiting-host-desktop"), ([390.0, 844.0], "waiting-host-phone")] {
         let mut o = recorded_overview();
