@@ -5102,7 +5102,7 @@ mod tests {
             effort: None,
             resume: None,
             history: &[],
-            context: &c,
+            context: c,
         };
         native.run(&turn, io).await
     }
