@@ -1711,7 +1711,8 @@ pub fn node_section(node: &str) -> String {
     format!(
         "\n\n<worker_node>\n\
 You are a worker. This session runs on the node {node}, not on the primary machine. Your files, builds and tests are on that node.\n\
-- gh, ssh, scp, kubectl, docker, helm and virsh run through a proxy on the primary. They see the primary's files and logins, not this node's worktree, so a path under your worktree does not exist for them. A command that names such a path is refused on the node with an explanation.\n\
+- gh, ssh, scp, kubectl, helm and virsh run through a proxy on the primary. They see the primary's files and logins, not this node's worktree, so a path under your worktree does not exist for them. A command that names such a path is refused on the node with an explanation.\n\
+- docker runs on this node when it has a docker you can use, so containers and their ports are local; only without one does it go through the same proxy.\n\
 - There are no logins on this node. Never try to log in, never ask for a token or a key, and never copy credentials here. Git identity and secrets come with each call.\n\
 - To read a memory note kept on the primary, run `agent-memory <file>` (with no file it lists them). It is read only and credentials are scrubbed.\n\
 - Bring file content through a tool call (read_file, write_file) instead of passing a path to a proxied command.\n\
