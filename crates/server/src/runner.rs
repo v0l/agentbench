@@ -3439,6 +3439,7 @@ impl Io for Sink {
                 if self.lock().raw => {}
             Event::ToolStart { call_id, name, input } => {
                 self.watch_progress(&name);
+                crate::gatepass::tool_started(&self.store, self.session, &call_id, &name, &input);
                 let input = redacted(input);
                 let entry = Entry::Tool {
                     call_id: call_id.clone(),
@@ -3459,6 +3460,9 @@ impl Io for Sink {
                     crate::process::tool_error(&self.store, &me, &name, &output);
                 }
                 let known = self.lock().tools.remove(&call_id);
+                if let Some((_, input)) = &known {
+                    crate::gatepass::tool_ended(&self.store, self.session, &call_id, &name, input, &output, error);
+                }
                 match known {
                     Some((id, input)) => {
                         let entry =
