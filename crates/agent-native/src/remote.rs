@@ -1297,6 +1297,8 @@ impl Node {
             "end" => {
                 self.host.jobs.kill_all(session).await;
                 self.host.end(sid).await;
+                let gone = session.to_string();
+                let _ = tokio::task::spawn_blocking(move || agent_core::leftovers::stop_session(&gone)).await;
                 Served::of(Ok(String::new()))
             }
             "host_code" => {

@@ -241,12 +241,13 @@ pub fn stop_session(session: &str) -> usize {
 pub fn stop_session_in(procs: &[Proc], session: &str, root: &str) -> usize {
     let slice = slice_name_in(root, session);
     systemctl_stop(&slice);
-    let mine: Vec<Leftover> = procs
+    let mine = procs
         .iter()
         .filter(|p| p.env_session.as_deref() == Some(session) || slice_of(&p.cgroup, root).as_deref() == Some(slice.as_str()))
-        .map(|p| Leftover { pid: p.pid, session: session.to_string(), cpu_secs: p.cpu_secs, age_secs: p.age_secs })
-        .collect();
-    stop(procs, &mine, root)
+        .map(|p| p.pid)
+        .collect::<HashSet<_>>();
+    kill(mine.iter().copied());
+    mine.len()
 }
 
 pub fn stop(procs: &[Proc], found: &[Leftover], root: &str) -> usize {
