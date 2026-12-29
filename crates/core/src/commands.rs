@@ -182,6 +182,10 @@ fn cargo_args<'a>(args: &[&'a str]) -> Option<Cargo<'a>> {
         i += if VALUE.contains(&args[i]) { 2 } else { 1 };
     }
     let sub = *args.get(i)?;
+    if matches!(sub, "ndk" | "apk") {
+        let inner = args[i + 1..].iter().position(|a| matches!(*a, "build" | "b" | "check" | "clippy" | "test" | "run"))?;
+        return cargo_args(&args[i + 1 + inner..]);
+    }
     let mut c = Cargo { sub, ..Default::default() };
     let mut after_dd = false;
     let mut skipped_nextest_sub = sub != "nextest";

@@ -350,6 +350,60 @@ fn red_then_green_in_one_call(run: &Run) -> bool {
     distinct(segments).len() == 1 && summaries.len() == invocations && summaries.last() == Some(&false) && summaries.contains(&true)
 }
 
+fn is_compile_error(line: &str) -> bool {
+    let l = line.trim_start();
+    ["error[", "error: could not compile", "BUILD FAILED", "e: file://"].iter().any(|p| l.starts_with(p)) || l.contains(": error TS") || l.contains(": error: ")
+}
+
+fn failed_to_compile(run: &Run) -> bool {
+    !run.running && !run.output.contains("test result: ok") && run.output.lines().any(is_compile_error)
+}
+
+fn runs_cargo_tests(command: &str) -> bool {
+    commands::test_segments(command).iter().any(|s| s.starts_with("cargo test") || s.starts_with("cargo nextest"))
+}
+
+fn is_green_summary(line: &str) -> bool {
+    let l = line.trim_start();
+    (l.starts_with("test result:") || l.starts_with("Summary [")) && !is_red(l)
+}
+
+fn is_built(line: &str) -> bool {
+    let l = line.trim();
+    l.starts_with("Finished `") || l.starts_with("BUILD SUCCESSFUL")
+}
+
+fn exited_cleanly(line: &str) -> bool {
+    let l = line.trim();
+    is_built(l) || l.starts_with("[exit 0 ") || l.ends_with(" exited 0]")
+}
+
+fn builds_cleanly(command: &str, output: &str) -> bool {
+    let cargo = commands::test_segments(command).iter().any(|s| s.starts_with("cargo "));
+    let proof: fn(&str) -> bool = match () {
+        _ if runs_cargo_tests(command) => is_green_summary,
+        _ if cargo => is_built,
+        _ => exited_cleanly,
+    };
+    !output.lines().any(|l| is_compile_error(l) || is_red(l)) && output.lines().any(proof)
+}
+
+fn compile_red_then_green_in_one_call(run: &Run) -> bool {
+    let segments = commands::test_segments(&run.command);
+    let lines: Vec<&str> = run.output.lines().collect();
+    segments.len() > 1
+        && distinct(segments).len() == 1
+        && lines.iter().rposition(|l| is_compile_error(l)).is_some_and(|at| builds_cleanly(&run.command, &lines[at + 1..].join("\n")))
+}
+
+fn compile_red_then_green(runs: &[Run]) -> Option<&Run> {
+    let builds: Vec<&Run> = runs.iter().filter(|r| !r.edit && weight(r) >= Weight::Narrow).collect();
+    builds.iter().enumerate().find_map(|(i, red)| {
+        let fixed = |g: &&Run| !g.failed && !g.running && same_test_command(&red.command, &g.command) && builds_cleanly(&g.command, &g.output);
+        (compile_red_then_green_in_one_call(red) || failed_to_compile(red) && builds[i + 1..].iter().any(fixed)).then_some(*red)
+    })
+}
+
 fn red_then_green_check(bug_fix: bool, runs: &[Run]) -> Check {
     if !bug_fix {
         return Check::NotRequired("not a bug fix".into());
@@ -363,9 +417,12 @@ fn red_then_green_check(bug_fix: bool, runs: &[Run]) -> Check {
             return Check::Passed(format!("test {name} failed first, then passed"));
         }
     }
+    if let Some(red) = compile_red_then_green(runs) {
+        return Check::Passed(format!("`{}` failed to compile first, then built", red.command.chars().take(120).collect::<String>()));
+    }
     let seen = listed(runs.iter().filter(|r| weight(r) >= Weight::Narrow), |r| unusable(r).unwrap_or(if r.failed { "red" } else { "green" }));
     Check::Missing(format!(
-        "a bug fix needs a test that you ran failing first and then passing with the same command; show that red run and the green run. None counted: no red run is followed by a green run of the same test command (redirects, pipes and `cd` are ignored) or by a passing line for a test it failed. Runs seen, latest first: {seen}"
+        "a bug fix needs a test that you ran failing first and then passing with the same command; show that red run and the green run (a compile error is a red run too). None counted: no red run is followed by a green run of the same test command (redirects, pipes and `cd` are ignored) or by a passing line for a test it failed. Runs seen, latest first: {seen}"
     ))
 }
 

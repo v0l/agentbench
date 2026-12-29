@@ -744,6 +744,64 @@ fn a_missing_gate_names_the_commands_it_looked_at() {
     assert!(text.contains("`git status` (not a whole project run)"), "{text}");
 }
 
+fn compiled_check(runs: Vec<Entry>) -> Check {
+    red_then_green_check(true, &runs_from(runs))
+}
+
+const COMPILE_ERRORS: [(&str, &str, &str); 7] = [
+    ("cargo check -p a", "error[E0432]: unresolved import\n[exit 101 in 3.0s]", "    Finished `dev` profile in 3.0s\n[exit 0 in 3.0s]"),
+    ("cargo build --release 2>&1 | head -30", "error: could not compile `a` (lib) due to 1 previous error\n[exit 0 in 3.0s]", "    Finished `release` profile in 3.0s\n[exit 0 in 3.0s]"),
+    ("cargo ndk -t arm64-v8a build", "error[E0433]: failed to resolve\n[exit 101 in 3.0s]", "    Finished `dev` profile in 3.0s\n[exit 0 in 3.0s]"),
+    ("cargo apk build", "error[E0433]: failed to resolve\n[exit 101 in 3.0s]", "    Finished `dev` profile in 3.0s\n[exit 0 in 3.0s]"),
+    ("cargo test -p a fixes_it", "error[E0425]: cannot find function\n[exit 101 in 3.0s]", "test fixes_it ... ok\ntest result: ok. 1 passed\n[exit 0 in 3.0s]"),
+    ("./gradlew assembleDebug", "BUILD FAILED in 9s\n[exit 1 in 9.0s]", "BUILD SUCCESSFUL in 9s\n[exit 0 in 9.0s]"),
+    ("bun x tsc && tsc --noEmit", "src/a.ts(3,1): error TS2304: Cannot find name\n[exit 0 in 2.0s]", "[exit 0 in 2.0s]"),
+];
+
+#[test]
+fn a_compile_error_then_the_same_command_building_is_red_then_green() {
+    for (command, red, green) in COMPILE_ERRORS {
+        let check = compiled_check(vec![bash(command, red, false), edited(), bash(command, green, false)]);
+        assert!(matches!(check, Check::Passed(_)), "{command}: {check:?}");
+    }
+}
+
+#[test]
+fn a_compile_error_alone_or_fixed_under_another_command_is_sent_back() {
+    for (command, red, green) in COMPILE_ERRORS {
+        for runs in [vec![bash(command, red, false)], vec![bash(command, green, false), bash(command, red, false)], vec![bash(command, red, false), bash("cargo check -p other", green, false)]] {
+            let check = compiled_check(runs);
+            assert!(check.missing().is_some(), "{command}: {check:?}");
+        }
+    }
+}
+
+#[test]
+fn a_compile_error_and_the_fixed_build_in_one_call_is_red_then_green() {
+    let test = "git stash && cargo test fixes_it; git stash pop && cargo test fixes_it";
+    let tested = "error[E0425]: nope\nerror: could not compile `a` (lib test)\n    Finished `test` profile\ntest result: ok. 1 passed";
+    let check = "git stash && cargo check; git stash pop && cargo check";
+    let built = "error[E0425]: nope\nerror: could not compile `a` (lib)\n    Finished `dev` profile";
+    for (command, output) in [(test, tested), (check, built)] {
+        let got = compiled_check(vec![bash(command, output, false)]);
+        assert!(matches!(got, Check::Passed(_)), "{command}: {got:?}");
+    }
+}
+
+#[test]
+fn a_cut_off_cargo_build_that_only_exited_cleanly_is_not_green() {
+    let command = "cargo build 2>&1 | head -1";
+    let check = compiled_check(vec![bash(command, "error[E0425]: nope\n[exit 0 in 1.0s]", false), bash(command, "   Compiling a\n[exit 0 in 1.0s]", false)]);
+    assert!(check.missing().is_some(), "{check:?}");
+}
+
+#[test]
+fn a_failed_test_is_not_turned_green_by_a_build() {
+    let command = "cargo test fixes_it";
+    let check = compiled_check(vec![bash(command, RED, true), bash(command, "    Finished `test` profile\n[exit 0 in 1.0s]", false)]);
+    assert!(check.missing().is_some(), "{check:?}");
+}
+
 #[test]
 fn red_then_green_is_found_by_test_name_across_commands() {
     let mut i = input(&[], "DONE #1");
