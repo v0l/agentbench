@@ -2728,7 +2728,7 @@ impl Api for StoreApi {
                 let tree = s.worktree(other.worktree_id).map_err(|e| e.0)?;
                 match crate::autopilot::ship(s, &other) {
                     Ok(done) if done.pr.is_some() => {
-                        let target = self.runner.get().ok().and_then(|r| r.titles().and_then(|t| t.target()));
+                        let target = self.runner.get().ok().and_then(|r| crate::github::target(&r));
                         crate::autopilot::after_pr(s, &other, &done, target);
                         let _ = s.settle_verdicts(other.id);
                         let _ = s.remove_worker(other.id);

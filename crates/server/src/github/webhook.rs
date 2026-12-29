@@ -209,7 +209,7 @@ pub async fn label_new_issue(store: &Store, gh: &str, target: &Target, project: 
     let mut labels = issue.labels.clone();
     labels.extend(added.iter().cloned());
     store.set_tags(issue.id, priority, &labels).map_err(|e| e.0)?;
-    tracing::info!("issue #{number} of {repo}: priority {priority}, labels added {added:?}, posted to GitHub: {may_post}");
+    tracing::info!("issue #{number} of {repo}: {} chose priority {priority}, labels added {added:?}, posted to GitHub: {may_post}", target.model);
     Ok(true)
 }
 

@@ -50,6 +50,8 @@ pub enum GithubAction {
     Ignore {
         issue: i64,
     },
+    /// Show or set the model for reviews, tags and pull request text. An empty name goes back to the default.
+    Model { name: Option<String> },
     /// Stop everything in the outbox from being posted.
     Pause,
     /// Let the outbox post again.
@@ -1153,6 +1155,12 @@ pub fn github(store: &Store, gh: &str, action: GithubAction) -> Result<serde_jso
             }
             json!({"synced": p.name, "outcome": format!("{out:?}").to_lowercase(), "status": status(&p)})
         }
+        GithubAction::Model { name } => {
+            if let Some(n) = name {
+                store.set_setting(crate::github::MODEL_SETTING, n.trim()).map_err(|e| e.0)?;
+            }
+            json!({"model": crate::github::model_name(store)})
+        }
         GithubAction::Pause => {
             outbox::set_paused(store, true)?;
             json!({"paused": true})
@@ -1370,6 +1378,14 @@ pub async fn github_remote(server: &crate::tui::Server, action: GithubAction) ->
             on();
             remote_call(server, POST, &format!("/api/github/issues/{issue}"), Some(json!({"work": false}))).await?;
             json!({"ignored": issue})
+        }
+        GithubAction::Model { name } => {
+            let settings = match name {
+                Some(n) => remote_call(server, PUT, "/api/settings/github", Some(json!({"model": n}))).await?,
+                None => remote_call(server, GET, "/api/settings/github", None).await?,
+            };
+            let model = settings["model"].as_str().ok_or("this server is too old to have a GitHub model setting")?;
+            json!({"model": model})
         }
         GithubAction::Pause => {
             remote_call(server, POST, "/api/github/pause", Some(json!({"paused": true}))).await?;
@@ -2945,6 +2961,8 @@ mod tests {
     fn every_github_subcommand_parses() {
         for args in [
             &["status", "demo"][..],
+            &["model"],
+            &["model", "code"],
             &["sync", "demo"],
             &["pause"],
             &["resume"],

@@ -695,9 +695,18 @@ pub async fn review_pr(store: &Store, gh: &str, target: &Target, project: Id, nu
     .await;
     match &result {
         Ok(row) => tracing::info!("review of pull request #{number} of project {project} is outbox row {row} after {:?}", started.elapsed()),
-        Err(e) => record_failure(store, project, &pr, pr.review_failures + 1, e),
+        Err(e) => {
+            record_failure(store, project, &pr, pr.review_failures + 1, e);
+            if let Err(e) = store.set_setting(&gave_up_key(project, number), &target.model) {
+                tracing::warn!("the failed review model of pull request #{number} could not be kept: {}", e.0);
+            }
+        }
     }
     result
+}
+
+fn gave_up_key(project: Id, number: i64) -> String {
+    format!("gh_pr_review_model_{project}_{number}")
 }
 
 fn record_failure(store: &Store, project: Id, pr: &PullRequest, failures: u32, error: &str) {
@@ -723,8 +732,15 @@ pub async fn review_due(store: &Store, gh: &str, target: &Target, now: i64) -> u
             if done >= REVIEWS_PER_RUN {
                 return done;
             }
-            if !due(&pr) || pr.review_failures >= REVIEW_ATTEMPTS {
+            if !due(&pr) {
                 continue;
+            }
+            if pr.review_failures >= REVIEW_ATTEMPTS {
+                let tried = store.setting(&gave_up_key(p.id, pr.number)).ok().flatten();
+                if tried.as_deref() == Some(target.model.as_str()) || store.ask_pr_review(p.id, pr.number).is_err() {
+                    continue;
+                }
+                tracing::info!("pull request #{} of project {} gave up on another model, so {} reviews it again", pr.number, p.id, target.model);
             }
             if review_pr(store, gh, target, p.id, pr.number, now).await.is_ok() {
                 done += 1;
@@ -820,7 +836,7 @@ fn ask_about_merges(runner: &crate::runner::Runner) {
 }
 
 fn without_a_model(store: &Store) {
-    let why = "no high model is set, so nothing can review it";
+    let why = "no model is set, so nothing can review it";
     for p in store.projects().unwrap_or_default().into_iter().filter(|p| p.tracker.is_github() && super::ship::ships(store, p.id)) {
         for pr in store.pull_requests(p.id).unwrap_or_default() {
             if due(&pr) && pr.review_error.is_none() {
@@ -840,12 +856,6 @@ fn tell_supervisor(runner: &crate::runner::Runner) {
     });
 }
 
-pub fn high_target(runner: &crate::runner::Runner) -> Option<Target> {
-    let main = runner.titles()?.main();
-    let m = main.level("high")?;
-    (!m.url.trim().is_empty() && !m.model.trim().is_empty()).then_some(Target { url: m.url, model: m.model, key: m.key })
-}
-
 pub fn spawn(runner: crate::runner::Runner) {
     tokio::spawn(async move {
         loop {
@@ -853,7 +863,7 @@ pub fn spawn(runner: crate::runner::Runner) {
             ask_about_merges(&runner);
             super::ship::pickup(runner.store());
             tell_supervisor(&runner);
-            let Some(target) = high_target(&runner) else {
+            let Some(target) = super::target(&runner) else {
                 without_a_model(runner.store());
                 continue;
             };
@@ -1177,6 +1187,28 @@ mod tests {
         assert_eq!(rows.len(), 1);
         let payload: Value = serde_json::from_str(&rows[0].payload).unwrap();
         assert_eq!(payload["event"], "comment", "no checks means the environment failure blocks approval");
+    }
+
+    #[tokio::test]
+    async fn a_review_that_gave_up_is_tried_again_on_another_model() {
+        let r = Rig::new(PostMode::Draft, CI);
+        r.pr(9, "kieran", Trust::Trusted, &r.head);
+        let limited = (429, "rate limited".to_string());
+        let (url, _) = server(vec![limited; REVIEW_ATTEMPTS as usize]);
+        for _ in 0..5 {
+            review_due(&r.store, &r.gh, &target(url.clone()), 1).await;
+        }
+        let get = || r.store.pull_request(r.project, 9).unwrap().unwrap();
+        assert_eq!(get().review_failures, REVIEW_ATTEMPTS);
+        let (url, _) = server(vec![(200, reply("comment"))]);
+        assert_eq!(review_due(&r.store, &r.gh, &target(url.clone()), 1).await, 0, "the same model stays given up");
+        let other = Target { model: "other".into(), ..target(url) };
+        assert_eq!(review_due(&r.store, &r.gh, &other, 1).await, 1, "{:?}", get().review_error);
+        assert_eq!((get().review_failures, get().review_error), (0, None));
+        r.pr(10, "kieran", Trust::Trusted, &r.head);
+        r.store.pr_review_failed(r.project, 10, &r.head, REVIEW_ATTEMPTS, "429: rate limited").unwrap();
+        let (url, _) = server(vec![(200, reply("comment"))]);
+        assert_eq!(review_due(&r.store, &r.gh, &target(url), 1).await, 1, "given up before the model was recorded");
     }
 
     #[tokio::test]

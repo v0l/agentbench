@@ -1099,6 +1099,7 @@
   "GET /api/settings/github": {
     "content_type": "application/json",
     "shape": {
+      "model": "string",
       "poll_secs": "number"
     },
     "status": 200
@@ -1834,6 +1835,7 @@
   "PUT /api/settings/github": {
     "content_type": "application/json",
     "shape": {
+      "model": "string",
       "poll_secs": "number"
     },
     "status": 200
