@@ -260,6 +260,29 @@ fn the_gate_runs_once_on_the_merged_result_and_reports_red() {
 }
 
 #[test]
+fn a_database_unreachable_on_both_trees_is_a_setup_failure_and_files_nothing() {
+    for said in UNREACHABLE {
+        let fail = format!("echo '{said}'; echo 'test a::db ... FAILED'; false");
+        let cargo = fake_cargo(&fail, &fail);
+        let (gate, store, _) = gate_of(&format!("{cargo}cargo test"));
+        let Gate::SetupFailed(why) = gate else { panic!("{said}: {gate:?}") };
+        assert!(why.contains("unreachable") && why.contains("a::db"), "{why}");
+        assert!(store.issues().unwrap().is_empty(), "{said}: no issue for a missing database");
+    }
+}
+
+#[test]
+fn a_pool_timeout_only_the_branch_has_is_a_real_failure() {
+    let cargo = fake_cargo(
+        "echo 'test a::db ... FAILED'",
+        "if [ -f b ]; then echo PoolTimedOut; echo 'test a::db ... FAILED'; false; else echo 'test a::db ... ok'; fi",
+    );
+    let (gate, ..) = gate_of(&format!("{cargo}cargo test"));
+    let Gate::Red(why) = gate else { panic!("{gate:?}") };
+    assert!(why.contains("real, failed alone too: a::db"), "{why}");
+}
+
+#[test]
 fn a_gate_whose_setup_fails_is_a_setup_failure_and_the_tests_do_not_run() {
     let dir = tempfile::tempdir().unwrap();
     let (store, project, repo, tip) = branch_to_merge(dir.path());
