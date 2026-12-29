@@ -800,6 +800,7 @@ mod tests {
             vision: String::new(),
             on_node: false,
             command_heavy: false,
+            untrusted_issue: false,
             scratch_home: None,
             target_dir: None,
         };

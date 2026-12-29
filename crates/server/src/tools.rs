@@ -1412,7 +1412,7 @@ impl StoreApi {
         };
         match tool {
             "update_issue" if touches_stranger(args) && marks_ready(args) => Some("only a trusted maintainer marks an issue ready, by label or a /ready comment on GitHub".into()),
-            "update_issue" | "file_issue" | "start_session" | "start_children" | "merge_child" | "send_message" | "judge_session" | "merge_branch" | "main_checkout" | "close_session" if worker_on_stranger => {
+            _ if worker_on_stranger && agentbench_core::UNTRUSTED_BARRED_TOOLS.contains(&tool) => {
                 Some(format!("a worker on an issue written by an untrusted author may not use {tool}; report in your reply and use comment_on_issue for the outbox"))
             }
             _ => None,
