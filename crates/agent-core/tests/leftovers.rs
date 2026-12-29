@@ -88,6 +88,31 @@ fn stop_all(sessions: &[(&str, &str)]) {
 }
 
 #[test]
+fn closing_a_session_kills_a_stray_in_another_slice_without_stopping_that_slice() {
+    let Some(_g) = guard() else { return };
+    let mut neighbour = under_slice(&ROOT, "keep", "7004.1");
+    let n = wait_for(&ROOT, "keep");
+    let mut stray = Command::new("systemd-run")
+        .args(["--user", "--scope", "--quiet", &format!("--unit={}", scope::fresh_unit()), &format!("--slice={}", slice_name_in(&ROOT, "keep")), "--", "sleep", "7005.1"])
+        .env("AGENTBENCH_SESSION", "cd34")
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let s = agent_core::testing::polls()
+        .into_iter()
+        .find_map(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            mine().into_iter().find(|p| p.env_session.as_deref() == Some("cd34") && std::fs::read_to_string(format!("/proc/{}/comm", p.pid)).is_ok_and(|c| c.trim() == "sleep")).map(|p| p.pid)
+        })
+        .expect("the stray runs");
+    leftovers::stop_session_in(&mine(), "cd34", &ROOT);
+    assert!(gone(s), "the closed session's stray is stopped");
+    assert!(alive(n), "the session whose slice it ran in keeps running");
+    stop_all(&[(&ROOT, "keep")]);
+    let _ = (neighbour.wait(), stray.wait());
+}
+
+#[test]
 fn closing_a_session_stops_only_its_own_slice_and_not_a_prefix_sibling() {
     let Some(_g) = guard() else { return };
     let mut closed = under_slice(&ROOT, "ab12", "7001.1");
