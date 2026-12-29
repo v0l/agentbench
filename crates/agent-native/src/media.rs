@@ -152,6 +152,12 @@ fn image(file: &Path, shown: &str, bytes: u64) -> Result<Media, String> {
         "webp" => Some("image/webp"),
         _ => None,
     };
+    if bytes == 0 {
+        return Err(format!("{shown}: the file is empty, so there is no picture to look at"));
+    }
+    if matches!(mime, Some("image/png" | "image/jpeg")) {
+        decodes(file, shown)?;
+    }
     let fits = dimensions(file).is_none_or(|(w, h)| w.max(h) <= EDGE);
     let (data, mime, converted) = match mime {
         Some(mime) if bytes <= IMAGE_MAX && fits => {
@@ -193,6 +199,22 @@ fn image(file: &Path, shown: &str, bytes: u64) -> Result<Media, String> {
 }
 
 /// A sound file as 16 kHz mono samples, the first `AUDIO_SECONDS` at most: what Whisper reads.
+fn decodes(file: &Path, shown: &str) -> Result<(), String> {
+    let run = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-xerror", "-err_detect", "explode"])
+        .args(["-f", "image2", "-pattern_type", "none", "-i"])
+        .arg(file)
+        .args(["-f", "null", "-"])
+        .output();
+    match run {
+        Ok(o) if !o.status.success() => Err(format!(
+            "{shown}: not a picture that can be read, it may be cut short or changed on the way here: {}",
+            String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or_default()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// A WAV is read here; anything else goes through ffmpeg.
 pub fn samples(file: &Path, shown: &str) -> Result<Vec<f32>, String> {
     use crate::audio::{SPEECH_RATE, read_wav, to_whisper_rate};
@@ -397,8 +419,10 @@ impl Drop for Scratch {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) const TINY_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpq9QAAAABJRU5ErkJggg==";
 
     fn have_ffmpeg() -> bool {
         Command::new("ffmpeg").arg("-version").output().is_ok()
@@ -436,11 +460,32 @@ mod tests {
     #[test]
     fn a_small_picture_is_attached_as_it_is() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.png"), b"not really a png").unwrap();
+        let png = STANDARD.decode(TINY_PNG).unwrap();
+        fs::write(dir.path().join("a.png"), &png).unwrap();
         let m = open(&dir, json!({"path": "a.png"})).unwrap().unwrap();
         assert!(m.note.contains("a.png: image") && m.note.contains("as it is"), "{}", m.note);
         let url = m.parts[1]["image_url"]["url"].as_str().unwrap();
-        assert_eq!(url, format!("data:image/png;base64,{}", STANDARD.encode(b"not really a png")));
+        assert_eq!(url, format!("data:image/png;base64,{TINY_PNG}"));
+    }
+
+    #[test]
+    fn a_broken_picture_is_refused_with_the_reason_and_not_sent() {
+        if !have_ffmpeg() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.png", "a.jpg"] {
+            assert!(make(dir.path(), name, &["-f", "lavfi", "-i", "testsrc=s=320x240", "-frames:v", "1"]));
+            assert!(open(&dir, json!({"path": name})).unwrap().is_ok(), "{name}");
+            let whole = fs::read(dir.path().join(name)).unwrap();
+            let cut = whole[..whole.len() * 3 / 4].to_vec();
+            let mangled = String::from_utf8_lossy(&whole).into_owned().into_bytes();
+            for (what, bytes) in [("cut short", cut), ("mangled as text", mangled), ("empty", Vec::new())] {
+                fs::write(dir.path().join(name), bytes).unwrap();
+                let e = open(&dir, json!({"path": name})).unwrap().err();
+                assert!(e.as_deref().is_some_and(|e| e.contains(name)), "{name} {what}: {e:?}");
+            }
+        }
     }
 
     #[test]

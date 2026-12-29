@@ -2552,10 +2552,9 @@ impl Agent for Native {
                 match complete(&model, turn.context.session, &messages, &tools, self.patience, &self.pace, io).await {
                     Ok(reply) => break reply,
                     Err(e) if refused_picture(&e) && messages.strip_pictures() => {
-                        io.emit(Event::Warning(
-                            "the model server refused a picture; removed it and sending the request again"
-                                .into(),
-                        ));
+                        io.emit(Event::Warning(format!(
+                            "the model server refused a picture; removed it and sending the request again: {e}"
+                        )));
                     }
                     Err(e) if too_large(&e) && !shrunk => {
                         shrunk = true;
@@ -6510,7 +6509,7 @@ for line in sys.stdin:
     #[tokio::test]
     async fn read_file_shows_a_picture_to_the_model() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("shot.png"), b"PNGDATA").unwrap();
+        std::fs::write(dir.path().join("shot.png"), STANDARD.decode(crate::media::tests::TINY_PNG).unwrap()).unwrap();
         std::fs::write(dir.path().join("a.txt"), "plain\n").unwrap();
         let mut second_call = call("c2", "read_file", json!({"path": "a.txt"}));
         second_call["choices"][0]["delta"]["tool_calls"][0]["index"] = json!(1);
@@ -6585,7 +6584,7 @@ for line in sys.stdin:
     async fn an_attached_picture_is_shown_to_the_model_with_the_prompt() {
         let dir = tempfile::tempdir().unwrap();
         let shot = dir.path().join("1.png");
-        std::fs::write(&shot, b"PNGDATA").unwrap();
+        std::fs::write(&shot, STANDARD.decode(crate::media::tests::TINY_PNG).unwrap()).unwrap();
         let (url, asked) = stub(vec![vec![say("a red box")]]);
         let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
         let io = TestIo::new(Arc::new(FakeApi));
@@ -6816,7 +6815,7 @@ for line in sys.stdin:
     async fn a_refused_picture_is_stripped_once_and_the_next_turn_resends_the_same_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let shot = dir.path().join("1.png");
-        std::fs::write(&shot, b"PNGDATA").unwrap();
+        std::fs::write(&shot, STANDARD.decode(crate::media::tests::TINY_PNG).unwrap()).unwrap();
         let refusal = json!({"error": {"message": "image dimensions exceed max allowed size"}});
         let (url, asked) = stub(vec![vec![refusal], vec![say("seen")], vec![say("again")]]);
         let native = Native::new(Model { url, model: "m".into(), ..Model::default() });

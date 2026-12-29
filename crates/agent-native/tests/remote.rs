@@ -338,7 +338,10 @@ async fn pictures_travel_as_raw_bytes_and_arrive_whole() {
 }
 
 fn png_bytes() -> Vec<u8> {
-    let mut v = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    use base64::Engine;
+    let mut v = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpq9QAAAABJRU5ErkJggg==")
+        .unwrap();
     v.extend((0..4000u32).map(|i| (i * 7 % 251) as u8));
     v
 }
