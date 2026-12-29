@@ -72,6 +72,9 @@ pub struct Viewer {
     offset: Vec2,
     search: String,
     jump: bool,
+    large: bool,
+    chrome: Option<f32>,
+    pub rect: egui::Rect,
 }
 
 pub fn decode_text(bytes: &[u8]) -> (String, bool) {
@@ -97,6 +100,9 @@ impl Viewer {
             offset: Vec2::ZERO,
             search: String::new(),
             jump: false,
+            large: false,
+            chrome: None,
+            rect: egui::Rect::NOTHING,
         }
     }
 
@@ -162,8 +168,17 @@ impl Viewer {
     ) -> Pressed {
         let mut p = Pressed::default();
         let file = self.file().clone();
-        let body_h = (ctx.content_rect().height() * 0.62).clamp(220.0, 720.0);
-        let m = egui::Modal::new(egui::Id::unique("viewer"))
+        let screen = ctx.content_rect().size();
+        let frame = egui::Frame::popup(&ctx.global_style()).total_margin().sum();
+        let gap = ctx.global_style().spacing.item_spacing.x * 2.0;
+        let fits = screen.y - frame.y - gap - self.chrome.unwrap_or(screen.y * 0.3);
+        let (width, body_h) = if self.large {
+            (screen.x - frame.x - gap, fits.max(120.0))
+        } else {
+            (width, (screen.y * 0.7).min(900.0).min(fits).max(120.0))
+        };
+        let mut body_used = body_h;
+        let m = egui::Modal::new(egui::Id::unique(("viewer", self.large)))
             .backdrop_color(egui::Color32::from_black_alpha(200))
             .show(ctx, |ui| {
                 ui.set_width(width);
@@ -176,13 +191,25 @@ impl Viewer {
                     .size(11.0)
                     .show(ui);
                 ui.add_space(8.0);
+                let top = ui.cursor().top();
                 self.body(ui, md, &file, width, body_h, &mut p.step);
+                if self.large {
+                    ui.add_space((body_h - (ui.cursor().top() - top)).max(0.0));
+                }
+                body_used = ui.cursor().top() - top;
                 if opts.runnable {
                     note(ui, "programs and scripts are not opened, save it instead", WARN);
                 }
-                footer(ui, |ui| {
+                let low = Vec2::new(width, 18.0 + ui.spacing().interact_size.y);
+                ui.allocate_ui(low, |ui| footer(ui, |ui| {
                     if press(ui, "close", true, Key::new("close").solid(READOUT).min_width(100.0)) {
                         p.close = true;
+                    }
+                    let grow = if self.large { "shrink" } else { "enlarge" };
+                    if press(ui, grow, true, Key::new(grow).outline(VALUE).min_width(100.0)) {
+                        self.large = !self.large;
+                        self.chrome = None;
+                        ui.ctx().request_repaint();
                     }
                     let have = self.bytes.is_some();
                     if press(ui, "save", have, Key::new("save").outline(VALUE).min_width(100.0)) {
@@ -212,8 +239,14 @@ impl Viewer {
                     {
                         p.reveal = true;
                     }
-                });
+                }));
             });
+        self.rect = m.response.rect;
+        let chrome = m.response.rect.height() - frame.y - body_used;
+        if self.chrome.is_none_or(|c| (c - chrome).abs() > 0.5) {
+            self.chrome = Some(chrome);
+            ctx.request_repaint();
+        }
         if m.should_close() {
             p.close = true;
         }
@@ -249,6 +282,8 @@ impl Viewer {
         step: &mut i32,
     ) {
         let ctx = ui.ctx().clone();
+        let top = ui.cursor().top();
+        let room = |ui: &Ui| (body_h - (ui.cursor().top() - top)).max(60.0);
         match &self.content {
             Content::Loading => {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(width, body_h), Sense::hover());
@@ -276,10 +311,11 @@ impl Viewer {
                 let (count, index, shown) = (self.files.len(), self.index, self.shown);
                 image_tools(ui, &mut self.fit, &mut self.scale, shown, step, count, index);
                 let (rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(width, body_h), Sense::click_and_drag());
+                    ui.allocate_exact_size(Vec2::new(width, room(ui)), Sense::click_and_drag());
                 ui.painter().rect_filled(rect, 0.0, WELL);
                 let tex_size = tex.size_vec2();
-                let fit = (rect.width() / tex_size.x).min(rect.height() / tex_size.y).min(1.0);
+                let cap = if self.large { ZOOM_MAX } else { 1.0 };
+                let fit = (rect.width() / tex_size.x).min(rect.height() / tex_size.y).min(cap);
                 if resp.hovered() {
                     let (scroll, pinch) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
                     let factor = pinch * (scroll / 400.0).exp();
@@ -336,7 +372,7 @@ impl Viewer {
                 let mut area = egui::ScrollArea::both()
                     .id_salt(("viewer-text", file.id))
                     .auto_shrink([false, false])
-                    .max_height(body_h);
+                    .max_height(room(ui));
                 if self.jump
                     && let Some(i) = first
                 {
@@ -465,7 +501,7 @@ mod tests {
             },
             state,
         );
-        h.run_steps(3);
+        h.run_steps(8);
         use egui_kittest::kittest::Queryable;
         assert_eq!(h.state().0.text(), Some("alpha\nbeta"));
         h.get_by_label("copy").click();

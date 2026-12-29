@@ -137,6 +137,7 @@ pub enum Action {
     Save,
     Copy,
     Open,
+    View(i64),
     Rewind,
     Edit,
     Reply,
@@ -551,7 +552,9 @@ pub fn you(
             }
             if !files.is_empty() {
                 ui.add_space(4.0);
-                attached(ui, show.files, files);
+                if let Some(file) = attached(ui, show.files, files) {
+                    action = Some(Action::View(file));
+                }
             }
         }
         if rewind.is_some() {
@@ -672,7 +675,9 @@ fn sent_file(ui: &mut Ui, show: &mut Show, id: i64, caption: &str, file: &File) 
         }
         ui.add_space(4.0);
         if file.is_image() {
-            attached(ui, show.files, std::slice::from_ref(file));
+            if attached(ui, show.files, std::slice::from_ref(file)).is_some() {
+                action = Some(Action::Open);
+            }
         } else if file.is_text() {
             text_preview(ui, show, id, file);
         }
@@ -746,8 +751,9 @@ fn text_preview(ui: &mut Ui, show: &mut Show, id: i64, file: &File) {
     }
 }
 
-pub fn attached(ui: &mut Ui, fetch: &mut dyn Files, files: &[File]) {
+pub fn attached(ui: &mut Ui, fetch: &mut dyn Files, files: &[File]) -> Option<i64> {
     let ctx = ui.ctx().clone();
+    let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         for a in files {
             let label = format!("{} {}", a.name, size(a.size));
@@ -758,8 +764,14 @@ pub fn attached(ui: &mut Ui, fetch: &mut dyn Files, files: &[File]) {
                     Thumb::Ready(tex) => {
                         let s = tex.size_vec2();
                         let h = s.y.min(160.0);
-                        ui.add(egui::Image::new((tex.id(), Vec2::new(s.x * h / s.y.max(1.0), h))))
-                            .on_hover_text(&label);
+                        let image = egui::Image::new((tex.id(), Vec2::new(s.x * h / s.y.max(1.0), h)));
+                        let r = ui
+                            .add(image.sense(Sense::click()))
+                            .on_hover_text(&label)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if opens(ui, &r, &label) {
+                            picked = Some(a.id);
+                        }
                         continue;
                     }
                     Thumb::Loading => {
@@ -769,13 +781,23 @@ pub fn attached(ui: &mut Ui, fetch: &mut dyn Files, files: &[File]) {
                     Thumb::Failed => {}
                 }
             }
-            let r = chip(ui, &label, LEGEND, false);
-            ui.ctx().accesskit_node_builder(r.id, |node| {
-                node.set_role(egui::accesskit::Role::Group);
-                node.set_label(format!("attached {label}"));
-            });
+            let r = chip(ui, &label, LEGEND, false)
+                .interact(Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if opens(ui, &r, &label) {
+                picked = Some(a.id);
+            }
         }
     });
+    picked
+}
+
+fn opens(ui: &Ui, r: &egui::Response, label: &str) -> bool {
+    ui.ctx().accesskit_node_builder(r.id, |node| {
+        node.set_role(egui::accesskit::Role::Button);
+        node.set_label(format!("attached {label}"));
+    });
+    r.clicked()
 }
 
 #[derive(Clone, Default)]

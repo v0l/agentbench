@@ -14,6 +14,7 @@ pub(super) struct Viewer {
     session: SessionId,
     shared: agent_ui::viewer::Viewer,
     rx: Receiver<Loaded>,
+    local: Option<Arc<Vec<u8>>>,
 }
 
 pub use agent_ui::viewer::decode_text;
@@ -74,6 +75,20 @@ impl App {
             session,
             shared: agent_ui::viewer::Viewer::new(files.iter().map(shown).collect(), index),
             rx: channel().1,
+            local: None,
+        };
+        self.load_viewer(ctx, &mut viewer);
+        self.viewer = Some(viewer);
+    }
+
+    pub(super) fn open_pending(&mut self, ctx: &egui::Context, index: usize) {
+        let Some(f) = self.tray.files.get(index) else { return };
+        let file = Shown { id: -1, name: f.name.clone(), mime: f.mime.clone(), size: f.size as u64 };
+        let mut viewer = Viewer {
+            session: self.current_session().map(|s| s.id).unwrap_or_default(),
+            shared: agent_ui::viewer::Viewer::new(vec![file], 0),
+            rx: channel().1,
+            local: Some(f.data.clone()),
         };
         self.load_viewer(ctx, &mut viewer);
         self.viewer = Some(viewer);
@@ -83,12 +98,20 @@ impl App {
         let (tx, rx) = channel();
         v.rx = rx;
         v.shared.reset();
-        let Some(c) = &self.client else {
-            v.shared.loaded(ctx, None);
-            return;
-        };
         let file = v.shared.file().clone();
         let ctx = ctx.clone();
+        if let Some(bytes) = v.local.clone() {
+            crate::spawn_blocking(move || {
+                let decoded = decode(&file, &bytes);
+                let _ = tx.send(Some((bytes, decoded)));
+                ctx.request_repaint();
+            });
+            return;
+        }
+        let Some(c) = &self.client else {
+            v.shared.loaded(&ctx, None);
+            return;
+        };
         c.attachment(v.session, file.id, move |bytes| match bytes {
             Some(bytes) => crate::spawn_blocking(move || {
                 let decoded = decode(&file, &bytes);
@@ -118,6 +141,10 @@ impl App {
         self.viewer.as_ref().is_some_and(|v| v.shared.truncated())
     }
 
+    pub fn viewer_rect(&self) -> egui::Rect {
+        self.viewer.as_ref().map_or(egui::Rect::NOTHING, |v| v.shared.rect)
+    }
+
     pub fn viewer_index(&self) -> Option<(usize, usize)> {
         self.viewer.as_ref().map(|v| (v.shared.index, v.shared.files.len()))
     }
@@ -132,10 +159,10 @@ impl App {
         let saved = self.tray.saved_path(key);
         let opts = Options {
             runnable: crate::attach::is_runnable(&file.name),
-            can_open: cfg!(not(target_arch = "wasm32")),
-            can_reveal: saved.is_some(),
+            can_open: cfg!(not(target_arch = "wasm32")) && v.local.is_none(),
+            can_reveal: saved.is_some() && v.local.is_none(),
         };
-        let width = modal_width(ctx, 960.0);
+        let width = modal_width(ctx, 1200.0);
         let p = v.shared.modal(ctx, &mut self.markdown, width, &opts);
         let (tx, here) = (self.tray.sender(), ctx.clone());
         if p.save

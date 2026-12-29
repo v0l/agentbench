@@ -312,6 +312,11 @@ impl App {
             }
             (Action::Read, Entry::Assistant { text }) => self.toggle_reading(ui.ctx(), m.id, text),
             (Action::Open, Entry::File { file, .. }) => self.open_viewer(ui.ctx(), session, file),
+            (Action::View(id), Entry::User { attachments, .. }) => {
+                if let Some(file) = attachments.iter().find(|f| f.id == id) {
+                    self.open_viewer(ui.ctx(), session, file);
+                }
+            }
             (Action::Save, Entry::File { file, .. }) => self.save_file(ui.ctx(), session, file),
             (Action::Copy, Entry::File { file, .. }) => self.copy_file(ui.ctx(), session, file),
             (Action::Rewind, Entry::User { text, .. }) => {

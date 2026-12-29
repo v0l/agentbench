@@ -10,21 +10,38 @@ pub struct Pending<'a> {
     pub preview: Option<&'a egui::TextureHandle>,
 }
 
-pub fn pending_row(ui: &mut Ui, files: &[Pending]) -> Option<usize> {
-    let mut drop_at = None;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picked {
+    Remove(usize),
+    View(usize),
+}
+
+pub fn pending_row(ui: &mut Ui, files: &[Pending]) -> Option<Picked> {
+    let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         for (i, f) in files.iter().enumerate() {
             let chip = ui.horizontal(|ui| {
                 if let Some(tex) = f.preview {
                     let s = tex.size_vec2();
                     let h = 28.0;
-                    ui.add(egui::Image::new((tex.id(), Vec2::new(s.x * h / s.y.max(1.0), h))));
+                    let image = egui::Image::new((tex.id(), Vec2::new(s.x * h / s.y.max(1.0), h)));
+                    if ui.add(image.sense(egui::Sense::click())).clicked() {
+                        picked = Some(Picked::View(i));
+                    }
                 }
-                ui.label(
-                    egui::RichText::new(format!("{} {}", f.name, size(f.size)))
-                        .font(mono(11.0))
-                        .color(VALUE),
-                );
+                let name = egui::RichText::new(format!("{} {}", f.name, size(f.size)))
+                    .font(mono(11.0))
+                    .color(VALUE);
+                let tall = if crate::key::phone(ui.ctx()) { crate::key::TAP_SHORT } else { 0.0 };
+                let name = ui
+                    .add(egui::Button::new(name).frame(false).min_size(Vec2::new(0.0, tall)))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                name.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, format!("view {}", f.name))
+                });
+                if name.clicked() {
+                    picked = Some(Picked::View(i));
+                }
                 let x = if crate::key::phone(ui.ctx()) {
                     ui.add(crate::key::Key::new("x").outline(VALUE).min_width(30.0))
                 } else {
@@ -36,12 +53,12 @@ pub fn pending_row(ui: &mut Ui, files: &[Pending]) -> Option<usize> {
                 x.clicked()
             });
             if chip.inner {
-                drop_at = Some(i);
+                picked = Some(Picked::Remove(i));
             }
             ui.add_space(8.0);
         }
     });
-    drop_at
+    picked
 }
 
 pub fn field_id(salt: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
@@ -171,7 +188,7 @@ mod tests {
                 egui_bench::theme::install(ui.ctx());
                 let pending: Vec<Pending> =
                     b.files.iter().map(|(n, s)| Pending { name: n, size: *s, preview: None }).collect();
-                if let Some(i) = pending_row(ui, &pending) {
+                if let Some(Picked::Remove(i)) = pending_row(ui, &pending) {
                     b.files.remove(i);
                 }
                 let sent: Vec<&str> = b.history.iter().map(String::as_str).collect();

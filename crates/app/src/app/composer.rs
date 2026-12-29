@@ -154,8 +154,12 @@ impl App {
                 preview: f.preview.as_ref(),
             })
             .collect();
-        if let Some(i) = agent_ui::composer::pending_row(ui, &pending) {
-            self.tray.files.remove(i);
+        match agent_ui::composer::pending_row(ui, &pending) {
+            Some(agent_ui::composer::Picked::Remove(i)) => {
+                self.tray.files.remove(i);
+            }
+            Some(agent_ui::composer::Picked::View(i)) => self.open_pending(ui.ctx(), i),
+            None => {}
         }
     }
 

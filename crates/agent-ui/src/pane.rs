@@ -334,7 +334,9 @@ fn ask_box(
                         preview: None,
                     })
                     .collect();
-                if let Some(i) = crate::composer::pending_row(ui, &pending) {
+                if let Some(crate::composer::Picked::Remove(i)) =
+                    crate::composer::pending_row(ui, &pending)
+                {
                     files.remove(i);
                 }
                 ui.add_space(4.0);

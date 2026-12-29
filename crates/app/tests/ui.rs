@@ -4613,6 +4613,63 @@ fn the_open_key_shows_an_image_large_and_zooms_it() {
 }
 
 #[test]
+fn the_enlarge_key_grows_the_viewer_to_nearly_the_window_and_back() {
+    let text = "a line of a long file\n".repeat(200);
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        for (name, data) in [("pic.png", png(300, 200)), ("notes.txt", text.clone().into_bytes())] {
+            let rig = rig_with(Vec::new());
+            let id = send_file(&rig, name, &data);
+            let mut h = harness_at(rig.url.clone(), size);
+            show_chat(&mut h, &rig, id);
+            open_key(&mut h);
+            until(&mut h, "the viewer", |h| h.state().viewer_open() && h.state().viewer_ready());
+            h.run_steps(5);
+            let what = format!("{name} at {size:?}");
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+            let normal = h.state().viewer_rect();
+            assert!(window.contains_rect(normal), "{what}: {normal:?}");
+            assert!(normal.height() > size[1] * 0.7, "{what}: {normal:?}");
+            shot(&mut h, &format!("viewer-{name}-{}", size[0]));
+            h.get_by_label("enlarge").click();
+            h.run_steps(8);
+            let large = h.state().viewer_rect();
+            assert!(window.contains_rect(large), "{what}: {large:?}");
+            assert!(large.width() > size[0] - 32.0, "{what}: {large:?}");
+            assert!(large.height() > size[1] - 32.0, "{what}: {large:?}");
+            shot(&mut h, &format!("viewer-{name}-{}-large", size[0]));
+            h.get_by_label("shrink").click();
+            h.run_steps(8);
+            let back = h.state().viewer_rect();
+            assert!((back.size() - normal.size()).length() < 2.0, "{what}: {back:?} vs {normal:?}");
+        }
+    }
+}
+
+#[test]
+fn a_sent_attachment_and_a_pasted_file_open_in_the_same_viewer() {
+    let rig = rig();
+    let id = send_file(&rig, "pic.png", &png(30, 20));
+    let file = rig.store.add_attachment(id, "mine.txt", "text/plain", b"my words").unwrap();
+    let entry = Entry::User { text: "look".into(), attachments: vec![file], from: Vec::new() };
+    rig.store.add_message(id, &entry).unwrap();
+    let mut h = harness_at(rig.url.clone(), [1280.0, 800.0]);
+    show_chat(&mut h, &rig, id);
+    until_label(&mut h, "attached mine.txt 8 B");
+    h.get_by_label("attached mine.txt 8 B").click();
+    h.run_steps(3);
+    until(&mut h, "the viewer", |h| h.state().viewer_open() && h.state().viewer_ready());
+    h.key_press(egui::Key::Escape);
+    run_settled(&mut h, 3);
+    drop_file(&mut h, "pasted.txt", b"pasted words".to_vec());
+    until(&mut h, "the file in the composer", |h| h.state().pending_files() == 1);
+    until_label(&mut h, "view pasted.txt");
+    h.get_by_label("view pasted.txt").click();
+    h.run_steps(3);
+    until(&mut h, "the viewer", |h| h.state().viewer_open() && h.state().viewer_ready());
+    h.get_by_label("enlarge");
+}
+
+#[test]
 fn the_open_key_shows_a_text_file_and_marks_a_big_one_truncated() {
     let rig = rig();
     let code = "fn main() {\n    println!(\"hi\");\n}\n".repeat(20);
