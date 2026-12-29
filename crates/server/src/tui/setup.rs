@@ -107,6 +107,7 @@ pub fn load(home: &Path, cwd: &Path, model: Option<&str>, flags: Flags) -> Resul
         home: false,
         supervisor: false,
         issue: None,
+        untrusted_issue: false,
         api_url: String::new(),
         token: String::new(),
         notes,

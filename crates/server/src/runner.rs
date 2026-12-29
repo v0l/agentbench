@@ -2576,6 +2576,7 @@ impl Runner {
             home,
             supervisor,
             issue: session.issue_id,
+            untrusted_issue: !supervisor && session.issue_id.and_then(|i| self.store.issue(i).ok()).is_some_and(|i| i.trust.is_untrusted()),
             api_url: base.url,
             token: if supervisor { base.token } else { crate::scope::mint(&base.token, session.id) },
             notes: self.store.notes(session.project_id).unwrap_or_default(),
