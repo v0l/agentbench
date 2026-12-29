@@ -38,7 +38,7 @@ async fn the_overview_reads_each_issue_once_however_many_projects_there_are() {
     for p in 0..PROJECTS {
         let (project, _) = crate::store::testing::project(store, &format!("/p{p}"));
         for i in 0..ISSUES_EACH {
-            let new = agentbench_core::NewIssue { project_id: project.id, title: format!("{i}"), ..Default::default() };
+            let new = agentbench_core::NewIssue { project_id: project.id, title: format!("{i}"), state: Some(agentbench_core::IssueState::Backlog), ..Default::default() };
             let issue = store.add_issue(&new).unwrap();
             if i == 0 {
                 store.db_for_test().execute("UPDATE issues SET source = 'github', external_number = 1 WHERE id = ?1", [issue.id]).unwrap();
