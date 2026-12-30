@@ -13,6 +13,12 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
         println!("cargo:rustc-link-lib=camera2ndk");
     }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var_os("CARGO_FEATURE_STATIC_FFMPEG").is_some()
+    {
+        println!("cargo:rustc-link-lib=mfuuid");
+        println!("cargo:rustc-link-lib=strmiids");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
         && std::env::var_os("CARGO_FEATURE_STATIC_FFMPEG").is_some()
     {
