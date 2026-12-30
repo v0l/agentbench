@@ -8,6 +8,8 @@ pub mod hub;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod media;
 mod notify;
+#[cfg(target_os = "linux")]
+mod old_pipewire;
 mod picker;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub mod play_check;

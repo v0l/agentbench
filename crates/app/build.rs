@@ -13,6 +13,14 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
         println!("cargo:rustc-link-lib=camera2ndk");
     }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && std::env::var_os("CARGO_FEATURE_STATIC_FFMPEG").is_some()
+    {
+        let out = std::process::Command::new("clang").arg("--print-resource-dir").output().expect("clang");
+        let dir = String::from_utf8_lossy(&out.stdout);
+        println!("cargo:rustc-link-search=native={}/lib/darwin", dir.trim());
+        println!("cargo:rustc-link-lib=static:-bundle=clang_rt.osx");
+    }
     println!("cargo:rerun-if-changed=../../packaging/windows/icon.ico");
     #[cfg(windows)]
     {
