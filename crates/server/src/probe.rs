@@ -31,7 +31,7 @@ pub struct Tool {
 }
 
 pub const TOOLS: [Tool; 5] = [
-    Tool { cap: GH_AUTH, program: "gh", args: &["auth", "token"] },
+    Tool { cap: GH_AUTH, program: "gh", args: &["auth", "status"] },
     Tool { cap: DOCKER, program: "docker", args: &["version"] },
     Tool { cap: KUBECTL, program: "kubectl", args: &["config", "current-context"] },
     Tool { cap: HELM, program: "helm", args: &["version"] },
