@@ -5021,7 +5021,7 @@ dependencies = [
 [[package]]
 name = "lumina-video"
 version = "0.2.2"
-source = "git+https://github.com/v0l/lumina-video.git?rev=35f364d519d39a5b4293c0d9388b9093642664d0#35f364d519d39a5b4293c0d9388b9093642664d0"
+source = "git+https://github.com/v0l/lumina-video.git?rev=77381a65f49379e85889f2e5eed60eef98d02b7b#77381a65f49379e85889f2e5eed60eef98d02b7b"
 dependencies = [
  "ash",
  "block2 0.6.2",
@@ -5076,7 +5076,7 @@ dependencies = [
 [[package]]
 name = "lumina-video-core"
 version = "0.2.2"
-source = "git+https://github.com/v0l/lumina-video.git?rev=35f364d519d39a5b4293c0d9388b9093642664d0#35f364d519d39a5b4293c0d9388b9093642664d0"
+source = "git+https://github.com/v0l/lumina-video.git?rev=77381a65f49379e85889f2e5eed60eef98d02b7b#77381a65f49379e85889f2e5eed60eef98d02b7b"
 dependencies = [
  "aes",
  "ash",
