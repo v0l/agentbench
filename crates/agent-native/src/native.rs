@@ -7676,8 +7676,7 @@ for line in sys.stdin:
         let (seen, ran, _) = run("export CARGO_TARGET_DIR=$PWD/t; cargo test --color always --no-run; sleep 1.2; cargo test --color always 2>&1".into()).await;
         let scrubbed = |text: &str| text.replace(&dir.path().display().to_string(), "/work/billing");
         let recorded = json!({"tails": seen.iter().map(|t| scrubbed(t)).collect::<Vec<_>>(), "output": scrubbed(&ran)});
-        let to = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tests/fixtures/bash_stream.json");
-        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        let to = std::env::var("RECORD_BASH_STREAM").expect("set RECORD_BASH_STREAM to the fixture to write");
         std::fs::write(to, serde_json::to_string_pretty(&recorded).unwrap() + "\n").unwrap();
         let (seen, ran, took) = run("end=$((SECONDS+5)); while [ $SECONDS -lt $end ]; do n=$((n+1)); echo \"compiling unit $n of a very large workspace\"; done".into()).await;
         let bytes: usize = seen.iter().map(String::len).sum();
