@@ -110,17 +110,14 @@ pub fn derive(title: &str, body: &str, labels: &[String], project: &str, project
         add(GPU);
         add(GPU_RUN);
     }
-    match project_needs {
-        Some(list) => list.iter().for_each(|n| add(n)),
-        None => {
-            if !docs_only(title, labels)
-                && !(project.eq_ignore_ascii_case("inference-bench") && soft_work(title, labels) && !gpu_command)
-                && let Some((_, pinned)) = PINNED_PROJECTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(project))
-            {
-                pinned.iter().for_each(|n| add(n));
-            }
-        }
+    if !project_needs.is_some_and(<[String]>::is_empty)
+        && !docs_only(title, labels)
+        && !(project.eq_ignore_ascii_case("inference-bench") && soft_work(title, labels) && !gpu_command)
+        && let Some((_, pinned)) = PINNED_PROJECTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(project))
+    {
+        pinned.iter().for_each(|n| add(n));
     }
+    project_needs.into_iter().flatten().for_each(|n| add(n));
     out
 }
 
@@ -365,9 +362,22 @@ mod tests {
     }
 
     #[test]
-    fn a_project_setting_replaces_the_default_pin_and_adds_to_the_keywords() {
+    fn a_project_setting_keeps_the_gpu_pin_of_every_pinned_project() {
+        let set = [GH_AUTH.to_string()];
+        let title = "The engine cannot run tensor parallel: make tp=2 load and serve";
+        let body = "Tests with virtual ranks on one GPU. Then measure decode and prefill on both cards.";
+        for (project, pinned) in PINNED_PROJECTS {
+            let got = derive(title, body, &[], project, Some(&set));
+            assert!(pinned.iter().all(|p| got.iter().any(|g| g == p)), "{project}: {got:?}");
+            assert!(got.iter().any(|g| g == GH_AUTH), "{project}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_project_setting_adds_to_the_pin_and_an_empty_one_clears_it() {
         let set = ["fonts".to_string()];
-        assert_eq!(derive("fix the loader", "", &[], "tvbench", Some(&set)), [FONTS]);
+        assert_eq!(derive("fix the loader", "", &[], "tvbench", Some(&set)), [GPU, FONTS]);
+        assert_eq!(derive("docs: the loader", "", &[], "tvbench", Some(&set)), [FONTS]);
         assert_eq!(derive("fix the loader", "", &[], "tvbench", Some(&[])), Vec::<String>::new());
         assert_eq!(derive("gpu-run it", "", &[], "x", Some(&set)), [GPU, GPU_RUN, FONTS]);
     }

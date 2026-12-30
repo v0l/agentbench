@@ -213,7 +213,7 @@ Keyword rules have two kinds of entry. A command (`gpu-run`, `ncu`, `adb`, `ssh 
 
 Safety net: when a node session ends with a reply that says `no GPU`, `not installed`, `command not found` or similar for a tool the issue names, the autopilot skips the judge, stops the session, records the cap in the node's `caps_missing` (shown by `list_nodes` and the Nodes view), marks that issue and node as unplaceable and puts the issue back in todo, where it lands on another host. A compaction summary of the reply is never read this way: `<analysis>` and `<summary>` blocks and the summary preamble text are skipped, and `fonts` is only taken from a failed tool call or runtime error, never from words in the assistant's reply.
 
-To add a cap, add a probe and its name to `ALL` in `probe.rs` with a test. To add a keyword, add it to a rule in `RULES` in `needs.rs` with a test. To pin a whole project: `agentbench-server projects set-needs <project> gpu,fonts` (an empty list clears the default pin; `inference-bench`, `tvbench`, `hwmedia` and `diagbench` are pinned to `gpu` unless the issue is docs only).
+To add a cap, add a probe and its name to `ALL` in `probe.rs` with a test. To add a keyword, add it to a rule in `RULES` in `needs.rs` with a test. To pin a whole project: `agentbench-server projects set-needs <project> gpu,fonts`. The list adds to the default pin (`inference-bench`, `tvbench`, `hwmedia` and `diagbench` are pinned to `gpu` unless the issue is docs only), and an empty list clears the pin.
 
 ## 5. Failure
 
