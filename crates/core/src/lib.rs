@@ -1706,6 +1706,8 @@ pub enum Entry {
         input: Value,
         output: Option<String>,
         error: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        live: Option<String>,
     },
     Error {
         text: String,
@@ -1876,7 +1878,7 @@ pub fn shown(rows: &[Message]) -> Vec<Message> {
                             name: SYSTEM_PROMPT.into(),
                             input: Value::Null,
                             output: Some(text),
-                            error: false,
+                            error: false, live: None,
                         }),
                         ("assistant", _) => {
                             if !text.trim().is_empty() {
@@ -1897,7 +1899,7 @@ pub fn shown(rows: &[Message]) -> Vec<Message> {
                                     input: tool_input(&call["function"]["arguments"]),
                                     call_id,
                                     output,
-                                    error,
+                                    error, live: None,
                                 });
                             }
                         }
@@ -3718,7 +3720,8 @@ pub struct CardState {
 
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
 pub const ROW_TEXT_CHARS: usize = 160;
-pub const API_VERSION: u32 = 50;
+pub const API_VERSION: u32 = 51;
+pub const API_LIVE_OUTPUT: u32 = 51;
 pub const API_MERGING: u32 = 50;
 pub const API_GITHUB_ISSUES: u32 = 49;
 pub const API_MESSAGE_DISCARD: u32 = 48;
@@ -4032,7 +4035,7 @@ mod tests {
             name: "bash".into(),
             input: serde_json::json!({"command": "ls"}),
             output: Some("a".into()),
-            error: false,
+            error: false, live: None,
         };
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["kind"], "tool");

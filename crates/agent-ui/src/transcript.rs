@@ -6,6 +6,7 @@ use crate::key::Key;
 use egui_bench::markdown;
 use egui_bench::prelude::*;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -100,6 +101,7 @@ pub enum Item<'a> {
         output: Option<&'a str>,
         error: bool,
         summary: Option<&'a str>,
+        live: Option<&'a str>,
     },
     Questions { id: &'a str, questions: &'a [Question<'a>], answers: Option<&'a [String]> },
     Error { text: &'a str },
@@ -354,8 +356,8 @@ fn item_entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Acti
             }
             None
         }
-        Item::Tool { name, input, output, error, summary } => {
-            tool_row(ui, id, name, input, *output, *error, *summary);
+        Item::Tool { name, input, output, error, summary, live } => {
+            tool_row(ui, id, name, input, *output, *error, *summary, *live);
             None
         }
         Item::Questions { id: qid, questions: qs, answers } => {
@@ -931,6 +933,7 @@ pub fn tool_row(
     output: Option<&str>,
     error: bool,
     summary: Option<&str>,
+    live: Option<&str>,
 ) {
     let (tint, state) = match (output, error) {
         (None, _) => (TRACE, "running"),
@@ -938,7 +941,8 @@ pub fn tool_row(
         (Some(_), false) => (LEGEND, ""),
     };
     let open_id = egui::Id::unique(("tool-open", id));
-    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(error);
+    let tail = agent_call::command_tail(name, input, output, live);
+    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(error && tail.is_none());
     let body = tool_body(name, input);
     let command = shell_command(input);
     let chain = agent_call::chain(name, input, output, error);
@@ -985,8 +989,11 @@ pub fn tool_row(
             shell_line(ui, c);
         }
         let report = chain.as_ref().map_or(output, |c| c.report);
+        let commanded = agent_call::runs_commands(name);
+        let report = report.map(|r| if commanded { agent_call::plain(r).into() } else { Cow::Borrowed(r) });
+        let report = report.as_deref();
         if !open {
-            if let Some(out) = report.filter(|o| !o.trim().is_empty()) {
+            if let Some(out) = report.filter(|o| !o.trim().is_empty() && (chain.is_some() || tail.is_none())) {
                 let first = out.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
                 let more = out.lines().count().saturating_sub(1);
                 let tail = if more > 0 { format!("   +{more} lines") } else { String::new() };
@@ -1013,6 +1020,10 @@ pub fn tool_row(
                 code_block(ui, text, if error && chain.is_none() { FAULT } else { LEGEND }, ("tool-out", id));
             }
         }
+        let tail = tail.as_ref().filter(|_| output.is_none() || !open);
+        if let (None, Some(t)) = (&chain, tail) {
+            tail_lines(ui, t, error);
+        }
         if let Some(c) = &chain {
             shell_line(ui, c.command);
             ui.horizontal(|ui| {
@@ -1020,12 +1031,30 @@ pub fn tool_row(
                 let status = egui::RichText::new(c.status_line()).font(mono(10.5));
                 ui.label(status.color(if error { FAULT } else { LEGEND }));
             });
+            if let Some(t) = tail {
+                tail_lines(ui, t, error);
+            }
             if let Some(out) = c.output.filter(|_| open) {
-                code_block(ui, out, if error { FAULT } else { LEGEND }, ("tool-then", id));
+                code_block(ui, &agent_call::plain(out), if error { FAULT } else { LEGEND }, ("tool-then", id));
             }
         }
     });
     ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
+}
+
+fn tail_lines(ui: &mut Ui, tail: &agent_call::Tail, error: bool) {
+    let tint = if error { FAULT } else { LEGEND };
+    let lines = tail.lines.lines().map(|l| (l, tint));
+    let status = tail.status.as_deref().map(|s| (s, tint.gamma_multiply(0.8)));
+    ui.horizontal(|ui| {
+        ui.add_space(16.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for (text, tint) in lines.chain(status) {
+                ui.add(egui::Label::new(egui::RichText::new(text).font(mono(10.5)).color(tint)).truncate());
+            }
+        });
+    });
 }
 
 fn shell_line(ui: &mut Ui, command: &str) {

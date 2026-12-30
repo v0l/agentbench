@@ -269,7 +269,7 @@ mod tests {
             name: name.into(),
             input: serde_json::json!({"cmd": "ls"}),
             output: Some(output.into()),
-            error: false,
+            error: false, live: None,
         }
     }
 

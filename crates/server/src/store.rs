@@ -5645,7 +5645,7 @@ mod tests {
                     name: "bash".into(),
                     input: serde_json::json!({"command": "ls"}),
                     output: Some("a".into()),
-                    error: false,
+                    error: false, live: None,
                 },
                 Entry::Notice { text: "note".into() },
                 Entry::Summary { text: "so far".into() },

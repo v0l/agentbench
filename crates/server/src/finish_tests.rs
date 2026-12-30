@@ -127,7 +127,7 @@ fn a_gate_with_clippy_needs_a_green_clippy_run() {
 }
 
 fn tool(name: &str, input: serde_json::Value, output: &str, error: bool) -> Entry {
-    Entry::Tool { call_id: "c".into(), name: name.into(), input, output: Some(output.into()), error }
+    Entry::Tool { call_id: "c".into(), name: name.into(), input, output: Some(output.into()), error, live: None }
 }
 
 fn bash(command: &str, output: &str, error: bool) -> Entry {

@@ -184,6 +184,18 @@ impl Secrets {
         Ok(out)
     }
 
+    pub fn scrub_live(&self, session: &str, text: &str) -> String {
+        let mut forms: Vec<String> = self
+            .lock()
+            .iter()
+            .filter(|((s, _), value)| s == session && value.len() >= SCRUB_MIN)
+            .flat_map(|(_, value)| spellings(value))
+            .collect();
+        forms.extend(GUARDED.read().unwrap_or_else(|e| e.into_inner()).values.keys().flat_map(|v| spellings(v)));
+        let held = forms.iter().map(|form| unfinished(text.as_bytes(), form.as_bytes())).max().unwrap_or(0);
+        self.scrub(session, &text[..text.len() - held])
+    }
+
     pub fn scrub(&self, session: &str, text: &str) -> String {
         let mut forms: Vec<(String, String)> = Vec::new();
         for ((s, name), value) in self.lock().iter() {
@@ -213,6 +225,11 @@ fn percent(value: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+fn unfinished(text: &[u8], secret: &[u8]) -> usize {
+    let longest = text.len().min(secret.len().saturating_sub(1));
+    (SCRUB_MIN / 2..=longest).rev().find(|&n| text.ends_with(&secret[..n])).unwrap_or(0)
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -845,7 +845,7 @@ fn a_refused_closing_call_does_not_leave_the_item_pending() {
 
 fn todo_list(w: &World, items: &[(&str, &str)]) {
     let list: Vec<serde_json::Value> = items.iter().map(|(t, s)| serde_json::json!({"text": t, "status": s})).collect();
-    let entry = Entry::Tool { call_id: "t".into(), name: "todo_write".into(), input: serde_json::json!({"items": list}), output: Some(String::new()), error: false };
+    let entry = Entry::Tool { call_id: "t".into(), name: "todo_write".into(), input: serde_json::json!({"items": list}), output: Some(String::new()), error: false, live: None };
     w.store.add_message(w.worker.id, &entry).unwrap();
 }
 

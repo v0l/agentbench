@@ -243,6 +243,7 @@ fn tool_lines(
     input: &serde_json::Value,
     output: &Option<String>,
     error: bool,
+    live: Option<&str>,
     expanded: bool,
     width: usize,
 ) -> Vec<Line<'static>> {
@@ -272,13 +273,23 @@ fn tool_lines(
         }
     }
     let report = chain.as_ref().map_or(output.as_deref(), |c| c.report);
-    if let Some(out) = report.filter(|o| (expanded || error) && !o.trim().is_empty()) {
+    let tail = agent_call::command_tail(name, input, output.as_deref(), live).filter(|_| output.is_none() || !expanded);
+    let replaced = tail.is_some() && chain.is_none();
+    if let Some(out) = report.filter(|o| (expanded || error) && !replaced && !o.trim().is_empty()) {
+        let out = if agent_call::runs_commands(name) { agent_call::plain(out) } else { out.to_string() };
         rows.extend(indented(out.trim_end(), style, width, max));
+    }
+    if replaced && let Some(t) = &tail {
+        rows.extend(tail_rows(t, style, width));
     }
     if let Some(c) = chain {
         rows.extend(indented(&format!("$ {}", c.command), Style::default(), width, None));
         rows.extend(indented(&c.status_line(), style, width, None));
-        if let Some(out) = c.output.filter(|_| expanded || error) {
+        if let Some(t) = &tail {
+            rows.extend(tail_rows(t, style, width));
+        }
+        if let Some(out) = c.output.filter(|_| expanded) {
+            let out = agent_call::plain(out);
             let skip = max.map_or(0, |m| out.lines().count().saturating_sub(m));
             if skip > 0 {
                 rows.push(line(piece(&format!("    … {skip} earlier lines"), dim())));
@@ -288,6 +299,21 @@ fn tool_lines(
         }
     }
     rows
+}
+
+fn tail_rows(tail: &agent_call::Tail, style: Style, width: usize) -> Vec<Line<'static>> {
+    let room = width.saturating_sub(4).max(1);
+    tail.lines
+        .lines()
+        .chain(tail.status.as_deref())
+        .map(|text| {
+            let cut = match text.chars().count() > room {
+                true => format!("{}…", text.chars().take(room - 1).collect::<String>()),
+                false => text.to_string(),
+            };
+            line(vec![(format!("    {cut}"), style)])
+        })
+        .collect()
 }
 
 fn approval_lines(
@@ -392,8 +418,8 @@ fn entry_lines(m: &Message, expanded: bool, width: usize) -> Vec<Line<'static>> 
                 (truncate(first, width.saturating_sub(10)), dim().add_modifier(Modifier::ITALIC)),
             ])]
         }
-        Entry::Tool { name, input, output, error, .. } => {
-            tool_lines(name, input, output, *error, expanded, width)
+        Entry::Tool { name, input, output, error, live, .. } => {
+            tool_lines(name, input, output, *error, live.as_deref(), expanded, width)
         }
         Entry::Question { question, answer, .. } => {
             let answers = answer.as_ref().map(|a| [a.clone()]);
@@ -428,6 +454,7 @@ fn entry_lines(m: &Message, expanded: bool, width: usize) -> Vec<Line<'static>> 
             &serde_json::json!({ "message": "language server" }),
             &Some(agentbench_core::diagnostics_findings(text)),
             false,
+            None,
             expanded,
             width,
         ),
@@ -1204,7 +1231,7 @@ mod tests {
             name: "bash".into(),
             input: serde_json::json!({"command": "ls -la"}),
             output: Some(output.into()),
-            error,
+            error, live: None,
         };
         let mut a = app();
         a.open(
@@ -1242,9 +1269,9 @@ mod tests {
     fn every_edit_and_the_chained_command_show_in_the_terminal() {
         let input = serde_json::json!({"path": "a.rs", "edits": [{"oldText": "a", "newText": "FIRST"}, {"oldText": "b", "newText": "SECOND"}], "files": [{"path": "b.rs", "edits": [{"oldText": "c", "newText": "THIRD"}]}], "then": "make all"});
         let output = Some("edited a.rs: 2 replacements\n\n$ make all\nBUILT\n[exit 0 in 1.0s]".to_string());
-        let text = |expanded| tool_lines("edit_file", &input, &output, false, expanded, 60).iter().map(|l| l.to_string() + "\n").collect::<String>();
+        let text = |expanded| tool_lines("edit_file", &input, &output, false, None, expanded, 60).iter().map(|l| l.to_string() + "\n").collect::<String>();
         let folded = text(false);
-        for want in ["3 edits in 2 files", "$ make all", "exit 0 in 1.0s, 2 lines"] {
+        for want in ["3 edits in 2 files", "$ make all", "exit 0 in 1.0s, 2 lines", "BUILT"] {
             assert!(folded.contains(want), "{want}: {folded}");
         }
         let open = text(true);
@@ -1252,14 +1279,14 @@ mod tests {
             assert!(open.contains(want), "{want}: {open}");
         }
         let script = serde_json::json!({"command": "cd x\nmake LAST"});
-        assert!(tool_lines("bash", &script, &None, false, true, 60).iter().any(|l| l.to_string().contains("make LAST")));
+        assert!(tool_lines("bash", &script, &None, false, None, true, 60).iter().any(|l| l.to_string().contains("make LAST")));
     }
 
     #[test]
     fn a_running_tool_is_marked_and_long_output_is_cut() {
         let long = (1..=40).map(|i| format!("row{i}")).collect::<Vec<_>>().join("\n");
         let rows =
-            tool_lines("bash", &serde_json::json!({"command": "x"}), &Some(long.clone()), true, false, 40);
+            tool_lines("bash", &serde_json::json!({"command": "x"}), &Some(long.clone()), true, None, false, 40);
         let text: String = rows
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect::<String>() + "\n")
@@ -1267,11 +1294,28 @@ mod tests {
         assert!(text.contains("row14"));
         assert!(!text.contains("row15"));
         assert!(text.contains("26 more lines"));
-        let all = tool_lines("bash", &serde_json::json!({"command": "x"}), &Some(long), false, true, 40);
+        let all = tool_lines("bash", &serde_json::json!({"command": "x"}), &Some(long), false, None, true, 40);
         assert!(all.iter().any(|l| l.to_string().contains("row40")), "expanded shows everything");
         let running =
-            tool_lines("bash", &serde_json::json!({"command": "x"}), &None, false, false, 40);
+            tool_lines("bash", &serde_json::json!({"command": "x"}), &None, false, None, false, 40);
         assert!(running[0].spans[0].content.starts_with('◌'));
+    }
+
+    #[test]
+    fn a_command_shows_its_last_four_lines_while_it_runs_and_after() {
+        let input = serde_json::json!({"command": "make"});
+        let text = |output: Option<&str>, error, live: Option<&str>, expanded| {
+            let output = output.map(str::to_string);
+            tool_lines("bash", &input, &output, error, live, expanded, 40).iter().map(|l| l.to_string() + "\n").collect::<String>()
+        };
+        let running = text(None, false, Some("LIVE1\nLIVE2"), false);
+        assert!(running.contains("    LIVE1\n    LIVE2\n"), "{running}");
+        let out = format!("r1\nr2\nr3\nr4\n\x1b[31m{}\x1b[0m\n[exit 1 in 1.0s]", "w".repeat(90));
+        let folded = text(Some(&out), true, None, false);
+        assert!(!folded.contains("r1") && !folded.contains('\u{1b}'), "{folded}");
+        assert!(folded.contains("    r2\n") && folded.contains("…\n    exit 1 in 1.0s"), "{folded}");
+        let open = text(Some(&out), true, None, true);
+        assert!(open.contains("r1") && !open.contains('\u{1b}'), "{open}");
     }
 
     #[test]
@@ -1578,7 +1622,7 @@ mod tests {
 
     fn long_chat() -> App {
         let mut a = app();
-        let tool = |id, name: &str| msg(id, Entry::Tool { call_id: format!("c{id}"), name: name.into(), input: serde_json::json!({}), output: Some("out".into()), error: false });
+        let tool = |id, name: &str| msg(id, Entry::Tool { call_id: format!("c{id}"), name: name.into(), input: serde_json::json!({}), output: Some("out".into()), error: false, live: None });
         let mut rows = Vec::new();
         for i in 0..20 {
             let base = i * 10 + 1;

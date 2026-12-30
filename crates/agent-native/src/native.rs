@@ -1998,7 +1998,7 @@ pub fn wire_of(entry: &Entry, role: &str) -> Vec<Sent> {
             }]
         }
         Entry::Assistant { text } => vec![plain(json!({ "role": "assistant", "content": text }))],
-        Entry::Tool { call_id, name, input, output, error } => {
+        Entry::Tool { call_id, name, input, output, error, .. } => {
             let result = match (output, error) {
                 (Some(o), false) => clip(o, 2000),
                 (Some(o), true) => format!("failed: {}", clip(o, 2000)),
@@ -2784,7 +2784,7 @@ impl Agent for Native {
                             }
                             gated(name, &args, turn.context, io).await.map(|v| super::ctx::readable(&v))
                         }
-                        _ => self.tool(name, &args, &workspace, turn.context, io).await,
+                        _ => super::live::CALL.scope((call.id.clone(), call.name.clone()), self.tool(name, &args, &workspace, turn.context, io)).await,
                     } })
                     .await
                     .unwrap_or_else(|_| {
@@ -3907,10 +3907,16 @@ impl Native {
         io: &dyn Io,
     ) -> Result<String, String> {
         let limit = Duration::from_secs(timeout.unwrap_or(BASH_DEFAULT).clamp(1, BASH_MAX));
-        let out = lsp_out(io);
-        self.host_of(at.session)
-            .bash(at, command, limit, super::limits::Limits::from_args(args), shell, &out, io.stop())
-            .await
+        let status = lsp_out(io);
+        let printed = super::live::Buffer::default();
+        let out = |chunk: Chunk| match chunk {
+            Chunk::Out(text) => printed.push(text.as_bytes()),
+            other => status(other),
+        };
+        let host = self.host_of(at.session);
+        let work = host.bash(at, command, limit, super::limits::Limits::from_args(args), shell, &out, io.stop());
+        let source = || std::future::ready(Some(printed.text()));
+        super::live::streamed(io, &self.secrets, &at.session.to_string(), source, work).await
     }
 
     async fn tool(
@@ -3991,7 +3997,12 @@ impl Native {
                     let cap = if until.is_some() { OUTPUT_UNTIL_MAX } else { OUTPUT_WAIT_MAX };
                     let wait = number(&["wait_s", "wait"]).map_or(OUTPUT_WAIT, |n| n as u64);
                     let wait = Duration::from_secs(wait.min(cap));
-                    let out = host.job_output(&at, Some(h), wait, until, io.stop()).await?;
+                    let printed = || async {
+                        let job = host.jobs(at.session).await.into_iter().find(|j| j.handle == handle)?;
+                        Some(super::live::recent(&job.text).to_string())
+                    };
+                    let waiting = host.job_output(&at, Some(h), wait, until, io.stop());
+                    let out = super::live::streamed(io, &self.secrets, &at.session.to_string(), printed, waiting).await?;
                     let finished = out.contains(&format!("[{handle} exited")) || out.contains(&format!("[{handle} ended]"));
                     let lines = self.watched(cx, |w, now| {
                         if finished {
@@ -7221,7 +7232,7 @@ for line in sys.stdin:
                 name: "bash".into(),
                 input: json!({"command": "ls"}),
                 output: Some("a".into()),
-                error: false,
+                error: false, live: None,
             },
             Entry::Assistant { text: "there is a".into() },
         ]);
@@ -7578,6 +7589,99 @@ for line in sys.stdin:
         assert!(bad.contains("not in a.txt"), "{bad}");
         assert!(!dir.path().join("ran").exists());
         assert!(io.events().iter().any(|e| matches!(e, Event::Usage(u) if u.file_edits == 1)));
+    }
+
+    fn tails(io: &TestIo) -> Vec<String> {
+        io.events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::ToolOutput { call_id, tail, .. } if call_id == "live" => Some(tail.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn every_way_of_running_a_command_streams_its_last_lines_while_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "world").unwrap();
+        std::fs::write(
+            dir.path().join("say.sh"),
+            "for i in 1 2 3 4 5 6; do printf '\\033[32mline %s\\033[0m\\n' $i; done\nsleep 0.1\necho oops >&2\nsleep 1.6\n",
+        )
+        .unwrap();
+        let native = Native::new(Model::default());
+        let ws = Workspace::open(dir.path()).unwrap();
+        let c = context();
+        let cases = [
+            ("bash", json!({"command": "bash say.sh"})),
+            ("edit_file", json!({"path": "a.txt", "edits": [{"oldText": "world", "newText": "there"}], "then": "bash say.sh"})),
+            ("bash_output", json!({"handle": "job-1", "until": "exit", "wait_s": 30})),
+        ];
+        for (name, args) in cases {
+            let io = TestIo::new(Arc::new(FakeApi));
+            if name == "bash_output" {
+                native.tool("bash", &json!({"command": "bash say.sh", "background": true}), &ws, &c, &io).await.unwrap();
+            }
+            let call = ("live".to_string(), name.to_string());
+            crate::live::CALL.scope(call, native.tool(name, &args, &ws, &c, &io)).await.unwrap();
+            let seen = tails(&io);
+            assert_eq!(seen, ["line 4\nline 5\nline 6\noops"], "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_secret_printed_in_two_pieces_never_shows_in_the_live_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("say.sh"), "printf 'key hunter2-very'; sleep 1.2; echo '-private-value'; sleep 1.2\n").unwrap();
+        let native = Native::new(Model::default());
+        let ws = Workspace::open(dir.path()).unwrap();
+        let c = context();
+        native.secrets.set(&c.session.to_string(), "KEY", "hunter2-very-private-value");
+        let io = TestIo::new(Arc::new(FakeApi));
+        let call = ("live".to_string(), "bash".to_string());
+        crate::live::CALL.scope(call, native.tool("bash", &json!({"command": "bash say.sh"}), &ws, &c, &io)).await.unwrap();
+        let seen = tails(&io);
+        let masked = format!("key {}", crate::secrets::placeholder("KEY"));
+        assert_eq!(seen, ["key".to_string(), masked], "{seen:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "records the stream the app stills use and measures a flood"]
+    async fn record_a_bash_stream_and_measure_a_flood() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"billing\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+        std::fs::write(
+            dir.path().join("src/lib.rs"),
+            "#[test]\nfn adds() {}\n#[test]\nfn credit_is_recorded() { assert_eq!(1, 2, \"no ledger row for the credit that was just applied to the balance of this user account, so the billing page shows the wrong total\") }\n",
+        )
+        .unwrap();
+        let native = Native::new(Model::default());
+        let ws = Workspace::open(dir.path()).unwrap();
+        let c = context();
+        let run = |command: String| {
+            let (native, ws, c) = (&native, &ws, &c);
+            async move {
+                let io = TestIo::new(Arc::new(FakeApi));
+                let call = ("live".to_string(), "bash".to_string());
+                let began = Instant::now();
+                let ran = crate::live::CALL.scope(call, native.tool("bash", &json!({"command": command}), ws, c, &io)).await;
+                (tails(&io), ran.unwrap_or_else(|e| e), began.elapsed())
+            }
+        };
+        let (seen, ran, _) = run("export CARGO_TARGET_DIR=$PWD/t; cargo test --color always --no-run; sleep 1.2; cargo test --color always 2>&1".into()).await;
+        let scrubbed = |text: &str| text.replace(&dir.path().display().to_string(), "/work/billing");
+        let recorded = json!({"tails": seen.iter().map(|t| scrubbed(t)).collect::<Vec<_>>(), "output": scrubbed(&ran)});
+        let to = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tests/fixtures/bash_stream.json");
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, serde_json::to_string_pretty(&recorded).unwrap() + "\n").unwrap();
+        let (seen, ran, took) = run("end=$((SECONDS+5)); while [ $SECONDS -lt $end ]; do n=$((n+1)); echo \"compiling unit $n of a very large workspace\"; done".into()).await;
+        let bytes: usize = seen.iter().map(String::len).sum();
+        eprintln!("flood: {} updates, {bytes} bytes of tails in {took:?}, result {} bytes", seen.len(), ran.len());
     }
 
     #[cfg(unix)]

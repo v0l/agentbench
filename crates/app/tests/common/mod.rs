@@ -267,7 +267,7 @@ fn rig_model_full(
                 name: "bash".into(),
                 input: serde_json::json!({"command": "ls -la"}),
                 output: Some("README.md".into()),
-                error: false,
+                error: false, live: None,
             },
         )
         .unwrap();
@@ -946,14 +946,14 @@ pub fn long_chat(rig: &Rig, turns: usize) -> agentbench_core::Session {
             output: Some(
                 "src/billing.rs:88: fn apply_credit(\nsrc/api.rs:210: apply_credit(".into(),
             ),
-            error: false,
+            error: false, live: None,
         });
         add(Entry::Tool {
             call_id: format!("b{n}"),
             name: "bash".into(),
             input: serde_json::json!({"command": "cargo test -p billing"}),
             output: Some(long_out.clone()),
-            error: n % 7 == 3,
+            error: n % 7 == 3, live: None,
         });
         add(Entry::Assistant {
             text: format!(

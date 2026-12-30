@@ -228,8 +228,8 @@ impl App {
             }
             Entry::Assistant { text } => Item::Said { text },
             Entry::Thinking { text } => Item::Thinking { text },
-            Entry::Tool { name, input, output, error, .. } => {
-                Item::Tool { name, input, output: output.as_deref(), error: *error, summary: None }
+            Entry::Tool { name, input, output, error, live, .. } => {
+                Item::Tool { name, input, output: output.as_deref(), error: *error, summary: None, live: live.as_deref() }
             }
             Entry::Question { id, question: q, answer } => {
                 one_question = [question(q)];
@@ -266,6 +266,7 @@ impl App {
                     output: Some(&diagnostics.1),
                     error: false,
                     summary: None,
+                    live: None,
                 }
             }
             Entry::File { text, file: f } => Item::File { caption: text, file: file(f) },

@@ -229,7 +229,7 @@ mod tests {
                     name: "bash".into(),
                     input: serde_json::json!({"command": "ls"}),
                     output: Some(filler.repeat(8)),
-                    error: false,
+                    error: false, live: None,
                 },
             };
             store.add_message(s.id, &entry).unwrap();

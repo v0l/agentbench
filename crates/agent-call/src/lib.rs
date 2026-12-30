@@ -59,6 +59,81 @@ fn file_edits<'a>(name: &str, input: &'a Value) -> Vec<FileEdit<'a>> {
     own.then_some(input).into_iter().chain(listed).map(file_edit).collect()
 }
 
+pub const TAIL_LINES: usize = 4;
+pub const TAIL_COLUMNS: usize = 200;
+
+pub fn runs_commands(name: &str) -> bool {
+    matches!(name, "bash" | "Bash" | "bash_output" | "BashOutput")
+}
+
+pub fn plain(text: &str) -> String {
+    let lines: Vec<String> = text
+        .split('\n')
+        .map(|line| {
+            let shown = line.rsplit('\r').find(|part| !part.is_empty()).unwrap_or_default();
+            strip_ansi_escapes::strip_str(shown.replace('\t', "    "))
+        })
+        .collect();
+    lines.join("\n")
+}
+
+pub fn tail(text: &str) -> String {
+    let text = plain(text);
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    let shown: Vec<String> = lines[lines.len().saturating_sub(TAIL_LINES)..].iter().map(|l| cut(l)).collect();
+    shown.join("\n")
+}
+
+fn cut(line: &str) -> String {
+    match line.char_indices().nth(TAIL_COLUMNS) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line.to_string(),
+    }
+}
+
+fn exit_status(line: &str) -> Option<&str> {
+    let inner = line.trim_end().strip_prefix('[')?.strip_suffix(']')?;
+    let job = inner.starts_with("job-")
+        && (inner.contains(" exited ") || inner.ends_with(" ended") || inner.contains(" still running "));
+    (inner.starts_with("exit ") || inner.starts_with("killed after ") || inner.starts_with("killed: ") || job).then_some(inner)
+}
+
+pub fn ran_tail(output: &str) -> (String, Option<&str>) {
+    let mut end = output.len();
+    for line in output.split_inclusive('\n').rev() {
+        end -= line.len();
+        if let Some(status) = exit_status(line) {
+            return (tail(&output[..end]), Some(status));
+        }
+    }
+    (tail(output), None)
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Tail {
+    pub lines: String,
+    pub status: Option<String>,
+}
+
+pub fn command_tail(name: &str, input: &Value, output: Option<&str>, live: Option<&str>) -> Option<Tail> {
+    let seen = |fallback: String| live.map_or(fallback, str::to_string);
+    let (lines, status) = match output {
+        None => (live?.to_string(), None),
+        Some(out) => match chain(name, input, Some(out), false) {
+            Some(c) => (seen(ran_tail(c.output?).0), None),
+            None if runs_commands(name) => {
+                let (lines, status) = ran_tail(out);
+                if status.is_none() && live.is_none() {
+                    return None;
+                }
+                (seen(lines), status.map(str::to_string))
+            }
+            None => return None,
+        },
+    };
+    (!lines.is_empty() || status.is_some()).then_some(Tail { lines, status })
+}
+
 fn count(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
@@ -198,6 +273,43 @@ pub fn chain<'a>(name: &str, input: &'a Value, output: Option<&'a str>, error: b
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_tail_is_four_plain_lines_of_bounded_width() {
+        let text = "one\ntwo\n\u{1b}[32mthree\u{1b}[0m\n10%\r50%\r\nfour\tx\nfive\n\n";
+        assert_eq!(tail(text), "three\n50%\nfour    x\nfive");
+        let long = tail(&"é".repeat(TAIL_COLUMNS + 50));
+        assert_eq!(long.chars().count(), TAIL_COLUMNS + 1);
+        assert!(long.ends_with('…'));
+        assert_eq!(tail(""), "");
+    }
+
+    #[test]
+    fn a_call_shows_its_live_lines_then_the_last_lines_it_ended_with() {
+        let bash = json!({"command": "make"});
+        let edit = json!({"path": "a", "then": "make"});
+        let tail = |lines: &str, status: Option<&str>| Some(Tail { lines: lines.into(), status: status.map(str::to_string) });
+        assert_eq!(command_tail("bash", &bash, None, Some("x\ny")), tail("x\ny", None));
+        assert_eq!(command_tail("bash", &bash, None, None), None);
+        assert_eq!(command_tail("bash", &bash, Some("refused: not allowed"), None), None);
+        assert_eq!(command_tail("bash", &bash, Some("out\nerr\n[exit 0 in 2.0s]"), Some("err\nout")), tail("err\nout", Some("exit 0 in 2.0s")));
+        assert_eq!(command_tail("bash", &bash, Some("stopped"), Some("half")), tail("half", None));
+        assert_eq!(command_tail("bash", &bash, Some("1\n2\n3\n4\n5\n[exit 1 in 2.0s]"), None), tail("2\n3\n4\n5", Some("exit 1 in 2.0s")));
+        let chained = chained_output("edited a", "make", "1\n2\n3\n4\n5\n\n[exit 0 in 1.0s]");
+        assert_eq!(command_tail("edit_file", &edit, Some(&chained), None), tail("2\n3\n4\n5", None));
+        assert_eq!(command_tail("edit_file", &edit, None, Some("building")), tail("building", None));
+        assert_eq!(command_tail("read_file", &json!({"path": "a"}), Some("text"), None), None);
+    }
+
+    #[test]
+    fn a_finished_command_keeps_its_last_lines_and_exit_status() {
+        let out = "a\nb\nc\nd\ne\n[exit 0 in 1.2s]\nnote: a hint after it";
+        assert_eq!(ran_tail(out), ("b\nc\nd\ne".into(), Some("exit 0 in 1.2s")));
+        for status in ["job-1 exited 2", "job-2 ended", "job-3 still running after 4s"] {
+            assert_eq!(ran_tail(&format!("x\n[{status}]")), ("x".into(), Some(status)));
+        }
+        assert_eq!(ran_tail("[1/3] building"), ("[1/3] building".into(), None));
+    }
 
     #[test]
     fn every_edit_of_every_file_is_in_the_body_and_counted() {

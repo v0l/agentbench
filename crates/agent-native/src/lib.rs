@@ -14,6 +14,7 @@ pub mod native;
 pub mod node_area;
 pub mod node_deps;
 pub mod lock_wait;
+pub mod live;
 mod markup;
 mod process;
 pub mod progress;
@@ -137,6 +138,7 @@ pub enum Event {
     Thinking { text: String },
     ToolStart { call_id: String, name: String, input: Value },
     ToolEnd { call_id: String, name: String, output: String, error: bool },
+    ToolOutput { call_id: String, name: String, tail: String },
     Steered { text: String },
     Usage(Usage),
     Notice(String),

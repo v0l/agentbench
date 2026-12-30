@@ -3973,7 +3973,10 @@ impl App {
         }
         t.loading = true;
         let first = t.rows.is_empty() || t.cached;
-        let tail = t.rows.iter().rev().take(3).map(|m| m.id).min().unwrap_or(0);
+        let recent = t.rows.iter().rev().take(3).map(|m| m.id).min();
+        let call = t.rows.iter().rev().find(|m| matches!(m.entry, Entry::Tool { .. }));
+        let running = call.filter(|m| matches!(m.entry, Entry::Tool { output: None, .. })).map(|m| m.id);
+        let tail = recent.into_iter().chain(running).min().unwrap_or(0);
         let after = if first { 0 } else { tail.saturating_sub(1) };
         if let Some(c) = &mut self.client {
             c.messages(sid, after, if first { FIRST_PAGE } else { usize::MAX >> 1 });
@@ -5806,7 +5809,7 @@ mod tests {
                 name: name.into(),
                 input,
                 output: None,
-                error: false,
+                error: false, live: None,
             },
             created_at: 0,
         };

@@ -2907,6 +2907,7 @@ struct SinkState {
     dirty: Option<Instant>,
     thinking: Option<(Id, String)>,
     tools: HashMap<String, (Id, serde_json::Value)>,
+    tails: HashMap<String, String>,
     errored: bool,
     parked: bool,
     needs_fresh_session: bool,
@@ -3469,8 +3470,19 @@ impl Io for Sink {
             }
             Event::Text { delta } => self.append(&delta, false),
             Event::Thinking { text } => self.append(&text, true),
-            Event::ToolStart { .. } | Event::ToolEnd { .. } | Event::Diagnostics { .. }
+            Event::ToolStart { .. } | Event::ToolEnd { .. } | Event::ToolOutput { .. } | Event::Diagnostics { .. }
                 if self.lock().raw => {}
+            Event::ToolOutput { call_id, name, tail } => {
+                let open = self.lock().tools.get(&call_id).cloned();
+                if let Some((id, input)) = open {
+                    let tail = redact(&tail);
+                    self.lock().tails.insert(call_id.clone(), tail.clone());
+                    let entry = Entry::Tool { call_id, name, input, output: None, error: false, live: Some(tail) };
+                    if self.store.update_message(id, &entry).is_ok() {
+                        self.changed.notify_waiters();
+                    }
+                }
+            }
             Event::ToolStart { call_id, name, input } => {
                 self.watch_progress(&name);
                 crate::gatepass::tool_started(&self.store, self.session, &call_id, &name, &input);
@@ -3480,7 +3492,7 @@ impl Io for Sink {
                     name,
                     input: input.clone(),
                     output: None,
-                    error: false,
+                    error: false, live: None,
                 };
                 if let Some(id) = self.entry(entry) {
                     self.lock().tools.insert(call_id, (id, input));
@@ -3494,13 +3506,14 @@ impl Io for Sink {
                     crate::process::tool_error(&self.store, &me, &name, &output);
                 }
                 let known = self.lock().tools.remove(&call_id);
+                let live = self.lock().tails.remove(&call_id);
                 if let Some((_, input)) = &known {
                     crate::gatepass::tool_ended(&self.store, self.session, &call_id, &name, input, &output, error);
                 }
                 match known {
                     Some((id, input)) => {
                         let entry =
-                            Entry::Tool { call_id, name, input, output: Some(output), error };
+                            Entry::Tool { call_id, name, input, output: Some(output), error, live };
                         let _ = self.store.update_message(id, &entry);
                         self.changed.notify_waiters();
                     }
@@ -3510,7 +3523,7 @@ impl Io for Sink {
                             name,
                             input: serde_json::Value::Null,
                             output: Some(output),
-                            error,
+                            error, live: None,
                         });
                     }
                 }
@@ -4384,6 +4397,62 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    struct Printing(Arc<tokio::sync::Notify>);
+
+    #[async_trait]
+    impl Agent for Printing {
+        fn name(&self) -> &str {
+            "scripted"
+        }
+        fn label(&self) -> &str {
+            "Scripted"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            "test".into()
+        }
+        fn resumable(&self) -> bool {
+            false
+        }
+        fn steerable(&self) -> bool {
+            true
+        }
+        async fn run(&self, _turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
+            let (call_id, name) = ("c".to_string(), "bash".to_string());
+            io.emit(Event::ToolStart { call_id: call_id.clone(), name: name.clone(), input: serde_json::json!({"command": "make"}) });
+            io.emit(Event::ToolOutput { call_id: call_id.clone(), name: name.clone(), tail: "compiling".into() });
+            self.0.notified().await;
+            io.emit(Event::ToolEnd { call_id: call_id.clone(), name: name.clone(), output: "done\n[exit 0 in 1.0s]".into(), error: false });
+            io.emit(Event::ToolOutput { call_id, name, tail: "late".into() });
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_running_command_keeps_its_live_lines_on_its_own_row_until_it_ends() {
+        let go = Arc::new(tokio::sync::Notify::new());
+        let store = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&store, "/tmp");
+        let s = store.add_session(main.id, "scripted", "t", None, None).unwrap();
+        let runner = Runner::new(store.clone(), vec![Box::new(Printing(go.clone()))]);
+        runner.send(&s, "go").unwrap();
+        let row = || {
+            store.messages_page(s.id, 0, None, 100).unwrap().into_iter().find_map(|m| match m.entry {
+                Entry::Tool { output, live, .. } => Some((output, live)),
+                _ => None,
+            })
+        };
+        while row().and_then(|(_, live)| live).is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(row(), Some((None, Some("compiling".to_string()))));
+        go.notify_one();
+        wait_idle(&runner, s.id).await;
+        assert_eq!(row(), Some((Some("done\n[exit 0 in 1.0s]".to_string()), Some("compiling".to_string()))));
     }
 
     async fn run_scripted(
@@ -7479,7 +7548,7 @@ mod deferred_tests {
         let w = r.store.add_session(tree.id, "worker", "issue worker", None, Some(issue.id)).unwrap();
         let list = serde_json::json!({"items": [{"text": "run the tests", "status": "pending"}]});
         r.store
-            .add_message(w.id, &Entry::Tool { call_id: "t".into(), name: "todo_write".into(), input: list, output: Some(String::new()), error: false })
+            .add_message(w.id, &Entry::Tool { call_id: "t".into(), name: "todo_write".into(), input: list, output: Some(String::new()), error: false, live: None })
             .unwrap();
         r.runner.send(&w, "go").unwrap();
         idle(&r.runner, w.id).await;

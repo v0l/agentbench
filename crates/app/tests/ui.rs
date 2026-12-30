@@ -1403,14 +1403,14 @@ fn a_busy_transcript_reads_cleanly() {
         name: "search_files".into(),
         input: serde_json::json!({"pattern": "apply_credit"}),
         output: Some("src/billing.rs:88: fn apply_credit(\nsrc/api.rs:210: apply_credit(".into()),
-        error: false,
+        error: false, live: None,
     });
     add(Entry::Tool {
         call_id: "2".into(),
         name: "read_file".into(),
         input: serde_json::json!({"path": "src/billing.rs", "offset": 80, "limit": 40}),
         output: Some("fn apply_credit(user: &User, amount: u64) {\n    ...\n}".into()),
-        error: false,
+        error: false, live: None,
     });
     add(Entry::Thinking {
         text: "Credits are applied without a ledger row, so the user can never see them.".into(),
@@ -1420,7 +1420,7 @@ fn a_busy_transcript_reads_cleanly() {
         name: "edit_file".into(),
         input: serde_json::json!({"path": "src/billing.rs", "old": "    user.credit += amount;", "new": "    user.credit += amount;\n    ledger.record(user, amount, Reason::Credit);"}),
         output: Some("edited src/billing.rs".into()),
-        error: false,
+        error: false, live: None,
     });
     add(Entry::Tool {
         call_id: "4".into(),
@@ -1430,7 +1430,7 @@ fn a_busy_transcript_reads_cleanly() {
             "error[E0425]: cannot find value `ledger`\n --> src/billing.rs:91\n[exit 101 in 4.2s]"
                 .into(),
         ),
-        error: true,
+        error: true, live: None,
     });
     add(Entry::Assistant { text: "Credits are added to the balance with no **ledger row**, which is why users cannot see them.\n\n1. Record every credit in `ledger`.\n2. Show the ledger on the billing page.\n\n```rust\nledger.record(user, amount, Reason::Credit);\n```".into() });
     add(Entry::Tool {
@@ -1438,7 +1438,7 @@ fn a_busy_transcript_reads_cleanly() {
         name: "list_files".into(),
         input: serde_json::json!({}),
         output: None,
-        error: false,
+        error: false, live: None,
     });
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
@@ -1459,12 +1459,58 @@ fn a_busy_transcript_reads_cleanly() {
 }
 
 #[test]
+fn a_command_shows_its_last_lines_while_it_runs_and_after_it_ends() {
+    let recorded: serde_json::Value = serde_json::from_str(include_str!("fixtures/bash_stream.json")).unwrap();
+    let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+    let live = text(recorded["tails"].as_array().unwrap().last().unwrap());
+    let output = text(&recorded["output"]);
+    let rig = rig();
+    let main = rig.store.worktrees(None).unwrap().into_iter().find(|w| w.main).unwrap();
+    let input = serde_json::json!({"command": "cargo test --color always"});
+    for (size, tag) in [([1280.0, 800.0], "desktop"), ([390.0, 844.0], "phone")] {
+        let s = rig.store.add_session(main.id, "native", &format!("run {tag}"), None, None).unwrap();
+        rig.store.add_message(s.id, &Entry::user("run the tests")).unwrap();
+        let row = |output: Option<String>, live: Option<String>| Entry::Tool {
+            call_id: "1".into(),
+            name: "bash".into(),
+            input: input.clone(),
+            error: output.is_some(),
+            output,
+            live,
+        };
+        let seen = Some(live.clone());
+        let id = rig.store.add_message(s.id, &row(None, Some(live.clone()))).unwrap().id;
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_session(s.id, s.project_id);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 2);
+        run_settled(&mut h, 3);
+        shot(&mut h, &format!("bash-running-{tag}"));
+        h.get_by_label_contains("error: test failed");
+        for n in 0..4 {
+            rig.store.add_message(s.id, &Entry::user(&format!("queued {n}"))).unwrap();
+        }
+        until_quiet(&mut h, "the queued rows", |h| h.state().transcript_len(s.id) >= 6);
+        rig.store.update_message(id, &row(Some(output.clone()), seen)).unwrap();
+        until(&mut h, "the exit status", |h| h.query_by_label_contains("exit 101").is_some());
+        run_settled(&mut h, 3);
+        shot(&mut h, &format!("bash-ended-{tag}"));
+        assert!(h.query_by_label_contains("running 2 tests").is_none(), "{tag}: only the last lines while folded");
+        assert!(h.query_by_label_contains("\u{1b}").is_none(), "{tag}: colour codes are stripped");
+        h.get_by_label("bash").click();
+        run_settled(&mut h, 3);
+        shot(&mut h, &format!("bash-open-{tag}"));
+        assert!(h.query_by_label_contains("running 2 tests").is_some(), "{tag}: a click shows the whole output");
+    }
+}
+
+#[test]
 fn a_multi_part_edit_call_shows_every_edit_file_and_the_chained_command() {
     let rig = rig();
     let main = rig.store.worktrees(None).unwrap().into_iter().find(|w| w.main).unwrap();
     let s = rig.store.add_session(main.id, "native", "chain", None, None).unwrap();
     let add = |call: &str, name: &str, input: serde_json::Value, output: &str| {
-        let entry = Entry::Tool { call_id: call.into(), name: name.into(), input, output: Some(output.into()), error: false };
+        let entry = Entry::Tool { call_id: call.into(), name: name.into(), input, output: Some(output.into()), error: false, live: None };
         rig.store.add_message(s.id, &entry).unwrap();
     };
     rig.store.add_message(s.id, &Entry::user("chain it")).unwrap();
@@ -1552,7 +1598,7 @@ fn a_checklist_shows_its_items_in_the_transcript() {
                     {"text": "run the tests", "status": "pending"},
                 ]}),
                 output: Some("[x] read the code\n[~] write the fix\n[ ] run the tests".into()),
-                error: false,
+                error: false, live: None,
             },
         )
         .unwrap();
@@ -1903,7 +1949,7 @@ fn a_bash_command_is_always_shown_whole_and_wrapped() {
                 name: "bash".into(),
                 input: serde_json::json!({ "command": long }),
                 output: Some("done".into()),
-                error: false,
+                error: false, live: None,
             },
         )
         .unwrap();

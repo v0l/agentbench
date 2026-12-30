@@ -339,6 +339,7 @@ impl Io for Sink {
             Event::Started { .. }
             | Event::ToolStart { .. }
             | Event::ToolEnd { .. }
+            | Event::ToolOutput { .. }
             | Event::Steered { .. }
             | Event::Resumed => {}
         }

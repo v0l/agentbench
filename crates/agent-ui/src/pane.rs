@@ -431,6 +431,7 @@ fn draw(
                 output: output.as_deref(),
                 error,
                 summary: Some(&summary),
+                live: None,
             };
             shared::entry(ui, &mut show, id, &item);
         }

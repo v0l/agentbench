@@ -276,6 +276,47 @@ async fn a_streaming_command_arrives_in_order_and_a_ping_stays_fast() {
 }
 
 #[tokio::test]
+async fn a_node_hands_over_what_a_command_prints_before_it_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote = node();
+    let at = at(dir.path());
+    let wait_for_go = "echo early; while [ ! -e go ]; do sleep 0.05; done";
+    let go = dir.path().join("go");
+    let trip = go.clone();
+    let out = tokio::time::timeout(
+        Duration::from_secs(20),
+        remote.bash(
+            &at,
+            wait_for_go,
+            Duration::from_secs(30),
+            Limits::default(),
+            Shell::Posix,
+            &move |c: Chunk| {
+                if matches!(c, Chunk::Out(s) if s.contains("early")) {
+                    std::fs::write(&trip, "").unwrap();
+                }
+            },
+            &CancellationToken::new(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(out.contains("early"), "{out}");
+
+    std::fs::remove_file(&go).unwrap();
+    let handle = remote.job_start(&at, wait_for_go, Limits::default(), Shell::Posix).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !remote.jobs(at.session).await.iter().any(|j| j.handle == handle && j.running && j.text.contains("early")) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    std::fs::write(&go, "").unwrap();
+}
+
+#[tokio::test]
 async fn cancel_leaves_no_process_in_the_group() {
     let dir = tempfile::tempdir().unwrap();
     let remote = node();
