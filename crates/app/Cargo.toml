@@ -35,6 +35,9 @@ assets = [
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
+[features]
+static-ffmpeg = ["dep:ffmpeg-next", "ffmpeg-next/static"]
+
 [dependencies]
 agentbench-core.workspace = true
 agent-ui = { workspace = true, default-features = false }
@@ -71,6 +74,7 @@ tungstenite = { version = "0.29", default-features = false, features = ["handsha
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 agentbench-server = { path = "../server" }
+ffmpeg-next = { version = "9.1", default-features = false, optional = true }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 arboard = { version = "3.6", default-features = false, features = ["image-data", "wayland-data-control"] }
 clap = { version = "4.6", features = ["derive", "env"] }

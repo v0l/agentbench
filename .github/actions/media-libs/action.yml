@@ -1,0 +1,43 @@
+name: Media libraries
+description: The FFmpeg and sound libraries the agentbench window links
+runs:
+  using: composite
+  steps:
+    - name: Install build tools (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential cmake curl git libasound2-dev libclang-dev libdbus-1-dev libglib2.0-dev \
+          libpipewire-0.3-dev meson nasm ninja-build pkg-config tar unzip zip
+    - name: Install build tools (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: brew install nasm pkgconf
+    - name: Restore the libraries
+      id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: media-libs
+        key: media-libs-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ hashFiles('packaging/media-libs.sh') }}
+    - name: Build the libraries
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        packaging/media-libs.sh media-libs > media-libs.env
+        mv media-libs.env media-libs/env
+        rm -rf media-libs/vcpkg/{buildtrees,downloads,packages} media-libs/pipewire-*
+    - name: Save the libraries
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: media-libs
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+    - name: Point the build at them
+      shell: bash
+      run: |
+        cat media-libs/env >> "$GITHUB_ENV"
+        if [ "$RUNNER_OS" = Windows ]; then
+          echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+        fi

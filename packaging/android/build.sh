@@ -57,9 +57,31 @@ LIB=$JNI/$ABI/libagentbench.so
 
 rm -rf "$OUT"; mkdir -p "$OUT/res" "$OUT/dex"
 
+echo "== media3"
+MAVEN=$HOME/.cache/agentbench-android/maven
+mkdir -p "$MAVEN" "$OUT/jars"
+while read -r sum path; do
+    file=$MAVEN/$path
+    if ! echo "$sum  $file" | sha256sum -c --status 2>/dev/null; then
+        mkdir -p "$(dirname "$file")"
+        curl -fsSL --retry 3 -o "$file" "https://$path"
+        echo "$sum  $file" | sha256sum -c --quiet
+    fi
+    name=$(basename "$file")
+    case "$name" in
+        *.aar) unzip -q -p "$file" classes.jar > "$OUT/jars/${name%.aar}.jar" ;;
+        *) cp "$file" "$OUT/jars/$name" ;;
+    esac
+done < packaging/android/media3.sha256
+JARS=("$OUT"/jars/*.jar)
+CP=$(IFS=:; echo "$JAR:${JARS[*]}")
+
 echo "== kotlin"
-"$KOTLIN_HOME/bin/kotlinc" -nowarn -jvm-target 17 -cp "$JAR" -d "$OUT/classes.jar" $APP/android/src/io/v0l/agentbench/*.kt
-"$BT/d8" --min-api 26 --lib "$JAR" --output "$OUT/dex" "$OUT/classes.jar" "$KOTLIN_HOME/lib/kotlin-stdlib.jar"
+LUMINA=$(cargo metadata --locked --format-version 1 | python3 -c 'import json, os, sys
+print(next(os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"] == "lumina-video"))')
+"$KOTLIN_HOME/bin/kotlinc" -nowarn -jvm-target 17 -cp "$CP" -d "$OUT/classes.jar" $APP/android/src/io/v0l/agentbench/*.kt \
+    "$LUMINA"/../../android/lumina-video-bridge/src/main/java/com/luminavideo/bridge/*.kt
+"$BT/d8" --release --min-api 26 --lib "$JAR" --output "$OUT/dex" "$OUT/classes.jar" "${JARS[@]}" "$KOTLIN_HOME/lib/kotlin-stdlib.jar"
 
 echo "== resources and manifest"
 VERSION=$(cargo pkgid -p agentbench | sed 's/.*[#@]//')
@@ -76,10 +98,11 @@ sed "s/@DEBUGGABLE@/$DEBUGGABLE/" packaging/android/AndroidManifest.xml > "$OUT/
 
 echo "== package"
 python3 - "$OUT" "$LIB" "$ABI" <<'PY'
-import sys, zipfile
+import glob, os, sys, zipfile
 out, lib, abi = sys.argv[1], sys.argv[2], sys.argv[3]
 with zipfile.ZipFile(f"{out}/base.apk", "a") as z:
-    z.write(f"{out}/dex/classes.dex", "classes.dex", zipfile.ZIP_DEFLATED)
+    for dex in sorted(glob.glob(f"{out}/dex/classes*.dex")):
+        z.write(dex, os.path.basename(dex), zipfile.ZIP_DEFLATED)
     # Stored, so Android maps the library straight from the APK (extractNativeLibs=false).
     z.write(lib, f"lib/{abi}/libagentbench.so", zipfile.ZIP_STORED)
 PY
@@ -98,9 +121,9 @@ echo "== check"
 LISTING=$(unzip -l "$OUT/agentbench.apk")
 grep -q "lib/$ABI/libagentbench.so" <<<"$LISTING" || { echo "APK has no lib/$ABI/libagentbench.so" >&2; exit 1; }
 [ "$(grep -c ' lib/' <<<"$LISTING")" = 1 ] || { echo "APK has native libraries for other ABIs" >&2; exit 1; }
-unzip -p "$OUT/agentbench.apk" classes.dex > "$OUT/check.dex"
-for cls in ImeView MainActivity WatchService; do
-    grep -aq "Lio/v0l/agentbench/$cls;" "$OUT/check.dex" || { echo "APK has no $cls in classes.dex" >&2; exit 1; }
+unzip -p "$OUT/agentbench.apk" 'classes*.dex' > "$OUT/check.dex"
+for cls in io/v0l/agentbench/{ImeView,MainActivity,WatchService} com/luminavideo/bridge/ExoPlayerBridge androidx/media3/exoplayer/ExoPlayer; do
+    grep -aq "L$cls;" "$OUT/check.dex" || { echo "APK has no $cls in its dex files" >&2; exit 1; }
 done
 rm -f "$OUT/check.dex"
 BADGING=$("$BT/aapt2" dump badging "$OUT/agentbench.apk")

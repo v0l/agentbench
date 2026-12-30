@@ -21,6 +21,7 @@ import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import com.luminavideo.bridge.LuminaVideo
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -334,6 +335,8 @@ class MainActivity : NativeActivity() {
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        LuminaVideo.nativeLibrary = "agentbench"
+        LuminaVideo.init(this)
         super.onCreate(savedInstanceState)
         watchNetwork()
         watchHeadset()

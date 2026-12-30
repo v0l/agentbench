@@ -261,6 +261,7 @@ dependencies = [
  "egui-qr",
  "egui_bench",
  "egui_kittest",
+ "ffmpeg-next",
  "fontdb",
  "image",
  "jni 0.22.4",
