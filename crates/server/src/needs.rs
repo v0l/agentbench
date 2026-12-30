@@ -1,4 +1,4 @@
-use crate::probe::{ANDROID, CORE_DISK, CUDA_TOOLS, DATA_DISK, DISPLAY_TOOLS, DOCKER, FONTS, GH_AUTH, GPU, GPU_RUN, HELM, KUBECTL, MAC_SSH, VIRSH, WIN_SSH};
+use crate::probe::{ANDROID, CORE_DISK, CUDA_TOOLS, DATA_DISK, DISPLAY_TOOLS, DOCKER, FONTS, GH_AUTH, GPU, GPU_NVIDIA, GPU_RUN, HELM, KUBECTL, MAC_SSH, VIRSH, WIN_SSH};
 use crate::store::Store;
 use agentbench_core::{Id, Issue};
 
@@ -9,8 +9,8 @@ pub struct Rule {
 }
 
 pub const RULES: &[Rule] = &[
-    Rule { commands: &["gpu-run", "nvidia-smi", "waiting-gpu"], words: &["cuda", "gpu0", "gpu1"], needs: &[GPU, GPU_RUN] },
-    Rule { commands: &["ncu", "nsys", "nvcc"], words: &[], needs: &[GPU, GPU_RUN, CUDA_TOOLS] },
+    Rule { commands: &["gpu-run", "nvidia-smi", "waiting-gpu"], words: &["cuda", "gpu0", "gpu1"], needs: &[GPU_NVIDIA, GPU_RUN] },
+    Rule { commands: &["ncu", "nsys", "nvcc"], words: &[], needs: &[GPU_NVIDIA, GPU_RUN, CUDA_TOOLS] },
     Rule { commands: &["adb", "-gpu guest", "android emulator"], words: &["emulator", "apk"], needs: &[ANDROID] },
     Rule { commands: &["ssh mac", "aarch64-apple"], words: &["mac test", "the macbook", "metal"], needs: &[MAC_SSH] },
     Rule { commands: &["ssh win"], words: &["windows box", "windows test box"], needs: &[WIN_SSH] },
@@ -38,10 +38,10 @@ pub fn ssh_needs(text: &str, ssh_caps: &[String]) -> Vec<String> {
 }
 
 pub const PINNED_PROJECTS: &[(&str, &[&str])] = &[
-    ("inference-bench", &[GPU]),
-    ("tvbench", &[GPU]),
+    ("inference-bench", &[GPU_NVIDIA]),
+    ("tvbench", &[GPU_NVIDIA]),
     ("hwmedia", &[GPU]),
-    ("diagbench", &[GPU]),
+    ("diagbench", &[GPU_NVIDIA]),
 ];
 
 fn is_word(c: char) -> bool {
@@ -106,8 +106,11 @@ pub fn derive(title: &str, body: &str, labels: &[String], project: &str, project
         add(CORE_DISK);
     }
     let gpu_command = names_gpu_command(&text);
+    let labelled = labels.iter().filter_map(|l| agentbench_core::nodes::gpu_need(l.to_ascii_lowercase().strip_prefix("needs:")?));
+    let explicit: Vec<&str> = project_needs.into_iter().flatten().map(String::as_str).chain(labelled).collect();
+    let kind_named = explicit.iter().any(|n| n.starts_with("gpu:"));
     if project.eq_ignore_ascii_case("inference-bench") && mentions(&focus, "perf") && !(soft_work(title, labels) && !gpu_command) {
-        add(GPU);
+        add(GPU_NVIDIA);
         add(GPU_RUN);
     }
     if !project_needs.is_some_and(<[String]>::is_empty)
@@ -115,9 +118,12 @@ pub fn derive(title: &str, body: &str, labels: &[String], project: &str, project
         && !(project.eq_ignore_ascii_case("inference-bench") && soft_work(title, labels) && !gpu_command)
         && let Some((_, pinned)) = PINNED_PROJECTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(project))
     {
-        pinned.iter().for_each(|n| add(n));
+        pinned.iter().filter(|n| !(kind_named && n.starts_with(GPU))).for_each(|n| add(n));
     }
-    project_needs.into_iter().flatten().for_each(|n| add(n));
+    explicit.iter().for_each(|n| add(n));
+    if out.iter().any(|n| n.starts_with("gpu:")) {
+        out.retain(|n| n != GPU);
+    }
     out
 }
 
@@ -133,6 +139,7 @@ pub fn project_needs(store: &Store, project: Id) -> Option<Vec<String>> {
 pub fn parse_list(raw: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for n in raw.split(|c: char| c == ',' || c.is_whitespace()).map(|n| n.trim().to_ascii_lowercase()).filter(|n| !n.is_empty()) {
+        let n = agentbench_core::nodes::gpu_need(&n).map_or(n, str::to_string);
         if !out.contains(&n) {
             out.push(n);
         }
@@ -172,7 +179,8 @@ pub fn of_issues(store: &Store, issues: &[Issue]) -> Vec<Vec<String>> {
 pub fn node_refusal(node: &agentbench_core::nodes::Node, wanted: &[String]) -> Option<String> {
     let lacking: Vec<&str> = wanted.iter().map(String::as_str).filter(|w| !node.caps.iter().any(|c| c == w)).collect();
     let how: Vec<String> = lacking.iter().filter_map(|c| agentbench_core::nodes::setup_of(c).map(|how| format!("{c}: {how}"))).collect();
-    (!lacking.is_empty()).then(|| format!("node {} lacks {}; pass force: true to place it there anyway. To set it up on the node, {}", node.name, lacking.join(", "), how.join("; ")))
+    let has = if lacking.iter().any(|c| c.starts_with(GPU)) && !node.gpus.is_empty() { format!(" (its GPUs: {})", node.gpus.join(", ")) } else { String::new() };
+    (!lacking.is_empty()).then(|| format!("node {} lacks {}{has}; pass force: true to place it there anyway. To set it up on the node, {}", node.name, lacking.join(", "), how.join("; ")))
 }
 
 pub fn unplaceable_key(issue: Id, node: Id) -> String {
@@ -183,7 +191,7 @@ pub fn unplaceable(store: &Store, issue: Id, node: Id) -> Option<String> {
     store.setting(&unplaceable_key(issue, node)).ok().flatten().filter(|v| !v.is_empty())
 }
 
-const MISSING_PHRASES: &[&str] = &["no gpu", "not installed", "no such file", "not on this node", "no android sdk", "command not found", "has no gpu", "no fonts", "cannot find a font"];
+const MISSING_PHRASES: &[&str] = &["no gpu", "not installed", "no such file", "not on this node", "no android sdk", "command not found", "has no gpu", "no nvidia", "no fonts", "cannot find a font"];
 
 const CAP_WORDS: &[(&[&str], &str)] = &[
     (&["gpu", "cuda", "nvidia", "nvcc", "ncu", "gpu-run"], GPU),
@@ -228,8 +236,10 @@ pub fn missing_from_reply(reply: &str, issue_text: &str) -> Vec<String> {
         }
         let said = words.iter().any(|w| mentions(&lower, w));
         let named = words.iter().any(|w| mentions(&issue, w));
+        let nvidia = *cap == GPU && ["cuda", "nvidia", "nvcc", "ncu"].iter().any(|w| mentions(&lower, w));
+        let cap = if nvidia { GPU_NVIDIA } else { cap };
         if said && named && !out.iter().any(|o| o == cap) {
-            out.push((*cap).to_string());
+            out.push(cap.to_string());
         }
     }
     out
@@ -250,12 +260,12 @@ mod tests {
 
     #[test]
     fn gpu_keywords_need_gpu_and_the_lock_helper() {
-        assert_eq!(d("profile the kernel", "run it with gpu-run any"), [GPU, GPU_RUN]);
-        assert_eq!(d("needs CUDA", ""), [GPU, GPU_RUN]);
+        assert_eq!(d("profile the kernel", "run it with gpu-run any"), [GPU_NVIDIA, GPU_RUN]);
+        assert_eq!(d("needs CUDA", ""), [GPU_NVIDIA, GPU_RUN]);
         assert!(d("x", "the GPU and CUDA are described in a plain sentence").is_empty());
-        assert_eq!(d("x", "run `CUDA` on"), [GPU, GPU_RUN]);
+        assert_eq!(d("x", "run `CUDA` on"), [GPU_NVIDIA, GPU_RUN]);
         let with_label = derive("x", "", &["waiting-gpu".to_string()], "agentbench", None);
-        assert_eq!(with_label, [GPU, GPU_RUN]);
+        assert_eq!(with_label, [GPU_NVIDIA, GPU_RUN]);
     }
 
     #[test]
@@ -301,8 +311,26 @@ mod tests {
     }
 
     #[test]
+    fn a_named_gpu_kind_replaces_the_pin_and_the_refusal_names_it_and_the_cards() {
+        let amd = ["needs:amd".to_string()];
+        assert_eq!(derive("fix the loader", "", &amd, "tvbench", None), ["gpu:amd"]);
+        assert_eq!(derive("fix it", "", &[], "hwmedia", Some(&parse_list("intel"))), ["gpu:intel"]);
+        assert_eq!(parse_list("cuda, render, gpu:amd"), ["gpu:nvidia", "gpu", "gpu:amd"]);
+        let i9 = agentbench_core::nodes::Node { name: "i9".into(), caps: vec!["gpu".into(), "gpu:intel".into()], gpus: vec!["Intel GPU 8086:a780".into()], ..Default::default() };
+        assert_eq!(node_refusal(&i9, &derive("test decode", "", &[], "hwmedia", None)), None);
+        let why = node_refusal(&i9, &derive("run `nvidia-smi`", "", &[], "x", None)).unwrap();
+        assert!(why.starts_with("node i9 lacks gpu:nvidia, gpu_run (its GPUs: Intel GPU 8086:a780)") && why.contains("fit an NVIDIA card"), "{why}");
+    }
+
+    #[test]
+    fn a_reply_missing_nvidia_keeps_the_other_gpus_of_the_node() {
+        assert_eq!(missing_from_reply("BLOCKED this node has no NVIDIA GPU", "decode on the GPU"), [GPU_NVIDIA]);
+        assert_eq!(missing_from_reply("BLOCKED this node has no GPU", "decode on the GPU"), [GPU]);
+    }
+
+    #[test]
     fn profilers_also_need_the_cuda_tools() {
-        assert_eq!(d("ncu report", ""), [GPU, GPU_RUN, CUDA_TOOLS]);
+        assert_eq!(d("ncu report", ""), [GPU_NVIDIA, GPU_RUN, CUDA_TOOLS]);
     }
 
     #[test]
@@ -341,7 +369,7 @@ mod tests {
 
     #[test]
     fn perf_on_inference_bench_needs_the_gpu() {
-        assert_eq!(derive("perf regression", "", &[], "inference-bench", Some(&[])), [GPU, GPU_RUN]);
+        assert_eq!(derive("perf regression", "", &[], "inference-bench", Some(&[])), [GPU_NVIDIA, GPU_RUN]);
         assert!(derive("perf regression", "", &[], "agentbench", None).is_empty());
     }
 
@@ -350,13 +378,13 @@ mod tests {
         assert!(derive("Master is red: docs_links fails", "paths in docs/perf/basalt.md", &[], "inference-bench", None).is_empty());
         assert!(derive("CI is red", "perf job", &[], "inference-bench", None).is_empty());
         assert!(derive("x", "a perf test", &["test".to_string()], "inference-bench", None).is_empty());
-        assert_eq!(derive("CI perf", "run `gpu-run any -- bench`", &[], "inference-bench", None), [GPU, GPU_RUN]);
-        assert_eq!(derive("Decode is slow", "", &[], "inference-bench", None), [GPU]);
+        assert_eq!(derive("CI perf", "run `gpu-run any -- bench`", &[], "inference-bench", None), [GPU_NVIDIA, GPU_RUN]);
+        assert_eq!(derive("Decode is slow", "", &[], "inference-bench", None), [GPU_NVIDIA]);
     }
 
     #[test]
     fn a_pinned_project_needs_its_caps_unless_the_issue_is_docs_only() {
-        assert_eq!(derive("fix the loader", "", &[], "tvbench", None), [GPU]);
+        assert_eq!(derive("fix the loader", "", &[], "tvbench", None), [GPU_NVIDIA]);
         assert!(derive("docs: describe the loader", "", &[], "tvbench", None).is_empty());
         assert!(derive("fix the loader", "", &["docs".to_string()], "diagbench", None).is_empty());
     }
@@ -376,10 +404,10 @@ mod tests {
     #[test]
     fn a_project_setting_adds_to_the_pin_and_an_empty_one_clears_it() {
         let set = ["fonts".to_string()];
-        assert_eq!(derive("fix the loader", "", &[], "tvbench", Some(&set)), [GPU, FONTS]);
+        assert_eq!(derive("fix the loader", "", &[], "tvbench", Some(&set)), [GPU_NVIDIA, FONTS]);
         assert_eq!(derive("docs: the loader", "", &[], "tvbench", Some(&set)), [FONTS]);
         assert_eq!(derive("fix the loader", "", &[], "tvbench", Some(&[])), Vec::<String>::new());
-        assert_eq!(derive("gpu-run it", "", &[], "x", Some(&set)), [GPU, GPU_RUN, FONTS]);
+        assert_eq!(derive("gpu-run it", "", &[], "x", Some(&set)), [GPU_NVIDIA, GPU_RUN, FONTS]);
     }
 
     #[test]

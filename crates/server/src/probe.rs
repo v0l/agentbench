@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub const GPU: &str = "gpu";
+pub const GPU_NVIDIA: &str = "gpu:nvidia";
 pub const GPU_RUN: &str = "gpu_run";
 pub const CUDA_TOOLS: &str = "cuda_tools";
 pub const ANDROID: &str = "android";
@@ -21,7 +22,7 @@ pub const VIRSH: &str = "virsh";
 pub const RAM_GB: &str = "ram_gb";
 
 pub fn all() -> impl Iterator<Item = &'static str> {
-    agentbench_core::nodes::CAP_SETUP.iter().map(|(c, _)| *c)
+    agentbench_core::nodes::CAP_SETUP.iter().chain(&agentbench_core::nodes::GPU_KINDS).map(|(c, _)| *c)
 }
 
 pub struct Tool {
@@ -78,8 +79,8 @@ impl Root {
     }
 }
 
-pub fn gpu(r: &Root) -> bool {
-    std::fs::read_dir(r.at("/proc/driver/nvidia/gpus")).is_ok_and(|d| d.flatten().next().is_some())
+pub fn gpu_caps(r: &Root) -> Vec<String> {
+    if r.root == Path::new("/") { crate::gpu::caps(&crate::gpu::system()) } else { crate::gpu::caps(&crate::gpu::linux(&r.root)) }
 }
 
 pub fn gpu_run(r: &Root) -> bool {
@@ -244,8 +245,8 @@ pub fn guarded(f: impl FnOnce() -> bool) -> bool {
 
 pub fn host_caps(r: &Root, cache: &SshCache, now: Instant, probe: &dyn Fn(&str) -> bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let checks: [(&str, bool); 8] = [
-        (GPU, guarded(|| gpu(r))),
+    out.extend(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gpu_caps(r))).unwrap_or_default());
+    let checks: [(&str, bool); 7] = [
         (GPU_RUN, guarded(|| gpu_run(r))),
         (CUDA_TOOLS, guarded(|| cuda_tools(r))),
         (ANDROID, guarded(|| android(r))),
@@ -379,9 +380,9 @@ mod tests {
     #[test]
     fn gpu_needs_a_card_under_proc() {
         let (dir, r) = fake();
-        assert!(!gpu(&r));
+        assert!(gpu_caps(&r).is_empty());
         std::fs::create_dir_all(dir.path().join("proc/driver/nvidia/gpus/0000:01:00.0")).unwrap();
-        assert!(gpu(&r));
+        assert_eq!(gpu_caps(&r), ["gpu", "gpu:nvidia"]);
     }
 
     #[test]

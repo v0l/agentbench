@@ -11,6 +11,23 @@ pub const API_NODE_UPDATE: u32 = 28;
 pub const API_NODE_DISKS: u32 = 31;
 
 pub const CAP_UPDATE: &str = "update";
+pub const CAP_GPU_KINDS: &str = "gpu_kinds";
+
+pub const GPU_KINDS: [(&str, &str); 4] = [
+    ("gpu:nvidia", "fit an NVIDIA card and install its driver, then check `nvidia-smi`"),
+    ("gpu:amd", "fit an AMD GPU and load `amdgpu`, then check `ls /dev/dri`"),
+    ("gpu:intel", "enable an Intel GPU and load `i915` or `xe`, then check `ls /dev/dri`"),
+    ("gpu:apple", "use an Apple silicon Mac"),
+];
+
+pub fn gpu_need(word: &str) -> Option<&'static str> {
+    let word = word.trim().to_ascii_lowercase();
+    match word.as_str() {
+        "gpu" | "render" | "render_node" => Some("gpu"),
+        "cuda" => Some("gpu:nvidia"),
+        other => GPU_KINDS.iter().map(|(c, _)| *c).find(|c| *c == other || c.strip_prefix("gpu:") == Some(other)),
+    }
+}
 
 pub const BUILD: &str = env!("AGENTBENCH_GIT_REV");
 
@@ -19,13 +36,13 @@ pub fn stale_build(node: &str, primary: &str) -> bool {
 }
 
 pub fn caps() -> Vec<String> {
-    vec![CAP_UPDATE.to_string()]
+    vec![CAP_UPDATE.to_string(), CAP_GPU_KINDS.to_string()]
 }
 
 pub const SSH_CAP: &str = "ssh:";
 
 pub const CAP_SETUP: [(&str, &str); 15] = [
-    ("gpu", "fit an NVIDIA card and install its driver, then check `nvidia-smi`"),
+    ("gpu", "fit a GPU and install its driver, then check `ls /dev/dri` or `nvidia-smi`"),
     ("gpu_run", "put the gpu-run helper at `~/.agents/bin/gpu-run`"),
     ("cuda_tools", "install the CUDA toolkit so `nvcc --version` and `ncu --version` run"),
     ("android", "install the Android SDK, then `sdkmanager emulator`"),
@@ -43,14 +60,14 @@ pub const CAP_SETUP: [(&str, &str); 15] = [
 ];
 
 pub fn host_cap(cap: &str) -> bool {
-    CAP_SETUP.iter().any(|(c, _)| *c == cap) || cap.starts_with("ram_gb:") || cap.starts_with(SSH_CAP)
+    CAP_SETUP.iter().chain(&GPU_KINDS).any(|(c, _)| *c == cap) || cap.starts_with("ram_gb:") || cap.starts_with(SSH_CAP)
 }
 
 pub fn setup_of(cap: &str) -> Option<String> {
     if let Some(host) = cap.strip_prefix(SSH_CAP) {
         return Some(format!("add `Host {host}` to `~/.ssh/config`, then `ssh-copy-id {host}`"));
     }
-    CAP_SETUP.iter().find(|(c, _)| *c == cap).map(|(_, how)| how.to_string())
+    CAP_SETUP.iter().chain(&GPU_KINDS).find(|(c, _)| *c == cap).map(|(_, how)| how.to_string())
 }
 
 pub fn to_set_up(caps: &[String]) -> Vec<(&'static str, &'static str)> {

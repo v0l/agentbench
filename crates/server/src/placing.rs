@@ -207,7 +207,7 @@ pub fn candidates(runner: &Runner, project: Id, primary_cap: u32) -> Vec<Candida
             running: running.get(&n.id).copied().unwrap_or(0),
             cap,
             has_clone: cloned.contains(&n.id),
-            caps: s.caps.iter().filter(|c| !missing_caps(store, n.id).iter().any(|m| m.split(':').next() == Some(c.as_str()))).cloned().collect(),
+            caps: without_missing(&s.caps, &missing_caps(store, n.id)),
         });
     }
     out
@@ -242,6 +242,17 @@ pub fn waiting_for_host(runner: &Runner) -> Vec<agentbench_core::WaitingIssue> {
         .collect()
 }
 
+fn missing_cap(row: &str) -> &str {
+    row.split_once(": ").map_or(row, |(cap, _)| cap)
+}
+
+fn without_missing(caps: &[String], rows: &[String]) -> Vec<String> {
+    let gone = |c: &str| {
+        rows.iter().map(|r| missing_cap(r)).any(|m| c == m || (m == crate::gpu::ANY && c.starts_with("gpu:")))
+    };
+    caps.iter().filter(|c| !gone(c)).cloned().collect()
+}
+
 pub fn missing_key(node: Id) -> String {
     format!("node_caps_missing_{node}")
 }
@@ -251,7 +262,7 @@ pub fn missing_caps(store: &Store, node: Id) -> Vec<String> {
 }
 
 pub fn record_missing(store: &Store, node: Id, cap: &str, reason: &str) {
-    let mut rows: Vec<String> = missing_caps(store, node).into_iter().filter(|r| r.split(':').next() != Some(cap)).collect();
+    let mut rows: Vec<String> = missing_caps(store, node).into_iter().filter(|r| missing_cap(r) != cap).collect();
     rows.push(format!("{cap}: {}", reason.replace('\n', " ")));
     let _ = store.set_setting(&missing_key(node), &rows.join("\n"));
 }
@@ -260,7 +271,10 @@ pub fn needs_for(store: &Store, issue: &agentbench_core::Issue) -> Vec<Need> {
     let project_tags = store.project(issue.project_id).map(|p| p.tags).unwrap_or_default();
     let mut needs = crate::placement::needs_of(issue.labels.iter().chain(project_tags.iter()));
     for cap in crate::needs::of_issue(store, issue) {
-        needs.push(Need::Cap(cap));
+        let need = Need::Cap(cap);
+        if !needs.contains(&need) {
+            needs.push(need);
+        }
     }
     needs
 }

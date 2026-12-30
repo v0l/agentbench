@@ -192,7 +192,11 @@ impl Links {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
             l.caps.retain(|c| !crate::probe::is_host_cap(c));
+            let nvidia_only = !l.caps.iter().any(|c| c == agentbench_core::nodes::CAP_GPU_KINDS) && host.iter().any(|c| c == crate::gpu::ANY);
             l.caps.extend(host);
+            if nvidia_only {
+                l.caps.extend(crate::gpu::Vendor::Nvidia.cap().map(str::to_string));
+            }
         }
     }
 
@@ -402,7 +406,7 @@ where
     if send(&mut ws, &welcome, &[]).await.is_err() {
         return;
     }
-    tracing::info!("node {id} linked");
+    tracing::info!("node {id} linked with gpus {:?} and caps {caps:?}", capacity.gpus);
     let node_version = seen.version.clone();
     let (conn, mut commands) = links.begin(id, &name, &seen.os, capacity.gpus, capacity.held, capacity.disk_free);
     links.note_build(id, conn, &node_version, &build, caps.iter().filter(|c| !crate::probe::is_host_cap(c)).cloned().collect());
@@ -500,17 +504,7 @@ pub fn capacity() -> Capacity {
 }
 
 pub fn gpus() -> Vec<String> {
-    let Ok(read) = std::fs::read_dir("/proc/driver/nvidia/gpus") else { return Vec::new() };
-    let mut names: Vec<String> = read
-        .flatten()
-        .map(|e| {
-            let info = std::fs::read_to_string(e.path().join("information")).unwrap_or_default();
-            let model = info.lines().find_map(|l| l.strip_prefix("Model:")).map(|m| m.trim().to_string());
-            model.unwrap_or_else(|| e.file_name().to_string_lossy().into_owned())
-        })
-        .collect();
-    names.sort();
-    names
+    crate::gpu::names(&crate::gpu::system())
 }
 
 pub fn hello(node_id: Id, token: &str, name: &str, version: &str) -> Wire {
@@ -585,6 +579,20 @@ where
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_node_that_predates_gpu_kinds_counts_its_gpu_as_nvidia() {
+        for (first, want) in [(vec![], vec!["gpu", "gpu:nvidia"]), (agentbench_core::nodes::caps(), vec!["gpu"])] {
+            let links = Links::default();
+            let (conn, _rx) = links.begin(1, "box", "linux", Vec::new(), Default::default(), 0);
+            links.note_build(1, conn, "v", "b", first);
+            for _ in 0..2 {
+                links.note_host_caps(1, conn, vec!["gpu".into()]);
+            }
+            let caps: Vec<String> = links.state(1).caps.into_iter().filter(|c| crate::probe::is_host_cap(c)).collect();
+            assert_eq!(caps, want);
+        }
+    }
     use tokio_tungstenite::tungstenite::protocol::Role;
 
     fn shell() -> agent_core::shell::Shell {

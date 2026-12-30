@@ -63,10 +63,27 @@ pub enum Need {
     Cap(String),
 }
 
+impl Need {
+    fn word(&self) -> String {
+        match self {
+            Need::Gpu => crate::gpu::ANY.into(),
+            Need::Mac => "mac".into(),
+            Need::Windows => "windows".into(),
+            Need::Node(name) => format!("node {name}"),
+            Need::Cap(cap) => cap.clone(),
+        }
+    }
+}
+
 fn need_of(label: &str) -> Option<Need> {
     let l = label.trim();
     let lower = l.to_ascii_lowercase();
     let rest = lower.strip_prefix("needs:").map(str::trim).unwrap_or(&lower);
+    if lower.starts_with("needs:")
+        && let Some(cap) = agentbench_core::nodes::gpu_need(rest).filter(|c| *c != crate::gpu::ANY)
+    {
+        return Some(Need::Cap(cap.to_string()));
+    }
     match rest {
         "gpu" if lower.starts_with("needs:") => Some(Need::Gpu),
         "mac" if lower.starts_with("needs:") => Some(Need::Mac),
@@ -121,11 +138,33 @@ fn unmet(candidates: &[Candidate], needs: &[Need]) -> Option<String> {
     let lacking: Vec<&str> = needs
         .iter()
         .filter_map(|n| match n {
-            Need::Cap(cap) if !candidates.iter().any(|c| c.caps.iter().any(|h| h == cap)) => Some(cap.as_str()),
+            Need::Cap(cap) if !candidates.iter().any(|c| meets(c, n)) => Some(cap.as_str()),
+            Need::Gpu if !candidates.iter().any(|c| meets(c, n)) => Some(crate::gpu::ANY),
             _ => None,
         })
-        .collect();
+        .fold(Vec::new(), |mut all, cap| {
+            if !all.contains(&cap) {
+                all.push(cap);
+            }
+            all
+        });
     (!lacking.is_empty()).then(|| format!("needs {}: no host has it", lacking.join(", ")))
+}
+
+fn apart(candidates: &[Candidate], needs: &[Need]) -> String {
+    let each: Vec<String> = candidates
+        .iter()
+        .map(|c| {
+            let mut lacks: Vec<String> = Vec::new();
+            for word in needs.iter().filter(|n| !meets(c, n)).map(Need::word) {
+                if !lacks.contains(&word) {
+                    lacks.push(word);
+                }
+            }
+            format!("{} lacks {}", c.name, lacks.join(", "))
+        })
+        .collect();
+    if each.is_empty() { "no host has what it needs".into() } else { format!("no host has what it needs ({})", each.join("; ")) }
 }
 
 pub fn caps_chip(needs: &[Need]) -> String {
@@ -147,7 +186,7 @@ pub fn place(candidates: &[Candidate], needs: &[Need], last: Option<Id>) -> Outc
     }
     let fits: Vec<&Candidate> = candidates.iter().filter(|c| needs.iter().all(|n| meets(c, n))).collect();
     if fits.is_empty() {
-        return Outcome::Nowhere(unmet(candidates, needs).unwrap_or_else(|| "no host has what it needs".into()));
+        return Outcome::Nowhere(unmet(candidates, needs).unwrap_or_else(|| apart(candidates, needs)));
     }
     let best = fits
         .iter()
@@ -184,6 +223,47 @@ mod tests {
             cap: 4,
             has_clone: false,
             caps: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_gpu_need_lands_only_on_a_host_with_that_kind() {
+        use crate::gpu::{Gpu, Vendor};
+        let cards = [(Vendor::Nvidia, true), (Vendor::Nvidia, false), (Vendor::Amd, true), (Vendor::Intel, true), (Vendor::Apple, true), (Vendor::Other, true)];
+        let kinds: [(&str, Option<(Vendor, bool)>); 8] = [
+            ("needs:gpu", None),
+            ("needs:render", None),
+            ("needs:cuda", Some((Vendor::Nvidia, true))),
+            ("needs:nvidia", Some((Vendor::Nvidia, true))),
+            ("needs:gpu:amd", Some((Vendor::Amd, true))),
+            ("needs:amd", Some((Vendor::Amd, true))),
+            ("needs:intel", Some((Vendor::Intel, true))),
+            ("needs:apple", Some((Vendor::Apple, true))),
+        ];
+        for mask in 0..1u32 << cards.len() {
+            let gpus: Vec<Gpu> = cards.iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0).map(|(_, (vendor, driver))| Gpu { vendor: *vendor, name: "card".into(), driver: *driver }).collect();
+            let mut h = host("box", Some(2), 30, 4);
+            h.gpu = !gpus.is_empty();
+            h.caps = crate::gpu::caps(&gpus);
+            h.caps.push("gpu_run".into());
+            for (label, kind) in kinds {
+                let fits = match kind {
+                    None => !gpus.is_empty(),
+                    Some((v, d)) => gpus.iter().any(|g| g.vendor == v && g.driver == d),
+                };
+                let labels = vec![label.to_string()];
+                let derived = crate::needs::derive("x", "", &labels, "p", None);
+                let mut needs = needs_of(&labels);
+                needs.extend(derived.into_iter().map(Need::Cap));
+                match place(std::slice::from_ref(&h), &needs, None) {
+                    Outcome::Node(2) => assert!(fits, "{label} on {gpus:?}"),
+                    Outcome::Nowhere(why) => {
+                        let named = agentbench_core::nodes::gpu_need(label.trim_start_matches("needs:")).unwrap();
+                        assert!(!fits && why == format!("needs {named}: no host has it"), "{label} on {gpus:?}: {why}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
         }
     }
 

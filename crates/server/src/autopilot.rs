@@ -6015,7 +6015,7 @@ pub(crate) mod tests {
         set_level(&r.store, r.project, Some(Automation::Ship));
         let args = serde_json::json!({"project": r.project, "issue": a, "agent": "echo", "node": "builder"});
         let e = r.ap.runner.tools().call("start_session", &args, r.boss.unwrap()).unwrap_err();
-        assert!(e.contains("node builder lacks gpu, gpu_run") && e.contains("force"), "{e}");
+        assert!(e.contains("node builder lacks gpu:nvidia, gpu_run") && e.contains("force"), "{e}");
         assert!(r.store.sessions().unwrap().iter().all(|s| s.issue_id != Some(a)));
         let forced = serde_json::json!({"project": r.project, "issue": a, "agent": "echo", "node": "builder", "force": true});
         r.ap.runner.tools().call("start_session", &forced, r.boss.unwrap()).unwrap();

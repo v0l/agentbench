@@ -71,6 +71,7 @@ pub mod parking;
 pub mod ownership;
 pub mod placement;
 pub mod placing;
+pub mod gpu;
 pub mod probe;
 pub mod needs;
 pub mod process;
