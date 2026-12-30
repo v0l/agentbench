@@ -6,6 +6,43 @@ All notable changes to Agentbench are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-30
+
+Update every worker node together with the primary. The desktop app now needs the FFmpeg and PipeWire libraries on Linux, and automatic pull request reviews need `bubblewrap` and `passt`. Node sessions now use the node's own tools and logins.
+
+### Added
+- Video and sound play inside the file preview on desktop and Android, and the preview is larger.
+- Agents can split a task across child sessions: start several at once, wait for their reports and merge each branch back. Child chats are nested under their parent in the apps and the terminal.
+- At ship level the autopilot handles pull requests: it reviews new pushes, approves clean ones and asks you before merging, and comments on GitHub issues once their fix is merged.
+- A GitHub webhook labels and ranks new issues.
+- A session shows when its branch is merging.
+- `agentbench speak` turns text into speech from the command line.
+- A project can name a setup command for the merge gate (`agentbench projects set-gate-setup`), for tests that need a database or another service.
+- A node on an older build of the same version is flagged, and updated once its sessions finish.
+- Approval cards can be answered later without holding up the supervisor.
+- The API is now v50, with GitHub issues (v49) and the merging status (v50). The changes are additive and older apps keep working.
+
+### Changed
+- Issues with no model level run on the low model.
+- Workers no longer have a memory cap unless one is asked for.
+- The command proxy from nodes to the primary is gone. Each node reports which tools and logins it has, and work is placed to match.
+- Workers can no longer push with git, write into the main checkout or raise their own model.
+- The merge gate tests only the changed crates, reuses test runs that already passed, reruns a lone failed test and does not blame a branch for failures the base already has.
+- Each session has its own temp and build directories, and they are removed with the session.
+- Speech on the CPU uses a smaller model to read sounds and keeps the busy engine loaded.
+
+### Fixed
+- Turns carried on after a restart or a summary no longer end early on a reply that was only summary text or unparsed tool calls.
+- Killed, timed out and background commands stop their whole process group and say why they ended.
+- The finish gate counts test runs correctly, including background jobs, nextest, Playwright and JavaScript tests, and treats compile errors as red.
+- Harness secrets are masked in tool output.
+- A second worker is no longer started on an issue that already has one.
+- Unreadable pictures are refused with the reason.
+- Sending files and fetching to disk work on worker nodes, and long temp paths no longer break tools there.
+- Automatic pull request reviews run in a sandbox with private networks blocked, review the whole diff and retry parts that fail.
+- The overview loads faster.
+- Chat header chips wrap properly on narrow screens.
+
 ## [0.16.0] - 2026-12-22
 
 Update every worker node together with the primary. A node on another version is refused.
