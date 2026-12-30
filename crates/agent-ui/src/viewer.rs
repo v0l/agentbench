@@ -37,8 +37,13 @@ pub enum Decoded {
     Info,
 }
 
+pub trait Media {
+    fn show(&mut self, ui: &mut Ui, room: Vec2) -> bool;
+}
+
 pub enum Content {
     Loading,
+    Media(Box<dyn Media>),
     Failed,
     Image(egui::TextureHandle),
     Text { lines: Vec<String>, text: Arc<str>, truncated: bool },
@@ -137,6 +142,10 @@ impl Viewer {
             Decoded::Info => Content::Info,
         };
         self.bytes = Some(bytes);
+    }
+
+    pub fn play(&mut self, media: Box<dyn Media>) {
+        self.content = Content::Media(media);
     }
 
     pub fn ready(&self) -> bool {
@@ -284,7 +293,14 @@ impl Viewer {
         let ctx = ui.ctx().clone();
         let top = ui.cursor().top();
         let room = |ui: &Ui| (body_h - (ui.cursor().top() - top)).max(60.0);
-        match &self.content {
+        match &mut self.content {
+            Content::Media(media) => {
+                if media.show(ui, Vec2::new(width, body_h)) {
+                    self.large = !self.large;
+                    self.chrome = None;
+                    ctx.request_repaint();
+                }
+            }
             Content::Loading => {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(width, body_h), Sense::hover());
                 spinner(ui, r.center(), 12.0, LEGEND);
@@ -481,6 +497,37 @@ mod tests {
         assert_eq!(v.file().id, 2);
         let mut one = Viewer::new(vec![f(1)], 0);
         assert!(!one.step(1));
+    }
+
+    #[test]
+    fn media_gets_the_room_of_the_body_and_can_enlarge_the_viewer() {
+        struct Fake(std::rc::Rc<std::cell::RefCell<Vec<Vec2>>>);
+        impl Media for Fake {
+            fn show(&mut self, ui: &mut Ui, room: Vec2) -> bool {
+                self.0.borrow_mut().push(room);
+                ui.allocate_exact_size(room, Sense::hover());
+                self.0.borrow().len() == 5
+            }
+        }
+        for size in [[1280.0, 800.0], [390.0, 844.0]] {
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let shown = Shown { id: 1, name: "a.mp4".into(), mime: "video/mp4".into(), size: 3 };
+            let mut v = Viewer::new(vec![shown], 0);
+            v.play(Box::new(Fake(seen.clone())));
+            assert!(v.ready());
+            let mut md = markdown::Cache::default();
+            let mut h = egui_kittest::Harness::builder().with_size(size).build_ui(move |ui| {
+                let ctx = &ui.ctx().clone();
+                egui_bench::theme::install(ctx);
+                let opts = Options { runnable: false, can_open: true, can_reveal: false };
+                v.modal(ctx, &mut md, size[0] * 0.7, &opts);
+            });
+            h.run_steps(12);
+            let seen = seen.borrow();
+            let (normal, large) = (seen[4], *seen.last().unwrap());
+            assert!(large.x > normal.x && large.y >= normal.y, "{normal:?} {large:?}");
+            assert!(large.x <= size[0] && large.y <= size[1], "{large:?}");
+        }
     }
 
     #[test]
