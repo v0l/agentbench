@@ -71,8 +71,7 @@ fn click(h: &mut H, at: egui::Pos2) {
 pub fn run(options: Options) -> Result<u8, String> {
     let bytes = std::fs::read(&options.file).map_err(|e| format!("{}: {e}", options.file.display()))?;
     let name = options.file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let mut setup = egui_kittest::wgpu::default_wgpu_setup();
-    lumina_video::request_video_features(&mut setup);
+    let setup = crate::stall_check::device_gpu_setup();
     let mut h: H = Harness::builder().with_size(options.size).wgpu_setup(setup).build_eframe(move |cc| {
         egui_bench::theme::install(&cc.egui_ctx);
         Window { bytes, name, open: None, failed: None }

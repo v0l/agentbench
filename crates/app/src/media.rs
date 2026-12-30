@@ -117,7 +117,7 @@ impl Player {
             if let Some(e) = &now.error {
                 log::error!("media {name}: cannot play: {e}");
                 self.told = true;
-            } else if meta.is_some() {
+            } else if meta.is_some() && now.duration.is_some() {
                 log::info!(
                     "media {name}: codec {} picture {:?} duration {:?} decoder {:?}",
                     now.codec,

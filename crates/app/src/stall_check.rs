@@ -13,6 +13,12 @@ pub struct Options {
 
 const TOKEN: &str = "stall-check-token";
 
+pub(crate) fn device_gpu_setup() -> eframe::egui_wgpu::WgpuSetup {
+    let mut setup = egui_kittest::wgpu::default_wgpu_setup();
+    lumina_video::request_video_features(&mut setup);
+    setup
+}
+
 fn software_adapter_setup() -> Result<eframe::egui_wgpu::WgpuSetup, String> {
     for (var, want) in [
         ("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/lvp_icd.json"),

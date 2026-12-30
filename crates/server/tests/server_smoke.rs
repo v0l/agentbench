@@ -409,6 +409,7 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("worker", "long running: logs on purpose"),
     ("chat", "interactive terminal"),
     ("stall-check", "starts a window on lavapipe"),
+    ("play-check", "opens a GPU and a sound output, and is refused by the server binary"),
     ("restart", "restarts the server"),
     ("node-proxy", "hidden shim for agents"),
     ("help", "clap help"),

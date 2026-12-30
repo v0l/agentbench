@@ -4697,15 +4697,15 @@ fn video_and_sound_play_pause_seek_and_change_volume_in_the_viewer() {
             until(&mut h, "the volume", |h| (20..80).contains(&now(h).volume));
 
             press(&mut h, bar.right_center() - egui::vec2(20.0, 0.0));
-            h.run_steps(8);
-            assert!(h.state().viewer_rect().width() > size[0] - 32.0, "{what}");
-            let bar = now(&h).controls.unwrap();
-            assert!(h.state().viewer_rect().contains_rect(bar), "{what}: {bar:?}");
+            until(&mut h, "the large viewer", |h| {
+                let bar = now(h).controls.unwrap();
+                let viewer = h.state().viewer_rect();
+                viewer.width() > size[0] - 32.0 && window.contains_rect(viewer) && viewer.contains_rect(bar)
+            });
             shot(&mut h, &format!("media-{name}-{}-large", size[0]));
 
             h.key_press(egui::Key::Escape);
-            h.run_steps(3);
-            assert!(!h.state().viewer_open(), "{what}");
+            until(&mut h, "the viewer to close", |h| !h.state().viewer_open());
         }
     }
 }

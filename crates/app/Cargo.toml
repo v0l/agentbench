@@ -19,7 +19,6 @@ name = "agentbench"
 maintainer = "v0l <kieran@harkin.me>"
 copyright = "v0l"
 license-file = ["../../LICENSE", "0"]
-depends = "$auto, libpipewire-0.3-0 | libpipewire-0.3-0t64"
 section = "devel"
 priority = "optional"
 extended-description = """\
