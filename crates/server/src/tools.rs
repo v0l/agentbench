@@ -823,7 +823,7 @@ impl StoreApi {
     }
 
     fn stray_dir_hit(&self, me: &agentbench_core::Session, command: &str) -> Option<crate::guards::Hit> {
-        let trees = self.store.worktrees(me.project_id).unwrap_or_default();
+        let trees = self.store.worktrees(Some(me.project_id)).unwrap_or_default();
         let mut allowed = vec![PathBuf::from(&me.cwd)];
         for tree in &trees {
             allowed.push(PathBuf::from(&tree.path));
