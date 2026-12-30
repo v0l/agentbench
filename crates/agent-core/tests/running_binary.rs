@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -8,6 +6,9 @@ use std::time::{Duration, Instant};
 const PROBE: &str = "--probe-running-binary";
 
 fn main() {
+    if !cfg!(unix) {
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some(PROBE) {
         let marker = std::env::args().nth(2).expect("a marker file");
         let deadline = Instant::now() + Duration::from_secs(10);

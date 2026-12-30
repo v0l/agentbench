@@ -1335,6 +1335,7 @@ fn watch(host: LocalHost, session: SessionId, handle: String, hub: Arc<Hub>) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     use super::*;
 
     #[test]

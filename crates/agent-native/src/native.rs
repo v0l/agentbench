@@ -7312,8 +7312,10 @@ for line in sys.stdin:
         assert!(ok.contains("scripted"), "{ok}");
     }
 
+    #[cfg(unix)]
     struct Refuses;
 
+    #[cfg(unix)]
     impl Api for Refuses {
         fn call(&self, tool: &str, args: &Value, _session: agentbench_core::SessionId) -> Result<Value, String> {
             let guards = args["args"].to_string().contains("guards.toml");
@@ -7324,8 +7326,10 @@ for line in sys.stdin:
         }
     }
 
+    #[cfg(unix)]
     struct RefusesShellWrites;
 
+    #[cfg(unix)]
     impl Api for RefusesShellWrites {
         fn call(&self, tool: &str, args: &Value, _session: agentbench_core::SessionId) -> Result<Value, String> {
             if tool == "check_guard" && args["args"]["command"].as_str().is_some_and(|c| c.contains("ran")) {

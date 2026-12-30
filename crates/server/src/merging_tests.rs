@@ -1,4 +1,4 @@
-use agentbench_core::{Automation, MergePhase};
+use agentbench_core::{Automation, MergePhase, ProjectPatch};
 
 use crate::merging::{clear, enter, failed, shown};
 use crate::store::Store;
@@ -9,7 +9,8 @@ fn the_merge_state_is_kept_across_a_reopened_store() {
     let db = dir.path().join("db");
     let store = Store::open(&db).unwrap();
     let (project, tree) = crate::store::testing::project(&store, &dir.path().to_string_lossy());
-    crate::autopilot::tests::set_level(&store, project.id, Some(Automation::Ship));
+    let ship = ProjectPatch { automation: Some(Some(Automation::Ship)), ..Default::default() };
+    crate::autopilot::set_project(&store, project.id, &ship).unwrap();
     let session = store.add_session(tree.id, "native", "t", None, None).unwrap();
     store.add_verdict(session.id, None, None, "concluded_pass", "ok", None, "", session.id).unwrap();
     enter(&store, &session, MergePhase::Queued);
