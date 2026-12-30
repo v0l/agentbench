@@ -13,7 +13,6 @@ bin=$1
 command -v pgrep >/dev/null || { echo "FAIL: pgrep is needed" >&2; exit 2; }
 command -v sqlite3 >/dev/null || { echo "FAIL: sqlite3 is needed" >&2; exit 2; }
 
-LIVE_PORT=${AGENTBENCH_LIVE_PORT:-7420}
 LIMIT=${AGENTBENCH_CHECK_LIMIT:-3}
 LIVE_HOME=${AGENTBENCH_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/agentbench}
 ENDPOINTS="/health /api/overview /api/autopilot /api/sessions /api/projects /api/issues /api/nodes /api/usage /api/agents /api/caps /api/approvals /api/supervisor/log /api/changes"
@@ -37,29 +36,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-free_port() {
-  local port
-  for _ in $(seq 1 50); do
-    port=$(( (RANDOM % 20000) + 20000 ))
-    [ "$port" -eq "$LIVE_PORT" ] && continue
-    if ! (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
-      echo "$port"
-      return 0
-    fi
-  done
-  return 1
-}
-
 clean_env() {
   exec env -i PATH="$PATH" HOME="$1" XDG_DATA_HOME="$1/data" XDG_CONFIG_HOME="$1/config" AGENTBENCH_MEMORY="$1/memory" AGENTBENCH_NO_RESUME=1 RUST_LOG=info "${@:2}"
 }
 
 start_server() {
-  local home=$1 port=$2 log=$3
-  clean_env "$work" "$bin" --home "$home" --listen "127.0.0.1:$port" >"$log" 2>&1 &
+  local home=$1 log=$2
+  clean_env "$work" "$bin" --home "$home" --listen 127.0.0.1:0 >"$log" 2>&1 &
   pids+=("$!")
   for _ in $(seq 1 120); do
-    grep -q "listening on" "$log" 2>/dev/null && return 0
+    port=$(sed -n 's/.*listening on https\{0,1\}:\/\/127\.0\.0\.1:\([0-9][0-9]*\).*/\1/p' "$log" | head -n 1)
+    [ -n "$port" ] && return 0
     kill -0 "${pids[-1]}" 2>/dev/null || { echo "FAIL: the server exited at start:"; cat "$log"; return 1; }
     sleep 0.5
   done
@@ -115,8 +102,7 @@ failed=0
 echo "== 1. fresh store on a spare port =="
 fresh=$work/fresh
 mkdir -p "$fresh"
-port=$(free_port) || { echo "FAIL: no free port"; exit 1; }
-if start_server "$fresh" "$port" "$work/fresh.log"; then
+if start_server "$fresh" "$work/fresh.log"; then
   tok=$(token_of "$fresh")
   seed "$port" "$tok" || failed=1
   check_endpoints fresh "$port" "$tok" || failed=1
@@ -134,8 +120,7 @@ else
   if sqlite3 "file:$live_db?mode=ro" ".backup '$copy/agentbench.db'" &&
     sqlite3 "$copy/agentbench.db" "insert or replace into settings(key,value) values('token',lower(hex(randomblob(24))))"; then
     for f in agentbench.toml; do [ -f "$LIVE_HOME/$f" ] && cp "$LIVE_HOME/$f" "$copy/$f"; done
-    port=$(free_port) || { echo "FAIL: no free port"; exit 1; }
-    if start_server "$copy" "$port" "$work/copy.log"; then
+    if start_server "$copy" "$work/copy.log"; then
       tok=$(token_of "$copy")
       if grep -q "no turn is resumed" "$work/copy.log"; then
         echo "ok   [copy] agents disabled"

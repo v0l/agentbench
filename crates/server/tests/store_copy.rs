@@ -1,10 +1,9 @@
 #![cfg(unix)]
 
-use std::io::{BufRead, BufReader};
+mod common;
+
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::process::{Child, Command};
 
 struct Server {
     child: Child,
@@ -43,46 +42,8 @@ fn start(dir: &Path, home: &Path, extra: &[(&str, &str)]) -> Server {
     std::fs::create_dir_all(home).unwrap();
     let out = command(dir, home, extra).arg("token").output().unwrap();
     let token = String::from_utf8_lossy(&out.stdout).lines().last().unwrap_or_default().trim().to_string();
-    let port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
-    let mut child = command(dir, home, extra)
-        .arg("--listen")
-        .arg(format!("127.0.0.1:{port}"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let (tx, rx) = mpsc::channel();
-    for stream in [
-        child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-        child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                let _ = tx.send(line);
-            }
-        });
-    }
-    let mut log = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(line) if line.contains("listening on") => break,
-            Ok(line) => log.push(line),
-            Err(_) => {
-                let _ = child.kill();
-                panic!("never listening: {}", log.join("\n"));
-            }
-        }
-    }
-    Server { child, base: format!("http://127.0.0.1:{port}"), token, log }
+    let up = common::serve_on_a_spare_port(command(dir, home, extra));
+    Server { child: up.child, base: up.base, token, log: up.before }
 }
 
 fn overview(s: &Server) -> serde_json::Value {
@@ -145,7 +106,7 @@ fn the_install_check_passes_when_run_from_an_agent_session() {
     stop(first);
 
     let binary = dir.path().join("agentbench-server");
-    std::fs::write(&binary, format!("#!/bin/sh\nAGENTBENCH_SESSION=worker AGENTBENCH_WORKERS_SLICE=agentbenchtest exec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_agentbench-server"))).unwrap();
+    std::fs::write(&binary, format!("#!/bin/sh\ncase \"$*\" in *'--listen 127.0.0.1:0') ;; *--listen*) echo 'Address already in use'; exit 1 ;; esac\nAGENTBENCH_SESSION=worker AGENTBENCH_WORKERS_SLICE=agentbenchtest exec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_agentbench-server"))).unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
     let out = Command::new("bash")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-check.sh"))

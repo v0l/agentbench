@@ -1483,7 +1483,11 @@ pub async fn github_command(
     token: Option<String>,
     action: GithubAction,
 ) -> Result<serde_json::Value, String> {
-    match resolve_target(home, url, token)? {
+    github_on(resolve_target(home, url, token)?, action).await
+}
+
+async fn github_on(target: Target, action: GithubAction) -> Result<serde_json::Value, String> {
+    match target {
         Target::Remote(server) => github_remote(&server, action).await,
         Target::Local(home) => {
             eprintln!("using the local store at {}", home.join("agentbench.db").display());
@@ -2940,8 +2944,9 @@ mod tests {
         let ask = Ask { project: p.id, kind: "comment".into(), number: 4, text: "hi".into(), params: json!({}), asked_by: "supervisor".into(), trusted: true };
         let id = propose(&store, ask).unwrap().0;
         drop(store);
-        assert!(matches!(resolve_target(home.path(), None, None).unwrap(), Target::Local(_)));
-        let out = github_command(home.path(), None, None, GithubAction::Approve { id: Some(id), text: None, all: None }).await.unwrap();
+        let target = resolve_target_for(home.path(), None, None, false).unwrap();
+        assert!(matches!(target, Target::Local(_)));
+        let out = github_on(target, GithubAction::Approve { id: Some(id), text: None, all: None }).await.unwrap();
         assert_eq!(out, json!({"approved": [id]}));
     }
 
