@@ -1732,7 +1732,8 @@ fn system_at(turn: &Turn, base: &Model, files: PromptFiles, scope: Scope, agents
             out.push_str("\n\n");
             out.push_str(super::FILE_TOOLS);
         }
-        out.push_str("\n\nPrefer the tracker tools to the REST API. Write markdown, and put code in fenced blocks.\n\n");
+        out.push_str(if turn.context.on_node { "\n\n" } else { "\n\nPrefer the tracker tools to the REST API. " });
+        out.push_str("Write markdown, and put code in fenced blocks.\n\n");
     } else {
         out.push_str(&super::standalone_brief(turn.context));
         out.push_str("\n\n");
@@ -6250,9 +6251,18 @@ mod tests {
             assert!(on_node.contains(needed), "{needed}");
         }
         let section = node_section("i9box");
+        let far = scoped_on_node();
+        assert!(!far.contains("REST API.") && far.contains("Write markdown"), "{far}");
         assert!(!section.contains('\u{2014}') && !section.contains('\u{2013}'), "no dashes in prompt text");
         let here = system_prompt_for(None).await;
         assert!(!here.contains("<worker_node>"), "{here}");
+    }
+
+    fn scoped_on_node() -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let c = crate::Context { on_node: true, ..context() };
+        let turn = Turn { prompt: "x", files: &[], cwd: dir.path(), model: None, effort: None, resume: None, history: &[], context: &c };
+        system_with(&turn, &Model::default(), PromptFiles::default(), Scope::default())
     }
 
     fn rows_from(io: &TestIo) -> Vec<Entry> {
