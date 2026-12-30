@@ -18,6 +18,7 @@ pub mod sync;
 #[cfg(all(test, unix))]
 pub mod testing;
 pub mod trust;
+pub mod watch;
 pub mod webhook;
 
 pub use sync::{Outcome, SyncState, load_state, sync_project};
@@ -91,6 +92,14 @@ pub fn spawn(runner: crate::runner::Runner) {
                     worker.tell(s, text, crate::runner::Origin::new("autopilot", Some(s.id))).map_err(|e| e.0)
                 };
                 ci::rework(&store, &gh, &tell);
+                watch::poll(&store, &gh, now, &|text| {
+                    worker.supervisor_session().is_some_and(|s| {
+                        worker
+                            .tell(&s, text, crate::runner::Origin::new("autopilot", None))
+                            .inspect_err(|e| tracing::warn!("could not tell the supervisor about red CI: {}", e.0))
+                            .is_ok()
+                    })
+                });
                 merge::automerge(&store, &gh);
                 synced
             }))

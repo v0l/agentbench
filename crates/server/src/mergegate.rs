@@ -72,11 +72,15 @@ fn running() -> std::sync::MutexGuard<'static, HashMap<PathBuf, String>> {
 pub fn check(store: &Store, merge: &Merge, command: &str) -> Result<Gate, String> {
     let base = crate::git::log_one(merge.main, &["rev-parse", merge.main_name]).ok_or_else(|| format!("{} has no head", merge.main_name))?;
     let key = format!("merge_gate/{}/{}", merge.project.id, merge.branch);
+    let ci = crate::ciplan::of(merge.main, merge.source);
+    report_uncovered(store, merge.project.id, &ci.uncovered)?;
+    let mut command = command;
     if let Some(tree) = crate::gatepass::reusable(store, merge.project.id, merge.main, &base, merge.source, command) {
-        let text = format!("merge gate: reused the passed run on tree {tree} for {}, tests not run again", merge.branch);
-        tracing::info!("{text}");
-        store.log_autopilot(Some(merge.project.id), None, &text).map_err(|e| e.0)?;
-        return Ok(Gate::Green(Vec::new()));
+        if ci.lint.is_empty() {
+            reused(store, merge, &tree)?;
+            return Ok(Gate::Green(Vec::new()));
+        }
+        command = "";
     }
     let mut busy = running();
     let known = store
@@ -94,18 +98,45 @@ pub fn check(store: &Store, merge: &Merge, command: &str) -> Result<Gate, String
         return Ok(Gate::Red(why));
     }
     let turn = format!("{key}@{}", merge.tip);
-    let going = format!("running `{command}` on {} merged into {} before the merge", merge.branch, merge.main_name);
+    let going = match command {
+        "" => format!("running the CI lint steps on {} merged into {} before the merge", merge.branch, merge.main_name),
+        _ => format!("running `{command}` on {} merged into {} before the merge", merge.branch, merge.main_name),
+    };
     match busy.get(merge.main) {
         Some(held) if *held == turn => return Ok(Gate::Running(going)),
         Some(_) => return Ok(Gate::Queued(format!("the whole test run for {} waits its turn", merge.branch))),
         None => busy.insert(merge.main.to_path_buf(), turn),
     };
     drop(busy);
-    let started = start(store, merge, command, base, key);
+    if command.is_empty() {
+        store.log_autopilot(Some(merge.project.id), None, &format!("merge gate: tests of {} passed before, running only the CI lint steps", merge.branch)).map_err(|e| e.0)?;
+    }
+    let started = start(store, merge, command, ci.lint, base, key);
     if started.is_err() {
         running().remove(merge.main);
     }
     started.map(|()| Gate::Running(going))
+}
+
+fn reused(store: &Store, merge: &Merge, tree: &str) -> Result<(), String> {
+    let text = format!("merge gate: reused the passed run on tree {tree} for {}, tests not run again", merge.branch);
+    tracing::info!("{text}");
+    store.log_autopilot(Some(merge.project.id), None, &text).map_err(|e| e.0)
+}
+
+fn report_uncovered(store: &Store, project: Id, platforms: &[String]) -> Result<(), String> {
+    let key = format!("merge_gate_uncovered/{project}");
+    let now = platforms.join(", ");
+    if store.setting(&key).map_err(|e| e.0)?.unwrap_or_default() == now {
+        return Ok(());
+    }
+    store.set_setting(&key, &now).map_err(|e| e.0)?;
+    if now.is_empty() {
+        return Ok(());
+    }
+    let text = format!("merge gate: CI also runs on {now}, which this gate cannot cover");
+    tracing::warn!("{text}");
+    store.log_autopilot(Some(project), None, &text).map_err(|e| e.0)
 }
 
 fn target_dir(store: &Store, merge: &Merge) -> PathBuf {
@@ -113,7 +144,7 @@ fn target_dir(store: &Store, merge: &Merge) -> PathBuf {
     if root.is_dir() { root.join(format!("{}-merge", merge.project.name)) } else { merge.main.join("target") }
 }
 
-fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String) -> Result<(), String> {
+fn start(store: &Store, merge: &Merge, command: &str, lint: Vec<String>, base: String, key: String) -> Result<(), String> {
     let tree = crate::git::TempTree::detached(merge.main, &base)?;
     crate::git::merge_branch_signing(&tree.path, merge.source, false)?;
     let minutes = store.setting(MINUTES_SETTING).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_MINUTES);
@@ -131,9 +162,16 @@ fn start(store: &Store, merge: &Merge, command: &str, base: String, key: String)
             let began = Instant::now();
             tracing::info!("merge gate: `{command}` started for {}, log {}", record.tip, log.display());
             let limit = Duration::from_secs(minutes * 60);
-            let ran = Run { main: &main, base: &record.base, dir: &tree.path, target: &target, log: &log, limit, deadline: began + limit, setup: setup.as_deref() }.gate(&command);
+            let ran = Run { main: &main, base: &record.base, dir: &tree.path, target: &target, log: &log, limit, deadline: began + limit, setup: setup.as_deref(), lint: &lint }.gate(&command);
             if let Err(e) = file_once(&store, project, &ran.old, &record.base) {
                 tracing::error!("merge gate: no issue could be filed for {}: {e}", ran.old.join(", "));
+            }
+            for step in &ran.unchecked {
+                let text = format!("merge gate: CI lint step also fails on the default branch here, so it did not check {branch}: {step}");
+                tracing::warn!("{text}");
+                if let Err(e) = store.log_autopilot(Some(project), None, &text) {
+                    tracing::error!("merge gate: the unchecked lint step could not be noted: {e}");
+                }
             }
             if !ran.flaky.is_empty() {
                 let text = format!("merge gate: load flaky on {branch}, passed alone: {}", ran.flaky.join(", "));
@@ -211,6 +249,7 @@ const NEXTEST_BAD: [&str; 6] = ["FAIL [", "TIMEOUT [", "SIGSEGV [", "SIGABRT [",
 
 #[derive(Default)]
 struct Ran {
+    unchecked: Vec<String>,
     red: Option<String>,
     setup_failed: Option<String>,
     flaky: Vec<String>,
@@ -350,6 +389,7 @@ struct Run<'a> {
     limit: Duration,
     deadline: Instant,
     setup: Option<&'a str>,
+    lint: &'a [String],
 }
 
 fn parse_exports(text: &str) -> Vec<(String, String)> {
@@ -389,6 +429,32 @@ impl Run<'_> {
                 return ran;
             }
             env = parse_exports(&text);
+        }
+        for step in self.lint {
+            let log = self.log.with_extension("lint.log");
+            let (status, text) = match self.shell(step, &log, &env) {
+                Ok(done) => done,
+                Err(e) => {
+                    ran.red = Some(e);
+                    return ran;
+                }
+            };
+            if status.success() {
+                continue;
+            }
+            let there = crate::git::TempTree::detached(self.main, self.base).is_ok_and(|t| {
+                let base = Run { dir: &t.path, ..*self };
+                base.shell(step, &self.log.with_extension("base.log"), &env).is_ok_and(|(status, _)| !status.success())
+            });
+            if there {
+                ran.unchecked.push(step.clone());
+                continue;
+            }
+            ran.red = Some(format!("the CI lint step `{step}` exited with {status}; full log on the primary, {}:\n{}", log.display(), failures(&text)));
+            return ran;
+        }
+        if command.is_empty() {
+            return ran;
         }
         let mut parts: Vec<String> = command.split("&&").map(|p| keep_going(p.trim())).collect();
         let mut log = self.log.to_path_buf();

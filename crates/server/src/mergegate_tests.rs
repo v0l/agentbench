@@ -54,6 +54,34 @@ fn fake_cargo(full: &str, alone: &str) -> String {
 }
 
 #[test]
+fn a_ci_lint_step_that_fails_only_on_the_branch_makes_the_gate_red() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, project, repo, _) = branch_to_merge(dir.path());
+    std::fs::write(repo.join("cargo"), "#!/bin/sh\n[ ! -f b ] || { echo 'error[fmt]: b is not formatted'; exit 1; }\n").unwrap();
+    assert!(std::process::Command::new("chmod").arg("+x").arg(repo.join("cargo")).status().unwrap().success());
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "cargo"]);
+    git(&repo, &["checkout", "-q", "work"]);
+    git(&repo, &["merge", "-q", "--no-edit", "main"]);
+    std::fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+    std::fs::write(
+        repo.join(".github/workflows/ci.yml"),
+        "on: [push]\nenv:\n  PATH: .:/usr/bin:/bin\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo fmt --check\n  win:\n    runs-on: windows-latest\n    steps: []\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "ci"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    let tip = crate::git::log_one(&repo, &["rev-parse", "work"]).unwrap();
+    let merge = Merge { project: &project, main: &repo, main_name: "main", branch: "work", source: "refs/heads/work", tip: &tip };
+    let gate = finished(&store, &merge, "true");
+    let Gate::Red(why) = gate else { panic!("{gate:?}") };
+    assert!(why.contains("cargo fmt --check") && why.contains("b is not formatted"), "{why}");
+    let feed = store.autopilot_log(10).unwrap();
+    assert!(feed.iter().any(|l| l.text.contains("windows-latest") && l.text.contains("cannot cover")), "{feed:?}");
+}
+
+#[test]
 fn a_test_that_passes_alone_is_load_flaky_and_does_not_send_the_branch_back() {
     let cargo = fake_cargo("echo 'test a::slow ... FAILED'", "echo 'test a::slow ... ok'");
     let (gate, store, _) = gate_of(&format!("{cargo}cargo test"));

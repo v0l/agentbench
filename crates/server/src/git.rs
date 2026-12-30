@@ -236,7 +236,11 @@ pub fn toplevel(dir: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn remote_url(dir: &Path) -> Option<String> {
-    git(dir, &["remote", "get-url", "origin"]).ok().filter(|u| !u.is_empty())
+    url_of(dir, "origin")
+}
+
+pub fn url_of(dir: &Path, remote: &str) -> Option<String> {
+    git(dir, &["remote", "get-url", remote]).ok().filter(|u| !u.is_empty())
 }
 
 pub fn repo_name(main: &Path, remote: Option<&str>) -> String {

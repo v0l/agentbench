@@ -17,6 +17,7 @@ pub mod finish;
 pub mod gatescope;
 pub mod sccache;
 pub mod gatepass;
+pub mod ciplan;
 pub mod mergegate;
 mod merging;
 #[cfg(test)]

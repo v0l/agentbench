@@ -1,6 +1,6 @@
 use super::outbox::sanitize;
 use crate::store::Store;
-use agentbench_core::{Id, IssueState, PullRequest, Session};
+use agentbench_core::{Id, IssueState, PrCheck, PullRequest, Session};
 
 pub const MAX_CI_REWORKS: u32 = 2;
 const LOG_CLIP: usize = 6_000;
@@ -17,8 +17,8 @@ fn clip_tail(text: &str) -> String {
     format!("...{}", &t[t.ceil_char_boundary(t.len() - LOG_CLIP)..])
 }
 
-pub fn failed_log(gh: &str, repo: &str, pr: &PullRequest) -> String {
-    let mut runs: Vec<i64> = pr.checks.iter().filter(|c| c.failed()).filter_map(|c| c.run_id).collect();
+pub fn failed_log(gh: &str, repo: &str, checks: &[PrCheck]) -> String {
+    let mut runs: Vec<i64> = checks.iter().filter(|c| c.failed()).filter_map(|c| c.run_id).collect();
     runs.dedup();
     let mut out = String::new();
     for run in runs {
@@ -27,7 +27,7 @@ pub fn failed_log(gh: &str, repo: &str, pr: &PullRequest) -> String {
         out.push('\n');
     }
     if out.trim().is_empty() {
-        let names: Vec<&str> = pr.checks.iter().filter(|c| c.failed()).map(|c| c.name.as_str()).collect();
+        let names: Vec<&str> = checks.iter().filter(|c| c.failed()).map(|c| c.name.as_str()).collect();
         out = format!("no log could be read for the failed checks: {}", names.join(", "));
     }
     sanitize(&clip_tail(&out))
@@ -68,7 +68,7 @@ pub fn rework(store: &Store, gh: &str, tell: &dyn Fn(&Session, &str) -> Result<(
                 continue;
             }
             let Some(session) = worker_session(store, issue) else { continue };
-            let text = followup(&pr, &failed_log(gh, &repo, &pr));
+            let text = followup(&pr, &failed_log(gh, &repo, &pr.checks));
             if tell(&session, &text).is_err() {
                 continue;
             }
