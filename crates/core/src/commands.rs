@@ -173,9 +173,15 @@ struct Cargo<'a> {
 }
 
 fn cargo_args<'a>(args: &[&'a str]) -> Option<Cargo<'a>> {
-    const VALUE: [&str; 20] = [
+    const VALUE: [&str; 57] = [
         "-p", "--package", "--test", "--bin", "--example", "--bench", "--features", "-F", "--target", "--config", "-Z",
         "--manifest-path", "-j", "--jobs", "--profile", "--target-dir", "--color", "--exclude", "-E", "--filterset",
+        "--build-jobs", "--cargo-profile", "--cargo-message-format", "--test-threads", "--retries", "--flaky-result", "--max-fail", "--debugger",
+        "--tracer", "--no-tests", "--stress-count", "--stress-duration", "--failure-output", "--success-output", "--status-level",
+        "--final-status-level", "--show-progress", "--max-progress-running", "--message-format", "--message-format-version", "--archive-file",
+        "--archive-format", "--extract-to", "--cargo-metadata", "--workspace-remap", "--binaries-metadata", "--target-dir-remap",
+        "--build-dir-remap", "--config-file", "--user-config-file", "--tool-config-file", "-P",
+        "-R", "--rerun", "--partition", "--platform-filter", "--run-ignored",
     ];
     let mut i = 0;
     while i < args.len() && (args[i].starts_with('+') || args[i].starts_with('-')) {
@@ -211,6 +217,8 @@ fn cargo_args<'a>(args: &[&'a str]) -> Option<Cargo<'a>> {
                 "--exclude" => c.excluded.push(value),
                 "--test" | "--bin" | "--example" | "--bench" | "-E" | "--filterset" => c.targeted = true,
                 "--lib" | "--bins" | "--tests" | "--examples" | "--benches" | "--doc" | "--no-run" => c.partial = true,
+                "-R" | "--rerun" | "--partition" | "--platform-filter" => c.partial = true,
+                "--run-ignored" => c.partial |= value != "all",
                 "--workspace" | "--all" => {
                     c.workspace = true;
                     c.broad_flag = true;

@@ -702,6 +702,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_command_in_a_slice_keeps_its_stderr_and_runs_once() {
+        for exit in [0, 7] {
+            let dir = tempfile::tempdir().unwrap();
+            let program = fake_systemd_run(dir.path(), 0);
+            let script = format!("echo hi; echo 'unit was already loaded' >&2; exit {exit}");
+            let (code, out, err) = run_wrapped(&program, Some("agentbench-workers-t4470.slice"), &script).await;
+            assert_eq!((code, out.as_str(), err.as_str()), (Some(exit), "hi\n", "unit was already loaded\n"));
+            assert_eq!(starts(dir.path()), "1");
+        }
+    }
+
+    #[tokio::test]
     async fn a_start_refused_by_a_queued_stop_job_is_retried_and_the_command_runs_once() {
         let dir = tempfile::tempdir().unwrap();
         let program = fake_systemd_run(dir.path(), 3);
