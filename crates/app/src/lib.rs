@@ -5,8 +5,12 @@ pub mod attach;
 pub mod client;
 pub mod fonts;
 pub mod hub;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod media;
 mod notify;
 mod picker;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod play_check;
 pub mod probe;
 pub mod stall;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -86,6 +90,7 @@ pub fn run_native(home: Option<std::path::PathBuf>) -> eframe::Result<()> {
         );
     let mut opts = eframe::NativeOptions { viewport, ..Default::default() };
     opts.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
+    lumina_video::request_video_features(&mut opts.wgpu_options.wgpu_setup);
     eframe::run_native(
         "agentbench",
         opts,
@@ -142,8 +147,17 @@ fn android_main(app: android_activity::AndroidApp) {
             unsafe { std::env::set_var("WGPU_BACKEND", backend) };
         }
     }
-    let opts =
+    if let Some(dir) = app.internal_data_path() {
+        media::set_dir(dir.join("media"));
+    }
+    let mut opts =
         eframe::NativeOptions { android_app: Some(app), persistence_path, ..Default::default() };
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        match lumina_video::android_wgpu::android_wgpu_setup() {
+            Ok(setup) => opts.wgpu_options.wgpu_setup = setup.into(),
+            Err(e) => log::warn!("no device for zero copy video, using the default one: {e}"),
+        }
+    }
     let renderer_opts = opts.clone();
     let result = eframe::run_native(
         "agentbench",

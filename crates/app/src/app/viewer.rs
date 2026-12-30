@@ -8,13 +8,42 @@ use std::sync::mpsc::{Receiver, channel};
 
 const IMAGE_EDGE: u32 = 4096;
 
-type Loaded = Option<(Arc<Vec<u8>>, Decoded)>;
+struct Read {
+    decoded: Decoded,
+    #[cfg(not(target_arch = "wasm32"))]
+    clip: Option<std::io::Result<crate::media::Clip>>,
+}
+
+type Loaded = Option<(Arc<Vec<u8>>, Read)>;
 
 pub(super) struct Viewer {
     session: SessionId,
     shared: agent_ui::viewer::Viewer,
     rx: Receiver<Loaded>,
     local: Option<Arc<Vec<u8>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    playback: Option<std::rc::Rc<std::cell::RefCell<crate::media::Playback>>>,
+}
+
+impl Viewer {
+    fn new(session: SessionId, files: Vec<Shown>, index: usize, local: Option<Arc<Vec<u8>>>) -> Viewer {
+        Viewer {
+            session,
+            shared: agent_ui::viewer::Viewer::new(files, index),
+            rx: channel().1,
+            local,
+            #[cfg(not(target_arch = "wasm32"))]
+            playback: None,
+        }
+    }
+}
+
+fn read(file: &Shown, bytes: &[u8]) -> Read {
+    Read {
+        decoded: decode(file, bytes),
+        #[cfg(not(target_arch = "wasm32"))]
+        clip: crate::media::plays(&file.name, &file.mime).then(|| crate::media::Clip::write(&file.name, bytes)),
+    }
 }
 
 pub use agent_ui::viewer::decode_text;
@@ -71,12 +100,7 @@ impl App {
             files = vec![file.clone()];
         }
         let index = files.iter().position(|f| f.id == file.id).unwrap_or(0);
-        let mut viewer = Viewer {
-            session,
-            shared: agent_ui::viewer::Viewer::new(files.iter().map(shown).collect(), index),
-            rx: channel().1,
-            local: None,
-        };
+        let mut viewer = Viewer::new(session, files.iter().map(shown).collect(), index, None);
         self.load_viewer(ctx, &mut viewer);
         self.viewer = Some(viewer);
     }
@@ -84,12 +108,8 @@ impl App {
     pub(super) fn open_pending(&mut self, ctx: &egui::Context, index: usize) {
         let Some(f) = self.tray.files.get(index) else { return };
         let file = Shown { id: -1, name: f.name.clone(), mime: f.mime.clone(), size: f.size as u64 };
-        let mut viewer = Viewer {
-            session: self.current_session().map(|s| s.id).unwrap_or_default(),
-            shared: agent_ui::viewer::Viewer::new(vec![file], 0),
-            rx: channel().1,
-            local: Some(f.data.clone()),
-        };
+        let session = self.current_session().map(|s| s.id).unwrap_or_default();
+        let mut viewer = Viewer::new(session, vec![file], 0, Some(f.data.clone()));
         self.load_viewer(ctx, &mut viewer);
         self.viewer = Some(viewer);
     }
@@ -102,8 +122,8 @@ impl App {
         let ctx = ctx.clone();
         if let Some(bytes) = v.local.clone() {
             crate::spawn_blocking(move || {
-                let decoded = decode(&file, &bytes);
-                let _ = tx.send(Some((bytes, decoded)));
+                let got = read(&file, &bytes);
+                let _ = tx.send(Some((bytes, got)));
                 ctx.request_repaint();
             });
             return;
@@ -114,8 +134,8 @@ impl App {
         };
         c.attachment(v.session, file.id, move |bytes| match bytes {
             Some(bytes) => crate::spawn_blocking(move || {
-                let decoded = decode(&file, &bytes);
-                let _ = tx.send(Some((Arc::new(bytes), decoded)));
+                let got = read(&file, &bytes);
+                let _ = tx.send(Some((Arc::new(bytes), got)));
                 ctx.request_repaint();
             }),
             None => {
@@ -131,6 +151,11 @@ impl App {
 
     pub fn viewer_ready(&self) -> bool {
         self.viewer.as_ref().is_some_and(|v| v.shared.ready())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn viewer_playback(&self) -> Option<crate::media::Playback> {
+        Some(self.viewer.as_ref()?.playback.as_ref()?.borrow().clone())
     }
 
     pub fn viewer_scale(&self) -> f32 {
@@ -152,7 +177,25 @@ impl App {
     pub(super) fn viewer_modal(&mut self, ctx: &egui::Context) {
         let Some(mut v) = self.viewer.take() else { return };
         if let Ok(got) = v.rx.try_recv() {
-            v.shared.loaded(ctx, got);
+            let Some((bytes, got)) = got else {
+                v.shared.loaded(ctx, None);
+                self.viewer = Some(v);
+                return;
+            };
+            v.shared.loaded(ctx, Some((bytes, got.decoded)));
+            #[cfg(not(target_arch = "wasm32"))]
+            match got.clip {
+                Some(Ok(clip)) => {
+                    let (player, playback) = crate::media::Player::open(clip, self.gpu.as_ref());
+                    v.shared.play(Box::new(player));
+                    v.playback = Some(playback);
+                }
+                Some(Err(e)) => {
+                    log::error!("media {}: no file to play from: {e}", v.shared.file().name);
+                    self.notice = Some((false, format!("could not play {}: {e}", v.shared.file().name)));
+                }
+                None => {}
+            }
         }
         let file = attachment(v.shared.file());
         let key = (v.session, file.id);

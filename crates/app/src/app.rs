@@ -808,6 +808,7 @@ pub struct App {
     rename_chat: Option<(SessionId, String)>,
     rename_project: Option<(Id, String)>,
     viewer: Option<viewer::Viewer>,
+    gpu: Option<eframe::egui_wgpu::RenderState>,
     project: Option<Id>,
     session: Option<SessionId>,
     grid: Grid,
@@ -1089,6 +1090,7 @@ impl App {
             rename_chat: None,
             rename_project: None,
             viewer: None,
+            gpu: None,
             project: None,
             session: None,
             grid: storage
@@ -5550,6 +5552,9 @@ impl eframe::App for App {
         let begin = crate::stall::frame_begin();
         let begin_probe = crate::probe::frame_begin();
         crate::probe::log_surface(ui.ctx());
+        if self.gpu.is_none() {
+            self.gpu = frame.wgpu_render_state().cloned();
+        }
         self.frame(ui);
         crate::probe::frame_end(begin_probe);
         crate::stall::frame_end(begin);

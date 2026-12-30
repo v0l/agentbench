@@ -13,6 +13,23 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
+    if let Some(agentbench_server::cli::Command::PlayCheck { file, seconds, width, height, still, json }) = &cli.command {
+        let _logging = agentbench::applog::init();
+        let options = agentbench::play_check::Options {
+            file: file.clone(),
+            seconds: *seconds,
+            size: [*width as f32, *height as f32],
+            still: still.clone(),
+            json: *json,
+        };
+        return match agentbench::play_check::run(options) {
+            Ok(code) => std::process::ExitCode::from(code),
+            Err(e) => {
+                eprintln!("agentbench play-check: {e}");
+                std::process::ExitCode::from(2)
+            }
+        };
+    }
     if let Some(agentbench_server::cli::Command::StallCheck { seconds, delay_ms, rows, json }) = &cli.command {
         let _logging = agentbench::applog::init();
         let options = agentbench::stall_check::Options { seconds: *seconds, delay_ms: *delay_ms, transcript_rows: *rows, json: *json };

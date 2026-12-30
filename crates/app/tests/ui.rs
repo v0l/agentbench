@@ -4646,6 +4646,71 @@ fn the_enlarge_key_grows_the_viewer_to_nearly_the_window_and_back() {
 }
 
 #[test]
+fn video_and_sound_play_pause_seek_and_change_volume_in_the_viewer() {
+    lumina_video_core::audio_output::set_null_output(true);
+    let clips: [(&str, &[u8]); 2] =
+        [("clip.mp4", include_bytes!("media/clip.mp4")), ("tone.m4a", include_bytes!("media/tone.m4a"))];
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        for (name, data) in clips {
+            let what = format!("{name} at {size:?}");
+            let rig = rig_with(Vec::new());
+            let id = send_file(&rig, name, data);
+            let mut h = harness_at(rig.url.clone(), size);
+            show_chat(&mut h, &rig, id);
+            open_key(&mut h);
+            let now = |h: &Harness<'_, App>| h.state().viewer_playback().unwrap_or_default();
+            let press = |h: &mut Harness<'_, App>, at: egui::Pos2| {
+                h.hover_at(at);
+                h.step();
+                h.drag_at(at);
+                h.step();
+                h.drop_at(at);
+                h.step();
+            };
+            until(&mut h, "the clip to play", |h| now(h).position > Duration::from_millis(500));
+            let start = now(&h);
+            assert_eq!(start.error, None, "{what}");
+            assert_eq!(start.picture.is_some(), name == "clip.mp4", "{what}");
+            let total = start.duration.expect("a duration");
+            assert!((11.0..13.0).contains(&total.as_secs_f32()), "{what}: {total:?}");
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+            let bar = start.controls.unwrap();
+            assert!(window.contains_rect(h.state().viewer_rect()), "{what}");
+            assert!(h.state().viewer_rect().contains_rect(bar), "{what}: {bar:?}");
+            shot(&mut h, &format!("media-{name}-{}", size[0]));
+
+            press(&mut h, bar.left_center() + egui::vec2(20.0, 0.0));
+            until(&mut h, "the pause", |h| !now(h).playing);
+            let held = now(&h).position;
+            for _ in 0..10 {
+                h.step();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(now(&h).position, held, "{what}");
+
+            press(&mut h, bar.left_center() + egui::vec2(bar.width() * 0.4, 0.0));
+            until(&mut h, "the seek", |h| now(h).position > held + Duration::from_secs(1));
+
+            let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
+            assert!(window.contains_rect(slider), "{what}: {slider:?}");
+            press(&mut h, slider.center());
+            until(&mut h, "the volume", |h| (20..80).contains(&now(h).volume));
+
+            press(&mut h, bar.right_center() - egui::vec2(20.0, 0.0));
+            h.run_steps(8);
+            assert!(h.state().viewer_rect().width() > size[0] - 32.0, "{what}");
+            let bar = now(&h).controls.unwrap();
+            assert!(h.state().viewer_rect().contains_rect(bar), "{what}: {bar:?}");
+            shot(&mut h, &format!("media-{name}-{}-large", size[0]));
+
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+            assert!(!h.state().viewer_open(), "{what}");
+        }
+    }
+}
+
+#[test]
 fn a_sent_attachment_and_a_pasted_file_open_in_the_same_viewer() {
     let rig = rig();
     let id = send_file(&rig, "pic.png", &png(30, 20));

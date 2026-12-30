@@ -267,6 +267,7 @@ dependencies = [
  "libc",
  "log",
  "lumina-video",
+ "lumina-video-core",
  "ndk",
  "ndk-context",
  "ndk-sys",

@@ -634,8 +634,16 @@ fn open(device: &str) -> Result<Take, String> {
     open_cpal(device)
 }
 
-pub fn input_devices() -> Vec<String> {
+pub(super) fn audio_host() -> cpal::Host {
+    #[cfg(target_os = "linux")]
+    if let Ok(host) = cpal::host_from_id(cpal::HostId::Alsa) {
+        return host;
+    }
     cpal::default_host()
+}
+
+pub fn input_devices() -> Vec<String> {
+    audio_host()
         .input_devices()
         .map(|d| {
             d.filter_map(|d| d.description().ok().map(|d| d.name().to_string())).collect()
@@ -645,7 +653,7 @@ pub fn input_devices() -> Vec<String> {
 
 #[cfg_attr(target_os = "android", allow(dead_code))]
 fn open_cpal(wanted: &str) -> Result<Take, String> {
-    let host = cpal::default_host();
+    let host = audio_host();
     let named = (!wanted.is_empty())
         .then(|| {
             host.input_devices().ok()?.find(|d| {

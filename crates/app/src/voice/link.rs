@@ -352,7 +352,7 @@ fn drain(rx: &Receiver<Cmd>, mut ws: Option<&mut Socket>) -> Option<Ended> {
 
 fn play(shared: Arc<Shared>) -> Result<cpal::Stream, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    let device = cpal::default_host()
+    let device = super::native::audio_host()
         .default_output_device()
         .ok_or_else(|| "no sound output found; check the speakers or headphones".to_string())?;
     let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "speakers".into());

@@ -930,6 +930,21 @@ pub enum Command {
         #[arg(long, help = "Print JSON.")]
         json: bool,
     },
+    #[command(name = "play-check", about = "Play a video or sound file headless in the preview's player and print what was read, what decodes it and how far it got. Set LUMINA_NULL_AUDIO=1 on a machine with no sound output. Exit 0 played, 1 did not, 2 could not run.")]
+    PlayCheck {
+        #[arg(help = "The file to play.")]
+        file: PathBuf,
+        #[arg(long, default_value_t = 3, help = "How long it plays before the pause, seek and volume steps.")]
+        seconds: u64,
+        #[arg(long, default_value_t = 1280, help = "Window width.")]
+        width: u32,
+        #[arg(long, default_value_t = 800, help = "Window height.")]
+        height: u32,
+        #[arg(long, help = "Write a PNG of the player here.")]
+        still: Option<PathBuf>,
+        #[arg(long, help = "Print JSON.")]
+        json: bool,
+    },
     #[command(name = "stall-check", about = "Run the window headless on lavapipe against a throwaway server and print the frame summary and every UI stall. Exit 0 no stall, 1 stalls.")]
     StallCheck {
         #[arg(long, default_value_t = 20, help = "How long the scripted walk runs.")]
@@ -2296,6 +2311,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Work { .. } => unreachable!("handled before the store opens"),
         Command::WorkersSlice | Command::GateScope { .. } => unreachable!("handled before the store opens"),
         Command::Fds { .. } => unreachable!("handled before the store opens"),
+        Command::PlayCheck { .. } => Err("play-check is part of the agentbench window binary, not agentbench-server".into()),
         Command::StallCheck { .. } => Err("stall-check is part of the agentbench window binary, not agentbench-server".into()),
         Command::Disk { .. } => unreachable!("handled before the store opens"),
         Command::Ctx { .. } => unreachable!("handled before the store opens"),
