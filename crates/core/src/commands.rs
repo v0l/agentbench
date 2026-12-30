@@ -477,6 +477,117 @@ pub fn output_files(command: &str) -> Vec<String> {
     files
 }
 
+pub fn made_dirs(command: &str, cwd: &str) -> Vec<String> {
+    let mut at = Some(cwd.to_string());
+    let mut out = Vec::new();
+    for segment in segments(command) {
+        let words = clean(&segment);
+        let Some(start) = words.iter().position(|w| !is_prefix_word(w)) else { continue };
+        let (program, args) = (base(words[start]), &words[start + 1..]);
+        match program {
+            "cd" | "pushd" => at = args.iter().find(|a| !a.starts_with('-')).map_or(Some("~".into()), |d| resolve_dir(d, at.as_deref())),
+            "mkdir" => out.extend(positionals(args, &["-m", "--mode"]).iter().filter_map(|d| resolve_dir(d, at.as_deref()))),
+            "mktemp" => out.extend(mktemp_dir(args).and_then(|d| resolve_dir(&d, at.as_deref()))),
+            "git" => out.extend(git_dir(args, at.clone())),
+            "bash" | "sh" | "zsh" => {
+                if let Some(script) = args.iter().position(|a| a.starts_with('-') && a.ends_with('c')).and_then(|p| args.get(p + 1))
+                    && let Some(dir) = &at
+                {
+                    out.extend(made_dirs(script, dir));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn is_prefix_word(w: &str) -> bool {
+    is_assignment(w)
+        || w.starts_with('-')
+        || w.starts_with(|c: char| c.is_ascii_digit())
+        || matches!(base(w), "sudo" | "env" | "nice" | "ionice" | "time" | "timeout" | "nohup" | "setsid" | "command" | "exec" | "then" | "do" | "else" | "if" | "{" | "!")
+}
+
+fn positionals<'a>(args: &[&'a str], with_value: &[&str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        if with_value.contains(word) {
+            words.next();
+        } else if !word.starts_with('-') {
+            out.push(*word);
+        }
+    }
+    out
+}
+
+fn mktemp_dir(args: &[&str]) -> Option<String> {
+    let named = args.iter().enumerate().find_map(|(i, a)| {
+        if *a == "-p" {
+            return args.get(i + 1).map(|d| d.to_string());
+        }
+        a.strip_prefix("--tmpdir=").or_else(|| a.strip_prefix("-p")).map(str::to_string)
+    });
+    named.or_else(|| {
+        if args.iter().any(|a| *a == "-t" || *a == "--tmpdir") {
+            return None;
+        }
+        let template = *positionals(args, &["--suffix"]).first()?;
+        Some(template.rsplit_once('/').map_or(".", |(dir, _)| dir).to_string())
+    })
+}
+
+fn git_dir(mut args: &[&str], mut at: Option<String>) -> Option<String> {
+    while let [flag, value, rest @ ..] = args
+        && (*flag == "-C" || *flag == "-c")
+    {
+        if *flag == "-C" {
+            at = resolve_dir(value, at.as_deref());
+        }
+        args = rest;
+    }
+    match args {
+        ["clone", rest @ ..] => {
+            let found = positionals(rest, &["-b", "--branch", "--depth", "-o", "--origin", "--reference", "-j", "--jobs", "-c", "--config", "--filter"]);
+            let dir = match found.get(1) {
+                Some(dir) => dir.to_string(),
+                None => base(found.first()?.trim_end_matches('/')).trim_end_matches(".git").to_string(),
+            };
+            resolve_dir(&dir, at.as_deref())
+        }
+        ["worktree", "add", rest @ ..] => resolve_dir(positionals(rest, &["-b", "-B", "--reason"]).first()?, at.as_deref()),
+        _ => None,
+    }
+}
+
+fn resolve_dir(dir: &str, at: Option<&str>) -> Option<String> {
+    let strip = |names: [&str; 2]| names.iter().find_map(|n| dir.strip_prefix(n)).filter(|rest| rest.is_empty() || rest.starts_with('/'));
+    let full = if let Some(rest) = strip(["$TMPDIR", "${TMPDIR}"]) {
+        format!("/tmp/session{rest}")
+    } else if let Some(rest) = strip(["$HOME", "${HOME}"]) {
+        format!("~{rest}")
+    } else if dir.contains(['$', '`']) {
+        return None;
+    } else if dir.starts_with(['/', '~']) {
+        dir.to_string()
+    } else {
+        format!("{}/{dir}", at?)
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in full.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    let root = if full.starts_with('/') { "/" } else { "" };
+    Some(format!("{root}{}", parts.join("/")))
+}
+
 pub fn detaches(command: &str) -> bool {
     words(command).iter().any(|w| matches!(base(w), "setsid" | "nohup"))
         || command.replace("&&", "").replace(">&", "").replace("&>", "").contains('&')

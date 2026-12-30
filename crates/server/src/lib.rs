@@ -481,6 +481,24 @@ async fn serve_inner(
     runner.slice_dir = slice_dir;
     runner.sweeps_host = sweeps_host;
     runner.scratch_home = dirs::home_dir();
+    agent_native::node_area::claim(&home().to_string_lossy());
+    if ownership.disabled().is_none()
+        && let Some(dir) = dirs::home_dir()
+        && let Ok(sessions) = runner.store().sessions()
+        && !sessions.is_empty()
+    {
+        let keep = sessions.iter().map(|s| s.id.to_string()).collect();
+        let test_store = env_var("HOME").is_some();
+        std::thread::spawn(move || {
+            let (proc, grace) = (Path::new("/proc"), agent_native::node_area::GRACE);
+            let removed = if test_store {
+                agent_native::node_area::sweep_tmp(&dir, proc, &keep, grace)
+            } else {
+                agent_native::node_area::sweep_with_proc(&dir, proc, &keep, grace)
+            };
+            tracing::info!("removed {removed} orphaned session folders");
+        });
+    }
     if let Some(why) = ownership.disabled() {
         runner.disable_agents(why);
     }

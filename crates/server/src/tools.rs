@@ -817,8 +817,41 @@ impl StoreApi {
         let guard = crate::guards::hit(&self.store, "bash", &call);
         self.main_checkout_hit(me, "bash", &call)
             .or(guard)
+            .or_else(|| self.stray_dir_hit(me, command))
             .or_else(|| crate::devices::guard_hit(&self.store, me, command))
             .or_else(|| self.restart_hit(me, "bash", &call))
+    }
+
+    fn stray_dir_hit(&self, me: &agentbench_core::Session, command: &str) -> Option<crate::guards::Hit> {
+        let trees = self.store.worktrees(me.project_id).unwrap_or_default();
+        let mut allowed = vec![PathBuf::from(&me.cwd)];
+        for tree in &trees {
+            allowed.push(PathBuf::from(&tree.path));
+            if tree.main {
+                let main = Path::new(&tree.path);
+                if let (Some(parent), Some(name)) = (main.parent(), main.file_name()) {
+                    allowed.push(parent.join(".worktrees").join(name));
+                }
+            }
+        }
+        allowed.push(crate::target_dirs::root(&self.store));
+        let home = dirs::home_dir();
+        let stray = agentbench_core::commands::made_dirs(command, &me.cwd).into_iter().find(|dir| {
+            let path = match (dir.strip_prefix('~'), &home) {
+                (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')),
+                _ => PathBuf::from(dir),
+            };
+            let guarded = dir.starts_with('~')
+                || ["/mnt", "/home", "/Users", "/root"].iter().any(|r| path.starts_with(r))
+                || home.as_ref().is_some_and(|h| path.starts_with(h));
+            guarded && !path.starts_with("/tmp") && !allowed.iter().any(|a| path.starts_with(a))
+        })?;
+        let supervisor = self.store.project(me.project_id).is_ok_and(|p| p.supervisor);
+        Some(crate::guards::Hit {
+            id: "no-dirs-outside-tmp".into(),
+            ask: me.parent.is_none() && !supervisor,
+            message: format!("{stray} is a new folder in the home folder or under /mnt. Temp files, clones and comparison checkouts go under $TMPDIR; worktrees go in the project's worktree folder."),
+        })
     }
 
     fn main_checkout_hit(&self, me: &agentbench_core::Session, tool: &str, args: &Value) -> Option<crate::guards::Hit> {
@@ -1690,7 +1723,7 @@ impl Api for StoreApi {
                 let bar = call.get("level").and_then(Value::as_str).filter(|_| tool == "switch_model").and_then(|level| {
                     crate::models::barred(&self.runner.get().ok()?, &me.agent, me.project_id, level)
                 });
-                match self.main_checkout_hit(&me, &tool, &call).or_else(|| bar.clone()).or_else(|| crate::guards::hit(s, &tool, &call)).or(device).or_else(|| self.restart_hit(&me, &tool, &call)) {
+                match self.main_checkout_hit(&me, &tool, &call).or_else(|| bar.clone()).or_else(|| crate::guards::hit(s, &tool, &call)).or_else(|| call.get("command").and_then(Value::as_str).filter(|_| tool == "bash").and_then(|c| self.stray_dir_hit(&me, c))).or(device).or_else(|| self.restart_hit(&me, &tool, &call)) {
                     Some(h) => json!({ "hit": h.id, "ask": h.ask, "message": h.message }),
                     None => json!({ "hit": null }),
                 }
@@ -3506,6 +3539,19 @@ mod tests {
         }
         let main_only = t.api.bash_hit(&t.s.session(t.in_main).unwrap(), &format!("cd {m} && cargo build"));
         assert!(main_only.is_none(), "the session in the main checkout keeps working there");
+    }
+
+    #[test]
+    fn a_new_folder_in_home_or_mnt_is_refused_outside_the_worktrees() {
+        let b = boss();
+        let me = b.s.session(b.worker).unwrap();
+        for cmd in ["mkdir -p /mnt/data/x-tmp", "mkdir ~/scratch", "mktemp -d -p /mnt/data", "git clone https://h/r.git $HOME/r", "cd /mnt/data && git worktree add -b a wt"] {
+            let hit = b.api.bash_hit(&me, cmd).unwrap_or_else(|| panic!("{cmd} was allowed"));
+            assert_eq!(hit.id, "no-dirs-outside-tmp", "{cmd}");
+        }
+        for cmd in ["mkdir -p $TMPDIR/x", "mktemp -d", "cd /tmp && git clone https://h/r.git", "mkdir src/new"] {
+            assert_ne!(b.api.bash_hit(&me, cmd).map(|h| h.id).as_deref(), Some("no-dirs-outside-tmp"), "{cmd}");
+        }
     }
 
     #[test]

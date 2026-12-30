@@ -28,7 +28,7 @@ agentbench puts no memory cap on workers, so do not add one to builds or tests. 
 
 ## Worktrees of another repo
 
-A worktree for a repo you are not working in goes outside `~/git/.worktrees/` (for example `/mnt/data/supw/<repo>-<branch>`); the sweep only removes worktrees agentbench created.
+A worktree for a repo you are not working in goes outside `~/git/.worktrees/` (under `$TMPDIR`); the sweep only removes worktrees agentbench created.
 
 ## Answering a waiting_on_user question
 
