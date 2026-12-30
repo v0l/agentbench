@@ -467,7 +467,8 @@ pub fn summary(backend: &dyn Backend, name: &str, args: &str) -> String {
     }
     let field = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
     match name {
-        "read_file" | "write_file" | "edit_file" | "list_files" | "search_files" => {
+        "edit_file" => short(&agent_call::summary(name, &v)),
+        "read_file" | "write_file" | "list_files" | "search_files" => {
             short(&field("path").or_else(|| field("pattern")).unwrap_or_default())
         }
         "bash" => short(&field("command").unwrap_or_default()),

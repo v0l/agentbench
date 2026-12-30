@@ -18,6 +18,7 @@ testing = ["dep:egui_kittest", "dep:egui-wgpu"]
 [dependencies]
 egui_bench = { version = "0.10.0", features = ["markdown"] }
 egui = "0.37"
+agent-call.workspace = true
 serde_json.workspace = true
 dirs = { version = "6", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }

@@ -1459,6 +1459,53 @@ fn a_busy_transcript_reads_cleanly() {
 }
 
 #[test]
+fn a_multi_part_edit_call_shows_every_edit_file_and_the_chained_command() {
+    let rig = rig();
+    let main = rig.store.worktrees(None).unwrap().into_iter().find(|w| w.main).unwrap();
+    let s = rig.store.add_session(main.id, "native", "chain", None, None).unwrap();
+    let add = |call: &str, name: &str, input: serde_json::Value, output: &str| {
+        let entry = Entry::Tool { call_id: call.into(), name: name.into(), input, output: Some(output.into()), error: false };
+        rig.store.add_message(s.id, &entry).unwrap();
+    };
+    rig.store.add_message(s.id, &Entry::user("chain it")).unwrap();
+    add("1", "read_file", serde_json::json!({"path": "src/a.rs"}), "fn one() {}");
+    add(
+        "2",
+        "edit_file",
+        serde_json::json!({
+            "path": "src/a.rs",
+            "edits": [
+                {"oldText": "fn one() {}", "newText": "fn one() { FIRST_HUNK }"},
+                {"oldText": "fn two() {}", "newText": "fn two() { SECOND_HUNK }"},
+                {"oldText": "fn three() {}", "newText": "fn three() { THIRD_HUNK }"}
+            ],
+            "files": [{"path": "src/b.rs", "edits": [{"oldText": "mod b;", "newText": "mod b; // OTHER_FILE"}]}],
+            "then": "cargo test -p chained"
+        }),
+        "edited src/a.rs: 3 replacements\n\nedited src/b.rs: 1 replacement\n\n$ cargo test -p chained\nrunning 2 tests\ntest result: ok. CHAIN_OUTPUT\n[exit 0 in 4.2s]",
+    );
+    add("3", "bash", serde_json::json!({"command": "git status --short"}), " M src/a.rs\n[exit 0 in 0.0s]");
+    for (size, name) in [([1280.0, 800.0], "multi-edit"), ([390.0, 844.0], "multi-edit-phone")] {
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_session(s.id, s.project_id);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 4);
+        run_settled(&mut h, 3);
+        shot(&mut h, &format!("{name}-closed"));
+        let closed = h.query_by_label_contains("cargo test -p chained").is_some();
+        h.get_by_label("edit_file").click();
+        run_settled(&mut h, 3);
+        shot(&mut h, &format!("{name}-open"));
+        assert!(closed, "{name}: the chained command shows while folded");
+        for want in ["FIRST_HUNK", "SECOND_HUNK", "THIRD_HUNK", "OTHER_FILE", "cargo test -p chained", "CHAIN_OUTPUT", "exit 0"] {
+            assert!(h.query_all_by_label_contains(want).next().is_some(), "{name}: {want} is missing");
+        }
+        h.get_by_label("edit_file").click();
+        run_settled(&mut h, 2);
+    }
+}
+
+#[test]
 fn a_judge_message_is_folded_until_clicked() {
     let rig = rig();
     let main = rig.store.worktrees(None).unwrap().into_iter().find(|w| w.main).unwrap();

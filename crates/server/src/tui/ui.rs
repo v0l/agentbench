@@ -224,36 +224,6 @@ fn piece(text: &str, style: Style) -> Vec<Piece> {
     vec![(text.to_string(), style)]
 }
 
-pub fn tool_summary(name: &str, input: &serde_json::Value) -> String {
-    if let Some((done, all)) = checklist(name, input) {
-        return format!("{done} of {all} done");
-    }
-    let pick = |k: &str| input.get(k).and_then(|v| v.as_str()).map(str::to_string);
-    let text = pick("command")
-        .or_else(|| pick("path"))
-        .or_else(|| pick("file_path"))
-        .or_else(|| pick("pattern"))
-        .or_else(|| pick("query"))
-        .or_else(|| pick("url"))
-        .or_else(|| pick("handle"))
-        .or_else(|| pick("message"))
-        .or_else(|| pick("topic"))
-        .unwrap_or_else(|| if input.is_null() { String::new() } else { input.to_string() });
-    text.lines().next().unwrap_or_default().to_string()
-}
-
-fn checklist(name: &str, input: &serde_json::Value) -> Option<(usize, usize)> {
-    if !matches!(name, "todo_write" | "TodoWrite") {
-        return None;
-    }
-    let items = input.get("items").or_else(|| input.get("todos"))?.as_array()?;
-    let done = items
-        .iter()
-        .filter(|i| matches!(i.get("status").and_then(|s| s.as_str()), Some("done" | "completed")))
-        .count();
-    Some((done, items.len()))
-}
-
 fn indented(text: &str, style: Style, width: usize, max: Option<usize>) -> Vec<Line<'static>> {
     let pad = piece("    ", dim());
     let mut rows: Vec<Line<'static>> = Vec::new();
@@ -281,7 +251,7 @@ fn tool_lines(
         (Some(_), true) => ("✗", Color::Red),
         (Some(_), false) => ("▸", DIM),
     };
-    let summary = tool_summary(name, input);
+    let summary = agent_call::summary(name, input);
     let head = vec![
         (format!("{mark} "), Style::default().fg(tint)),
         (name.to_string(), Style::default().fg(tint).add_modifier(Modifier::BOLD)),
@@ -289,12 +259,33 @@ fn tool_lines(
         (truncate(&summary, width.saturating_sub(cols(name) + 4)), Style::default().fg(tint)),
     ];
     let mut rows = vec![line(head)];
-    if let Some(out) = output
-        && (expanded || error)
-        && !out.trim().is_empty()
-    {
-        let style = if error { Style::default().fg(Color::Red) } else { dim() };
-        rows.extend(indented(out.trim_end(), style, width, Some(OUTPUT_LINES)));
+    let style = if error { Style::default().fg(Color::Red) } else { dim() };
+    let max = (!expanded).then_some(OUTPUT_LINES);
+    let chain = agent_call::chain(name, input, output.as_deref(), error);
+    if expanded {
+        let call = match agent_call::shell_command(input) {
+            Some(c) => (c.lines().count() > 1 || cols(c) > cols(&summary) || cols(&rows[0].to_string()) >= width).then(|| format!("$ {c}")),
+            None => agent_call::body(name, input),
+        };
+        if let Some(call) = call {
+            rows.extend(indented(call.trim_end(), Style::default(), width, None));
+        }
+    }
+    let report = chain.as_ref().map_or(output.as_deref(), |c| c.report);
+    if let Some(out) = report.filter(|o| (expanded || error) && !o.trim().is_empty()) {
+        rows.extend(indented(out.trim_end(), style, width, max));
+    }
+    if let Some(c) = chain {
+        rows.extend(indented(&format!("$ {}", c.command), Style::default(), width, None));
+        rows.extend(indented(&c.status_line(), style, width, None));
+        if let Some(out) = c.output.filter(|_| expanded || error) {
+            let skip = max.map_or(0, |m| out.lines().count().saturating_sub(m));
+            if skip > 0 {
+                rows.push(line(piece(&format!("    … {skip} earlier lines"), dim())));
+            }
+            let tail = out.lines().skip(skip).collect::<Vec<_>>().join("\n");
+            rows.extend(indented(&tail, style, width, None));
+        }
     }
     rows
 }
@@ -1248,10 +1239,27 @@ mod tests {
     }
 
     #[test]
+    fn every_edit_and_the_chained_command_show_in_the_terminal() {
+        let input = serde_json::json!({"path": "a.rs", "edits": [{"oldText": "a", "newText": "FIRST"}, {"oldText": "b", "newText": "SECOND"}], "files": [{"path": "b.rs", "edits": [{"oldText": "c", "newText": "THIRD"}]}], "then": "make all"});
+        let output = Some("edited a.rs: 2 replacements\n\n$ make all\nBUILT\n[exit 0 in 1.0s]".to_string());
+        let text = |expanded| tool_lines("edit_file", &input, &output, false, expanded, 60).iter().map(|l| l.to_string() + "\n").collect::<String>();
+        let folded = text(false);
+        for want in ["3 edits in 2 files", "$ make all", "exit 0 in 1.0s, 2 lines"] {
+            assert!(folded.contains(want), "{want}: {folded}");
+        }
+        let open = text(true);
+        for want in ["+ FIRST", "+ SECOND", "+ THIRD", "b.rs (1 edit)", "$ make all", "BUILT", "exit 0"] {
+            assert!(open.contains(want), "{want}: {open}");
+        }
+        let script = serde_json::json!({"command": "cd x\nmake LAST"});
+        assert!(tool_lines("bash", &script, &None, false, true, 60).iter().any(|l| l.to_string().contains("make LAST")));
+    }
+
+    #[test]
     fn a_running_tool_is_marked_and_long_output_is_cut() {
         let long = (1..=40).map(|i| format!("row{i}")).collect::<Vec<_>>().join("\n");
         let rows =
-            tool_lines("bash", &serde_json::json!({"command": "x"}), &Some(long), false, true, 40);
+            tool_lines("bash", &serde_json::json!({"command": "x"}), &Some(long.clone()), true, false, 40);
         let text: String = rows
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect::<String>() + "\n")
@@ -1259,6 +1267,8 @@ mod tests {
         assert!(text.contains("row14"));
         assert!(!text.contains("row15"));
         assert!(text.contains("26 more lines"));
+        let all = tool_lines("bash", &serde_json::json!({"command": "x"}), &Some(long), false, true, 40);
+        assert!(all.iter().any(|l| l.to_string().contains("row40")), "expanded shows everything");
         let running =
             tool_lines("bash", &serde_json::json!({"command": "x"}), &None, false, false, 40);
         assert!(running[0].spans[0].content.starts_with('◌'));

@@ -1,0 +1,11 @@
+[package]
+name = "agent-call"
+description = "What a tool call did, read from its arguments and output, for every place that shows one"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+repository.workspace = true
+
+[dependencies]
+serde_json.workspace = true

@@ -610,7 +610,7 @@ fn runs_from(entries: impl IntoIterator<Item = Entry>) -> Vec<Run> {
 
 fn changed_the_repo(input: &serde_json::Value, output: &str, error: bool) -> bool {
     let text = |v: &serde_json::Value, key: &str| v.get(key).and_then(|v| v.as_str()).map(str::to_string);
-    let ran_then = text(input, "then").is_some_and(|then| output.contains(&format!("\n$ {then}\n")));
+    let ran_then = text(input, "then").is_some_and(|then| agent_call::split_chained(output, &then).is_some());
     if error && !ran_then || output.starts_with("would replace ") || output.starts_with("no match for ") {
         return false;
     }

@@ -3957,7 +3957,7 @@ impl Native {
                             Ok(o) => (o, false),
                             Err(e) => (e, true),
                         };
-                        let out = format!("{diff}\n\n$ {then}\n{ran}");
+                        let out = agent_call::chained_output(&diff, then, &ran);
                         if failed { Err(out) } else { Ok(out) }
                     }
                     _ => Ok(diff),

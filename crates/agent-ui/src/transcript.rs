@@ -86,12 +86,7 @@ pub struct Question<'a> {
     pub secret: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Check {
-    Todo,
-    Doing,
-    Done,
-}
+pub use agent_call::{Check, body as tool_body, checklist, shell_command, summary as tool_summary};
 
 pub enum Item<'a> {
     You { text: &'a str, files: &'a [File<'a>], from: &'a [String], at: Option<i64>, queued: bool, spoken: bool },
@@ -946,6 +941,7 @@ pub fn tool_row(
     let mut open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(error);
     let body = tool_body(name, input);
     let command = shell_command(input);
+    let chain = agent_call::chain(name, input, output, error);
     let rail = if error {
         FAULT
     } else if output.is_none() {
@@ -986,18 +982,11 @@ pub fn tool_row(
             open = !open;
         }
         if let Some(c) = command {
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!("$ {c}")).font(mono(11.0)).color(VALUE),
-                    )
-                    .wrap(),
-                );
-            });
+            shell_line(ui, c);
         }
+        let report = chain.as_ref().map_or(output, |c| c.report);
         if !open {
-            if let Some(out) = output.filter(|o| !o.trim().is_empty()) {
+            if let Some(out) = report.filter(|o| !o.trim().is_empty()) {
                 let first = out.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
                 let more = out.lines().count().saturating_sub(1);
                 let tail = if more > 0 { format!("   +{more} lines") } else { String::new() };
@@ -1013,105 +1002,38 @@ pub fn tool_row(
                     );
                 });
             }
-            return;
+        } else {
+            if let Some(b) = &body {
+                ui.add_space(2.0);
+                code_block(ui, b, VALUE, ("tool-in", id));
+            }
+            if let Some(out) = report {
+                ui.add_space(4.0);
+                let text = if out.trim().is_empty() { "no output" } else { out };
+                code_block(ui, text, if error && chain.is_none() { FAULT } else { LEGEND }, ("tool-out", id));
+            }
         }
-        if let Some(b) = &body {
-            ui.add_space(2.0);
-            code_block(ui, b, VALUE, ("tool-in", id));
-        }
-        if let Some(out) = output {
-            ui.add_space(4.0);
-            let text = if out.trim().is_empty() { "no output" } else { out };
-            code_block(ui, text, if error { FAULT } else { LEGEND }, ("tool-out", id));
+        if let Some(c) = &chain {
+            shell_line(ui, c.command);
+            ui.horizontal(|ui| {
+                ui.add_space(16.0);
+                let status = egui::RichText::new(c.status_line()).font(mono(10.5));
+                ui.label(status.color(if error { FAULT } else { LEGEND }));
+            });
+            if let Some(out) = c.output.filter(|_| open) {
+                code_block(ui, out, if error { FAULT } else { LEGEND }, ("tool-then", id));
+            }
         }
     });
     ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
 }
 
-pub fn shell_command(input: &Value) -> Option<&str> {
-    input.get("command").and_then(|v| v.as_str()).filter(|c| !c.trim().is_empty())
-}
-
-pub fn checklist(name: &str, input: &Value) -> Option<Vec<(Check, String)>> {
-    if !matches!(name, "todo_write" | "TodoWrite") {
-        return None;
-    }
-    let items = input.get("items").or_else(|| input.get("todos"))?.as_array()?;
-    let list: Vec<(Check, String)> = items
-        .iter()
-        .filter_map(|i| {
-            let text = i.get("text").or_else(|| i.get("content"))?.as_str()?.trim();
-            let status = match i.get("status").and_then(|s| s.as_str()) {
-                Some("done" | "completed") => Check::Done,
-                Some("in_progress" | "doing") => Check::Doing,
-                _ => Check::Todo,
-            };
-            Some((status, text.to_string()))
-        })
-        .collect();
-    (!list.is_empty()).then_some(list)
-}
-
-pub fn tool_body(name: &str, input: &Value) -> Option<String> {
-    let pick = |k: &str| input.get(k).and_then(|v| v.as_str());
-    if shell_command(input).is_some() {
-        return None;
-    }
-    match name {
-        "todo_write" | "TodoWrite" => {
-            let lines: Vec<String> = checklist(name, input)?
-                .into_iter()
-                .map(|(c, t)| {
-                    let mark = match c {
-                        Check::Done => "[x]",
-                        Check::Doing => "[~]",
-                        Check::Todo => "[ ]",
-                    };
-                    format!("{mark} {t}")
-                })
-                .collect();
-            Some(lines.join("\n"))
-        }
-        "edit_file" | "edit" => {
-            let old = pick("old").or(pick("oldText"))?;
-            let new = pick("new").or(pick("newText")).unwrap_or_default();
-            let mut out = String::new();
-            for l in old.lines() {
-                out.push_str(&format!("- {l}\n"));
-            }
-            for l in new.lines() {
-                out.push_str(&format!("+ {l}\n"));
-            }
-            Some(out)
-        }
-        "write_file" | "write" => {
-            pick("content").map(|c| c.lines().take(40).collect::<Vec<_>>().join("\n"))
-        }
-        _ if input.is_object() && input.as_object().is_some_and(|o| o.len() > 1) => {
-            serde_json::to_string_pretty(input).ok()
-        }
-        _ => None,
-    }
-}
-
-pub fn tool_summary(name: &str, input: &Value) -> String {
-    let pick = |k: &str| input.get(k).and_then(|v| v.as_str()).map(str::to_string);
-    if let Some(items) = checklist(name, input) {
-        let done = items.iter().filter(|(c, _)| *c == Check::Done).count();
-        return format!("{done} of {} done", items.len());
-    }
-    let text = pick("command")
-        .or_else(|| pick("path"))
-        .or_else(|| pick("file_path"))
-        .or_else(|| pick("pattern"))
-        .or_else(|| pick("query"))
-        .or_else(|| pick("url"))
-        .or_else(|| pick("handle"))
-        .or_else(|| pick("message"))
-        .or_else(|| pick("topic"))
-        .unwrap_or_else(|| if input.is_null() { String::new() } else { input.to_string() });
-    let line = text.lines().next().unwrap_or_default().to_string();
-    line.chars().take(160).collect()
+fn shell_line(ui: &mut Ui, command: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(16.0);
+        let text = egui::RichText::new(format!("$ {command}")).font(mono(11.0)).color(VALUE);
+        ui.add(egui::Label::new(text).wrap());
+    });
 }
 
 pub fn pretty(text: &str) -> String {
