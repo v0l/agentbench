@@ -2565,7 +2565,7 @@ impl Autopilot {
                 self.comment(w.issue, &format!("autopilot: not merged: {}", conflict_line(&files)));
                 self.rework(w, session, &text, &format!("not merged: {}", conflict_line(&files)));
             }
-            Err(Unshipped::Gating(why)) => {
+            Err(Unshipped::Gating(why) | Unshipped::MainRed(why)) => {
                 self.log_once(Some(w.project), Some(w.issue), &format!("#{}: {why}", w.issue));
             }
             Err(Unshipped::SetupFailed(why)) => {
@@ -2955,6 +2955,7 @@ pub enum Unshipped {
     WrongBranch(String),
     ProtectedNoPr(String),
     Held(String),
+    MainRed(String),
     Gating(String),
     Red(String),
     SetupFailed(String),
@@ -2971,6 +2972,7 @@ impl Unshipped {
             | Unshipped::WrongBranch(why)
             | Unshipped::ProtectedNoPr(why)
             | Unshipped::Held(why)
+            | Unshipped::MainRed(why)
             | Unshipped::Gating(why)
             | Unshipped::Red(why)
             | Unshipped::SetupFailed(why) => why.clone(),
@@ -3014,7 +3016,12 @@ fn explain(un: &Unshipped, branch: &str, main: &str) -> Option<Explained> {
         )
     };
     match un {
-        Unshipped::NoBranch | Unshipped::Conflict(_) | Unshipped::Held(_) | Unshipped::Gating(_) | Unshipped::SetupFailed(_) => None,
+        Unshipped::NoBranch
+        | Unshipped::Conflict(_)
+        | Unshipped::Held(_)
+        | Unshipped::MainRed(_)
+        | Unshipped::Gating(_)
+        | Unshipped::SetupFailed(_) => None,
         Unshipped::Red(why) => Some(Explained {
             cause: "f, the whole test run failed",
             detail: why.clone(),
@@ -3138,7 +3145,7 @@ pub fn ship(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     match &done {
         Ok(Shipped { pushed: Some(Err(e)), .. }) => crate::merging::failed(store, session, &format!("not pushed: {e}")),
         Ok(_)
-        | Err(Unshipped::NoBranch | Unshipped::Held(_) | Unshipped::MainDirty(..) | Unshipped::WorktreeDirty(_) | Unshipped::MissingBranch(_)) => {
+        | Err(Unshipped::NoBranch | Unshipped::Held(_) | Unshipped::MainRed(_) | Unshipped::MainDirty(..) | Unshipped::WorktreeDirty(_) | Unshipped::MissingBranch(_)) => {
             crate::merging::clear(store, session.id)
         }
         Err(Unshipped::Gating(_)) => {}
@@ -3252,6 +3259,10 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     }
     if crate::git::is_dirty(Path::new(&tree.path)).unwrap_or(false) {
         return Err(Unshipped::WorktreeDirty(format!("{branch} has uncommitted changes")));
+    }
+    let opens_pr = project.tracker.is_github() && project.merge_mode == agentbench_core::MergeMode::Pr;
+    if !opens_pr && let Some(why) = crate::github::watch::held(store, project.id, session.issue_id) {
+        return Err(Unshipped::MainRed(why));
     }
     let merged = crate::git::log_one(main, &["merge-base", "--is-ancestor", &tip, &main_name]).is_some();
     let mut old_failures = Vec::new();
@@ -3387,6 +3398,9 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
             }
         })
     });
+    if let (Some(Ok(_)), Some(remote)) = (&pushed, ship_remote(&project, main)) {
+        crate::github::watch::pushed(store, &project, main, &remote, &main_name, session.issue_id, crate::store::now());
+    }
     let deployed = match &project.deploy {
         Some(cmd) if pushed.as_ref().is_none_or(Result::is_ok)
             && project.allows(default_level(store), Risky::Deploy) =>
@@ -5426,6 +5440,34 @@ pub(crate) mod tests {
         assert!(state(&r.store).auto_close, "closing is on by default");
         assert!(r.store.session(sid).is_err(), "session closed by default once merged");
         assert!(r.store.comments(a).unwrap().iter().any(|c| c.body.contains("merged") && c.body.contains("judged concluded_pass")));
+    }
+
+    #[tokio::test]
+    async fn a_red_main_holds_the_ship_and_the_feed_says_so() {
+        let r = rig(DONE);
+        let ci = r
+            .store
+            .add_issue(&agentbench_core::NewIssue { project_id: r.project, title: "CI red".into(), ..Default::default() })
+            .unwrap()
+            .id;
+        let (a, sid) = worked_on(&r).await;
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        r.store
+            .set_setting(
+                &format!("ci_watch/{}", r.project),
+                &serde_json::json!({"repo": "o/r", "branch": "main", "pending": [], "polled": 0, "unsaid": [],
+                    "red": {"sha": "abc", "jobs": ["lint"], "issue": ci}})
+                .to_string(),
+            )
+            .unwrap();
+        passed(&r, sid).await;
+        r.ap.tick();
+        assert!(!r.repo.join("feature.txt").exists(), "not merged");
+        assert!(feed(&r).iter().any(|t| t.contains("held: CI on main is red")), "{:?}", feed(&r));
+        r.store.set_setting(&format!("ci_watch/{}", r.project), "").unwrap();
+        r.ap.tick();
+        assert!(r.repo.join("feature.txt").exists(), "merged once green");
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Done);
     }
 
     #[tokio::test]

@@ -123,7 +123,7 @@ pub fn automerge(store: &Store, gh: &str) -> Vec<String> {
         if !p.tracker.is_github() || p.automerge != AutoMerge::Trusted || p.post_mode == PostMode::Off {
             continue;
         }
-        for pr in store.pull_requests(p.id).unwrap_or_default().into_iter().filter(|pr| auto_candidate(store, pr)) {
+        for pr in store.pull_requests(p.id).unwrap_or_default().into_iter().filter(|pr| auto_candidate(store, pr) && super::watch::held(store, p.id, pr.issue_id).is_none()) {
             let result = mergeable(store, gh, p.id, pr.number).and_then(|(repo, _, f)| {
                 if f.head != pr.head_sha || f.checks.is_empty() {
                     return Err("the head moved or has no checks".into());
