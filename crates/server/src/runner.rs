@@ -2260,6 +2260,10 @@ impl Runner {
             for msg in left {
                 runner.hold(session_id, msg);
             }
+        } else if agent.writes_log() && runner.node_parked().contains(&session_id) {
+            for msg in left {
+                runner.keep_for_the_node(session_id, &msg);
+            }
         } else if !left.is_empty() {
             runner.not_sent(session_id, "the turn ended first", left);
         }
@@ -2284,6 +2288,17 @@ impl Runner {
         }
         if !parked && runner.store.session(session_id).is_ok_and(|s| s.status == SessionStatus::Idle) {
             let _ = runner.deliver_deferred(session_id);
+        }
+    }
+
+    fn keep_for_the_node(&self, session: SessionId, msg: &Message) {
+        let files = self.materialise(session, &msg.attachments);
+        let Ok(row) = self.store.add_message_linked(session, &unsent(msg, &msg.text, &files), &msg.client_ids) else {
+            return;
+        };
+        if let Some(to) = msg.reply_to {
+            let reply = agentbench_core::Reply { to, status: agentbench_core::ReplyStatus::Answered, issue: None, due: None };
+            let _ = self.store.set_reply(row.id, &reply);
         }
     }
 
@@ -2674,6 +2689,9 @@ impl Runner {
         self.changed.notify_waiters();
         let cwd = PathBuf::from(&session.cwd);
         if mode == Mode::Chat && self.node_stalled(session.id) {
+            if agent.writes_log() && !carrying_on {
+                let _ = self.store.update_message(prompt_row.id, &unsent(msg, prompt, &files));
+            }
             let _ = self.store.add_message(
                 session.id,
                 &Entry::Notice { text: "node lost: this turn is parked until its node is back".into() },
@@ -2850,6 +2868,12 @@ fn file_name(name: &str) -> String {
     let clean: String =
         base.chars().filter(|c| !c.is_control()).collect::<String>().chars().take(120).collect();
     if clean.is_empty() || clean == "." || clean == ".." { "file".to_string() } else { clean }
+}
+
+fn unsent(msg: &Message, text: &str, files: &[Attached]) -> Entry {
+    let message = serde_json::json!({ "role": "user", "content": crate::agent::with_files(text, files) });
+    let said = agentbench_core::Said::Typed { attachments: msg.attachments.clone(), from: msg.from.clone() };
+    Entry::Wire { messages: vec![agentbench_core::Sent { message, said }] }
 }
 
 fn restart_note(at: i64) -> String {

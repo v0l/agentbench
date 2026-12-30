@@ -391,6 +391,73 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_to_a_session_on_a_lost_node_reaches_the_model_when_the_node_is_back() {
+        use crate::agent::native::{Model, Native};
+        use crate::link::tests::{pair, until};
+        use crate::link::{greet, hello, primary_version, serve};
+        use serde_json::{Value, json};
+        let said = |text: &str| (200, format!("data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"delta": {"content": text}}]})));
+        let (url, asked) = crate::titles::fake::server(vec![said("the report"), said("carried on")]);
+        let store = Store::memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("proj");
+        crate::git::testing::repo(&main);
+        let project = crate::projects::add(&store, &main, None, false).unwrap();
+        let (token, _) = store.new_node_link("box").unwrap();
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let mut runner = Runner::new(store.clone(), vec![Box::new(native)]);
+        runner.links.every = Duration::from_secs(1);
+        runner.links.sources = crate::link::Sources::default();
+        let links = runner.links.clone();
+        let (mut client, server) = pair().await;
+        let first = tokio::spawn(serve(server, store.clone(), links.clone()));
+        let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let worker = crate::link::tests::test_worker_probing(home.path(), &w.secret, w.node_id, slow_caps);
+        let beating = tokio::spawn({
+            let worker = worker.clone();
+            async move { worker.beat(&mut client).await }
+        });
+        let tree_path = home.path().join("tree");
+        std::fs::create_dir_all(&tree_path).unwrap();
+        let tree = store
+            .add_node_worktree(project.id, &tree_path.to_string_lossy(), Some("feat"), None, w.node_id)
+            .unwrap();
+        assert!(until(|| links.remote(w.node_id).is_some()).await);
+        let watcher = runner.watch_nodes();
+        let session = store.add_session(tree.id, "native", "w", None, None).unwrap();
+        let idle = || !runner.is_running(session.id) && store.session(session.id).unwrap().status == SessionStatus::Idle;
+        runner.send(&session, "build it").unwrap();
+        wait_for("the report", idle).await;
+
+        beating.abort();
+        let _ = beating.await;
+        let _ = first.await;
+        assert!(until(|| !links.state(w.node_id).online).await);
+        runner.send(&store.session(session.id).unwrap(), "the server restarted").unwrap();
+        runner.send(&store.session(session.id).unwrap(), "and ship it").unwrap();
+        wait_for("park", || runner.node_parked().contains(&session.id) && !runner.is_running(session.id)).await;
+
+        let (mut client2, server2) = pair().await;
+        tokio::spawn(serve(server2, store.clone(), links.clone()));
+        greet(&mut client2, hello(w.node_id, &w.secret, "box", primary_version())).await.unwrap();
+        tokio::spawn({
+            let worker = worker.clone();
+            async move { worker.beat(&mut client2).await }
+        });
+        wait_for("resume", || !runner.node_parked().contains(&session.id) && idle()).await;
+        let sent: Value = serde_json::from_str(&asked.lock().unwrap().last().unwrap().to_string()).unwrap();
+        let messages = sent["messages"].as_array().unwrap();
+        let tail: Vec<(&str, &str)> = messages[messages.len() - 3..]
+            .iter()
+            .map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap()))
+            .collect();
+        let expected = [("assistant", "the report"), ("user", "the server restarted"), ("user", "and ship it")];
+        assert_eq!(tail, expected, "{messages:?}");
+        watcher.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_send_waiting_on_a_silent_node_does_not_block_the_session_list() {
         use crate::link::tests::pair;
         use crate::link::{greet, hello, primary_version, serve};

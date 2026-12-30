@@ -2486,6 +2486,9 @@ impl Agent for Native {
             messages.prompt(Some(user_message(turn.prompt, turn.files).await));
         } else {
             messages.prompt(None);
+            if !messages.last().is_some_and(|m| m["role"] == "user" || m["role"] == "tool") {
+                messages.push(json!({ "role": "user", "content": CARRY_ON }));
+            }
         }
         let mut tools = tool_list(
             &base,
@@ -2945,6 +2948,8 @@ impl Agent for Native {
 }
 
 const ROLLING_MIN: usize = 4;
+
+const CARRY_ON: &str = "Continue where you left off.";
 
 const PARKED_CALL: &str = "not run: the server restarted before this call started; run it again if you still need it";
 
@@ -5085,6 +5090,42 @@ mod tests {
         let io = TestIo::new(Arc::new(FakeApi));
         let err = run(&Native::new(model), dir.path(), "fix it", &io).await.unwrap_err();
         assert_eq!(err, agentbench_core::notice::SUMMARY_NOT_A_REPLY);
+    }
+
+    async fn carried_on(history: &[Entry]) -> Vec<Value> {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, asked) = stub(vec![vec![say("done")]]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        let c = context();
+        let turn = Turn { prompt: "", files: &[], cwd: dir.path(), model: None, effort: None, resume: None, history, context: &c };
+        native.run(&turn, &io).await.unwrap();
+        asked.recv().unwrap()["messages"].as_array().unwrap().clone()
+    }
+
+    fn wired(messages: Vec<Value>) -> Entry {
+        Entry::Wire { messages: messages.into_iter().map(|message| Sent { message, said: Said::Plain }).collect() }
+    }
+
+    #[tokio::test]
+    async fn a_carried_on_turn_never_asks_the_model_to_prefill_a_reply() {
+        let asked = wired(vec![json!({"role": "system", "content": "s"}), json!({"role": "user", "content": "go"})]);
+        let call = json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]});
+        let answer = json!({"role": "tool", "tool_call_id": "c1", "content": "ok"});
+        let report = json!({"role": "assistant", "content": "the report"});
+        let endings = [
+            ("a finished reply", vec![wired(vec![report.clone()])]),
+            ("a reply after a call", vec![wired(vec![call.clone(), answer.clone(), report.clone()])]),
+            ("a tool result", vec![wired(vec![call.clone(), answer])]),
+            ("an unanswered call", vec![wired(vec![call])]),
+            ("nothing but the prompt", vec![]),
+        ];
+        for (name, ending) in endings {
+            let history: Vec<Entry> = std::iter::once(asked.clone()).chain(ending).collect();
+            let messages = carried_on(&history).await;
+            let role = messages.last().unwrap()["role"].clone();
+            assert!(role == "user" || role == "tool", "{name}: {messages:?}");
+        }
     }
 
     async fn run(native: &Native, dir: &Path, prompt: &str, io: &TestIo) -> Result<(), String> {
