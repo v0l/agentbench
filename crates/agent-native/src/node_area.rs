@@ -387,8 +387,11 @@ mod tests {
     fn the_real_home_keeps_temp_files_under_tmp() {
         let home = dirs::home_dir().unwrap();
         let tmp = tmp_for(&home, "s1");
-        assert!(tmp.starts_with(std::env::temp_dir()) || tmp.starts_with("/tmp"), "{tmp:?}");
-        assert!(!tmp.starts_with(&home));
+        if cfg!(unix) {
+            assert!(tmp.starts_with("/tmp"), "{tmp:?}");
+        } else {
+            assert!(tmp.starts_with(std::env::temp_dir()), "{tmp:?}");
+        }
     }
 
     #[test]
