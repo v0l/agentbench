@@ -1488,7 +1488,7 @@ fn a_command_shows_its_last_lines_while_it_runs_and_after_it_ends() {
         shot(&mut h, &format!("bash-running-{tag}"));
         h.get_by_label_contains("error: test failed");
         for n in 0..4 {
-            rig.store.add_message(s.id, &Entry::user(&format!("queued {n}"))).unwrap();
+            rig.store.add_message(s.id, &Entry::user(format!("queued {n}"))).unwrap();
         }
         until_quiet(&mut h, "the queued rows", |h| h.state().transcript_len(s.id) >= 6);
         rig.store.update_message(id, &row(Some(output.clone()), seen)).unwrap();

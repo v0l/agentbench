@@ -925,6 +925,7 @@ pub fn questions(
     sent
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn tool_row(
     ui: &mut Ui,
     id: i64,
