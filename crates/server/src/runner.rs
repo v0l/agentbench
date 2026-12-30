@@ -978,11 +978,20 @@ impl Runner {
         let id = session.to_string();
         let store = self.store.clone();
         crate::target_dirs::record_session_dirs(&store, session);
+        let target = store.session(session).ok().and_then(|s| {
+            let project = store.project(s.project_id).ok()?;
+            crate::target_dirs::session_dir(&store, &project.name, s.issue_id, session)
+        });
         let home = self.scratch_home.clone();
         std::thread::spawn(move || {
             agent_core::leftovers::stop_session(&id);
             if let Some(home) = home {
                 agent_native::node_area::remove_tmp(&home, &id);
+            }
+            if let Some(target) = target
+                && std::fs::remove_dir_all(&target).is_ok()
+            {
+                let _ = store.forget_target_dir(&target.to_string_lossy());
             }
         });
     }

@@ -602,7 +602,7 @@ async fn a_node_session_env_holds_the_nodes_binary_and_short_tmpdir_not_the_prim
     let bin = agent_core::program::running();
     let tmp = agent_native::node_area::tmp_for(home.path(), &session().to_string());
     assert_eq!(out.lines().take(2).collect::<Vec<_>>(), vec![bin.to_str().unwrap(), tmp.to_str().unwrap()], "{out}");
-    assert_eq!(tmp.strip_prefix(home.path()).unwrap().parent().unwrap(), Path::new(".a/t"));
+    assert_eq!(tmp.strip_prefix(home.path()).unwrap().parent().unwrap(), Path::new("tmp"));
 }
 
 fn host_file_operations_the_primary_asks_for() -> Vec<String> {

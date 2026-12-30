@@ -306,12 +306,14 @@ pub fn content_text(content: &Value) -> String {
     }
 }
 
+pub const TEMP_RULE: &str = "Temp files only under $TMPDIR, which is yours alone: logs, scratch files, scratch clones and checkouts made for comparison. Never create directories in the home folder or under /mnt.";
+
 pub fn brief(c: &Context) -> String {
     if c.supervisor {
-        return supervisor_brief(c);
+        return format!("{}\n\n{TEMP_RULE}", supervisor_brief(c));
     }
     if c.home {
-        return home_brief(c);
+        return format!("{}\n\n{TEMP_RULE}", home_brief(c));
     }
     let mut out = format!(
         "You are running inside agentbench, a harness that runs coding agents in git worktrees and keeps an issue tracker beside them. \
@@ -325,7 +327,14 @@ pub fn brief(c: &Context) -> String {
         out.push_str(&format!(" You were started on issue #{i}."));
     }
     if c.scratch_home.is_some() || c.on_node {
-        out.push_str(" Put logs and scratch files under $TMPDIR, which is yours alone, never under a fixed name in /tmp.");
+        out.push(' ');
+        out.push_str(TEMP_RULE);
+    }
+    if let Some(home) = &c.scratch_home
+        && let (_, Err(why)) = node_area::prepare(home, &c.session.to_string(), true, Vec::new())
+    {
+        out.push(' ');
+        out.push_str(&why);
     }
     let (url, pid) = (c.api_url.trim_end_matches('/'), c.project_id);
     let tracker = if c.untrusted_issue {
@@ -377,7 +386,7 @@ pub fn brief(c: &Context) -> String {
 
 const NODE_MAIN: &str = "<node_main>\n\
 This worktree is on a worker node. The node's default branch (main or master) is a copy of the primary's, refreshed from it by agentbench before every turn and again whenever a message or an answer reaches you: it equals the primary's default branch head at that moment. Only the primary commits to it, and you must never commit to it on the node. When you are told the default branch moved, `git merge <default>` inside this worktree takes the primary's current commits. A notice in the chat says each time the node's copy was refreshed.\n\n\
-Your temp files and builds stay under the node's home, not in /tmp or /mnt/data (a node has no /mnt/data and its /tmp can be full). Every command you run has TMPDIR set to `<node home>/.a/t/<last 10 hex of your session id>`, and, when the node has no /mnt/data, CARGO_TARGET_DIR set to `<node home>/.cache/agentbench/target/<your session id>`. Use those variables as they are given and do not point builds at /tmp. Agentbench removes both directories once your session no longer exists, and the Nodes view shows their free disk space.\n\
+Every command you run has TMPDIR set to your own folder under the node's /tmp, and, when the node has no /mnt/data, CARGO_TARGET_DIR set to `<node home>/.cache/agentbench/target/<your session id>`. Use those variables as they are given and do not point builds at /tmp. If /tmp cannot hold your files, say so to the user; do not use the home folder instead. Agentbench removes both directories once your session no longer exists, and the Nodes view shows their free disk space.\n\
 </node_main>";
 
 pub fn standalone_brief(c: &Context) -> String {
@@ -571,7 +580,7 @@ impl Context {
             None => env,
         };
         match &self.scratch_home {
-            Some(home) => node_area::prepare(home, &self.session.to_string(), true, env),
+            Some(home) => node_area::prepare(home, &self.session.to_string(), true, env).0,
             None => env,
         }
     }

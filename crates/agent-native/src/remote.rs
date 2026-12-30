@@ -1204,7 +1204,15 @@ impl Node {
             None => env,
         };
         let env = match &self.tree_home {
-            Some(home) => crate::node_deps::env(home, crate::node_area::prepare(home, session, crate::node_area::shared_targets_here(), env)),
+            Some(home) => {
+                let (env, made) = crate::node_area::prepare(home, session, crate::node_area::shared_targets_here(), env);
+                if let Err(why) = made
+                    && matches!(tool, "bash" | "job_start")
+                {
+                    return Served::of(Err(why));
+                }
+                crate::node_deps::env(home, env)
+            }
             None => env,
         };
         let at = Place { session: sid, root: PathBuf::from(root), env };
