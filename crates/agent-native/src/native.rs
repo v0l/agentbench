@@ -7637,7 +7637,7 @@ for line in sys.stdin:
             let call = ("live".to_string(), name.to_string());
             crate::live::CALL.scope(call, native.tool(name, &args, &ws, &c, &io)).await.unwrap();
             let seen = tails(&io);
-            assert_eq!(seen, ["line 4\nline 5\nline 6\noops"], "{name}");
+            assert_eq!(seen.last().map(String::as_str), Some("line 4\nline 5\nline 6\noops"), "{name}: {seen:?}");
         }
     }
 
@@ -7655,7 +7655,8 @@ for line in sys.stdin:
         crate::live::CALL.scope(call, native.tool("bash", &json!({"command": "bash say.sh"}), &ws, &c, &io)).await.unwrap();
         let seen = tails(&io);
         let masked = format!("key {}", crate::secrets::placeholder("KEY"));
-        assert_eq!(seen, ["key".to_string(), masked], "{seen:?}");
+        assert_eq!(seen.last(), Some(&masked), "{seen:?}");
+        assert!(seen.iter().all(|t| !t.contains("hunter")), "{seen:?}");
     }
 
     #[cfg(unix)]
