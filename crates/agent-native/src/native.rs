@@ -1711,12 +1711,9 @@ pub fn node_section(node: &str) -> String {
     format!(
         "\n\n<worker_node>\n\
 You are a worker. This session runs on the node {node}, not on the primary machine. Your files, builds and tests are on that node.\n\
-- gh, ssh, scp, kubectl, helm and virsh run through a proxy on the primary. They see the primary's files and logins, not this node's worktree, so a path under your worktree does not exist for them. A command that names such a path is refused on the node with an explanation.\n\
-- docker runs on this node when it has a docker you can use, so containers and their ports are local; only without one does it go through the same proxy.\n\
-- There are no logins on this node. Never try to log in, never ask for a token or a key, and never copy credentials here. Git identity and secrets come with each call.\n\
-- To read a memory note kept on the primary, run `agent-memory <file>` (with no file it lists them). It is read only and credentials are scrubbed.\n\
-- Bring file content through a tool call (read_file, write_file) instead of passing a path to a proxied command.\n\
-- When a proxied command is refused or hits a limit, say so plainly in your reply.\n\
+- Every command, gh, ssh, docker and kubectl included, runs on this node with the node's own installation and logins. Nothing is passed on to the primary.\n\
+- Never try to log in, never ask for a token or a key, and never copy credentials here. Git identity and secrets come with each call.\n\
+- When a tool or a login you need is missing on this node, say so plainly in your reply. `agentbench nodes` on the primary shows how to set it up.\n\
 </worker_node>"
     )
 }
@@ -6208,7 +6205,7 @@ mod tests {
         let remote: Arc<dyn ToolHost> = Arc::new(crate::remote::RemoteHost::new("i9box", primary));
         let on_node = system_prompt_for(Some(remote)).await;
         assert!(on_node.contains("<worker_node>") && on_node.contains("runs on the node i9box"), "{on_node}");
-        for needed in ["proxy on the primary", "agent-memory", "Never try to log in", "say so plainly in your reply"] {
+        for needed in ["the node's own installation and logins", "Never try to log in", "say so plainly in your reply"] {
             assert!(on_node.contains(needed), "{needed}");
         }
         let section = node_section("i9box");

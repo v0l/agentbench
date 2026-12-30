@@ -14,9 +14,31 @@ pub const CORE_DISK: &str = "core_disk";
 pub const FONTS: &str = "fonts";
 pub const DISPLAY_TOOLS: &str = "display_tools";
 pub const GH_AUTH: &str = "gh_auth";
+pub const DOCKER: &str = "docker";
+pub const KUBECTL: &str = "kubectl";
+pub const HELM: &str = "helm";
+pub const VIRSH: &str = "virsh";
 pub const RAM_GB: &str = "ram_gb";
 
-pub const ALL: [&str; 11] = [GPU, GPU_RUN, CUDA_TOOLS, ANDROID, MAC_SSH, WIN_SSH, DATA_DISK, CORE_DISK, FONTS, DISPLAY_TOOLS, GH_AUTH];
+pub fn all() -> impl Iterator<Item = &'static str> {
+    agentbench_core::nodes::CAP_SETUP.iter().map(|(c, _)| *c)
+}
+
+pub struct Tool {
+    pub cap: &'static str,
+    pub program: &'static str,
+    pub args: &'static [&'static str],
+}
+
+pub const TOOLS: [Tool; 5] = [
+    Tool { cap: GH_AUTH, program: "gh", args: &["auth", "token"] },
+    Tool { cap: DOCKER, program: "docker", args: &["version"] },
+    Tool { cap: KUBECTL, program: "kubectl", args: &["config", "current-context"] },
+    Tool { cap: HELM, program: "helm", args: &["version"] },
+    Tool { cap: VIRSH, program: "virsh", args: &["--version"] },
+];
+
+const SSH_REACHED: [(&str, &str); 2] = [(MAC_SSH, "mac"), (WIN_SSH, "win")];
 
 pub const SSH_CACHE: Duration = Duration::from_secs(600);
 
@@ -46,8 +68,13 @@ impl Root {
         self.root.join(abs.trim_start_matches('/'))
     }
 
+    fn find(&self, program: &str) -> Option<PathBuf> {
+        let path = std::env::join_paths(&self.path).ok()?;
+        agent_core::spawn::resolve_in(Path::new(program), &path, std::env::var_os("PATHEXT").as_deref())
+    }
+
     fn on_path(&self, program: &str) -> bool {
-        self.path.iter().any(|d| d.join(program).is_file())
+        self.find(program).is_some()
     }
 }
 
@@ -108,19 +135,43 @@ pub fn display_tools(r: &Root) -> bool {
     r.on_path("sway") && r.on_path("grim")
 }
 
-pub fn gh_auth(r: &Root) -> bool {
-    r.home.join(".config/gh/hosts.yml").is_file()
-}
-
 pub fn ram_gb(r: &Root) -> Option<u64> {
     let info = std::fs::read_to_string(r.at("/proc/meminfo")).ok()?;
     let kb: u64 = info.lines().find_map(|l| l.strip_prefix("MemTotal:"))?.split_whitespace().next()?.parse().ok()?;
     Some(kb / 1024 / 1024)
 }
 
+pub fn ssh_aliases(config: &str) -> Vec<String> {
+    config
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            let head = l.get(..5).filter(|h| h.eq_ignore_ascii_case("host "))?;
+            Some(&l[head.len()..])
+        })
+        .flat_map(|names| names.split_whitespace())
+        .filter(|n| !n.contains(['*', '?', '!']))
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn ssh_hosts(r: &Root) -> Vec<String> {
+    ssh_aliases(&std::fs::read_to_string(r.home.join(".ssh").join("config")).unwrap_or_default())
+}
+
 pub fn ssh_alias(r: &Root, alias: &str) -> bool {
-    let config = std::fs::read_to_string(r.home.join(".ssh").join("config")).unwrap_or_default();
-    crate::placement::ssh_aliases(&config).iter().any(|a| a.eq_ignore_ascii_case(alias))
+    ssh_hosts(r).iter().any(|a| a.eq_ignore_ascii_case(alias))
+}
+
+pub fn ssh_caps(r: &Root) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for host in ssh_hosts(r) {
+        let cap = format!("{}{}", agentbench_core::nodes::SSH_CAP, host.to_ascii_lowercase());
+        if !SSH_REACHED.iter().any(|(_, a)| a.eq_ignore_ascii_case(&host)) && !out.contains(&cap) {
+            out.push(cap);
+        }
+    }
+    out
 }
 
 pub const PROBE_COMMAND: &str = "echo reachable";
@@ -130,12 +181,17 @@ pub fn ssh_connects(alias: &str) -> bool {
 }
 
 pub fn ssh_connects_with(program: &str, alias: &str) -> bool {
-    let child = std::process::Command::new(program)
-        .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=2", "-o", "StrictHostKeyChecking=accept-new", alias, PROBE_COMMAND])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    let mut ssh = std::process::Command::new(program);
+    ssh.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=2", "-o", "StrictHostKeyChecking=accept-new", alias, PROBE_COMMAND]);
+    answers(ssh.stdout(std::process::Stdio::piped()), "reachable")
+}
+
+pub fn tool_works(program: &Path, args: &[&str]) -> bool {
+    answers(std::process::Command::new(program).args(args).stdout(std::process::Stdio::null()), "")
+}
+
+fn answers(command: &mut std::process::Command, want: &str) -> bool {
+    let child = command.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
     let Ok(mut child) = child else { return false };
     let started = Instant::now();
     loop {
@@ -145,7 +201,7 @@ pub fn ssh_connects_with(program: &str, alias: &str) -> bool {
                 if let Some(mut out) = child.stdout.take() {
                     let _ = std::io::Read::read_to_string(&mut out, &mut said);
                 }
-                return status.success() && said.contains("reachable");
+                return status.success() && said.contains(want);
             }
             Ok(None) if started.elapsed() < Duration::from_secs(4) => std::thread::sleep(Duration::from_millis(50)),
             _ => {
@@ -168,18 +224,16 @@ impl SshCache {
     }
 
     pub fn stale(&self, alias: &str, now: Instant) -> bool {
-        self.seen.lock().unwrap_or_else(|e| e.into_inner()).get(alias).is_none_or(|(at, _)| now.duration_since(*at) >= SSH_CACHE)
+        let seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        seen.get(alias).is_none_or(|(at, ok)| now.duration_since(*at) >= SSH_CACHE || (!ok && TOOLS.iter().any(|t| t.cap == alias)))
     }
 
     pub fn reach(&self, alias: &str, now: Instant, probe: &dyn Fn(&str) -> bool) -> bool {
-        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, ok)) = seen.get(alias)
-            && now.duration_since(*at) < SSH_CACHE
-        {
-            return *ok;
+        if !self.stale(alias, now) {
+            return self.peek(alias).unwrap_or(false);
         }
         let ok = probe(alias);
-        seen.insert(alias.to_string(), (now, ok));
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(alias.to_string(), (now, ok));
         ok
     }
 }
@@ -188,9 +242,9 @@ pub fn guarded(f: impl FnOnce() -> bool) -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(false)
 }
 
-pub fn host_caps(r: &Root, cache: &SshCache, now: Instant, ssh: &dyn Fn(&str) -> bool) -> Vec<String> {
+pub fn host_caps(r: &Root, cache: &SshCache, now: Instant, probe: &dyn Fn(&str) -> bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let checks: [(&str, bool); 9] = [
+    let checks: [(&str, bool); 8] = [
         (GPU, guarded(|| gpu(r))),
         (GPU_RUN, guarded(|| gpu_run(r))),
         (CUDA_TOOLS, guarded(|| cuda_tools(r))),
@@ -199,14 +253,19 @@ pub fn host_caps(r: &Root, cache: &SshCache, now: Instant, ssh: &dyn Fn(&str) ->
         (CORE_DISK, guarded(|| core_disk(r))),
         (FONTS, guarded(|| fonts(r))),
         (DISPLAY_TOOLS, guarded(|| display_tools(r))),
-        (GH_AUTH, guarded(|| gh_auth(r))),
     ];
     out.extend(checks.into_iter().filter(|(_, ok)| *ok).map(|(n, _)| n.to_string()));
-    for (cap, alias) in [(MAC_SSH, "mac"), (WIN_SSH, "win")] {
-        if guarded(|| ssh_alias(r, alias) && cache.reach(alias, now, ssh)) {
+    for t in &TOOLS {
+        if guarded(|| r.on_path(t.program) && cache.reach(t.cap, now, probe)) {
+            out.push(t.cap.to_string());
+        }
+    }
+    for (cap, alias) in SSH_REACHED {
+        if guarded(|| ssh_alias(r, alias) && cache.reach(alias, now, probe)) {
             out.push(cap.to_string());
         }
     }
+    out.extend(ssh_caps(r));
     if let Some(gb) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ram_gb(r))).ok().flatten() {
         out.push(format!("{RAM_GB}:{gb}"));
     }
@@ -231,23 +290,32 @@ fn ssh_cache() -> std::sync::Arc<SshCache> {
     CACHE.get_or_init(Default::default).clone()
 }
 
-fn refresh_ssh_in_background(r: &Root) -> Option<std::thread::JoinHandle<()>> {
+fn probe_of(r: &Root, key: &str) -> Option<Box<dyn Fn() -> bool + Send>> {
+    if let Some(t) = TOOLS.iter().find(|t| t.cap == key) {
+        let program = r.find(t.program)?;
+        return Some(Box::new(move || tool_works(&program, t.args)));
+    }
+    let alias = key.to_string();
+    ssh_alias(r, key).then(|| Box::new(move || ssh_connects(&alias)) as Box<dyn Fn() -> bool + Send>)
+}
+
+fn refresh_in_background(r: &Root) -> Option<std::thread::JoinHandle<()>> {
     use std::sync::atomic::Ordering;
     let cache = ssh_cache();
     let now = Instant::now();
-    let due: Vec<&str> = ["mac", "win"].into_iter().filter(|a| ssh_alias(r, a) && cache.stale(a, now)).collect();
+    let keys = TOOLS.iter().map(|t| t.cap).chain(SSH_REACHED.iter().map(|(_, alias)| *alias));
+    let due: Vec<_> = keys.filter(|k| cache.stale(k, now)).filter_map(|k| Some((k, probe_of(r, k)?))).collect();
     if due.is_empty() || REFRESHING.swap(true, Ordering::SeqCst) {
         return None;
     }
-    let cold = due.iter().any(|a| cache.peek(a).is_none());
-    let due: Vec<String> = due.into_iter().map(String::from).collect();
+    let cold = due.iter().any(|(k, _)| cache.peek(k).is_none());
     let handle = std::thread::spawn(move || {
         let threads: Vec<_> = due
             .into_iter()
-            .map(|alias| {
+            .map(|(key, probe)| {
                 let cache = cache.clone();
                 std::thread::spawn(move || {
-                    cache.reach(&alias, Instant::now(), &ssh_connects);
+                    cache.reach(key, Instant::now(), &|_| probe());
                 })
             })
             .collect();
@@ -267,7 +335,7 @@ pub fn caps_with(root: Root, cache: std::sync::Arc<SshCache>, deadline: Duration
 
 pub fn system_caps() -> Vec<String> {
     let root = Root::system();
-    if let Some(first) = refresh_ssh_in_background(&root) {
+    if let Some(first) = refresh_in_background(&root) {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = first.join();
@@ -380,12 +448,39 @@ mod tests {
         assert!(display_tools(&r));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn gh_auth_is_a_hosts_file() {
+    fn every_tool_is_reported_only_when_it_is_installed_and_its_own_check_passes() {
+        use std::os::unix::fs::PermissionsExt;
+        for t in &TOOLS {
+            let (dir, r) = fake();
+            assert!(host_caps(&r, &SshCache::default(), Instant::now(), &|_| true).is_empty(), "{} without {}", t.cap, t.program);
+            let program = dir.path().join("bin").join(t.program);
+            let caps = |body: &str| {
+                std::fs::write(&program, body).unwrap();
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                host_caps(&r, &SshCache::default(), Instant::now(), &|key| probe_of(&r, key).is_some_and(|works| works()))
+            };
+            assert_eq!(caps(&format!("#!/bin/sh\n[ \"$*\" = \"{}\" ]\n", t.args.join(" "))), [t.cap]);
+            assert!(caps("#!/bin/sh\nexit 1\n").is_empty(), "{} installed but not usable", t.cap);
+        }
+    }
+
+    #[test]
+    fn a_tool_that_failed_is_checked_again_at_once_so_a_login_shows_up() {
+        let cache = SshCache::default();
+        let now = Instant::now();
+        assert!(!cache.reach(GH_AUTH, now, &|_| false));
+        assert!(cache.reach(GH_AUTH, now, &|_| true));
+        assert!(cache.reach(GH_AUTH, now, &|_| false), "a working login is kept for the cache time");
+    }
+
+    #[test]
+    fn each_ssh_host_in_the_config_is_a_cap() {
         let (_d, r) = fake();
-        assert!(!gh_auth(&r));
-        touch(&r.home.join(".config/gh/hosts.yml"));
-        assert!(gh_auth(&r));
+        touch(&r.home.join(".ssh/config"));
+        std::fs::write(r.home.join(".ssh/config"), "Host mac Spark\n  HostName 1.2.3.4\nHost *\n  User x\nhost spark\n").unwrap();
+        assert_eq!(ssh_caps(&r), ["ssh:spark"]);
     }
 
     #[test]

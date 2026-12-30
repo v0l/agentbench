@@ -10,9 +10,8 @@ pub fn running() -> PathBuf {
         return p;
     }
     let exe = std::env::current_exe().unwrap_or_else(|_| "agentbench-server".into());
-    let text = exe.to_string_lossy();
-    match text.strip_suffix(" (deleted)") {
-        Some(t) => PathBuf::from(t),
+    match exe.to_str() {
+        Some(text) => PathBuf::from(clean_exe(text)),
         None => exe,
     }
 }

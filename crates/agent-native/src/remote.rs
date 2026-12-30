@@ -937,9 +937,6 @@ pub struct Node {
     hub: Arc<Hub>,
     running: Arc<Mutex<HashMap<u64, CancellationToken>>>,
     epoch: AtomicU64,
-    listening: std::sync::OnceLock<()>,
-    proxied: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Frame>>>,
-    proxy_ids: AtomicU64,
     hold: Mutex<Duration>,
 }
 
@@ -953,9 +950,6 @@ impl Node {
             hub: Arc::default(),
             running: Arc::default(),
             epoch: AtomicU64::new(0),
-            listening: Default::default(),
-            proxied: Mutex::default(),
-            proxy_ids: AtomicU64::new(1),
             hold: Mutex::new(HOLD_DEFAULT),
         }
     }
@@ -967,28 +961,6 @@ impl Node {
     pub fn listing(mut self, home: PathBuf) -> Node {
         self.tree_home = Some(home);
         self
-    }
-
-    pub async fn forward_proxy(&self, session: String, name: String, args: Vec<String>, cwd: String, stdin: Vec<u8>) -> crate::proxy::Reply {
-        let id = self.proxy_ids.fetch_add(1, Ordering::SeqCst);
-        let cwd_path = PathBuf::from(&cwd);
-        let root = self.tree_home.clone().unwrap_or_default();
-        if let Some(why) = crate::proxy::node_path_refusal(&name, &args, &cwd_path, &root) {
-            return crate::proxy::Reply { exit: 126, err: why, out: Vec::new() };
-        }
-        if lock(&self.hub.out).is_none() {
-            return crate::proxy::Reply { exit: 125, err: "the link to the primary is down, so the proxy cannot run this command".into(), out: Vec::new() };
-        }
-        let (to, from) = tokio::sync::oneshot::channel();
-        lock(&self.proxied).insert(id, to);
-        self.hub.live(Frame::with_tail(Wire::Proxy { id, session, name, args, cwd }, stdin));
-        match from.await {
-            Ok(f) => match f.head {
-                Wire::ProxyDone { exit, err, .. } => crate::proxy::Reply { exit, err, out: f.tail },
-                _ => crate::proxy::Reply { exit: 125, err: "bad proxy reply".into(), out: Vec::new() },
-            },
-            Err(_) => crate::proxy::Reply { exit: 125, err: "the proxy call was dropped".into(), out: Vec::new() },
-        }
     }
 
     pub fn hold(&self) -> Duration {
@@ -1006,27 +978,14 @@ impl Default for Node {
     }
 }
 
-fn path_env_from(agents: &Path, me: Option<PathBuf>, mut env: Vec<(String, String)>) -> Vec<(String, String)> {
+fn path_env(agents: &Path, mut env: Vec<(String, String)>) -> Vec<(String, String)> {
     let bin = agents.join("bin");
-    env.push((crate::proxy::ENV_SOCK.into(), crate::proxy::socket_for(agents).to_string_lossy().into_owned()));
-    if let Some(me) = me {
-        let text = me.to_string_lossy();
-        let cleaned = agent_core::program::clean_exe(&text);
-        let clean = PathBuf::from(cleaned);
-        if clean.is_file() {
-            env.push((crate::proxy::ENV_BIN.into(), clean.to_string_lossy().into_owned()));
-        }
-    }
     if bin.is_dir() {
         let path = agent_core::mirror::path_with(&bin, std::env::var_os("PATH"));
         env.retain(|(k, _)| k != "PATH");
         env.push(("PATH".into(), path.to_string_lossy().into_owned()));
     }
     env
-}
-
-fn path_env(agents: &Path, env: Vec<(String, String)>) -> Vec<(String, String)> {
-    path_env_from(agents, Some(agent_core::program::running()), env)
 }
 
 struct Served {
@@ -1145,18 +1104,6 @@ impl Node {
         let node = self.clone();
         let epoch = node.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         node.hub.attach(way.tx.clone());
-        if let Some(agents) = node.agents.clone()
-            && crate::proxy::supported()
-        {
-            node.listening.get_or_init(|| {
-                let (path, me) = (crate::proxy::socket_for(&agents), node.clone());
-                tokio::spawn(async move {
-                    if let Err(e) = crate::proxy::listen(path, me).await {
-                        eprintln!("proxy socket: {e}");
-                    }
-                });
-            });
-        }
         node.hub.live(Frame::new(node.inventory()));
         node.resend_jobs();
         let running = node.running.clone();
@@ -1171,11 +1118,6 @@ impl Node {
                     }
                 }
                 Wire::Reattach { id, .. } => node.hub.replay(id),
-                Wire::ProxyDone { id, .. } => {
-                    if let Some(to) = lock(&node.proxied).remove(&id) {
-                        let _ = to.send(frame);
-                    }
-                }
                 Wire::Sync { id, kind, version } => {
                     let (node, tail) = (node.clone(), frame.tail);
                     tokio::spawn(async move {
@@ -1229,7 +1171,6 @@ impl Node {
             return;
         }
         node.hub.detach();
-        lock(&node.proxied).clear();
         let limit = *lock(&node.hold);
         let later = node.clone();
         tokio::spawn(async move {
@@ -1424,18 +1365,5 @@ mod tests {
         let _ = (inside.kill(), inside.wait());
         said.unwrap();
         assert!(stopped, "the server started in the removed worktree is stopped");
-    }
-
-    #[test]
-    fn the_proxy_binary_in_a_node_env_is_never_a_deleted_path() {
-        let d = tempfile::tempdir().unwrap();
-        let real = d.path().join("agentbench-server");
-        std::fs::write(&real, "#!/bin/sh\n").unwrap();
-        let gone = d.path().join("agentbench-server (deleted)");
-        let agents = d.path().join("agents");
-        let env = path_env_from(&agents, Some(gone), Vec::new());
-        let (_, bin) = env.iter().find(|(k, _)| k == crate::proxy::ENV_BIN).expect("the proxy binary is set");
-        assert_eq!(bin, &real.to_string_lossy().to_string());
-        assert!(!bin.ends_with(" (deleted)"), "{bin}");
     }
 }

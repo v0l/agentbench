@@ -29,9 +29,9 @@ fn nodes_body(forgotten: bool, api: u32) -> String {
         all[0]["last_placed"] = true.into();
         all[1]["running"] = 2.into();
         all[1]["cap"] = 3.into();
-        all[0]["caps"] = serde_json::json!(["node-proxy", "fonts", "ram_gb:64"]);
+        all[0]["caps"] = serde_json::json!(["update", "fonts", "ram_gb:64"]);
         all[0]["caps_missing"] = serde_json::json!(["gpu: this node has no GPU"]);
-        all[1]["caps"] = serde_json::json!(["node-proxy", "gpu", "gpu_run", "data_disk"]);
+        all[1]["caps"] = serde_json::json!(["update", "gpu", "gpu_run", "data_disk"]);
     }
     if api >= 28 {
         all.as_array_mut().unwrap().push(serde_json::json!({
@@ -45,7 +45,7 @@ fn nodes_body(forgotten: bool, api: u32) -> String {
     if api >= 32 {
         for n in all.as_array_mut().unwrap() {
             if n["id"] == 3 || n["id"] == 4 {
-                n["caps"] = serde_json::json!(["node-proxy", "fonts", "gpu"]);
+                n["caps"] = serde_json::json!(["update", "fonts", "gpu"]);
                 n["caps_missing"] = serde_json::json!(["android: no Android SDK on this node"]);
             }
         }

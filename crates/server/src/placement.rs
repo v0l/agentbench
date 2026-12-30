@@ -15,7 +15,6 @@ pub struct Candidate {
     pub running: u32,
     pub cap: u32,
     pub has_clone: bool,
-    pub outdated: String,
     pub caps: Vec<String>,
 }
 
@@ -61,30 +60,7 @@ pub enum Need {
     Mac,
     Windows,
     Node(String),
-    Proxy,
     Cap(String),
-}
-
-fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).filter(|w| !w.is_empty())
-}
-
-pub fn needs_proxy(text: &str, commands: &[String], aliases: &[String]) -> bool {
-    words(text).any(|w| commands.iter().chain(aliases).any(|n| n.eq_ignore_ascii_case(w)))
-}
-
-pub fn ssh_aliases(config: &str) -> Vec<String> {
-    config
-        .lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            let head = l.get(..5).filter(|h| h.eq_ignore_ascii_case("host "))?;
-            Some(&l[head.len()..])
-        })
-        .flat_map(|names| names.split_whitespace())
-        .filter(|n| !n.contains(['*', '?', '!']))
-        .map(str::to_string)
-        .collect()
 }
 
 fn need_of(label: &str) -> Option<Need> {
@@ -120,7 +96,6 @@ fn meets(c: &Candidate, need: &Need) -> bool {
         Need::Mac => c.os.eq_ignore_ascii_case("macos"),
         Need::Windows => c.os.eq_ignore_ascii_case("windows"),
         Need::Node(name) => c.node.is_some() && c.name.eq_ignore_ascii_case(name),
-        Need::Proxy => c.outdated.is_empty(),
         Need::Cap(cap) => c.caps.iter().any(|h| h == cap),
     }
 }
@@ -172,12 +147,6 @@ pub fn place(candidates: &[Candidate], needs: &[Need], last: Option<Id>) -> Outc
     }
     let fits: Vec<&Candidate> = candidates.iter().filter(|c| needs.iter().all(|n| meets(c, n))).collect();
     if fits.is_empty() {
-        if needs.contains(&Need::Proxy) {
-            let old: Vec<String> = candidates.iter().filter(|c| !c.outdated.is_empty()).map(|c| c.outdated.clone()).collect();
-            if !old.is_empty() {
-                return Outcome::Nowhere(format!("it needs the command proxy ({})", old.join("; ")));
-            }
-        }
         return Outcome::Nowhere(unmet(candidates, needs).unwrap_or_else(|| "no host has what it needs".into()));
     }
     let best = fits
@@ -214,7 +183,6 @@ mod tests {
             running: 0,
             cap: 4,
             has_clone: false,
-            outdated: String::new(),
             caps: Vec::new(),
         }
     }
@@ -264,31 +232,6 @@ mod tests {
         gpu.running = 4;
         let all = [gpu, host("i9", Some(1), 60, 4)];
         assert!(matches!(place(&all, &[cap("gpu")], None), Outcome::Nowhere(w) if w.contains("at its cap")));
-    }
-
-    #[test]
-    fn a_job_that_needs_the_proxy_is_not_placed_on_a_node_without_it() {
-        let mut old = host("i9", Some(1), 60, 4);
-        old.outdated = "node i9 is on 0.11.0 without node-proxy, update it".into();
-        let needs = [Need::Proxy];
-        match place(&[old.clone()], &needs, None) {
-            Outcome::Nowhere(why) => assert!(why.contains("node i9 is on 0.11.0 without node-proxy"), "{why}"),
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(place(&[old.clone(), host("primary", None, 10, 4)], &needs, None), Outcome::Primary);
-        assert_eq!(place(&[old], &[], None), Outcome::Node(1));
-    }
-
-    #[test]
-    fn the_proxy_is_needed_by_a_command_or_a_ssh_host_alias_in_the_text() {
-        let commands: Vec<String> = ["gh", "ssh", "kubectl"].map(String::from).to_vec();
-        let aliases = ssh_aliases("Host mac winamd\n  HostName 1.2.3.4\nHost *\n  User x\nhost spark\n");
-        assert_eq!(aliases, ["mac", "winamd", "spark"]);
-        assert!(needs_proxy("measure on ssh mac and winamd", &commands, &aliases));
-        assert!(needs_proxy("run kubectl get pods", &commands, &aliases));
-        assert!(needs_proxy("copy it to winamd:/tmp", &commands, &aliases));
-        assert!(!needs_proxy("refactor the parser, no hosts involved", &commands, &aliases));
-        assert!(!needs_proxy("a ghost in the shell", &commands, &aliases));
     }
 
     #[test]
