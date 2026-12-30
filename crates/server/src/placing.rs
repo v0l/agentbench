@@ -95,8 +95,8 @@ pub fn node_hosts(runner: &Runner) -> Vec<NodeHost> {
             let online = s.online && !s.lost;
             let (state, reason) = if !online {
                 (PressureState::Unknown, if s.lost { "node lost".to_string() } else { "offline".to_string() })
-            } else if !outdated_of(&n.name, &s).is_empty() {
-                (s.pressure, outdated_of(&n.name, &s))
+            } else if !outdated_of(runner, &n, &s).is_empty() {
+                (s.pressure, outdated_of(runner, &n, &s))
             } else if n.drained {
                 (s.pressure, "drained, takes no new workers".to_string())
             } else {
@@ -127,7 +127,7 @@ pub fn node_list(runner: &Runner) -> Vec<agentbench_core::nodes::Node> {
         n.running = running.get(&n.id).copied().unwrap_or(0);
         n.cap = if s.online && !s.lost { s.cap } else { 0 };
         n.last_placed = last == Some(n.id);
-        n.outdated = outdated_of(&n.name, &s);
+        n.outdated = outdated_of(runner, n, &s);
         n.caps = s.caps.clone();
         n.caps_missing = missing_caps(runner.store(), n.id);
         if s.online && !s.version.is_empty() {
@@ -199,7 +199,7 @@ pub fn candidates(runner: &Runner, project: Id, primary_cap: u32) -> Vec<Candida
             os: if s.os.is_empty() { n.os.clone() } else { s.os.clone() },
             gpu: !s.gpus.is_empty(),
             online: s.online && !s.lost,
-            barred: n.drained || crate::link::excluded(store, &n.name),
+            barred: n.drained || crate::link::excluded(store, &n.name) || crate::nodeupdate::queued(runner, &n, &s),
             state: s.pressure,
             reason: s.reason.clone(),
             mem_available: s.readings.as_ref().and_then(|r| r.mem_available),
@@ -213,11 +213,15 @@ pub fn candidates(runner: &Runner, project: Id, primary_cap: u32) -> Vec<Candida
     out
 }
 
-pub fn outdated_of(name: &str, s: &crate::link::State) -> String {
+pub fn outdated_of(runner: &Runner, n: &agentbench_core::nodes::Node, s: &crate::link::State) -> String {
     if !s.online {
         return String::new();
     }
-    agentbench_core::nodes::outdated_line(name, &s.version, &s.caps)
+    let cannot = agentbench_core::nodes::outdated_line(&n.name, &s.version, &s.caps);
+    if !cannot.is_empty() {
+        return cannot;
+    }
+    agentbench_core::nodes::stale_line(&n.name, &s.build, agentbench_core::nodes::BUILD, crate::nodeupdate::queued(runner, n, s))
 }
 
 pub fn waiting_for_host(runner: &Runner) -> Vec<agentbench_core::WaitingIssue> {

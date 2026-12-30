@@ -157,7 +157,8 @@ impl Worker {
                             }));
                         }
                         let caps = latest_caps.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                        link::send(ws, &Wire::Readings { readings, sessions: 0, disks, caps }, &[]).await?;
+                        let sessions = self.node().jobs().busy_owners() as u32;
+                        link::send(ws, &Wire::Readings { readings, sessions, disks, caps }, &[]).await?;
                     }
                     got = link::recv(ws) => match got {
                         None => return Err("the primary closed the link".into()),

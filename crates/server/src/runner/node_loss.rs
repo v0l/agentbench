@@ -115,6 +115,7 @@ impl Runner {
                 }
                 runner.mark_lost_sessions();
                 runner.resume_after_nodes();
+                crate::nodeupdate::update_stale(&runner);
             }
         })
     }
