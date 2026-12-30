@@ -659,26 +659,3 @@ async fn a_node_too_old_for_a_file_operation_is_named_with_how_to_update_it() {
         assert!(out.contains("node i9") && out.contains("agentbench nodes update"), "{op}: {out}");
     }
 }
-
-#[tokio::test]
-async fn a_proxy_call_in_flight_when_the_link_drops_gets_an_answer() {
-    let (mut primary, far) = loopback();
-    let node = Arc::new(Node::default());
-    tokio::spawn({
-        let node = node.clone();
-        async move { node.link(far).await }
-    });
-    let call = tokio::spawn({
-        let node = node.clone();
-        async move { node.forward_proxy("s".into(), "gh".into(), vec!["pr".into()], "/".into(), Vec::new()).await }
-    });
-    loop {
-        let frame = tokio::time::timeout(Duration::from_secs(5), primary.rx.recv()).await.expect("the call was never sent").unwrap();
-        if matches!(frame.head, agentbench_core::nodes::Wire::Proxy { .. }) {
-            break;
-        }
-    }
-    drop(primary);
-    let reply = tokio::time::timeout(Duration::from_secs(5), call).await.expect("the call hung after the link dropped").unwrap();
-    assert_eq!(reply.exit, 125);
-}

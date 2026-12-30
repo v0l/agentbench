@@ -6,12 +6,6 @@
 cargo nextest run -p agentbench-server --lib
 ```
 
-## The hang that was found
-
-The node proxy tests stalled forever when the proxy call was in flight as the link to the primary dropped. `Node::forward_proxy` waits on a oneshot that only a `ProxyDone` frame completes, and nothing cleared the pending calls when the link detached. The link tests also used a 100 ms reading interval, so on a loaded host three missed readings (300 ms) marked the node lost mid test. Both are fixed: `Node::link` drops pending proxy calls on detach (answered with exit 125), and the link and proxy rigs use a 2 s interval.
-
-Regression test: `a_proxy_call_in_flight_when_the_link_drops_gets_an_answer` in `crates/agent-native/tests/remote.rs`.
-
 ## Slowest lib tests
 
 On a quiet run with 4 threads the suite takes about 100 s. The slowest, in seconds:

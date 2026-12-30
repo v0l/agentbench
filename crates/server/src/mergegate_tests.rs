@@ -84,6 +84,155 @@ fn a_red_gate_names_the_real_failure_and_the_load_flaky_one() {
     assert!(why.contains("load flaky, passed alone: a::slow"), "{why}");
 }
 
+const CARGO_RED: &str = "running 4 tests
+test tests::calm - should panic ... FAILED
+test tests::equal ... FAILED
+test tests::model ... FAILED
+test tests::fine ... ok
+
+failures:
+
+---- tests::calm stdout ----
+note: test did not panic as expected at src/lib.rs:16:8
+---- tests::equal stdout ----
+some output
+
+thread 'tests::equal' (1335812) panicked at src/lib.rs:6:9:
+assertion `left == right` failed: the sum is off
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::model stdout ----
+Error: \"no model file\"
+
+
+failures:
+    tests::calm
+    tests::equal
+    tests::model
+
+test result: FAILED. 1 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+";
+
+const NEXTEST_RED: &str = "    Starting 4 tests across 1 binary
+        FAIL [   0.009s] (1/4) demo tests::calm
+  stdout ───
+
+    running 1 test
+    test tests::calm - should panic ... FAILED
+
+    failures:
+
+    ---- tests::calm stdout ----
+    note: test did not panic as expected at src/lib.rs:16:8
+
+    failures:
+        tests::calm
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+
+        PASS [   0.011s] (2/4) demo tests::fine
+        FAIL [   0.011s] (3/4) demo tests::model
+  stdout ───
+
+    running 1 test
+    test tests::model ... FAILED
+
+    failures:
+
+    failures:
+        tests::model
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: \"no model file\"
+
+        FAIL [   0.011s] (4/4) demo tests::equal
+  stdout ───
+
+    running 1 test
+    some output
+    test tests::equal ... FAILED
+
+    failures:
+
+    failures:
+        tests::equal
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'tests::equal' (1335933) panicked at src/lib.rs:6:9:
+    assertion `left == right` failed: the sum is off
+      left: 2
+     right: 3
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+────────────
+     Summary [   0.012s] 4 tests run: 1 passed, 3 failed, 0 skipped
+        FAIL [   0.009s] (1/4) demo tests::calm
+        FAIL [   0.011s] (3/4) demo tests::model
+        FAIL [   0.011s] (4/4) demo tests::equal
+error: test run failed
+";
+
+#[test]
+fn each_failed_test_is_found_once_with_what_it_said() {
+    for (text, binary) in [(CARGO_RED, ""), (NEXTEST_RED, "demo ")] {
+        let tests = failed_tests(text);
+        assert_eq!(tests.len(), 3, "{tests:?}");
+        let said = assertions(tests.iter().map(|t| (t, text)));
+        for (name, line) in [
+            ("calm", "note: test did not panic as expected at src/lib.rs:16:8"),
+            ("model", "Error: \"no model file\""),
+        ] {
+            assert!(said.contains(&format!("{binary}tests::{name} said:\n{line}\n")), "{said}");
+        }
+        let equal = said.split(&format!("{binary}tests::equal said:\n")).nth(1).unwrap();
+        assert!(equal.contains("panicked at src/lib.rs:6:9:\nassertion `left == right` failed: the sum is off\nleft: 2\nright: 3\n"), "{said}");
+        assert!(!said.contains("RUST_BACKTRACE") && !said.contains("some output"), "{said}");
+    }
+}
+
+#[test]
+fn a_failed_test_that_never_panicked_shows_the_end_of_its_output() {
+    let text = "     TIMEOUT [ 300.007s] ( 7/12) demo::it a::stuck\n  stdout ───\n    waiting for the lock\n────────────\n";
+    let said = assertions(failed_tests(text).iter().map(|t| (t, text)));
+    assert!(said.contains("demo::it a::stuck said:\n") && said.contains("waiting for the lock"), "{said}");
+}
+
+#[test]
+fn many_failed_tests_each_keep_their_assertion() {
+    let names: Vec<String> = (0..60).map(|n| format!("a::t{n}")).collect();
+    let text: String = names
+        .iter()
+        .map(|n| format!("test {n} ... FAILED\n"))
+        .chain(names.iter().map(|n| format!("---- {n} stdout ----\nthread '{n}' (1) panicked at a.rs:1:1:\nwrong in {n}\n{}", "more\n".repeat(100))))
+        .collect();
+    let said = assertions(failed_tests(&text).iter().map(|t| (t, text.as_str())));
+    assert!(names.iter().all(|n| said.contains(&format!("wrong in {n}\n"))), "{said}");
+    assert!(said.lines().count() <= names.len() * (LEAST_SAID + 1), "{}", said.lines().count());
+}
+
+#[test]
+fn a_red_gate_carries_the_assertion_even_when_it_is_far_from_the_end_of_the_log() {
+    let panic = "echo '---- a::broken stdout ----'; echo \"thread 'a::broken' (7) panicked at src/a.rs:6:9:\"; echo 'the desk is empty'";
+    let noise = "i=0; while [ $i -lt 100 ]; do echo noise; i=$((i+1)); done";
+    let red = format!("echo 'test a::broken ... FAILED'; {panic}; {noise}");
+    let real = fake_cargo(&red, &format!("if [ -f b ]; then {red}; false; else echo 'test a::broken ... ok'; fi"));
+    let crashed = fake_cargo(&format!("{red}; echo \"  process didn't exit successfully\""), "false");
+    for cargo in [real, crashed] {
+        let (gate, ..) = gate_of(&format!("{cargo}cargo test"));
+        let Gate::Red(why) = gate else { panic!("{gate:?}") };
+        assert!(why.contains("a::broken said:\nthread 'a::broken' (7) panicked at src/a.rs:6:9:\nthe desk is empty\n"), "{why}");
+        assert!(why.contains("not readable from a worker node"), "{why}");
+    }
+}
+
 #[test]
 fn a_test_that_already_fails_on_the_default_branch_merges_is_named_and_filed_once() {
     let cargo = fake_cargo("echo 'test a::old ... FAILED'", "echo 'test a::old ... FAILED'; false");

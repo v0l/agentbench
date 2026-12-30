@@ -10,25 +10,55 @@ pub const API_NODE_FORGET: u32 = 28;
 pub const API_NODE_UPDATE: u32 = 28;
 pub const API_NODE_DISKS: u32 = 31;
 
-pub const CAP_PROXY: &str = "node-proxy";
 pub const CAP_UPDATE: &str = "update";
 
 pub fn caps() -> Vec<String> {
-    vec![CAP_PROXY.to_string(), CAP_UPDATE.to_string()]
+    vec![CAP_UPDATE.to_string()]
 }
 
-pub const HOST_CAPS: [&str; 11] = ["gpu", "gpu_run", "cuda_tools", "android", "mac_ssh", "win_ssh", "data_disk", "core_disk", "fonts", "display_tools", "gh_auth"];
+pub const SSH_CAP: &str = "ssh:";
+
+pub const CAP_SETUP: [(&str, &str); 15] = [
+    ("gpu", "fit an NVIDIA card and install its driver, then check `nvidia-smi`"),
+    ("gpu_run", "put the gpu-run helper at `~/.agents/bin/gpu-run`"),
+    ("cuda_tools", "install the CUDA toolkit so `nvcc --version` and `ncu --version` run"),
+    ("android", "install the Android SDK, then `sdkmanager emulator`"),
+    ("mac_ssh", "add `Host mac` to `~/.ssh/config`, then `ssh-copy-id mac`"),
+    ("win_ssh", "add `Host win` to `~/.ssh/config` and this node's key to that host, then check `ssh win`"),
+    ("data_disk", "mount a writable disk at `/mnt/data`"),
+    ("core_disk", "mount the share at `/core`"),
+    ("fonts", "install a sans font such as DejaVu, then check `fc-list`"),
+    ("display_tools", "install `sway` and `grim`"),
+    ("gh_auth", "install the GitHub CLI, then `gh auth login`"),
+    ("docker", "install and start docker, then `sudo usermod -aG docker $USER` and restart agentbench-server on the node"),
+    ("kubectl", "install kubectl and put a kubeconfig at `~/.kube/config`, then `kubectl config use-context <context>`"),
+    ("helm", "install helm, then check `helm version`"),
+    ("virsh", "install the libvirt client, then check `virsh --version`"),
+];
 
 pub fn host_cap(cap: &str) -> bool {
-    HOST_CAPS.contains(&cap) || cap.starts_with("ram_gb:")
+    CAP_SETUP.iter().any(|(c, _)| *c == cap) || cap.starts_with("ram_gb:") || cap.starts_with(SSH_CAP)
+}
+
+pub fn setup_of(cap: &str) -> Option<String> {
+    if let Some(host) = cap.strip_prefix(SSH_CAP) {
+        return Some(format!("add `Host {host}` to `~/.ssh/config`, then `ssh-copy-id {host}`"));
+    }
+    CAP_SETUP.iter().find(|(c, _)| *c == cap).map(|(_, how)| how.to_string())
+}
+
+pub fn to_set_up(caps: &[String]) -> Vec<(&'static str, &'static str)> {
+    if !caps.iter().any(|c| host_cap(c)) {
+        return Vec::new();
+    }
+    CAP_SETUP.into_iter().filter(|(c, _)| !caps.iter().any(|h| h == c)).collect()
 }
 
 pub fn outdated_line(name: &str, version: &str, caps: &[String]) -> String {
-    if caps.iter().any(|c| c == CAP_PROXY) {
+    if caps.iter().any(|c| c == CAP_UPDATE) {
         return String::new();
     }
-    let how = if caps.iter().any(|c| c == CAP_UPDATE) { "update it with `agentbench nodes update`" } else { "update it by hand, it cannot update itself" };
-    format!("node {name} is on {version} without {CAP_PROXY}, {how}")
+    format!("node {name} is on {version}, update it by hand, it cannot update itself")
 }
 
 pub const MISSED_READINGS: u32 = 3;
@@ -337,26 +367,6 @@ pub enum Wire {
         #[serde(default)]
         seen: u64,
     },
-    Proxy {
-        #[serde(default)]
-        id: u64,
-        #[serde(default)]
-        session: String,
-        #[serde(default)]
-        name: String,
-        #[serde(default)]
-        args: Vec<String>,
-        #[serde(default)]
-        cwd: String,
-    },
-    ProxyDone {
-        #[serde(default)]
-        id: u64,
-        #[serde(default)]
-        exit: i32,
-        #[serde(default)]
-        err: String,
-    },
     Update {
         #[serde(default)]
         sha256: String,
@@ -528,10 +538,20 @@ mod tests {
     }
 
     #[test]
-    fn a_node_without_the_proxy_capability_reads_as_outdated() {
+    fn a_node_that_reports_only_some_caps_lists_how_to_set_up_the_rest() {
+        assert!(to_set_up(&[CAP_UPDATE.to_string()]).is_empty(), "a node that has not reported is not told to set up everything");
+        let left = to_set_up(&["ram_gb:62".to_string(), "docker".to_string()]);
+        assert_eq!(left.len(), CAP_SETUP.len() - 1);
+        assert!(left.iter().any(|(c, how)| *c == "gh_auth" && how.contains("`gh auth login`")));
+        assert!(!left.iter().any(|(c, _)| *c == "docker"));
+        assert!(setup_of("ssh:spark").unwrap().contains("ssh-copy-id spark"));
+        assert_eq!(setup_of("wings"), None);
+    }
+
+    #[test]
+    fn a_node_that_cannot_update_itself_reads_as_outdated() {
         let old = outdated_line("i9", "0.11.0", &[]);
-        assert_eq!(old, "node i9 is on 0.11.0 without node-proxy, update it by hand, it cannot update itself");
-        assert!(outdated_line("i9", "0.11.0", &[CAP_UPDATE.to_string()]).contains("nodes update"));
+        assert_eq!(old, "node i9 is on 0.11.0, update it by hand, it cannot update itself");
         assert_eq!(outdated_line("i9", "0.11.0", &caps()), "");
         let hello: Wire = serde_json::from_str(r#"{"type":"hello","name":"i9"}"#).unwrap();
         assert!(matches!(hello, Wire::Hello { caps, .. } if caps.is_empty()));

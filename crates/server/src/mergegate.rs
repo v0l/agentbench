@@ -12,6 +12,7 @@ const MINUTES_SETTING: &str = "merge_gate_minutes";
 const SETUP_SETTING_PREFIX: &str = "merge_gate_setup/";
 const DEFAULT_MINUTES: u64 = 60;
 const TAIL_LINES: usize = 40;
+const LEAST_SAID: usize = 4;
 const UNREACHABLE: [&str; 4] = ["PoolTimedOut", "pool timed out while waiting", "Connection refused", "ECONNREFUSED"];
 
 static RUNNING: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Default::default);
@@ -267,11 +268,52 @@ fn failed_tests(text: &str) -> Vec<Failed> {
         } else {
             None
         };
-        if let Some(failed) = failed.filter(|f| !found.contains(f)) {
+        let known = |f: &Failed| found.iter().any(|k| k == f || (f.binary.is_none() && k.name == f.name));
+        if let Some(failed) = failed.filter(|f| !known(f)) {
             found.push(failed);
         }
     }
     found
+}
+
+fn output_of<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+    let status = |l: &str| NEXTEST_BAD.iter().chain(&["PASS [", "SLOW ["]).any(|s| l.trim_start().starts_with(s));
+    let header = format!("---- {name} stdout ----");
+    let lines: Vec<&str> = text.lines().collect();
+    for (at, line) in lines.iter().enumerate() {
+        let body = lines[at + 1..].iter().copied();
+        let body: Vec<&str> = if *line == header {
+            body.take_while(|l| !(l.starts_with("---- ") && l.ends_with(" ----")) && *l != "failures:").collect()
+        } else if status(line) && line.trim_end().ends_with(&format!(" {name}")) {
+            body.take_while(|l| !status(l) && !l.starts_with("────")).collect()
+        } else {
+            continue;
+        };
+        let body: Vec<&str> = body.into_iter().map(str::trim).filter(|l| !l.is_empty()).collect();
+        if !body.is_empty() {
+            return body;
+        }
+    }
+    Vec::new()
+}
+
+fn assertion(text: &str, name: &str, most: usize) -> Vec<String> {
+    let body = output_of(text, name);
+    let begins = |l: &&str| l.contains(" panicked at ") || l.starts_with("Error: ") || l.starts_with("note: test did not panic");
+    let kept: Vec<&str> = match body.iter().position(begins) {
+        Some(at) => body[at..].iter().copied().take_while(|l| *l != "stack backtrace:").filter(|l| !l.starts_with("note: run with `RUST_BACKTRACE")).take(most).collect(),
+        None => body[body.len().saturating_sub(most)..].to_vec(),
+    };
+    kept.into_iter().map(str::to_string).collect()
+}
+
+fn assertions<'a>(failed: impl ExactSizeIterator<Item = (&'a Failed, &'a str)>) -> String {
+    let most = (TAIL_LINES / failed.len().max(1)).max(LEAST_SAID);
+    failed
+        .map(|(test, text)| (test, assertion(text, &test.name, most)))
+        .filter(|(_, said)| !said.is_empty())
+        .map(|(test, said)| format!("{test} said:\n{}\n", said.join("\n")))
+        .collect()
 }
 
 fn broke_outside_a_test(text: &str) -> bool {
@@ -363,29 +405,34 @@ impl Run<'_> {
                 return ran;
             }
             let at = text.lines().filter(|l| l.trim() == STEP_PASSED).count().min(parts.len() - 1);
-            let red = format!("`{command}` exited with {status}; full log {}:\n{}", log.display(), failures(&text));
+            let red = format!("`{command}` exited with {status}; full log on the primary, not readable from a worker node, {}:\n{}", log.display(), failures(&text));
             let setup: Vec<String> = parts[..at].iter().filter(|p| test_head(p).is_none()).cloned().collect();
             let tests = failed_tests(&text);
             let Some((_, head)) = test_head(&parts[at]).filter(|_| !tests.is_empty() && !broke_outside_a_test(&text)) else {
-                ran.red = Some(red);
+                ran.red = Some(assertions(tests.iter().map(|t| (t, text.as_str()))) + &red);
                 return ran;
             };
             let script = |test: &Failed| setup.iter().cloned().chain([alone(&parts[at], head, test)]).collect::<Vec<_>>().join(" && ");
             let mut failing = Vec::new();
             for test in tests {
                 match self.shell(&script(&test), &self.log.with_extension("alone.log"), &env) {
-                    Ok((status, text)) if status.success() && passed(&text, &test) => ran.flaky.push(test.to_string()),
-                    Ok((_, text)) => failing.push((test, unreachable(&text))),
-                    Err(_) => failing.push((test, false)),
+                    Ok((status, alone)) if status.success() && passed(&alone, &test) => ran.flaky.push(test.to_string()),
+                    Ok((_, alone)) => {
+                        let cut_off = unreachable(&alone);
+                        let from = if output_of(&alone, &test.name).is_empty() { text.clone() } else { alone };
+                        failing.push((test, cut_off, from));
+                    }
+                    Err(_) => failing.push((test, false, text.clone())),
                 }
             }
             let mut real = Vec::new();
-            let all_unreachable = failing.iter().all(|(_, cut_off)| *cut_off);
+            let mut said: Vec<(Failed, String)> = Vec::new();
+            let all_unreachable = failing.iter().all(|(_, cut_off, _)| *cut_off);
             let mut base_unreachable = Vec::new();
             let old_before = ran.old.len();
             if !failing.is_empty() {
                 let tree = crate::git::TempTree::detached(self.main, self.base).inspect_err(|e| tracing::warn!("merge gate: no tree of {}: {e}", self.base));
-                for (test, _) in failing {
+                for (test, _, from) in failing {
                     let there = tree.as_ref().is_ok_and(|t| {
                         let base = Run { dir: &t.path, ..*self };
                         let Ok((status, text)) = base.shell(&script(&test), &self.log.with_extension("base.log"), &env) else { return false };
@@ -398,6 +445,9 @@ impl Run<'_> {
                     let list = if there { &mut ran.old } else { &mut real };
                     if !list.contains(&test.to_string()) {
                         list.push(test.to_string());
+                    }
+                    if !there {
+                        said.push((test, from));
                     }
                 }
             }
@@ -414,7 +464,7 @@ impl Run<'_> {
                 if !ran.old.is_empty() {
                     why += &format!("\nalready failing on the default branch: {}", ran.old.join(", "));
                 }
-                ran.red = Some(format!("{why}\n{red}"));
+                ran.red = Some(format!("{why}\n{}{red}", assertions(said.iter().map(|(t, from)| (t, from.as_str())))));
                 return ran;
             }
             if at + 1 == parts.len() {

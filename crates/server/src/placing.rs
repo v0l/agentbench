@@ -186,7 +186,6 @@ pub fn candidates(runner: &Runner, project: Id, primary_cap: u32) -> Vec<Candida
         running: running.get(&0).copied().unwrap_or(0),
         cap: primary_cap,
         has_clone: true,
-        outdated: String::new(),
         caps: crate::probe::system_caps(),
     }];
     let cloned: Vec<Id> = store.worktrees(Some(project)).unwrap_or_default().into_iter().filter(|w| w.node != 0).map(|w| w.node).collect();
@@ -208,7 +207,6 @@ pub fn candidates(runner: &Runner, project: Id, primary_cap: u32) -> Vec<Candida
             running: running.get(&n.id).copied().unwrap_or(0),
             cap,
             has_clone: cloned.contains(&n.id),
-            outdated: outdated_of(&n.name, &s),
             caps: s.caps.iter().filter(|c| !missing_caps(store, n.id).iter().any(|m| m.split(':').next() == Some(c.as_str()))).cloned().collect(),
         });
     }
@@ -257,11 +255,6 @@ pub fn record_missing(store: &Store, node: Id, cap: &str, reason: &str) {
 pub fn needs_for(store: &Store, issue: &agentbench_core::Issue) -> Vec<Need> {
     let project_tags = store.project(issue.project_id).map(|p| p.tags).unwrap_or_default();
     let mut needs = crate::placement::needs_of(issue.labels.iter().chain(project_tags.iter()));
-    let text = format!("{}\n{}", issue.title, issue.body);
-    let aliases = dirs::home_dir().and_then(|h| std::fs::read_to_string(h.join(".ssh").join("config")).ok()).map(|c| crate::placement::ssh_aliases(&c)).unwrap_or_default();
-    if crate::placement::needs_proxy(&text, &crate::proxy::allowlist(store), &aliases) {
-        needs.push(Need::Proxy);
-    }
     for cap in crate::needs::of_issue(store, issue) {
         needs.push(Need::Cap(cap));
     }

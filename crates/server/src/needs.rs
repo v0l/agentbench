@@ -1,4 +1,4 @@
-use crate::probe::{ANDROID, CORE_DISK, CUDA_TOOLS, DATA_DISK, DISPLAY_TOOLS, FONTS, GPU, GPU_RUN, MAC_SSH, WIN_SSH};
+use crate::probe::{ANDROID, CORE_DISK, CUDA_TOOLS, DATA_DISK, DISPLAY_TOOLS, DOCKER, FONTS, GH_AUTH, GPU, GPU_RUN, HELM, KUBECTL, MAC_SSH, VIRSH, WIN_SSH};
 use crate::store::Store;
 use agentbench_core::{Id, Issue};
 
@@ -17,7 +17,25 @@ pub const RULES: &[Rule] = &[
     Rule { commands: &["hf download"], words: &["/core/", "hf_hub_cache", "model weights"], needs: &[CORE_DISK] },
     Rule { commands: &[], words: &["/mnt/data", "cargo-target"], needs: &[DATA_DISK] },
     Rule { commands: &["headless sway"], words: &["screenshot", "screenshots", "kittest", "lavapipe", "egui test", "egui tests"], needs: &[FONTS, DISPLAY_TOOLS] },
+    Rule { commands: &["gh pr", "gh issue", "gh api", "gh run", "gh release", "gh repo", "gh workflow", "gh auth"], words: &["gh"], needs: &[GH_AUTH] },
+    Rule { commands: &["docker run", "docker build", "docker compose", "docker exec", "docker ps"], words: &["docker"], needs: &[DOCKER] },
+    Rule { commands: &["kubectl"], words: &[], needs: &[KUBECTL] },
+    Rule { commands: &["helm install", "helm upgrade", "helm list"], words: &["helm"], needs: &[HELM, KUBECTL] },
+    Rule { commands: &["virsh"], words: &[], needs: &[VIRSH] },
 ];
+
+pub fn ssh_needs(text: &str, ssh_caps: &[String]) -> Vec<String> {
+    let text = text.to_ascii_lowercase();
+    let copies = ["scp", "rsync", "sftp"].iter().any(|c| mentions(&text, c));
+    ssh_caps
+        .iter()
+        .filter(|cap| {
+            let host = cap.trim_start_matches(agentbench_core::nodes::SSH_CAP);
+            mentions(&text, &format!("ssh {host}")) || (copies && mentions(&text, &format!("{host}:")))
+        })
+        .cloned()
+        .collect()
+}
 
 pub const PINNED_PROJECTS: &[(&str, &[&str])] = &[
     ("inference-bench", &[GPU]),
@@ -127,8 +145,8 @@ pub fn parse_list(raw: &str) -> Vec<String> {
 
 pub fn set_project_needs(store: &Store, project: Id, raw: &str) -> Result<Vec<String>, String> {
     let list = parse_list(raw);
-    if let Some(bad) = list.iter().find(|n| !crate::probe::ALL.contains(&n.as_str())) {
-        return Err(format!("{bad} is not a capability; the known ones are {}", crate::probe::ALL.join(", ")));
+    if let Some(bad) = list.iter().find(|n| !crate::probe::all().any(|c| c == n.as_str())) {
+        return Err(format!("{bad} is not a capability; the known ones are {}", crate::probe::all().collect::<Vec<_>>().join(", ")));
     }
     store.set_setting(&project_needs_key(project), &list.join(",")).map_err(|e| e.0)?;
     Ok(list)
@@ -139,6 +157,7 @@ pub fn of_issue(store: &Store, issue: &Issue) -> Vec<String> {
 }
 
 pub fn of_issues(store: &Store, issues: &[Issue]) -> Vec<Vec<String>> {
+    let ssh_caps = crate::probe::ssh_caps(&crate::probe::Root::system());
     let mut per_project: std::collections::HashMap<agentbench_core::Id, (String, Option<Vec<String>>)> = std::collections::HashMap::new();
     issues
         .iter()
@@ -146,14 +165,17 @@ pub fn of_issues(store: &Store, issues: &[Issue]) -> Vec<Vec<String>> {
             let (project, set) = per_project.entry(issue.project_id).or_insert_with(|| {
                 (store.project(issue.project_id).map(|p| p.name).unwrap_or_default(), project_needs(store, issue.project_id))
             });
-            derive(&issue.title, &issue.body, &issue.labels, project, set.as_deref())
+            let mut needs = derive(&issue.title, &issue.body, &issue.labels, project, set.as_deref());
+            needs.extend(ssh_needs(&format!("{}\n{}", issue.title, issue.body), &ssh_caps));
+            needs
         })
         .collect()
 }
 
 pub fn node_refusal(node: &agentbench_core::nodes::Node, wanted: &[String]) -> Option<String> {
     let lacking: Vec<&str> = wanted.iter().map(String::as_str).filter(|w| !node.caps.iter().any(|c| c == w)).collect();
-    (!lacking.is_empty()).then(|| format!("node {} lacks {}; pass force: true to place it there anyway", node.name, lacking.join(", ")))
+    let how: Vec<String> = lacking.iter().filter_map(|c| agentbench_core::nodes::setup_of(c).map(|how| format!("{c}: {how}"))).collect();
+    (!lacking.is_empty()).then(|| format!("node {} lacks {}; pass force: true to place it there anyway. To set it up on the node, {}", node.name, lacking.join(", "), how.join("; ")))
 }
 
 pub fn unplaceable_key(issue: Id, node: Id) -> String {
@@ -237,6 +259,48 @@ mod tests {
         assert_eq!(d("x", "run `CUDA` on"), [GPU, GPU_RUN]);
         let with_label = derive("x", "", &["waiting-gpu".to_string()], "agentbench", None);
         assert_eq!(with_label, [GPU, GPU_RUN]);
+    }
+
+    #[test]
+    fn each_command_a_node_runs_itself_needs_that_tool_or_login_there() {
+        for (body, want) in [
+            ("read it with gh pr view 4", vec![GH_AUTH]),
+            ("run `gh`", vec![GH_AUTH]),
+            ("start it with docker compose up", vec![DOCKER]),
+            ("kubectl get pods", vec![KUBECTL]),
+            ("helm upgrade the chart", vec![HELM, KUBECTL]),
+            ("virsh list", vec![VIRSH]),
+            ("a ghost in the shell at the helm, highlight it", vec![]),
+        ] {
+            assert_eq!(d("x", body), want, "{body}");
+        }
+        let hosts = ["ssh:spark".to_string(), "ssh:winamd".to_string()];
+        assert_eq!(ssh_needs("measure over ssh spark", &hosts), ["ssh:spark"]);
+        assert_eq!(ssh_needs("scp it to winamd:/tmp", &hosts), ["ssh:winamd"]);
+        assert!(ssh_needs("a spark: refactor the parser over ssh access", &hosts).is_empty());
+    }
+
+    #[test]
+    fn a_store_with_the_old_proxy_settings_still_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        let store = Store::open(&path).unwrap();
+        for (key, value) in [("node_proxy_commands", "gh ssh docker"), ("node_proxy_path", "/old/bin"), ("node_proxy_memory_dir", "/old/memory"), ("node_proxy_calls:1", "12")] {
+            store.set_setting(key, value).unwrap();
+        }
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.setting("node_proxy_commands").unwrap().as_deref(), Some("gh ssh docker"));
+        assert!(store.issues().unwrap().is_empty());
+    }
+
+    #[test]
+    fn work_for_gh_or_docker_goes_only_to_a_host_that_has_it() {
+        let node = |name: &str, caps: &[&str]| agentbench_core::nodes::Node { name: name.into(), caps: caps.iter().map(|c| c.to_string()).collect(), ..Default::default() };
+        let wanted = d("triage", "use gh issue list, then docker run");
+        assert_eq!(node_refusal(&node("set-up", &[GH_AUTH, DOCKER]), &wanted), None);
+        let why = node_refusal(&node("bare", &[DOCKER]), &wanted).unwrap();
+        assert!(why.contains("lacks gh_auth") && why.contains("`gh auth login`"), "{why}");
     }
 
     #[test]
@@ -368,10 +432,9 @@ mod tests {
             running: 0,
             cap: 4,
             has_clone: true,
-            outdated: String::new(),
             caps: caps.iter().map(|c| c.to_string()).collect(),
         };
-        let all = crate::probe::ALL;
+        let all: Vec<&str> = crate::probe::all().collect();
         let capable = host("capable", Some(1), &all);
         let i9 = host("i9", Some(2), &["gh_auth"]);
         let hosts = [capable, i9];

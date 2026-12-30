@@ -202,20 +202,20 @@ fn target(p: &Primary) -> String {
 }
 
 #[tokio::test]
-async fn a_node_without_the_proxy_shows_why_and_refuses_an_update_it_cannot_take() {
+async fn a_node_that_cannot_update_itself_shows_why_and_refuses_an_update_it_cannot_take() {
     let p = primary().await;
     let _old = old_node(&p, "i9", 0, Vec::new()).await;
     assert!(until(|| async { p.nodes().await.first().is_some_and(|n| n.online && n.readings.is_some()) }).await);
     let n = p.nodes().await.remove(0);
-    assert!(n.outdated.contains("node i9 is on") && n.outdated.contains("without node-proxy"), "{}", n.outdated);
+    assert!(n.outdated.contains("node i9 is on") && n.outdated.contains("by hand"), "{}", n.outdated);
     assert_eq!(n.reason, n.outdated);
     assert!(n.caps.is_empty());
 
     let home = tempfile::tempdir().unwrap();
     let listed = crate::cli::nodes_command(home.path(), Some(target(&p)), None, None).await.unwrap();
-    assert!(listed.contains("without node-proxy"), "{listed}");
+    assert!(listed.contains("cannot update itself"), "{listed}");
     let refused = crate::cli::nodes_command(home.path(), Some(target(&p)), None, Some(crate::cli::NodesAction::Update { node: "i9".into() })).await.unwrap_err();
-    assert!(refused.contains("without node-proxy") && refused.contains("by hand"), "{refused}");
+    assert!(refused.contains("cannot update itself") && refused.contains("by hand"), "{refused}");
 }
 
 #[tokio::test]

@@ -411,7 +411,6 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("stall-check", "starts a window on lavapipe"),
     ("play-check", "opens a GPU and a sound output, and is refused by the server binary"),
     ("restart", "restarts the server"),
-    ("node-proxy", "hidden shim for agents"),
     ("help", "clap help"),
     ("api-timing", "needs a store copy and logs with --verbose"),
     ("add", "needs a checkout and writes the store"),

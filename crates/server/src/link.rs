@@ -92,12 +92,11 @@ pub fn excluded(store: &crate::store::Store, name: &str) -> bool {
     list.split([',', '\n']).map(str::trim).any(|n| !n.is_empty() && n.eq_ignore_ascii_case(name.trim()))
 }
 
-pub async fn mirror_once(remote: &agent_native::remote::RemoteHost, sources: &Sources, held: &std::collections::BTreeMap<String, String>, shims: &[String]) -> Vec<(String, String)> {
+pub async fn mirror_once(remote: &agent_native::remote::RemoteHost, sources: &Sources, held: &std::collections::BTreeMap<String, String>) -> Vec<(String, String)> {
     let mut sent = Vec::new();
     for kind in agent_core::mirror::KINDS {
         let Some(dir) = sources.of(kind) else { continue };
-        let names = if kind == "bin" { shims.to_vec() } else { Vec::new() };
-        let packed = tokio::task::spawn_blocking(move || agent_core::mirror::pack_shims(&dir, &names)).await;
+        let packed = tokio::task::spawn_blocking(move || agent_core::mirror::pack(&dir)).await;
         let Ok(packed) = packed else { continue };
         if !packed.skipped.is_empty() {
             tracing::info!("mirror of {kind} skipped {} secret paths: {:?}", packed.skipped.len(), packed.skipped);
@@ -389,7 +388,6 @@ where
     let mut live = tokio::time::interval(LIVE_EVERY);
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<(String, String)>>();
     let mut mirroring = false;
-    let (proxy_tx, mut proxy_rx) = tokio::sync::mpsc::unbounded_channel::<Frame>();
     if store.node(id).is_ok_and(|n| n.drained) {
         let _ = send(&mut ws, &Wire::Drain {}, &[]).await;
     }
@@ -401,20 +399,14 @@ where
                 if let Some(remote) = links.remote(id) {
                     mirroring = true;
                     let (sources, held, done) = (links.sources.clone(), links.held(id), done_tx.clone());
-                    let shims = crate::proxy::shim_names(&store);
                     tokio::spawn(async move {
-                        let _ = done.send(mirror_once(&remote, &sources, &held, &shims).await);
+                        let _ = done.send(mirror_once(&remote, &sources, &held).await);
                     });
                 }
             }
             _ = live.tick() => {
                 let sessions = store.sessions().unwrap_or_default().into_iter().map(|s| s.id.to_string()).collect();
                 if send(&mut ws, &Wire::Live { sessions }, &[]).await.is_err() {
-                    break;
-                }
-            }
-            Some(reply) = proxy_rx.recv() => {
-                if send(&mut ws, &reply.head, &reply.tail).await.is_err() {
                     break;
                 }
             }
@@ -435,14 +427,6 @@ where
                         links.deliver(id, conn, frame);
                     }
                     Wire::Chunk { .. } | Wire::Done { .. } | Wire::Synced { .. } | Wire::Pong { .. } | Wire::JobEvent { .. } => links.deliver(id, conn, frame),
-                    Wire::Proxy { id: call, session, name, args, .. } => {
-                        let (store, out) = (store.clone(), proxy_tx.clone());
-                        let stdin = frame.tail;
-                        tokio::spawn(async move {
-                            let reply = crate::proxy::handle(&store, id, &session, &name, args, stdin).await;
-                            let _ = out.send(reply.frame(call));
-                        });
-                    }
                     Wire::Readings { readings, sessions, disks, caps } => {
                         links.note_host_caps(id, conn, caps);
                         links.note_disks(id, conn, disks);
@@ -989,6 +973,26 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_to_string(agents.join("skills/demo/SKILL.md")).unwrap(), "one");
         assert!(agents.join("bin/hsway").exists());
         assert!(!agents.join("skills/secrets").exists());
+        #[cfg(unix)]
+        {
+            use agent_native::ToolHost;
+            use std::os::unix::fs::PermissionsExt;
+            let own = home.path().join("own-bin");
+            std::fs::create_dir_all(&own).unwrap();
+            for name in ["gh", "ssh", "scp", "kubectl", "docker", "helm", "virsh"] {
+                std::fs::write(own.join(name), "#!/bin/sh\necho \"the node's own ${0##*/} $*\"\n").unwrap();
+                std::fs::set_permissions(own.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+                let place = agent_native::Place { session: Default::default(), root: home.path().to_path_buf(), env: Vec::new() };
+                let command = format!("PATH=\"${{PATH%%:*}}:{}:/usr/bin:/bin\" {name} one two", own.display());
+                let out = links
+                    .remote(w.node_id)
+                    .unwrap()
+                    .bash(&place, &command, Duration::from_secs(20), Default::default(), agent_core::shell::Shell::Posix, &|_| {}, &agent_native::CancellationToken::new())
+                    .await
+                    .unwrap();
+                assert!(out.contains(&format!("the node's own {name} one two")), "{name} runs on the node: {out}");
+            }
+        }
         std::fs::write(skills.join("demo/SKILL.md"), "two").unwrap();
         let next = agent_core::mirror::pack(&skills).version;
         for _ in agent_core::testing::polls() {
@@ -1001,7 +1005,7 @@ pub(crate) mod tests {
         let mut again = agent_core::mirror::pack(&skills);
         again.bytes.clear();
         let remote = links.remote(w.node_id).unwrap();
-        let sent = mirror_once(&remote, &links.sources, &links.state(w.node_id).held, &crate::proxy::shim_names(&store)).await;
+        let sent = mirror_once(&remote, &links.sources, &links.state(w.node_id).held).await;
         assert!(sent.is_empty(), "a node with the current version gets nothing: {sent:?}");
         let _ = std::fs::remove_dir_all(&agents);
     }

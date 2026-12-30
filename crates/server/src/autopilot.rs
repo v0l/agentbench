@@ -5603,9 +5603,14 @@ pub(crate) mod tests {
         let (issue, sid) = worked_on(&r).await;
         passed(&r, sid).await;
         std::fs::write(r.repo.join("Cargo.toml"), "[workspace]\n").unwrap();
-        r.store.set_setting(&format!("{}{}", crate::finish::GATE_SETTING_PREFIX, r.project), "false && cargo test").unwrap();
+        r.store.set_setting(&format!("{}{}", crate::finish::GATE_SETTING_PREFIX, r.project), "echo 'test a::x ... FAILED'; echo '---- a::x stdout ----'; echo \"thread 'a::x' (7) panicked at a.rs:6:9:\"; echo 'the desk is empty'; false && cargo test").unwrap();
         set_level(&r.store, r.project, Some(Automation::Ship));
-        let told = || r.store.messages(sid, 0).unwrap().iter().any(|m| matches!(&m.entry, Entry::User { text, .. } if text.contains("The whole test run before the merge failed")));
+        let told = || {
+            r.store.messages(sid, 0).unwrap().iter().any(|m| {
+                matches!(&m.entry, Entry::User { text, .. } if text.contains("The whole test run before the merge failed")
+                    && text.contains("a::x said:\nthread 'a::x' (7) panicked at a.rs:6:9:\nthe desk is empty\n"))
+            })
+        };
         for _ in agent_core::testing::polls() {
             r.ap.tick();
             if told() {
