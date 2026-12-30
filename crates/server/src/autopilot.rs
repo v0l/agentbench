@@ -4702,6 +4702,11 @@ pub(crate) mod tests {
         assert!(pause_texts(&r, h.primary).is_empty());
     }
 
+    async fn resumes_once_delivered(r: &Rig, sid: agentbench_core::SessionId) -> usize {
+        until_s(|| resume_count(r, sid) > 0).await;
+        resume_count(r, sid)
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn resume_goes_only_to_the_sessions_told_on_the_host_that_recovered() {
         use crate::pressure::tests::calm;
@@ -4712,10 +4717,10 @@ pub(crate) mod tests {
         assert_eq!(pause_texts(&r, h.node).len(), 1);
         settle(&r).await;
         load_hosts(&r, &h, &memory_only(), &calm(), 110 * S, 500 * S);
-        assert_eq!(resume_count(&r, h.node), 1, "the node recovered");
+        assert_eq!(resumes_once_delivered(&r, h.node).await, 1, "the node recovered");
         assert_eq!(resume_count(&r, h.primary), 0, "the primary is still strained");
         load_hosts(&r, &h, &calm(), &calm(), 510 * S, 900 * S);
-        assert_eq!(resume_count(&r, h.primary), 1);
+        assert_eq!(resumes_once_delivered(&r, h.primary).await, 1);
         assert_eq!(resume_count(&r, h.node), 1, "told once");
     }
 
@@ -5913,7 +5918,7 @@ pub(crate) mod tests {
         let resumes = |id| told(&r, id).iter().filter(|t| t.contains(crate::pressure::RESUME_TEXT)).count();
         assert_eq!(resumes(failed.id), 0, "the failed session stays failed");
         assert_eq!(r.store.session(failed.id).unwrap().status, SessionStatus::Failed);
-        assert_eq!(resumes(replacement.id), 1, "the replacement is resumed");
+        assert_eq!(resumes_once_delivered(&r, replacement.id).await, 1, "the replacement is resumed");
     }
 
     async fn settle_session(r: &Rig, id: agentbench_core::SessionId) {
