@@ -183,11 +183,15 @@ async fn the_nodes_command_lists_drains_links_and_revokes_against_a_primary() {
 }
 
 async fn old_node(p: &Primary, name: &str, sessions: u32, caps: Vec<String>) -> crate::link::Link<crate::link::Tls> {
+    node_built(p, name, sessions, caps, agentbench_core::nodes::BUILD).await
+}
+
+async fn node_built(p: &Primary, name: &str, sessions: u32, caps: Vec<String>, build: &str) -> crate::link::Link<crate::link::Tls> {
     let mut ws = crate::link::dial(&p.url, &p.fp).await.unwrap();
     let token = agentbench_core::pairing::Pairing::parse(&p.link(name)).unwrap().token;
     let hello = match crate::link::hello_with(0, &token, name, crate::link::primary_version(), crate::link::capacity()) {
         agentbench_core::nodes::Wire::Hello { node_id, token, name, version, api_version, os, arch, capacity, .. } => {
-            agentbench_core::nodes::Wire::Hello { node_id, token, name, version, api_version, os, arch, capacity, caps }
+            agentbench_core::nodes::Wire::Hello { node_id, token, name, version, api_version, os, arch, capacity, caps, build: build.to_string() }
         }
         other => other,
     };
@@ -226,6 +230,35 @@ async fn a_node_with_a_live_session_is_not_updated() {
     let home = tempfile::tempdir().unwrap();
     let refused = crate::cli::nodes_command(home.path(), Some(target(&p)), None, Some(crate::cli::NodesAction::Update { node: "busy".into() })).await.unwrap_err();
     assert!(refused.contains("live session"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_node_on_an_older_build_is_flagged_and_updated_once_its_sessions_finish() {
+    let p = primary().await;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("primary-binary");
+    std::fs::write(&source, b"new build").unwrap();
+    p.store.set_setting("node_update_binary", source.to_str().unwrap()).unwrap();
+    let mut node = node_built(&p, "i9", 1, agentbench_core::nodes::caps(), "0ld").await;
+    assert!(until(|| async { p.nodes().await.first().is_some_and(|n| n.sessions == 1) }).await);
+    let flagged = p.nodes().await[0].clone();
+    assert!(flagged.outdated.contains("node i9 runs build 0ld") && flagged.outdated.contains("sessions finish"), "{}", flagged.outdated);
+    assert_eq!(flagged.reason, flagged.outdated);
+    let early = tokio::time::timeout(Duration::from_millis(1500), next_update(&mut node)).await;
+    assert!(early.is_err(), "a busy node is left alone");
+    let idle = agentbench_core::nodes::Wire::Readings { readings: Default::default(), sessions: 0, disks: Vec::new(), caps: Vec::new() };
+    crate::link::send(&mut node, &idle, &[]).await.unwrap();
+    let sent = tokio::time::timeout(Duration::from_secs(20), next_update(&mut node)).await.expect("an idle node gets the update");
+    assert_eq!(sent, b"new build");
+}
+
+async fn next_update(node: &mut crate::link::Link<crate::link::Tls>) -> Vec<u8> {
+    loop {
+        let frame = crate::link::recv(node).await.expect("the link is open").unwrap();
+        if matches!(frame.head, agentbench_core::nodes::Wire::Update { .. }) {
+            return frame.tail;
+        }
+    }
 }
 
 #[tokio::test]

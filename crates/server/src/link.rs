@@ -60,6 +60,7 @@ struct Live {
     disk_free: u64,
     disks: Vec<agentbench_core::nodes::DiskRow>,
     version: String,
+    build: String,
     caps: Vec<String>,
 }
 
@@ -120,6 +121,7 @@ pub struct Links {
     pub notify: Arc<tokio::sync::Notify>,
     inner: Arc<Mutex<(u64, HashMap<Id, Live>)>>,
     updates: Updates,
+    tried: Arc<Mutex<HashMap<Id, (String, bool)>>>,
 }
 
 impl Default for Links {
@@ -146,18 +148,39 @@ pub struct State {
     pub disk_free: u64,
     pub disks: Vec<agentbench_core::nodes::DiskRow>,
     pub version: String,
+    pub build: String,
     pub caps: Vec<String>,
 }
 
 impl Links {
     pub fn every(every: Duration) -> Links {
-        Links { every, sources: Sources::default(), mirror_every: MIRROR_EVERY, notify: Default::default(), inner: Default::default(), updates: Default::default() }
+        Links { every, sources: Sources::default(), mirror_every: MIRROR_EVERY, notify: Default::default(), inner: Default::default(), updates: Default::default(), tried: Default::default() }
     }
 
-    pub(crate) fn note_build(&self, id: Id, conn: u64, version: &str, caps: Vec<String>) {
+    pub(crate) fn update_done(&self, id: Id, build: &str) -> bool {
+        self.tried.lock().unwrap_or_else(|e| e.into_inner()).get(&id).is_some_and(|(b, done)| *done && b == build)
+    }
+
+    pub(crate) fn claim_update(&self, id: Id, build: &str) -> bool {
+        let mut g = self.tried.lock().unwrap_or_else(|e| e.into_inner());
+        if g.get(&id).is_some_and(|(b, _)| b == build) {
+            return false;
+        }
+        g.insert(id, (build.to_string(), false));
+        true
+    }
+
+    pub(crate) fn finish_update(&self, id: Id) {
+        if let Some(t) = self.tried.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&id) {
+            t.1 = true;
+        }
+    }
+
+    pub(crate) fn note_build(&self, id: Id, conn: u64, version: &str, build: &str, caps: Vec<String>) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(l) = g.1.get_mut(&id).filter(|l| l.conn == conn) {
             l.version = version.to_string();
+            l.build = build.to_string();
             l.caps = caps;
         }
     }
@@ -227,7 +250,7 @@ impl Links {
             }
             None => Arc::new(agent_native::remote::RemoteHost::new(name, way)),
         };
-        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote, gpus, held, os: os.to_string(), disk_free, disks: Vec::new(), version: String::new(), caps: Vec::new() };
+        let live = Live { conn, online: true, lost: false, readings: None, monitor: Default::default(), cap: 0, sessions: 0, commands: tx, inbound, remote, gpus, held, os: os.to_string(), disk_free, disks: Vec::new(), version: String::new(), build: String::new(), caps: Vec::new() };
         if let Some(old) = g.1.insert(id, live) {
             let _ = old.commands.send(Frame::new(Wire::Bye { reason: "replaced by a newer connection".into() }));
         }
@@ -328,6 +351,7 @@ impl Links {
                 disk_free: l.disk_free,
                 disks: l.disks.clone(),
                 version: l.version.clone(),
+                build: l.build.clone(),
                 caps: l.caps.clone(),
             })
             .unwrap_or_default()
@@ -352,7 +376,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let first = tokio::time::timeout(Duration::from_secs(10), recv(&mut ws)).await;
-    let Ok(Some(Ok(Frame { head: Wire::Hello { node_id, token, name, version, api_version, os, arch, capacity, caps }, .. }))) = first else {
+    let Ok(Some(Ok(Frame { head: Wire::Hello { node_id, token, name, version, api_version, os, arch, capacity, caps, build }, .. }))) = first else {
         refuse(&mut ws, "the first frame must be a hello").await;
         return;
     };
@@ -381,7 +405,7 @@ where
     tracing::info!("node {id} linked");
     let node_version = seen.version.clone();
     let (conn, mut commands) = links.begin(id, &name, &seen.os, capacity.gpus, capacity.held, capacity.disk_free);
-    links.note_build(id, conn, &node_version, caps.iter().filter(|c| !crate::probe::is_host_cap(c)).cloned().collect());
+    links.note_build(id, conn, &node_version, &build, caps.iter().filter(|c| !crate::probe::is_host_cap(c)).cloned().collect());
     links.note_host_caps(id, conn, caps.into_iter().filter(|c| crate::probe::is_host_cap(c)).collect());
     let barred = excluded(&store, &name);
     let mut mirror = tokio::time::interval(links.mirror_every);
@@ -504,6 +528,7 @@ pub fn hello_with(node_id: Id, token: &str, name: &str, version: &str, capacity:
         arch: std::env::consts::ARCH.to_string(),
         capacity,
         caps: agentbench_core::nodes::caps(),
+        build: agentbench_core::nodes::BUILD.to_string(),
     }
 }
 

@@ -12,6 +12,12 @@ pub const API_NODE_DISKS: u32 = 31;
 
 pub const CAP_UPDATE: &str = "update";
 
+pub const BUILD: &str = env!("AGENTBENCH_GIT_REV");
+
+pub fn stale_build(node: &str, primary: &str) -> bool {
+    primary != "unknown" && node != primary
+}
+
 pub fn caps() -> Vec<String> {
     vec![CAP_UPDATE.to_string()]
 }
@@ -59,6 +65,15 @@ pub fn outdated_line(name: &str, version: &str, caps: &[String]) -> String {
         return String::new();
     }
     format!("node {name} is on {version}, update it by hand, it cannot update itself")
+}
+
+pub fn stale_line(name: &str, node: &str, primary: &str, updates_itself: bool) -> String {
+    if !stale_build(node, primary) {
+        return String::new();
+    }
+    let on = if node.is_empty() { "an older build".to_string() } else { format!("build {node}") };
+    let next = if updates_itself { "it is updated when its sessions finish" } else { "update it by hand" };
+    format!("node {name} runs {on} and the primary build {primary}, {next}")
 }
 
 pub const MISSED_READINGS: u32 = 3;
@@ -229,6 +244,8 @@ pub enum Wire {
         capacity: Capacity,
         #[serde(default)]
         caps: Vec<String>,
+        #[serde(default)]
+        build: String,
     },
     Welcome {
         #[serde(default)]
@@ -546,6 +563,14 @@ mod tests {
         assert!(!left.iter().any(|(c, _)| *c == "docker"));
         assert!(setup_of("ssh:spark").unwrap().contains("ssh-copy-id spark"));
         assert_eq!(setup_of("wings"), None);
+    }
+
+    #[test]
+    fn a_node_on_another_build_of_the_same_version_reads_as_stale() {
+        assert_eq!(stale_line("i9", "abc", "abc", true), "");
+        assert_eq!(stale_line("i9", "abc", "unknown", true), "");
+        assert_eq!(stale_line("i9", "abc", "def", true), "node i9 runs build abc and the primary build def, it is updated when its sessions finish");
+        assert_eq!(stale_line("i9", "", "def", false), "node i9 runs an older build and the primary build def, update it by hand");
     }
 
     #[test]

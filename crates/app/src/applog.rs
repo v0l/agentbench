@@ -108,7 +108,7 @@ fn install_panic_hook() {
 }
 
 pub fn revision() -> &'static str {
-    option_env!("AGENTBENCH_GIT_REV").unwrap_or("unknown")
+    agentbench_core::nodes::BUILD
 }
 
 pub fn startup_lines(dir: &Path) -> Vec<String> {

@@ -36,20 +36,17 @@ pub(super) async fn update_node(State(api): State<Api>, Path(id): Path<Id>) -> R
     if !live.online {
         return Err(Failure(StatusCode::CONFLICT, format!("node {} is offline", node.name)));
     }
-    let busy = store.sessions()?.into_iter().any(|s| api.runner.is_running(s.id) && store.worktree(s.worktree_id).is_ok_and(|t| t.node == id));
-    if busy || live.sessions > 0 {
+    if crate::nodeupdate::busy(&api.runner, id, &live) {
         return Err(Failure(StatusCode::CONFLICT, format!("node {} has a live session; wait for it to finish or drain the node first", node.name)));
     }
     if !live.caps.iter().any(|c| c == agentbench_core::nodes::CAP_UPDATE) {
         return Err(Failure(StatusCode::CONFLICT, agentbench_core::nodes::outdated_line(&node.name, &live.version, &live.caps)));
     }
-    if node.os != std::env::consts::OS || node.arch != std::env::consts::ARCH {
+    if !crate::nodeupdate::same_platform(&node) {
         return Err(Failure(StatusCode::CONFLICT, format!("node {} is {} {} and the primary is {} {}, so its binary does not run there", node.name, node.os, node.arch, std::env::consts::OS, std::env::consts::ARCH)));
     }
-    let path = store.setting("node_update_binary").ok().flatten().filter(|p| !p.trim().is_empty()).map(std::path::PathBuf::from).unwrap_or_else(crate::restart::program);
-    let bytes = tokio::fs::read(&path).await.map_err(|e| Failure(StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", path.display())))?;
-    let head = agentbench_core::nodes::Wire::Update { sha256: crate::worker::sha256_hex(&bytes), version: crate::link::primary_version().to_string(), os: node.os.clone(), arch: node.arch.clone() };
-    api.runner.links.push_update(id, head, bytes, std::time::Duration::from_secs(120)).await.map_err(|e| Failure(StatusCode::BAD_GATEWAY, e))?;
+    let path = crate::nodeupdate::chosen_binary(store).unwrap_or_else(crate::restart::program);
+    crate::nodeupdate::push(&api.runner, &node, &path).await.map_err(|e| Failure(StatusCode::BAD_GATEWAY, e))?;
     changed(&api);
     Ok(Json(store.node(id)?))
 }

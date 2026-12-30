@@ -419,6 +419,13 @@ impl Jobs {
         all
     }
 
+    pub fn busy_owners(&self) -> usize {
+        let mut busy: Vec<Owner> = lock(&self.0).iter().filter(|(_, j)| lock(&j.out).exit.is_none()).map(|((s, _), _)| s.clone()).collect();
+        busy.sort();
+        busy.dedup();
+        busy.len()
+    }
+
     pub fn list(&self, session: &str) -> String {
         let jobs = lock(&self.0);
         let mut rows: Vec<_> = jobs.iter().filter(|((s, _), _)| s == session).collect();
