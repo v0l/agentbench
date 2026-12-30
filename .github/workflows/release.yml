@@ -87,8 +87,10 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      - uses: ./.github/actions/media-libs
+
       - name: Build
-        run: cargo build --release --locked -p agentbench -p agentbench-server --target ${{ matrix.target }}
+        run: cargo build --release --locked -p agentbench -p agentbench-server --features agentbench/static-ffmpeg --target ${{ matrix.target }}
 
       - name: Install cargo-deb
         if: runner.os == 'Linux'
@@ -113,7 +115,7 @@ jobs:
           else
             cp "${bin_dir}/agentbench" "${bin_dir}/agentbench-server" "dist/${name}/"
           fi
-          cp README.md LICENSE "dist/${name}/"
+          cp README.md LICENSE media-libs/THIRD_PARTY_LICENSES "dist/${name}/"
           if [ "${{ runner.os }}" = "Linux" ]; then
             cp packaging/linux/agentbench.desktop packaging/linux/agentbench-worker.service crates/app/assets/icon-256.png "dist/${name}/"
           fi
@@ -130,6 +132,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${{ github.event.inputs.tag || github.ref_name }}"
+          cp media-libs/THIRD_PARTY_LICENSES target/
           cargo deb -p agentbench \
             --target ${{ matrix.target }} \
             --no-build \
@@ -147,6 +150,7 @@ jobs:
           sed "s/__VERSION__/${version#v}/g" packaging/macos/Info.plist > "${app}/Contents/Info.plist"
           cp packaging/macos/icon.icns "${app}/Contents/Resources/"
           cp "${bin_dir}/agentbench" "${bin_dir}/agentbench-server" "${app}/Contents/MacOS/"
+          cp media-libs/THIRD_PARTY_LICENSES "${app}/Contents/Resources/"
           codesign --force --sign - "${app}"
           ln -s /Applications dmg/Applications
           cp README.md LICENSE dmg/

@@ -28,6 +28,7 @@
         <Component Id="AgentbenchDocs" Guid="7a6cf544-3878-4d14-929b-f78e1b14f97b">
           <File Id="ReadmeMd" Source="README.md" KeyPath="yes" />
           <File Id="LicenseTxt" Source="LICENSE" Name="LICENSE.txt" />
+          <File Id="ThirdPartyTxt" Source="media-libs\THIRD_PARTY_LICENSES" Name="THIRD_PARTY_LICENSES.txt" />
         </Component>
       </Directory>
     </StandardDirectory>

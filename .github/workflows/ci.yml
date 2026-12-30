@@ -34,8 +34,9 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/media-libs
       - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --features agentbench/static-ffmpeg -- -D warnings
 
   liveness:
     name: liveness and smoke
@@ -82,6 +83,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           cargo nextest run --locked -p agentbench-server
           cargo test --locked -p agentbench-server --doc
+      - uses: ./.github/actions/media-libs
       - name: App UI tests on a software renderer
         timeout-minutes: 15
         env:
@@ -89,7 +91,7 @@ jobs:
           __EGL_VENDOR_LIBRARY_FILENAMES: /nonexistent
         run: |
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
-          cargo nextest run --locked -p agentbench --test ui --test sweep
+          cargo nextest run --locked -p agentbench --features static-ffmpeg --test ui --test sweep
 
   windows:
     name: windows agent tests
@@ -107,8 +109,9 @@ jobs:
       - name: Liveness of every GUI read
         timeout-minutes: 10
         run: cargo test --locked -p agentbench-server --lib liveness
+      - uses: ./.github/actions/media-libs
       - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --features agentbench/static-ffmpeg -- -D warnings
 
   macos:
     name: macos load readers
@@ -120,8 +123,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Check the server and agent crates
         run: cargo check --locked -p agentbench-server -p agent-core -p agent-native -p agent-ui -p agent-voice --all-targets
+      - uses: ./.github/actions/media-libs
       - name: Check the app crate
-        run: cargo check --locked -p agentbench --all-targets
+        run: cargo check --locked -p agentbench --all-targets --features static-ffmpeg
       - name: Admission table and platform readers
         run: cargo test --locked -p agentbench-server --test admission_table --test platform_readers -- --nocapture
 

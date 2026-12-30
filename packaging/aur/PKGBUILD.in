@@ -5,7 +5,7 @@ pkgdesc='Harness that runs coding agents in git worktrees with an issue tracker,
 arch=('x86_64' 'aarch64')
 url='https://github.com/v0l/agentbench'
 license=('GPL-3.0-only')
-depends=('alsa-lib' 'gcc-libs' 'glibc' 'hicolor-icon-theme' 'libglvnd' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland')
+depends=('alsa-lib' 'gcc-libs' 'glibc' 'hicolor-icon-theme' 'libglvnd' 'libpipewire' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland')
 optdepends=('git: worktrees for agent sessions'
             'bubblewrap: automatic pull request reviews'
             'passt: automatic pull request reviews'
@@ -28,6 +28,7 @@ package() {
         install -Dm755 "$bin" "$pkgdir/usr/bin/$bin"
     done
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 THIRD_PARTY_LICENSES "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_LICENSES"
     install -Dm644 README.md "$pkgdir/usr/share/doc/agentbench/README.md"
     install -Dm644 agentbench.desktop "$pkgdir/usr/share/applications/agentbench.desktop"
     install -Dm644 icon-256.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/agentbench.png"

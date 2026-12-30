@@ -37,6 +37,9 @@ esac
         if [ "$TRIPLET" = arm64-osx ]; then
             echo "set(VCPKG_OSX_DEPLOYMENT_TARGET ${MACOSX_DEPLOYMENT_TARGET:-11.0})"
         fi
+        if [ -n "${VCPKG_MSVC_TOOLSET:-}" ]; then
+            echo "set(VCPKG_PLATFORM_TOOLSET_VERSION $VCPKG_MSVC_TOOLSET)"
+        fi
     } > "$OUT/triplets/$TRIPLET.cmake"
     case "$TRIPLET" in
         *windows*)
@@ -51,6 +54,10 @@ esac
 } >&2
 
 PKG=$OUT/vcpkg/installed/$TRIPLET/lib/pkgconfig
+for lib in ffmpeg dav1d; do
+    printf '%s, linked into the agentbench window\n\n' "$lib"
+    cat "$OUT/vcpkg/installed/$TRIPLET/share/$lib/copyright"
+done > "$OUT/THIRD_PARTY_LICENSES"
 case "$TRIPLET" in
     *windows*)
         echo "VCPKG_ROOT=$(cygpath -w "$OUT/vcpkg")"

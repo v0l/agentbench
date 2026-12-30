@@ -37,6 +37,8 @@ The window logs through `tracing` to `agentbench/logs/agentbench-app.<date>.log`
 cargo run --release -p agentbench
 ```
 
+The window plays video and sound with FFmpeg, so a build needs its libraries. Debian and Ubuntu: `libavcodec-dev libavformat-dev libavfilter-dev libavutil-dev libswresample-dev libswscale-dev libpipewire-0.3-dev libasound2-dev libclang-dev`. macOS: `brew install ffmpeg pkgconf`. Windows: LLVM, and `FFMPEG_DIR` set to a shared FFmpeg development build. `packaging/media-libs.sh` makes the static libraries the releases use. `agentbench play-check <file>` plays a file headless and prints what happened.
+
 Voice input and read aloud run in the inference-bench engine, which the server starts as a child
 process on the GPU with the most free memory (or `[speech] gpu = N` in `agentbench.toml`), and on
 the CPU when no card has room. Install it with
