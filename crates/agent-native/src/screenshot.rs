@@ -254,15 +254,13 @@ mod tests {
         assert_eq!((side(16), side(20)), (390, 844));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_long_tmpdir_is_skipped_for_a_short_one() {
         let root = tempfile::tempdir().unwrap();
         let long = root.path().join("x".repeat(80));
         std::fs::create_dir_all(&long).unwrap();
-        #[cfg(unix)]
         let short = tempfile::Builder::new().prefix("ab-").tempdir_in("/tmp").unwrap();
-        #[cfg(not(unix))]
-        let short = tempfile::tempdir().unwrap();
         let short_path = short.path().to_path_buf();
         if !fits(&short_path, socket_room()) {
             return;
