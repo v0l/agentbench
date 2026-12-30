@@ -178,6 +178,29 @@ pub mod scope {
         wrap_program("systemd-run", cmd, mb, slice)
     }
 
+    const NO_EXPAND: &str = "--expand-environment=no";
+
+    fn takes_no_expand(program: &str) -> bool {
+        static KNOWN: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+        let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, takes)) = known.iter().find(|(p, _)| p == program) {
+            return *takes;
+        }
+        let probe = std::process::Command::new(program)
+            .args([NO_EXPAND, "--version"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        match probe {
+            Ok(status) => {
+                known.push((program.to_string(), status.success()));
+                status.success()
+            }
+            Err(_) => false,
+        }
+    }
+
     pub(super) fn wrap_program(program: &str, cmd: Command, mb: Option<u64>, slice: Option<&str>) -> Command {
         let inner = cmd.as_std();
         let mut wrapped = match slice {
@@ -194,6 +217,9 @@ pub mod scope {
         };
         let unit = if TRACKING.load(std::sync::atomic::Ordering::SeqCst) > 0 { fresh_unit() } else { job_unit() };
         wrapped.arg(format!("{}{unit}", crate::kill_reason::UNIT_ARG));
+        if takes_no_expand(program) {
+            wrapped.arg(NO_EXPAND);
+        }
         if let Some(mb) = mb {
             wrapped.arg("-p").arg(format!("MemoryMax={mb}M")).args(["-p", "MemorySwapMax=0"]);
         }
@@ -582,7 +608,7 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nn=$(cat {c})\necho $((n+1)) > {c}\nif [ \"$n\" -lt {failures} ] && case \"$*\" in *--slice*) true;; *) false;; esac; then echo \"{message}\" >&2; exit 1; fi\nwhile [ \"$1\" != -- ]; do shift; done; shift\nexec \"$@\"\n",
+                "#!/bin/sh\ncase \"$*\" in *--version) exit 0;; esac\nn=$(cat {c})\necho $((n+1)) > {c}\nif [ \"$n\" -lt {failures} ] && case \"$*\" in *--slice*) true;; *) false;; esac; then echo \"{message}\" >&2; exit 1; fi\nwhile [ \"$1\" != -- ]; do shift; done; shift\nexec \"$@\"\n",
                 c = counter.display()
             ),
         )
@@ -625,6 +651,44 @@ mod tests {
 
     fn starts(dir: &Path) -> String {
         std::fs::read_to_string(dir.join("count")).unwrap().trim().to_string()
+    }
+
+    fn fake_systemd_run_of_a_version(dir: &Path, knows_the_flag: bool) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("systemd-run");
+        let flag = if knows_the_flag { "expand=no" } else { "echo \"unrecognized option\" >&2; exit 1" };
+        let expands = if knows_the_flag { "yes" } else { "no" };
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nexpand={expands}\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do case \"$1\" in --expand-environment=no) {flag};; --version) exit 0;; esac; shift; done\nshift\nif [ $expand = yes ]; then echo \"expanded the command line\" >&2; exit 1; fi\nexec \"$@\"\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script.display().to_string()
+    }
+
+    const DOLLARS: &str = r#"f=one.txt; echo "${f%%[!a-z]*} $f $$x" | sed "s/[0-9]*x$/pid/""#;
+
+    #[tokio::test]
+    async fn a_scope_never_expands_dollars_in_the_command() {
+        for knows_the_flag in [true, false] {
+            for slice in [None, Some("agentbench-workers-t4364.slice")] {
+                let dir = tempfile::tempdir().unwrap();
+                let program = fake_systemd_run_of_a_version(dir.path(), knows_the_flag);
+                let (code, out, err) = run_wrapped(&program, slice, DOLLARS).await;
+                assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "one one.txt pid\n", ""), "knows_the_flag={knows_the_flag} slice={slice:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_hosts_systemd_run_leaves_dollars_in_the_command_alone() {
+        if !scope::available() {
+            return;
+        }
+        let _units = scope::tracked_units();
+        let (code, out, err) = run_wrapped("systemd-run", None, DOLLARS).await;
+        assert_eq!((code, out.as_str()), (Some(0), "one one.txt pid\n"), "{err}");
     }
 
     #[tokio::test]
