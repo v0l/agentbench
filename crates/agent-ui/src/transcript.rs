@@ -991,7 +991,7 @@ pub fn tool_row(
         }
         let report = chain.as_ref().map_or(output, |c| c.report);
         let commanded = agent_call::runs_commands(name);
-        let report = report.map(|r| if commanded { agent_call::plain(r).into() } else { Cow::Borrowed(r) });
+        let report = report.map(|r| if commanded { agent_call::plain(r) } else { Cow::Borrowed(r) });
         let report = report.as_deref();
         if !open {
             if let Some(out) = report.filter(|o| !o.trim().is_empty() && (chain.is_some() || tail.is_none())) {

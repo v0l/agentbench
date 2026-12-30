@@ -276,7 +276,7 @@ fn tool_lines(
     let tail = agent_call::command_tail(name, input, output.as_deref(), live).filter(|_| output.is_none() || !expanded);
     let replaced = tail.is_some() && chain.is_none();
     if let Some(out) = report.filter(|o| (expanded || error) && !replaced && !o.trim().is_empty()) {
-        let out = if agent_call::runs_commands(name) { agent_call::plain(out) } else { out.to_string() };
+        let out = if agent_call::runs_commands(name) { agent_call::plain(out) } else { out.into() };
         rows.extend(indented(out.trim_end(), style, width, max));
     }
     if replaced && let Some(t) = &tail {

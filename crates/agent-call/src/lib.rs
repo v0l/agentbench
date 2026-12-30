@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::borrow::Cow;
 
 pub const PATH: [&str; 4] = ["path", "file_path", "filePath", "file"];
 pub const OLD: [&str; 5] = ["old", "oldText", "old_text", "old_string", "old_str"];
@@ -66,21 +67,29 @@ pub fn runs_commands(name: &str) -> bool {
     matches!(name, "bash" | "Bash" | "bash_output" | "BashOutput")
 }
 
-pub fn plain(text: &str) -> String {
-    let lines: Vec<String> = text
-        .split('\n')
-        .map(|line| {
-            let shown = line.rsplit('\r').find(|part| !part.is_empty()).unwrap_or_default();
-            strip_ansi_escapes::strip_str(shown.replace('\t', "    "))
-        })
-        .collect();
-    lines.join("\n")
+pub fn plain(text: &str) -> Cow<'_, str> {
+    if !text.contains(['\u{1b}', '\r', '\t']) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(text.split('\n').map(plain_line).collect::<Vec<_>>().join("\n"))
+}
+
+fn plain_line(line: &str) -> String {
+    let shown = line.rsplit('\r').find(|part| !part.is_empty()).unwrap_or_default();
+    strip_ansi_escapes::strip_str(shown.replace('\t', "    "))
 }
 
 pub fn tail(text: &str) -> String {
-    let text = plain(text);
-    let lines: Vec<&str> = text.trim_end().lines().collect();
-    let shown: Vec<String> = lines[lines.len().saturating_sub(TAIL_LINES)..].iter().map(|l| cut(l)).collect();
+    let mut shown: Vec<String> = text
+        .rsplit('\n')
+        .filter_map(|line| {
+            let line = plain_line(line);
+            let line = line.trim_end();
+            (!line.is_empty()).then(|| cut(line))
+        })
+        .take(TAIL_LINES)
+        .collect();
+    shown.reverse();
     shown.join("\n")
 }
 
