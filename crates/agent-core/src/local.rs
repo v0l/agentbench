@@ -351,13 +351,16 @@ mod tests {
     #[test]
     fn a_path_with_a_variable_resolves_from_the_process_env_not_a_literal_folder() {
         let rig = rig("var");
-        let home = std::env::var("HOME").expect("HOME is set in tests");
+        let home = std::env::var("HOME").ok();
         let name = format!("agentbench-lib-var-{}.sh", std::process::id());
         let out = call(&rig, "write_file", json!({ "path": format!("$HOME/{name}"), "content": "echo hi\n" }));
         let e = out.unwrap_err();
-        assert!(e.contains(&format!("{home}/{name}")), "should expand $HOME, got {e}");
+        let want = home.as_ref().map_or_else(|| "not set".to_string(), |home| format!("{home}/{name}"));
+        assert!(e.contains(&want), "should expand $HOME or say it is unset, got {e}");
         assert!(!rig.ws.root().join("$HOME").exists(), "a literal folder was made");
-        assert!(!std::path::Path::new(&home).join("$HOME").exists(), "a literal folder was made");
+        if let Some(home) = &home {
+            assert!(!std::path::Path::new(home).join("$HOME").exists(), "a literal folder was made");
+        }
         let tmp_before = std::env::var_os("TMPDIR");
         if tmp_before.is_none() {
             let e = call(&rig, "write_file", json!({ "path": "$TMPDIR/x", "content": "x" })).unwrap_err();

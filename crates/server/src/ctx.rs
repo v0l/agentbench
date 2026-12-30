@@ -418,7 +418,7 @@ pub fn replay_text(r: &Replay) -> String {
 
 pub fn bytes_per_token(messages: &[Value], context_tokens: u64) -> Option<f64> {
     let bytes: usize = messages.iter().map(|m| serde_json::to_string(m).map(|s| s.len()).unwrap_or(0)).sum();
-    (context_tokens > 0 && bytes > 0).then(|| bytes as f64 / context_tokens as f64)
+    (context_tokens > 0 && bytes > 0).then_some(bytes as f64 / context_tokens as f64)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

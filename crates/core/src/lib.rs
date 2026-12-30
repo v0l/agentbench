@@ -1502,13 +1502,13 @@ impl Usage {
     /// How full the context is, 0.0 to 1.0 and a little beyond when it has overflowed.
     /// None until both the size and the window are known.
     pub fn fill(&self) -> Option<f64> {
-        (self.context > 0 && self.window > 0).then(|| self.context as f64 / self.window as f64)
+        (self.context > 0 && self.window > 0).then_some(self.context as f64 / self.window as f64)
     }
 
     /// The share of the input that came from the prompt cache, 0.0 to 1.0.
     pub fn cache_hit(&self) -> Option<f64> {
         let all = self.input_tokens + self.cache_read_tokens;
-        (all > 0 && self.cache_read_tokens > 0).then(|| self.cache_read_tokens as f64 / all as f64)
+        (all > 0 && self.cache_read_tokens > 0).then_some(self.cache_read_tokens as f64 / all as f64)
     }
 
     /// Whether the context has reached `percent` of the window. Never when `percent` is 0

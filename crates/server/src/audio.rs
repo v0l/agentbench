@@ -78,7 +78,7 @@ pub fn heard(v: &Value) -> Heard {
     Heard {
         text: v["text"].as_str().unwrap_or_default().trim().to_string(),
         no_speech: no_speech.map(|p| p as f32),
-        avg_logprob: (n > 0).then(|| (sum / n as f64) as f32),
+        avg_logprob: (n > 0).then_some((sum / n as f64) as f32),
     }
 }
 
