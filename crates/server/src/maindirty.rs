@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::path::{Component, Path};
 
 const OWNER_RECENT_MS: i64 = 30 * 60_000;
-const STATUS_LINES: usize = 30;
+pub(crate) const STATUS_LINES: usize = 30;
 const GENERATED: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "kgs", "lock", "log"];
 const GENERATED_DIRS: [&str; 3] = ["target/", "node_modules/", "dist/"];
 

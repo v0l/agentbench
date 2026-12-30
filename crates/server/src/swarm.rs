@@ -327,7 +327,8 @@ pub(crate) fn merge(api: &StoreApi, me: &Session, args: &Value) -> Result<Value,
     }
     let at = Path::new(&from.path);
     if crate::git::is_dirty(at)? {
-        return Err(format!("session {} has uncommitted changes in {}; send_message it to commit them first", child.id, from.path));
+        let files = crate::git::dirty_files(at, crate::maindirty::STATUS_LINES).join(", ");
+        return Err(format!("session {} has uncommitted changes in {} ({files}); send_message it to commit them first", child.id, from.path));
     }
     let branch = crate::git::current_branch(at).ok_or_else(|| format!("{} has no branch checked out", from.path))?;
     if let Some(files) = merge_into(&runner, &project, &into, &from, &branch)? {
@@ -751,7 +752,7 @@ mod tests {
         assert_eq!(all["children"].as_array().unwrap().len(), 3, "{all}");
     }
 
-    const WRITES: &str = r#"p=$(cat); case "$p" in one*|two*|three*) f=${p%%[!a-z]*}; echo "$f" > "$f.txt"; git add "$f.txt"; git commit -qm "$f";; esac; echo '{"text":"done"}'"#;
+    const WRITES: &str = r#"set -e; p=$(cat); case "$p" in one*|two*|three*) f=${p%%[!a-z]*}; echo "$f" > "$f.txt"; git add "$f.txt"; git commit -qm "$f";; esac; echo '{"text":"done"}'"#;
 
     #[tokio::test]
     async fn a_parent_splits_into_three_merges_them_and_leaves_no_session_behind() {
@@ -763,7 +764,9 @@ mod tests {
         let repo = r._dir.path().join("demo");
         for (id, name) in ids(&out).into_iter().zip(["one", "two", "three"]) {
             let tree = r.tree(id);
-            let got = r.call("merge_child", json!({"id": id.to_string()})).unwrap();
+            let got = r
+                .call("merge_child", json!({"id": id.to_string()}))
+                .unwrap_or_else(|e| panic!("{e}\n{:#?}", r.store.messages(id, 0)));
             assert_eq!((got["merged"].clone(), got["branch_deleted"].clone()), (json!(true), json!(true)), "{got}");
             assert!(Path::new(&main.path).join(format!("{name}.txt")).is_file());
             assert!(!Path::new(&tree.path).exists(), "{}", tree.path);
@@ -773,6 +776,16 @@ mod tests {
         assert_eq!(r.store.sessions().unwrap().len(), 1);
         assert_eq!(r.store.worktrees(Some(r.parent.project_id)).unwrap().len(), 2);
         assert!(crate::ledger::open_children(&r.store, r.parent.id).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_child_with_uncommitted_changes_is_refused_and_the_files_are_named() {
+        let r = rig(r#"p=$(cat); case "$p" in messy*) echo x > loose.txt; echo y >> parent.txt;; esac; echo '{"text":"done"}'"#);
+        let out = r.call("start_children", json!({"children": [{"prompt": "messy"}]})).unwrap();
+        r.settled().await;
+        let err = r.call("merge_child", json!({"id": ids(&out)[0].to_string()})).unwrap_err();
+        assert!(err.contains("?? loose.txt") && err.contains("M parent.txt"), "{err}");
+        assert!(r.store.session(ids(&out)[0]).is_ok());
     }
 
     #[tokio::test]
