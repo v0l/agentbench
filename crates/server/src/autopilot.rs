@@ -3260,7 +3260,8 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     if crate::git::is_dirty(Path::new(&tree.path)).unwrap_or(false) {
         return Err(Unshipped::WorktreeDirty(format!("{branch} has uncommitted changes")));
     }
-    let opens_pr = project.tracker.is_github() && project.merge_mode == agentbench_core::MergeMode::Pr;
+    let opens_pr = project.tracker.is_github()
+        && (project.merge_mode == agentbench_core::MergeMode::Pr || project.open_pull_requests == agentbench_core::OpenPullRequests::Always);
     if !opens_pr && let Some(why) = crate::github::watch::held(store, project.id, session.issue_id) {
         return Err(Unshipped::MainRed(why));
     }
