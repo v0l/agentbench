@@ -395,9 +395,9 @@ mod tests {
         let title = "V4.1 Flash decode: raise the expert hit rate on fresh text, or compute the missed experts on the CPU";
         let body = "Measured in #4471 at tp=2, 512k context: 18.7 ms of a 45 ms step is one rank waiting.\n\nDone: fresh text decode within 20% of the repeated prompt figure, same tokens.";
         let got = derive(title, body, &[], "inference-bench", Some(&set));
-        assert!(got.iter().any(|g| g == GPU), "{got:?}");
-        let i9 = agentbench_core::nodes::Node { name: "i9".into(), caps: vec![GH_AUTH.into()], ..Default::default() };
-        assert!(node_refusal(&i9, &got).unwrap().contains("lacks gpu"));
+        assert_eq!(got, [GPU_NVIDIA, GH_AUTH]);
+        let i9 = agentbench_core::nodes::Node { name: "i9".into(), caps: vec![GH_AUTH.into(), GPU.into(), "gpu:intel".into()], ..Default::default() };
+        assert!(node_refusal(&i9, &got).unwrap().contains("lacks gpu:nvidia"));
     }
 
     #[test]
