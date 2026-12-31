@@ -12,6 +12,7 @@ pub mod outbox;
 pub mod outside;
 pub mod ready;
 pub mod review;
+pub mod safety;
 pub mod sandbox;
 pub mod ship;
 pub mod sync;

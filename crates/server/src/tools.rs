@@ -1925,7 +1925,7 @@ impl Api for StoreApi {
                 let kind = text(args, "kind").unwrap_or_default();
                 let body = text(args, "text").unwrap_or_default();
                 let mut params = serde_json::Map::new();
-                for key in ["label", "login", "state", "reason", "event", "comments", "remove"] {
+                for key in ["label", "login", "state", "reason", "event", "comments", "remove", "sha", "change"] {
                     if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
                         params.insert(key.into(), v.clone());
                     }
@@ -1933,6 +1933,15 @@ impl Api for StoreApi {
                 let by = if sup { "supervisor".to_string() } else { format!("session {session}") };
                 let trusted = !self.on_untrusted_issue(&me)
                     && !s.target_trust(project, number).map_err(|e| e.0)?.is_untrusted();
+                let reviewed = (kind == "review" && params.get("event").is_some_and(|e| e == "approve" || e == "request_changes"))
+                    .then(|| s.pull_request(project, number).ok().flatten())
+                    .flatten()
+                    .filter(|pr| pr.state == "open" && (sup || (!pr.by_agentbench && !self.on_untrusted_issue(&me))));
+                if let Some(pr) = reviewed {
+                    let row = crate::github::review::file_manual(s, &pr, &by, &body, &Value::Object(params))?;
+                    let status = s.outbox_item(row).map_err(|e| e.0)?.status;
+                    return Ok(json!({ "outbox": row, "status": status }));
+                }
                 let ask = crate::github::outbox::Ask {
                     project,
                     kind,
@@ -3700,6 +3709,42 @@ mod tests {
         assert_eq!((row.asked_by.as_str(), row.text.as_str(), row.status.as_str()), (&format!("session {}", b.worker)[..], "hello", "proposed"));
         let leak = b.api.call("github_post", &json!({"kind": "comment", "number": 7, "text": "key sk-abcdefghijklmnopqrstuv123456"}), b.worker);
         assert!(leak.unwrap_err().contains("secret"));
+    }
+
+    #[test]
+    fn a_session_review_of_an_outside_pull_request_becomes_its_review_row() {
+        let b = boss();
+        let patch = ProjectPatch {
+            tracker: Some(agentbench_core::Tracker::Github { repo: "o/r".into() }),
+            automation: Some(Some(agentbench_core::Automation::Ship)),
+            ..Default::default()
+        };
+        b.s.update_project(b.project, &patch).unwrap();
+        let pr = crate::store::MirrorPr {
+            number: 7,
+            title: "t".into(),
+            body: String::new(),
+            author: "stranger".into(),
+            association: String::new(),
+            head_ref: "x".into(),
+            base_ref: "main".into(),
+            head_sha: "abc".into(),
+            state: "open".into(),
+            draft: false,
+            url: String::new(),
+            created_at: 1,
+            updated_at: 1,
+            trust: agentbench_core::Trust::Untrusted,
+        };
+        b.s.mirror_pr(b.project, &pr).unwrap();
+        let check = agentbench_core::PrCheck { status: "completed".into(), conclusion: Some("success".into()), ..Default::default() };
+        b.s.set_pr_checks(b.project, 7, "abc", &[check]).unwrap();
+        let review = |sha: &str| b.api.call("github_post", &json!({"kind": "review", "number": 7, "event": "approve", "text": "Read it all.", "sha": sha}), b.worker);
+        assert!(review("old").is_err());
+        let filed = review("abc").unwrap();
+        let pr = b.s.pull_request(b.project, 7).unwrap().unwrap();
+        assert_eq!((pr.review_row, pr.review_verdict.as_deref()), (filed["outbox"].as_i64(), Some("approve")));
+        assert_eq!(filed["status"], "approved", "released like the automatic review");
     }
 
     #[test]

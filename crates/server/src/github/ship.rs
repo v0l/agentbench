@@ -1,19 +1,71 @@
-use super::{merge, outbox};
+use super::{merge, outbox, safety};
 use crate::store::{OutboxItem, Store};
 use agentbench_core::{Automation, Entry, Id, PostMode, PullRequest, Question, SessionId};
 use serde_json::{Value, json};
 
 pub const ASK_PREFIX: &str = "ghpr-";
 pub const ASKQ_PREFIX: &str = "ghpq-";
+pub const CI_PREFIX: &str = "ghci-";
 pub const MERGE: &str = "Merge";
 pub const LEAVE: &str = "Leave it open";
 pub const RETRY: &str = "Review again";
+pub const RUN_CI: &str = "Run CI";
 const APPROVER: &str = "ship";
-const REVIEWER: &str = "reviewer";
+pub(super) const REVIEWER: &str = "reviewer";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Card {
+    Merge,
+    Review,
+    Ci,
+}
+
+impl Card {
+    const ALL: [Card; 3] = [Card::Merge, Card::Review, Card::Ci];
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Card::Merge => ASK_PREFIX,
+            Card::Review => ASKQ_PREFIX,
+            Card::Ci => CI_PREFIX,
+        }
+    }
+
+    fn key(self, project: Id, number: i64) -> String {
+        let name = match self {
+            Card::Merge => "ask",
+            Card::Review => "askq",
+            Card::Ci => "askci",
+        };
+        format!("gh_pr_{name}_{project}_{number}")
+    }
+
+    fn yes(self) -> &'static str {
+        match self {
+            Card::Merge => MERGE,
+            Card::Review => RETRY,
+            Card::Ci => RUN_CI,
+        }
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Card::Merge => "whether to merge",
+            Card::Review => "about the review of",
+            Card::Ci => "whether to run CI for",
+        }
+    }
+}
+
+pub fn is_card(question: &str) -> bool {
+    Card::ALL.iter().any(|c| question.starts_with(c.prefix()))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Draft,
+    WaitingCi,
+    CiHeld,
     WaitingReview,
     ReviewFailed,
     WaitingPost,
@@ -30,6 +82,8 @@ impl Stage {
     pub fn as_str(self) -> &'static str {
         match self {
             Stage::Draft => "draft",
+            Stage::WaitingCi => "waiting for CI",
+            Stage::CiHeld => "CI not approved: waiting for you",
             Stage::WaitingReview => "waiting for review",
             Stage::ReviewFailed => "review failed",
             Stage::WaitingPost => "review waiting to be posted",
@@ -52,6 +106,7 @@ struct Asked {
     message: Id,
     text: String,
     answer: Option<String>,
+    round: i64,
 }
 
 pub fn ships(store: &Store, project: Id) -> bool {
@@ -78,17 +133,13 @@ fn releasable(store: &Store, row: &OutboxItem) -> bool {
     row.status == "proposed" && since(store, row.project_id).is_some_and(|at| row.created_at >= at)
 }
 
-fn key(project: Id, number: i64) -> String {
-    format!("gh_pr_ask_{project}_{number}")
+fn asked(store: &Store, card: Card, project: Id, number: i64) -> Option<Asked> {
+    store.setting(&card.key(project, number)).ok().flatten().and_then(|v| serde_json::from_str(&v).ok())
 }
 
-fn asked(store: &Store, project: Id, number: i64) -> Option<Asked> {
-    store.setting(&key(project, number)).ok().flatten().and_then(|v| serde_json::from_str(&v).ok())
-}
-
-fn save(store: &Store, project: Id, number: i64, a: &Asked) {
-    if let Err(e) = store.set_setting(&key(project, number), &serde_json::to_string(a).unwrap_or_default()) {
-        tracing::warn!("could not record the merge question of pull request #{number}: {}", e.0);
+fn save(store: &Store, card: Card, project: Id, number: i64, a: &Asked) {
+    if let Err(e) = store.set_setting(&card.key(project, number), &serde_json::to_string(a).unwrap_or_default()) {
+        tracing::warn!("could not record the question {} pull request #{number}: {}", card.about(), e.0);
     }
 }
 
@@ -106,9 +157,17 @@ pub fn stage(store: &Store, pr: &PullRequest) -> Stage {
         return Stage::Draft;
     }
     if super::review::due(pr) {
+        if let Some(read) = safety::read_of(store, pr).filter(|_| safety::active(store, pr.project_id)) {
+            if read.held() {
+                return Stage::CiHeld;
+            }
+            if read.waiting_for_ci() {
+                return Stage::WaitingCi;
+            }
+        }
         return if pr.review_error.is_some() { Stage::ReviewFailed } else { Stage::WaitingReview };
     }
-    if asked(store, pr.project_id, pr.number).is_some_and(|a| a.head == pr.head_sha && a.answer.is_none()) {
+    if asked(store, Card::Merge, pr.project_id, pr.number).is_some_and(|a| a.head == pr.head_sha && a.answer.is_none()) {
         return Stage::MergeAsked;
     }
     match review_row(store, pr) {
@@ -138,9 +197,13 @@ pub fn listed(store: &Store, project: Id) -> crate::store::Result<Vec<Value>> {
         .collect())
 }
 
+fn reviews_head(store: &Store, item: &OutboxItem) -> bool {
+    item.kind == "review" && store.pull_request(item.project_id, item.number).ok().flatten().is_some_and(|pr| pr.review_row == Some(item.id))
+}
+
 pub fn release(store: &Store, row: Id) {
     let Ok(item) = store.outbox_item(row) else { return };
-    if item.asked_by != REVIEWER || item.kind != "review" || !releasable(store, &item) {
+    if !reviews_head(store, &item) || !releasable(store, &item) {
         return;
     }
     if let Err(e) = outbox::approve(store, row, None, APPROVER) {
@@ -153,44 +216,56 @@ fn release_waiting(store: &Store, pr: &PullRequest) {
     release(store, row.id);
 }
 
-fn close(store: &Store, pr: &PullRequest, mut a: Asked, why: &str) {
+fn close(store: &Store, card: Card, pr: &PullRequest, mut a: Asked, why: &str) {
     a.answer = Some(why.to_string());
-    let entry = card(pr, &a);
-    if let Err(e) = store.update_message(a.message, &entry) {
-        tracing::warn!("could not close the merge question of pull request #{}: {}", pr.number, e.0);
+    if let Err(e) = store.update_message(a.message, &entry(card, pr, &a)) {
+        tracing::warn!("could not close the question {} pull request #{}: {}", card.about(), pr.number, e.0);
     }
-    save(store, pr.project_id, pr.number, &a);
+    save(store, card, pr.project_id, pr.number, &a);
 }
 
-fn closeq(store: &Store, pr: &PullRequest, mut a: Asked, why: &str) {
-    a.answer = Some(why.to_string());
-    let entry = cardq(pr, &a);
-    if let Err(e) = store.update_message(a.message, &entry) {
-        tracing::warn!("could not close the review question of pull request #{}: {}", pr.number, e.0);
+pub fn settle(store: &Store, pr: &PullRequest, card: Card, why: &str) {
+    if let Some(a) = asked(store, card, pr.project_id, pr.number).filter(|a| a.answer.is_none()) {
+        close(store, card, pr, a, why);
     }
-    saveq(store, pr.project_id, pr.number, &a);
 }
 
-fn card(pr: &PullRequest, a: &Asked) -> Entry {
+fn question_id(card: Card, pr: &PullRequest, a: &Asked) -> String {
+    let id = format!("{}{}-{}-{}", card.prefix(), pr.project_id, pr.number, a.head);
+    if a.round == 0 { id } else { format!("{id}-{}", a.round) }
+}
+
+fn entry(card: Card, pr: &PullRequest, a: &Asked) -> Entry {
     Entry::Question {
-        id: format!("{ASK_PREFIX}{}-{}-{}", pr.project_id, pr.number, a.head),
-        question: Question { text: a.text.clone(), options: vec![MERGE.into(), LEAVE.into()], ..Default::default() },
+        id: question_id(card, pr, a),
+        question: Question { text: a.text.clone(), options: vec![card.yes().into(), LEAVE.into()], ..Default::default() },
         answer: a.answer.clone(),
     }
 }
 
-fn keyq(project: Id, number: i64) -> String {
-    format!("gh_pr_askq_{project}_{number}")
-}
-
-fn askedq(store: &Store, project: Id, number: i64) -> Option<Asked> {
-    store.setting(&keyq(project, number)).ok().flatten().and_then(|v| serde_json::from_str(&v).ok())
-}
-
-fn saveq(store: &Store, project: Id, number: i64, a: &Asked) {
-    if let Err(e) = store.set_setting(&keyq(project, number), &serde_json::to_string(a).unwrap_or_default()) {
-        tracing::warn!("could not record the review question of pull request #{number}: {}", e.0);
+fn ask(store: &Store, card: Card, pr: &PullRequest, session: SessionId, round: i64, text: String) -> bool {
+    if asked(store, card, pr.project_id, pr.number).is_some_and(|a| a.head == pr.head_sha && a.round == round) {
+        return false;
     }
+    settle(store, pr, card, "asked again below");
+    let mut a = Asked { head: pr.head_sha.clone(), session: Some(session), text, round, ..Default::default() };
+    match store.add_message(session, &entry(card, pr, &a)) {
+        Ok(m) => {
+            a.message = m.id;
+            save(store, card, pr.project_id, pr.number, &a);
+            tracing::info!("asked the user {} pull request #{} of project {}", card.about(), pr.number, pr.project_id);
+            true
+        }
+        Err(e) => {
+            tracing::warn!("could not ask {} pull request #{}: {}", card.about(), pr.number, e.0);
+            false
+        }
+    }
+}
+
+pub(super) fn reviewed_without_ci(store: &Store, pr: &PullRequest) -> bool {
+    let left = asked(store, Card::Review, pr.project_id, pr.number).is_some_and(|a| a.head == pr.head_sha && a.answer.as_deref() == Some(LEAVE));
+    !left && pr.reviewed_sha.as_deref() == Some(pr.head_sha.as_str()) && stage(store, pr) == Stage::NotApproved
 }
 
 fn blocked(store: &Store, pr: &PullRequest) -> Option<String> {
@@ -220,14 +295,6 @@ fn blocked(store: &Store, pr: &PullRequest) -> Option<String> {
     })
 }
 
-fn cardq(pr: &PullRequest, a: &Asked) -> Entry {
-    Entry::Question {
-        id: format!("{ASKQ_PREFIX}{}-{}-{}", pr.project_id, pr.number, a.head),
-        question: Question { text: a.text.clone(), options: vec![RETRY.into(), LEAVE.into()], ..Default::default() },
-        answer: a.answer.clone(),
-    }
-}
-
 fn merge_question(store: &Store, pr: &PullRequest) -> Option<String> {
     let row = review_row(store, pr).filter(|r| r.status == "done")?;
     let payload: Value = serde_json::from_str(&row.payload).ok()?;
@@ -249,53 +316,29 @@ pub fn tick(store: &Store, supervisor: Option<SessionId>) -> usize {
     for p in store.projects().unwrap_or_default().into_iter().filter(|p| p.tracker.is_github()) {
         let ship = ships(store, p.id) && p.post_mode != PostMode::Off;
         for pr in store.pull_requests(p.id).unwrap_or_default() {
-            let old = asked(store, p.id, pr.number);
-            if let Some(a) = old.clone().filter(|a| a.answer.is_none()) {
+            for card in Card::ALL {
                 if pr.state != "open" {
-                    close(store, &pr, a, &format!("the pull request is {}", pr.state));
-                } else if a.head != pr.head_sha {
-                    close(store, &pr, a, "a new commit was pushed");
+                    settle(store, &pr, card, &format!("the pull request is {}", pr.state));
+                } else if asked(store, card, p.id, pr.number).is_some_and(|a| a.head != pr.head_sha) {
+                    settle(store, &pr, card, "a new commit was pushed");
                 }
             }
-            let oldq = askedq(store, p.id, pr.number);
-            if let Some(a) = oldq.clone().filter(|a| a.answer.is_none()) {
-                if pr.state != "open" {
-                    closeq(store, &pr, a, &format!("the pull request is {}", pr.state));
-                } else if a.head != pr.head_sha {
-                    closeq(store, &pr, a, "a new commit was pushed");
-                }
+            if !ship || pr.state != "open" || pr.draft {
+                continue;
             }
-            if !ship || pr.state != "open" || pr.draft || super::review::due(&pr) {
+            if super::review::due(&pr) {
+                if let (Some(session), Some((round, text))) = (supervisor, safety::question(store, &pr)) {
+                    raised += usize::from(ask(store, Card::Ci, &pr, session, round, text));
+                }
                 continue;
             }
             release_waiting(store, &pr);
-            if !oldq.is_some_and(|a| a.head == pr.head_sha)
-                && let (Some(session), Some(text)) = (supervisor, blocked(store, &pr))
-            {
-                let mut a = Asked { head: pr.head_sha.clone(), session: Some(session), text, ..Default::default() };
-                match store.add_message(session, &cardq(&pr, &a)) {
-                    Ok(m) => {
-                        a.message = m.id;
-                        saveq(store, p.id, pr.number, &a);
-                        tracing::info!("asked the user about the review of pull request #{} of project {}", pr.number, p.id);
-                        raised += 1;
-                    }
-                    Err(e) => tracing::warn!("could not ask about the review of pull request #{}: {}", pr.number, e.0),
-                }
+            let Some(session) = supervisor else { continue };
+            if let Some(text) = blocked(store, &pr) {
+                raised += usize::from(ask(store, Card::Review, &pr, session, pr.review_asked, text));
             }
-            if old.is_some_and(|a| a.head == pr.head_sha) {
-                continue;
-            }
-            let (Some(session), Some(text)) = (supervisor, merge_question(store, &pr)) else { continue };
-            let mut a = Asked { head: pr.head_sha.clone(), session: Some(session), text, ..Default::default() };
-            match store.add_message(session, &card(&pr, &a)) {
-                Ok(m) => {
-                    a.message = m.id;
-                    save(store, p.id, pr.number, &a);
-                    tracing::info!("asked the user whether to merge pull request #{} of project {}", pr.number, p.id);
-                    raised += 1;
-                }
-                Err(e) => tracing::warn!("could not ask about merging pull request #{}: {}", pr.number, e.0),
+            if let Some(text) = merge_question(store, &pr) {
+                raised += usize::from(ask(store, Card::Merge, &pr, session, 0, text));
             }
         }
     }
@@ -335,51 +378,35 @@ pub fn pickup(store: &Store) -> usize {
 }
 
 pub fn answer(store: &Store, gh: &str, session: SessionId, question: &str, choice: &str) -> Result<(), String> {
-    if question.starts_with(ASKQ_PREFIX) {
-        return answerq(store, session, question, choice);
-    }
     let gone = || "that question is no longer waiting".to_string();
-    let mut parts = question.strip_prefix(ASK_PREFIX).ok_or_else(gone)?.splitn(3, '-');
+    let card = Card::ALL.into_iter().find(|c| question.starts_with(c.prefix())).ok_or_else(gone)?;
+    let mut parts = question[card.prefix().len()..].splitn(3, '-');
     let project: Id = parts.next().and_then(|v| v.parse().ok()).ok_or_else(gone)?;
     let number: i64 = parts.next().and_then(|v| v.parse().ok()).ok_or_else(gone)?;
-    let head = parts.next().ok_or_else(gone)?;
-    let a = asked(store, project, number)
-        .filter(|a| a.head == head && a.answer.is_none() && a.session == Some(session))
-        .ok_or_else(gone)?;
     let pr = store.pull_request(project, number).map_err(|e| e.0)?.ok_or_else(gone)?;
-    if choice != MERGE && choice != LEAVE {
-        return Err(format!("answer {MERGE} or {LEAVE}"));
+    let a = asked(store, card, project, number)
+        .filter(|a| a.answer.is_none() && a.session == Some(session) && question_id(card, &pr, a) == question)
+        .ok_or_else(gone)?;
+    if choice != card.yes() && choice != LEAVE {
+        return Err(format!("answer {} or {LEAVE}", card.yes()));
     }
-    if choice == MERGE {
-        if pr.head_sha != head {
+    if choice != LEAVE {
+        if pr.head_sha != a.head && card != Card::Review {
             return Err("a new commit was pushed; it is reviewed first".into());
         }
-        let row = pr.review_row.ok_or("the review row is missing")?;
-        store.outbox_set_approver(row, merge::OWNER).map_err(|e| e.0)?;
-        merge::merge(store, gh, project, number, merge::OWNER)
-            .inspect_err(|e| tracing::warn!("the user's merge of pull request #{number} of project {project} failed: {e}"))?;
+        match card {
+            Card::Merge => {
+                let row = pr.review_row.ok_or("the review row is missing")?;
+                store.outbox_set_approver(row, merge::OWNER).map_err(|e| e.0)?;
+                merge::merge(store, gh, project, number, merge::OWNER)
+                    .inspect_err(|e| tracing::warn!("the user's merge of pull request #{number} of project {project} failed: {e}"))?;
+            }
+            Card::Review => store.ask_pr_review(project, number).map_err(|e| e.0)?,
+            Card::Ci => safety::allow(store, gh, &pr)
+                .inspect_err(|e| tracing::warn!("the user's CI approval for pull request #{number} of project {project} failed: {e}"))?,
+        }
     }
-    close(store, &pr, a, choice);
-    Ok(())
-}
-
-fn answerq(store: &Store, session: SessionId, question: &str, choice: &str) -> Result<(), String> {
-    let gone = || "that question is no longer waiting".to_string();
-    let mut parts = question.strip_prefix(ASKQ_PREFIX).ok_or_else(gone)?.splitn(3, '-');
-    let project: Id = parts.next().and_then(|v| v.parse().ok()).ok_or_else(gone)?;
-    let number: i64 = parts.next().and_then(|v| v.parse().ok()).ok_or_else(gone)?;
-    let head = parts.next().ok_or_else(gone)?;
-    let a = askedq(store, project, number)
-        .filter(|a| a.head == head && a.answer.is_none() && a.session == Some(session))
-        .ok_or_else(gone)?;
-    let pr = store.pull_request(project, number).map_err(|e| e.0)?.ok_or_else(gone)?;
-    if choice != RETRY && choice != LEAVE {
-        return Err(format!("answer {RETRY} or {LEAVE}"));
-    }
-    if choice == RETRY {
-        store.ask_pr_review(project, number).map_err(|e| e.0)?;
-    }
-    closeq(store, &pr, a, choice);
+    close(store, card, &pr, a, choice);
     Ok(())
 }
 

@@ -668,6 +668,8 @@ fn agentbench_specs() -> Vec<Spec> {
                     "reason": json!({ "type": "string", "enum": ["completed", "not_planned"], "description": "For closing" }),
                     "event": json!({ "type": "string", "enum": ["comment", "approve", "request_changes"], "description": "For review" }),
                     "comments": json!({ "type": "array", "items": { "type": "object" }, "description": "For review: line comments, each {path, line, body}" }),
+                    "sha": string("For review: the head commit you read, needed to approve; refused when a newer one was pushed"),
+                    "change": string("For review: one sentence when it adds a feature or changes behaviour"),
                     "project": string("Supervisor chat only: the project by name or id"),
                 }),
                 &["kind", "number"],

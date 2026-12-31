@@ -304,7 +304,8 @@ fn already(store: &Store, gh: &str, repo: &str, item: &OutboxItem) -> Result<Opt
             continue;
         }
         if let Some(head) = head {
-            if s("commit_id") == head {
+            let our_comment = s("state") == "COMMENTED" && v.get("id").is_some_and(|id| ours.contains(&id.to_string()));
+            if s("commit_id") == head && !(our_comment && review_event(&params) != "comment") {
                 return Ok(Some("this account already reviewed that head".into()));
             }
             continue;

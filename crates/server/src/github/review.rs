@@ -122,7 +122,7 @@ pub(super) fn clip_tail(text: &str, max: usize) -> String {
     format!("...{}", &t[start..])
 }
 
-fn clip_head(text: &str, max: usize) -> String {
+pub(super) fn clip_head(text: &str, max: usize) -> String {
     let t = text.trim();
     if t.len() <= max {
         return t.to_string();
@@ -133,7 +133,7 @@ fn clip_head(text: &str, max: usize) -> String {
 static HUNK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@").unwrap());
 
 #[derive(serde::Deserialize, Debug)]
-struct Size {
+pub(super) struct Size {
     changed_files: usize,
     additions: usize,
     deletions: usize,
@@ -147,7 +147,7 @@ fn read_size(gh: &str, repo: &str, number: i64) -> Result<Size, String> {
     serde_json::from_str(&r.stdout).map_err(|e| format!("could not read the size of the diff: {e}"))
 }
 
-fn whole_diff(diff: &str, size: &Size) -> Result<(), String> {
+pub(super) fn whole_diff(diff: &str, size: &Size) -> Result<(), String> {
     let (mut files, mut added, mut deleted, mut in_hunk) = (0, 0, 0, false);
     for l in diff.lines() {
         if l.starts_with("diff --git ") {
@@ -329,6 +329,10 @@ fn run_checked_out(sandbox: &Sandbox, store: &Store, gh: &str, repo: &str, proje
     Ok(ran)
 }
 
+fn has_no_checks(main: &Path, pr: &PullRequest) -> bool {
+    workflow_commands(main).is_empty() && pr.checks.is_empty()
+}
+
 pub fn gather(store: &Store, gh: &str, project: Id, pr: &PullRequest) -> Result<Gathered, String> {
     let p = store.project(project).map_err(|e| e.0)?;
     let repo = super::project_repo(&p).ok_or("no GitHub repo for this project")?;
@@ -342,7 +346,7 @@ pub fn gather(store: &Store, gh: &str, project: Id, pr: &PullRequest) -> Result<
         diff: diff.stdout,
         rules: repo_rules(&main),
         checks_green: pr.checks_green(),
-        no_checks: workflow_commands(&main).is_empty() && pr.checks.is_empty(),
+        no_checks: has_no_checks(&main, pr),
         ..Default::default()
     };
     if !g.checks_green && !pr.head_sha.is_empty() {
@@ -565,7 +569,35 @@ fn why_not(pr: &PullRequest, g: &Gathered) -> String {
     }
 }
 
-pub fn propose(store: &Store, project: Id, pr: &PullRequest, review: &Review, g: &Gathered) -> Result<Id, String> {
+pub fn file_manual(store: &Store, pr: &PullRequest, by: &str, text: &str, params: &Value) -> Result<Id, String> {
+    if let Some(sha) = params.get("sha").and_then(Value::as_str).filter(|s| *s != pr.head_sha) {
+        return Err(format!("the review is of {sha}, but the head of #{} is {}; read the new head first", pr.number, pr.head_sha));
+    }
+    let main = PathBuf::from(store.project(pr.project_id).map_err(|e| e.0)?.path);
+    let ship = super::ship::ships(store, pr.project_id);
+    if ship && super::outbox::review_event(params) == "approve" && params.get("sha").is_none() {
+        return Err(format!("an approval needs `sha`, the head commit you read; the head of #{} is {}", pr.number, pr.head_sha));
+    }
+    let g = Gathered { checks_green: pr.checks_green(), no_checks: has_no_checks(&main, pr), ..Default::default() };
+    let mut verdict = super::outbox::review_event(params);
+    if verdict == "approve" && ship && !may_approve(pr, &g, ship) {
+        verdict = "comment";
+    }
+    let review = Review {
+        verdict: verdict.into(),
+        summary: text.into(),
+        comments: params.get("comments").and_then(Value::as_array).cloned().unwrap_or_default(),
+        merge: verdict == "approve",
+        change: params.get("change").and_then(Value::as_str).unwrap_or_default().into(),
+    };
+    let row = propose(store, pr.project_id, pr, &review, &g, by)?;
+    let line = format!("review of pull request #{} by {by} ({}) is outbox row {row}", pr.number, review.verdict);
+    tracing::info!("project {}: {line}", pr.project_id);
+    let _ = store.log_autopilot(Some(pr.project_id), pr.issue_id, &line);
+    Ok(row)
+}
+
+pub fn propose(store: &Store, project: Id, pr: &PullRequest, review: &Review, g: &Gathered, by: &str) -> Result<Id, String> {
     let mut text = review.summary.clone();
     if text.trim().is_empty() {
         text = "Reviewed, no problems found.".into();
@@ -604,7 +636,7 @@ pub fn propose(store: &Store, project: Id, pr: &PullRequest, review: &Review, g:
         number: pr.number,
         text,
         params,
-        asked_by: "reviewer".into(),
+        asked_by: by.into(),
         trusted: !pr.trust.is_untrusted(),
     };
     super::ship::since(store, project);
@@ -641,66 +673,98 @@ fn read_reply(reply: &Reply, diff: &str, may_approve: bool) -> Result<Review, &'
     })
 }
 
+pub(super) struct Asking<'a> {
+    pub store: &'a Store,
+    pub target: &'a Target,
+    pub pr: &'a PullRequest,
+    pub now: i64,
+    pub what: &'a str,
+    pub instructions: &'a str,
+}
+
+pub(super) async fn ask_parts<T>(
+    a: &Asking<'_>,
+    diff: &str,
+    prompt: impl Fn(&str, (usize, usize)) -> String,
+    read: impl Fn(&Reply) -> Result<T, &'static str>,
+) -> Result<Vec<T>, String> {
+    let (number, project, what, target) = (a.pr.number, a.pr.project_id, a.what, a.target);
+    let overhead = a.instructions.len() + prompt("", (2, 2)).len();
+    let limits = model_limits(&target.url, &target.key, &target.model).await;
+    let (part_size, reply_tokens) = budget(limits, overhead)?;
+    let parts = diff_parts(diff, part_size);
+    tracing::info!("{what} of pull request #{number} of project {project}: {} reports {limits:?}, so {} part(s) of at most {part_size} bytes with replies of {reply_tokens:?} tokens", target.model, parts.len());
+    let count_turn = || {
+        if a.pr.trust.is_untrusted() {
+            super::caps::count_turn(a.store, a.now);
+        }
+    };
+    let mut answers = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let of = (i + 1, parts.len());
+        if i > 0 {
+            count_turn();
+        }
+        let unread = |e: String| if of.1 > 1 { format!("part {} of {} of the diff was not reviewed, so nothing is posted: {e}", of.0, of.1) } else { e };
+        let text = prompt(part, of);
+        let mut attempt = 1;
+        answers.push(loop {
+            let reply = ask_reply(target, a.instructions, &text, reply_tokens, PATIENCE).await.map_err(unread)?;
+            match read(&reply) {
+                Ok(answer) => break answer,
+                Err(why) if attempt < REVIEW_ATTEMPTS => {
+                    tracing::warn!("{what} of pull request #{number} of project {project}: part {} of {}, try {attempt}: {why}", of.0, of.1);
+                    attempt += 1;
+                    count_turn();
+                }
+                Err(why) => return Err(unread(format!("the reviewer gave no usable {what}: {why}"))),
+            }
+        });
+    }
+    Ok(answers)
+}
+
+pub(super) fn afford(store: &Store, project: Id, pr: &PullRequest, now: i64) -> Result<(), String> {
+    if !pr.trust.is_untrusted() {
+        return Ok(());
+    }
+    if !super::caps::turns_left(store, now) {
+        let e = "the daily cap on turns for untrusted input is used up".to_string();
+        if pr.review_error.as_deref() != Some(e.as_str()) {
+            record_failure(store, project, pr, pr.review_failures, &e);
+        }
+        return Err(e);
+    }
+    super::caps::count_turn(store, now);
+    Ok(())
+}
+
+fn attempt_failed(store: &Store, project: Id, pr: &PullRequest, model: &str, error: &str) {
+    record_failure(store, project, pr, pr.review_failures + 1, error);
+    if let Err(e) = store.set_setting(&gave_up_key(project, pr.number), model) {
+        tracing::warn!("the failed review model of pull request #{} could not be kept: {}", pr.number, e.0);
+    }
+}
+
 pub async fn review_pr(store: &Store, gh: &str, target: &Target, project: Id, number: i64, now: i64) -> Result<Id, String> {
     let pr = store.pull_request(project, number).map_err(|e| e.0)?.ok_or(format!("no mirrored pull request #{number}"))?;
-    if pr.trust.is_untrusted() {
-        if !super::caps::turns_left(store, now) {
-            let e = "the daily cap on turns for untrusted input is used up".to_string();
-            if pr.review_error.as_deref() != Some(e.as_str()) {
-                record_failure(store, project, &pr, pr.review_failures, &e);
-            }
-            return Err(e);
-        }
-        super::caps::count_turn(store, now);
-    }
+    afford(store, project, &pr, now)?;
     let started = std::time::Instant::now();
     tracing::info!("review of pull request #{number} of project {project} at {} started", pr.head_sha);
     let (s, g, p) = (store.clone(), gh.to_string(), pr.clone());
     let result = async {
         let g = tokio::task::spawn_blocking(move || gather(&s, &g, project, &p)).await.map_err(|e| e.to_string())??;
-        let overhead = INSTRUCTIONS.len() + prompt(store, &pr, &g, "", (2, 2)).len();
-        let limits = model_limits(&target.url, &target.key, &target.model).await;
-        let (part_size, reply_tokens) = budget(limits, overhead)?;
-        let parts = diff_parts(&g.diff, part_size);
-        tracing::info!("review of pull request #{number} of project {project}: {} reports {limits:?}, so {} part(s) of at most {part_size} bytes with replies of {reply_tokens:?} tokens", target.model, parts.len());
-        let mut reviews = Vec::new();
-        for (i, part) in parts.iter().enumerate() {
-            let of = (i + 1, parts.len());
-            if i > 0 && pr.trust.is_untrusted() {
-                super::caps::count_turn(store, now);
-            }
-            let unread = |e: String| if of.1 > 1 { format!("part {} of {} of the diff was not reviewed, so nothing is posted: {e}", of.0, of.1) } else { e };
-            let text = prompt(store, &pr, &g, part, of);
-            let mut attempt = 1;
-            let review = loop {
-                let reply = ask_reply(target, INSTRUCTIONS, &text, reply_tokens, PATIENCE).await.map_err(unread)?;
-                match read_reply(&reply, &g.diff, may_approve(&pr, &g, super::ship::ships(store, project))) {
-                    Ok(review) => break review,
-                    Err(why) if attempt < REVIEW_ATTEMPTS => {
-                        tracing::warn!("review of pull request #{number} of project {project}: part {} of {}, try {attempt}: {why}", of.0, of.1);
-                        attempt += 1;
-                        if pr.trust.is_untrusted() {
-                            super::caps::count_turn(store, now);
-                        }
-                    }
-                    Err(why) => return Err(unread(format!("the reviewer gave no usable review: {why}"))),
-                }
-            };
-            reviews.push(review);
-        }
+        let asking = Asking { store, target, pr: &pr, now, what: "review", instructions: INSTRUCTIONS };
+        let approvable = may_approve(&pr, &g, super::ship::ships(store, project));
+        let reviews = ask_parts(&asking, &g.diff, |part, of| prompt(store, &pr, &g, part, of), |reply| read_reply(reply, &g.diff, approvable)).await?;
         let mut review = combine(reviews).ok_or("the reviewer gave no usable review")?;
         review.merge &= !g.ran.iter().flatten().any(|r| !r.ok && !r.environment_failure());
-        propose(store, project, &pr, &review, &g)
+        propose(store, project, &pr, &review, &g, super::ship::REVIEWER)
     }
     .await;
     match &result {
         Ok(row) => tracing::info!("review of pull request #{number} of project {project} is outbox row {row} after {:?}", started.elapsed()),
-        Err(e) => {
-            record_failure(store, project, &pr, pr.review_failures + 1, e);
-            if let Err(e) = store.set_setting(&gave_up_key(project, number), &target.model) {
-                tracing::warn!("the failed review model of pull request #{number} could not be kept: {}", e.0);
-            }
-        }
+        Err(e) => attempt_failed(store, project, &pr, &target.model, e),
     }
     result
 }
@@ -728,12 +792,16 @@ fn record_failure(store: &Store, project: Id, pr: &PullRequest, failures: u32, e
 pub async fn review_due(store: &Store, gh: &str, target: &Target, now: i64) -> usize {
     let mut done = 0;
     for p in store.projects().unwrap_or_default().into_iter().filter(|p| p.tracker.is_github()) {
-        for pr in store.pull_requests(p.id).unwrap_or_default() {
+        for mut pr in store.pull_requests(p.id).unwrap_or_default() {
             if done >= REVIEWS_PER_RUN {
                 return done;
             }
             if !due(&pr) {
-                continue;
+                if !super::safety::revive(store, gh, &pr).await {
+                    continue;
+                }
+                let Ok(Some(asked)) = store.pull_request(p.id, pr.number) else { continue };
+                pr = asked;
             }
             if pr.review_failures >= REVIEW_ATTEMPTS {
                 let tried = store.setting(&gave_up_key(p.id, pr.number)).ok().flatten();
@@ -741,6 +809,14 @@ pub async fn review_due(store: &Store, gh: &str, target: &Target, now: i64) -> u
                     continue;
                 }
                 tracing::info!("pull request #{} of project {} gave up on another model, so {} reviews it again", pr.number, p.id, target.model);
+            }
+            match super::safety::ready(store, gh, target, &pr, now).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    attempt_failed(store, p.id, &pr, &target.model, &e);
+                    continue;
+                }
             }
             if review_pr(store, gh, target, p.id, pr.number, now).await.is_ok() {
                 done += 1;
@@ -995,7 +1071,7 @@ mod tests {
         assert!(!may_approve(&pr, &g, false));
         assert!(prompt(&r.store, &pr, &g, DIFF, (1, 1)).contains("Not run: bubblewrap"));
         let review = Review { verdict: "comment".into(), summary: "Fine.".into(), comments: Vec::new(), merge: false, change: String::new() };
-        propose(&r.store, r.project, &pr, &review, &g).unwrap();
+        propose(&r.store, r.project, &pr, &review, &g, "reviewer").unwrap();
         assert!(r.reviews()[0].text.contains("No build or test was run: bubblewrap"), "{}", r.reviews()[0].text);
     }
 
