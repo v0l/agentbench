@@ -508,8 +508,7 @@ impl Run<'_> {
                     Err(_) => failing.push((test, false, text.clone())),
                 }
             }
-            let (starved, failing): (Vec<_>, Vec<_>) = failing.into_iter().partition(|(test, _, from)| gpu_starved(from, test));
-            let starved_names = starved.iter().map(|(t, ..)| t.to_string()).collect::<Vec<_>>().join(", ");
+            let (mut starved, failing): (Vec<_>, Vec<_>) = failing.into_iter().partition(|(test, _, from)| gpu_starved(from, test));
             let mut real = Vec::new();
             let mut said: Vec<(Failed, String)> = Vec::new();
             let all_unreachable = failing.iter().all(|(_, cut_off, _)| *cut_off);
@@ -517,7 +516,8 @@ impl Run<'_> {
             let old_before = ran.old.len();
             if !failing.is_empty() {
                 let tree = crate::git::TempTree::detached(self.main, self.base).inspect_err(|e| tracing::warn!("merge gate: no tree of {}: {e}", self.base));
-                for (test, _, from) in failing {
+                for (test, cut_off, from) in failing {
+                    let mut base_starved = None;
                     let there = tree.as_ref().is_ok_and(|t| {
                         let base = Run { dir: &t.path, ..*self };
                         let Ok((status, text)) = base.shell(&script(&test), &self.log.with_extension("base.log"), &env) else { return false };
@@ -525,8 +525,15 @@ impl Run<'_> {
                         if failed && unreachable(&text) {
                             base_unreachable.push(test.to_string());
                         }
+                        if failed && gpu_starved(&text, &test) {
+                            base_starved = Some(text);
+                        }
                         failed
                     });
+                    if let Some(text) = base_starved {
+                        starved.push((test, cut_off, text));
+                        continue;
+                    }
                     let list = if there { &mut ran.old } else { &mut real };
                     if !list.contains(&test.to_string()) {
                         list.push(test.to_string());
@@ -540,6 +547,10 @@ impl Run<'_> {
                 ran.old.truncate(old_before);
                 ran.setup_failed = Some(format!("the test database or service is unreachable, also on the default branch: {}\n{red}", base_unreachable.join(", ")));
                 return ran;
+            }
+            let starved_names = starved.iter().map(|(t, ..)| t.to_string()).collect::<Vec<_>>().join(", ");
+            if !starved.is_empty() {
+                ran.old.truncate(old_before);
             }
             if !real.is_empty() {
                 let mut why = format!("real, failed alone too: {}", real.join(", "));

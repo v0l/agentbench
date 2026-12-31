@@ -486,6 +486,22 @@ fn a_real_failure_beside_a_full_gpu_is_red_and_names_only_the_real_one() {
 }
 
 #[test]
+fn a_full_gpu_on_the_default_branch_neither_excuses_the_branch_nor_files_an_issue() {
+    let (full, silent) = (panicking("a::silent", "Core(Device(OutOfMemory))"), panicking("a::silent", "alpha test requires GPU"));
+    let cargo = fake_cargo(&silent, &format!("if [ -f b ]; then {silent}; else {full}; fi; false"));
+    let (gate, store, _) = gate_of(&format!("{cargo}cargo test"));
+    let Gate::SetupFailed(why) = gate else { panic!("{gate:?}") };
+    assert!(why.contains("a::silent"), "{why}");
+    assert!(store.issues().unwrap().is_empty());
+
+    let gpu = panicking("a::gpu", "Core(Device(Lost))");
+    let cargo = fake_cargo(&format!("{gpu}; {silent}"), &format!("case \"$*\" in *a::gpu*) {gpu};; *) {silent};; esac; false"));
+    let (gate, store, _) = gate_of(&format!("{cargo}cargo test"));
+    assert!(matches!(gate, Gate::SetupFailed(_)), "{gate:?}");
+    assert!(store.issues().unwrap().is_empty(), "a test that failed while the GPU was full is not filed as broken");
+}
+
+#[test]
 fn the_gate_tests_with_the_graphics_driver_ci_uses_unless_the_setup_says_otherwise() {
     let dir = tempfile::tempdir().unwrap();
     let (store, project, repo, _) = branch_to_merge(dir.path());
