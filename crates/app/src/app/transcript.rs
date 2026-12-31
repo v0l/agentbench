@@ -209,6 +209,7 @@ impl App {
         let one_question;
         let many: Vec<shared::Question>;
         let files: Vec<File>;
+        let seen: Vec<shared::Seen>;
         let rewound = m.rewound.as_deref();
         if rewound == Some(agentbench_core::REWOUND_HEAD) {
             let t = self.transcripts.entry(session).or_default();
@@ -228,8 +229,12 @@ impl App {
             }
             Entry::Assistant { text } => Item::Said { text },
             Entry::Thinking { text } => Item::Thinking { text },
-            Entry::Tool { name, input, output, error, live, .. } => {
-                Item::Tool { name, input, output: output.as_deref(), error: *error, summary: None, live: live.as_deref() }
+            Entry::Tool { name, input, output, error, live, media, .. } => {
+                seen = media
+                    .iter()
+                    .map(|m| shared::Seen { file: file(&m.file), opens: file(m.opens()), width: m.width, height: m.height })
+                    .collect();
+                Item::Tool { name, input, output: output.as_deref(), error: *error, summary: None, live: live.as_deref(), media: &seen }
             }
             Entry::Question { id, question: q, answer } => {
                 one_question = [question(q)];
@@ -267,6 +272,7 @@ impl App {
                     error: false,
                     summary: None,
                     live: None,
+                    media: &[],
                 }
             }
             Entry::File { text, file: f } => Item::File { caption: text, file: file(f) },
@@ -316,6 +322,11 @@ impl App {
             (Action::View(id), Entry::User { attachments, .. }) => {
                 if let Some(file) = attachments.iter().find(|f| f.id == id) {
                     self.open_viewer(ui.ctx(), session, file);
+                }
+            }
+            (Action::View(id), Entry::Tool { media, .. }) => {
+                if let Some(m) = media.iter().find(|m| m.file.id == id) {
+                    self.open_viewer(ui.ctx(), session, m.opens());
                 }
             }
             (Action::Save, Entry::File { file, .. }) => self.save_file(ui.ctx(), session, file),

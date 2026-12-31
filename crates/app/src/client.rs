@@ -47,6 +47,7 @@ pub enum Reply {
     Model(agentbench_core::ModelSettings),
     Title(agentbench_core::TitleSettings),
     SupervisorModel(String),
+    ToolMediaSettings(agentbench_core::ToolMediaSettings),
     RestartSettings(agentbench_core::RestartSettings),
     ShellSettings(agentbench_core::ShellSettings),
     WebSearch(agentbench_core::WebSearchStatus),
@@ -1087,6 +1088,19 @@ impl Client {
     pub fn set_restart_settings(&mut self, s: &agentbench_core::RestartSettings) {
         let req = self.request(Method::PUT, "/api/settings/restart", Self::json(s));
         self.send(req, Reply::RestartSettings);
+    }
+
+    pub fn tool_media_settings(&mut self) {
+        let req = self.request(Method::GET, "/api/settings/tool-media", None);
+        self.dispatch(req, |res| match res.ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+            Some(r) => Reply::ToolMediaSettings(r),
+            None => Reply::Done(String::new()),
+        });
+    }
+
+    pub fn set_tool_media_settings(&mut self, s: &agentbench_core::ToolMediaSettings) {
+        let req = self.request(Method::PUT, "/api/settings/tool-media", Self::json(s));
+        self.send(req, Reply::ToolMediaSettings);
     }
 
     pub fn shell_settings(&mut self) {

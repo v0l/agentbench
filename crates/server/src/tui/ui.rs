@@ -1232,6 +1232,23 @@ mod tests {
 
     #[test]
     fn tool_output_is_hidden_until_expanded_but_errors_always_show() {
+        let seen = agentbench_core::ToolMedia {
+            file: agentbench_core::Attachment { id: 1, name: "render.png".into(), mime: "image/png".into(), size: 2048 },
+            width: 600,
+            height: 320,
+            full: None,
+        };
+        let looked = Entry::Tool {
+            call_id: "m".into(),
+            name: "read_file".into(),
+            input: serde_json::json!({"path": "/tmp/x/render.png"}),
+            output: Some("seen".into()),
+            error: false,
+            live: None,
+            media: vec![seen],
+        };
+        let text = entry_lines(&msg(1, looked), false, 60).iter().map(line_text).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("render.png  2 KB  600x320"), "{text}");
         let tool = |output: &str, error| Entry::Tool {
             call_id: "c".into(),
             name: "bash".into(),

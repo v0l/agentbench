@@ -72,6 +72,7 @@ impl App {
             supervisor_model: String::new(),
             supervisor_loaded: false,
             restart: None,
+            tool_media: None,
             shell: None,
             restart_asked: false,
             disk: None,
@@ -112,6 +113,11 @@ impl App {
             && let Some(c) = &mut self.client
         {
             c.restart_settings();
+        }
+        if self.client.as_ref().is_some_and(|h| h.server_has(h.focus().unwrap_or(0), agentbench_core::API_TOOL_MEDIA))
+            && let Some(c) = &mut self.client
+        {
+            c.tool_media_settings();
         }
         if !cfg!(target_os = "android")
             && self.client.as_ref().is_some_and(|h| h.server_has(h.focus().unwrap_or(0), agentbench_core::API_WEB_SEARCH))
@@ -262,6 +268,10 @@ impl App {
                     if let Some(r) = st.restart.as_mut() {
                         ui.add_space(14.0);
                         restart_now = restart_section(ui, r, &mut st.restart_asked);
+                    }
+                    if let Some(m) = st.tool_media.as_mut() {
+                        ui.add_space(14.0);
+                        tool_media_section(ui, m);
                     }
                     if let Some(s) = st.shell.as_mut().filter(|s| s.windows) {
                         ui.add_space(14.0);
@@ -668,6 +678,9 @@ impl App {
                 if st.supervisor_loaded {
                     c.set_supervisor_model(&st.supervisor_model);
                 }
+                if let Some(m) = &st.tool_media {
+                    c.set_tool_media_settings(m);
+                }
                 if let Some(r) = &st.restart {
                     c.set_restart_settings(r);
                 }
@@ -797,6 +810,14 @@ pub(super) fn shell_section(ui: &mut Ui, s: &mut agentbench_core::ShellSettings)
                     }
                 }
             });
+        });
+    });
+}
+
+fn tool_media_section(ui: &mut Ui, m: &mut agentbench_core::ToolMediaSettings) {
+    section(ui, "pictures", "what agents looked at, kept to show in the chat", |ui| {
+        row_help(ui, "kept", "The most space the pictures, videos and sounds agents read may take. The oldest are dropped first. They are removed with their chat.", |ui| {
+            ui.add(egui::DragValue::new(&mut m.max_mb).suffix(" MB"));
         });
     });
 }

@@ -89,6 +89,14 @@ pub struct Question<'a> {
 
 pub use agent_call::{Check, body as tool_body, checklist, shell_command, summary as tool_summary};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seen<'a> {
+    pub file: File<'a>,
+    pub opens: File<'a>,
+    pub width: u32,
+    pub height: u32,
+}
+
 pub enum Item<'a> {
     You { text: &'a str, files: &'a [File<'a>], from: &'a [String], at: Option<i64>, queued: bool, spoken: bool },
     Outgoing { text: &'a str, state: Delivery<'a> },
@@ -102,6 +110,7 @@ pub enum Item<'a> {
         error: bool,
         summary: Option<&'a str>,
         live: Option<&'a str>,
+        media: &'a [Seen<'a>],
     },
     Questions { id: &'a str, questions: &'a [Question<'a>], answers: Option<&'a [String]> },
     Error { text: &'a str },
@@ -356,9 +365,9 @@ fn item_entry(ui: &mut Ui, show: &mut Show, id: i64, item: &Item) -> Option<Acti
             }
             None
         }
-        Item::Tool { name, input, output, error, summary, live } => {
+        Item::Tool { name, input, output, error, summary, live, media } => {
             tool_row(ui, id, name, input, *output, *error, *summary, *live);
-            None
+            seen_media(ui, show, id, *output, media)
         }
         Item::Questions { id: qid, questions: qs, answers } => {
             questions(ui, show.markdown, qid, qs, *answers).map(Action::Answer)
@@ -749,24 +758,58 @@ fn text_preview(ui: &mut Ui, show: &mut Show, id: i64, file: &File) {
 }
 
 pub fn attached(ui: &mut Ui, fetch: &mut dyn Files, files: &[File]) -> Option<i64> {
+    let files: Vec<_> = files.iter().map(|a| (*a, format!("{} {}", a.name, size(a.size)))).collect();
+    shelf(ui, fetch, &files)
+}
+
+fn seen_media(ui: &mut Ui, show: &mut Show, id: i64, output: Option<&str>, media: &[Seen]) -> Option<Action> {
+    if media.is_empty() {
+        return None;
+    }
+    let files: Vec<_> = media
+        .iter()
+        .map(|m| {
+            let o = m.opens;
+            let play = ["audio/", "video/"].iter().any(|k| o.mime.starts_with(k));
+            let label = agent_call::media_label(o.name, o.mime, o.size, m.width, m.height);
+            (m.file, if play { format!("▶ {label}") } else { label })
+        })
+        .collect();
+    let mut picked = None;
+    ui.indent(("tool-media", id), |ui| {
+        picked = shelf(ui, show.files, &files);
+        for (m, (_, label)) in media.iter().zip(&files) {
+            if m.file.id != m.opens.id && ui.button(label).clicked() {
+                picked = Some(m.file.id);
+            }
+        }
+        let heard = media.iter().any(|m| m.opens.mime.starts_with("audio/"));
+        if let Some(words) = output.filter(|_| heard).map(|o| o.split_once("\n\n").map_or(o, |(_, said)| said)) {
+            code_block(ui, words, LEGEND, ("tool-heard", id));
+        }
+    });
+    picked.map(Action::View)
+}
+
+fn shelf(ui: &mut Ui, fetch: &mut dyn Files, files: &[(File, String)]) -> Option<i64> {
     let ctx = ui.ctx().clone();
     let mut picked = None;
+    let room = ui.available_width();
     ui.horizontal_wrapped(|ui| {
-        for a in files {
-            let label = format!("{} {}", a.name, size(a.size));
+        for (a, label) in files {
             if a.is_image()
                 && let Some(thumb) = fetch.thumb(&ctx, a)
             {
                 match thumb {
                     Thumb::Ready(tex) => {
                         let s = tex.size_vec2();
-                        let h = s.y.min(160.0);
+                        let h = s.y.min(160.0).min(room * s.y / s.x.max(1.0));
                         let image = egui::Image::new((tex.id(), Vec2::new(s.x * h / s.y.max(1.0), h)));
                         let r = ui
                             .add(image.sense(Sense::click()))
-                            .on_hover_text(&label)
+                            .on_hover_text(label)
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if opens(ui, &r, &label) {
+                        if opens(ui, &r, label) {
                             picked = Some(a.id);
                         }
                         continue;
@@ -778,10 +821,10 @@ pub fn attached(ui: &mut Ui, fetch: &mut dyn Files, files: &[File]) -> Option<i6
                     Thumb::Failed => {}
                 }
             }
-            let r = chip(ui, &label, LEGEND, false)
+            let r = chip(ui, label, LEGEND, false)
                 .interact(Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if opens(ui, &r, &label) {
+            if opens(ui, &r, label) {
                 picked = Some(a.id);
             }
         }

@@ -4748,6 +4748,60 @@ fn the_enlarge_key_grows_the_viewer_to_nearly_the_window_and_back() {
 }
 
 #[test]
+fn what_an_agent_read_shows_under_the_call_and_opens_in_the_viewer() {
+    lumina_video_core::audio_output::set_null_output(true);
+    for (tag, size) in [("desktop", [1280.0, 800.0]), ("phone", [390.0, 844.0])] {
+        let rig = rig_with(Vec::new());
+        let session = rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap().id;
+        let keep = |name: &str, data: &[u8]| {
+            rig.store.add_attachment(session, name, agentbench_core::mime_for(name).unwrap(), data).unwrap()
+        };
+        let seen = |file: agentbench_core::Attachment, width, height, full| agentbench_core::ToolMedia { file, width, height, full };
+        let calls = [
+            ("render.png", "render.png: image, 2 KB", seen(keep("render.png", &png(600, 320)), 600, 320, None)),
+            ("clip.mp4", "clip.mp4: video, 8 frames", seen(keep("clip.jpg", &png(320, 180)), 320, 180, Some(keep("clip.mp4", include_bytes!("media/clip.mp4"))))),
+            ("tone.m4a", "tone.m4a: what is said in it, not the sound.\n\nthe build is green", seen(keep("tone.m4a", include_bytes!("media/tone.m4a")), 0, 0, None)),
+        ];
+        for (name, output, media) in calls {
+            let entry = Entry::Tool {
+                call_id: name.into(),
+                name: "read_file".into(),
+                input: serde_json::json!({ "path": format!("/tmp/x/{name}") }),
+                output: Some(output.into()),
+                error: false,
+                live: None,
+                media: vec![media],
+            };
+            rig.store.add_message(session, &entry).unwrap();
+        }
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        let project = rig.store.session(session).unwrap().project_id;
+        h.state_mut().open_session(session, project);
+        until(&mut h, "the thumbnails", |h| h.state().thumbnails_ready() == 2);
+        run_settled(&mut h, 5);
+        for label in ["attached render.png", "attached ▶ tone.m4a", "▶ clip.mp4"] {
+            let r = h.get_all_by_label_contains(label).next().unwrap_or_else(|| panic!("{tag}: no {label}")).rect();
+            assert!(r.left() >= 0.0 && r.right() <= size[0], "{tag} {label}: {r:?}");
+        }
+        h.get_all_by_label_contains("the build is green").next().expect("the transcript");
+        shot(&mut h, &format!("tool-media-{tag}"));
+        h.get_all_by_label_contains("attached render.png").next().unwrap().click_accesskit();
+        h.run_steps(3);
+        until(&mut h, "the viewer", |h| h.state().viewer_open() && h.state().viewer_ready());
+        assert!(h.state().viewer_scale() > 0.0, "{tag}");
+        shot(&mut h, &format!("tool-media-viewer-{tag}"));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        h.get_all_by_label_contains("▶ clip.mp4").last().unwrap().click_accesskit();
+        h.run_steps(3);
+        until(&mut h, "the video to play", |h| {
+            h.state().viewer_playback().is_some_and(|p| p.picture.is_some() && p.position > Duration::from_millis(200))
+        });
+    }
+}
+
+#[test]
 fn video_and_sound_play_pause_seek_and_change_volume_in_the_viewer() {
     lumina_video_core::audio_output::set_null_output(true);
     let clips: [(&str, &[u8]); 2] =

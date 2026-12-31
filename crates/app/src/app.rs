@@ -513,6 +513,7 @@ struct Settings {
     supervisor_model: String,
     supervisor_loaded: bool,
     restart: Option<agentbench_core::RestartSettings>,
+    tool_media: Option<agentbench_core::ToolMediaSettings>,
     shell: Option<agentbench_core::ShellSettings>,
     restart_asked: bool,
     disk: Option<agentbench_core::disk::DiskReport>,
@@ -3805,6 +3806,11 @@ impl App {
                 if let Some(st) = self.settings.as_mut().filter(|s| !s.supervisor_loaded) {
                     st.supervisor_model = model;
                     st.supervisor_loaded = true;
+                }
+            }
+            Reply::ToolMediaSettings(r) => {
+                if let Some(st) = self.settings.as_mut() {
+                    st.tool_media = Some(r);
                 }
             }
             Reply::RestartSettings(r) => {

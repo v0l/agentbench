@@ -426,6 +426,7 @@ fn draw(
             };
             let summary = summary(backend, name, args);
             let item = Item::Tool {
+                media: &[],
                 name,
                 input: &input,
                 output: output.as_deref(),
