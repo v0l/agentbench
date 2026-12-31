@@ -1512,6 +1512,45 @@ impl Autopilot {
         }
     }
 
+    fn resume_orphaned_merges(&self) {
+        let store = self.store();
+        let tracked: HashMap<_, _> = store.workers().unwrap_or_default().into_iter().map(|w| (w.session, w.state)).collect();
+        for s in &store.sessions().unwrap_or_default() {
+            if !crate::merging::shown(store, s).is_some_and(|m| m.phase != MergePhase::Failed) || self.runner.is_running(s.id) {
+                continue;
+            }
+            let Some(_claim) = crate::pendingmerge::claim(s.id) else { continue };
+            if crate::pendingmerge::waiting(store, s.id) {
+                continue;
+            }
+            let shipped_by_tick = tracked.get(&s.id).is_some_and(|state| matches!(state.as_str(), "ready" | "merge_failed" | "working" | "asking"))
+                || ((tracked.contains_key(&s.id) || s.parent.is_some()) && current_verdict(store, s).is_some_and(|v| !v.acted));
+            if shipped_by_tick && flag(store, ENABLED) {
+                continue;
+            }
+            let by = self.runner.supervisor_session().filter(|_| flag(store, ENABLED));
+            let branch = store.worktree(s.worktree_id).ok().and_then(|t| t.branch).unwrap_or_default();
+            let queued = by.ok_or_else(|| "nothing is left to run this merge: the autopilot is off or no supervisor runs".to_string()).and_then(|by| {
+                crate::pendingmerge::add(store, crate::pendingmerge::Pending { session: s.id, by: by.id, branch: branch.clone(), at_ship: true, report: None })
+            });
+            match queued {
+                Ok(()) => self.log(Some(s.project_id), s.issue_id, &format!("the merge of {branch} had stopped, it is resumed")),
+                Err(why) => crate::merging::abandon(store, s.id, &why),
+            }
+        }
+    }
+
+    fn tell_unpushed(&self, project: Id, issue: Option<Id>, why: &str) {
+        let name = self.store().project(project).map(|p| p.name).unwrap_or_default();
+        let text = format!("{name}: the main branch could not be pushed, so later merges stack up locally. {}", clip(why, 500));
+        if self.log_once(Some(project), issue, &text)
+            && let Some(sup) = self.runner.supervisor_session()
+            && let Err(e) = self.runner.tell(&sup, &text, Origin::new("autopilot", None).urgent(true))
+        {
+            tracing::error!("the supervisor could not be told about the push of {name}: {}", e.0);
+        }
+    }
+
     fn effective_cap(&self, configured: u32) -> u32 {
         let store = self.store();
         if !crate::pressure::enabled(store) {
@@ -1527,6 +1566,7 @@ impl Autopilot {
         let store = self.store();
         let _ = crate::parking::migrate(&self.runner);
         crate::pendingmerge::drive(&self.runner);
+        self.resume_orphaned_merges();
         let watched: Vec<Id> = self.dirty.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
         for p in watched {
             let clean = store.project(p).is_ok_and(|p| !crate::git::is_dirty(Path::new(&p.path)).unwrap_or(true));
@@ -1869,6 +1909,9 @@ impl Autopilot {
                         s.issue_id,
                         &format!("{name} not merged: {}", clip(&shipped.describe(), 200)),
                     );
+                    if !matches!(&shipped.pushed, Some(Err(e)) if e.contains(PROTECTED_PR)) {
+                        self.tell_unpushed(s.project_id, s.issue_id, &shipped.describe());
+                    }
                 }
                 Ok(shipped) => {
                     let _ = store.settle_verdicts(s.id);
@@ -1901,6 +1944,10 @@ impl Autopilot {
                     }
                 }
                 Err(un) => {
+                    if matches!(un, Unshipped::Diverged(_)) {
+                        let _ = store.settle_verdicts(s.id);
+                        self.tell_unpushed(s.project_id, s.issue_id, &un.why());
+                    }
                     if matches!(un, Unshipped::MainDirty(..)) {
                         self.main_dirty(s.project_id, s, s.issue_id, now);
                     }
@@ -2362,6 +2409,11 @@ impl Autopilot {
         }
         if already_judged(store, session) {
             let _ = store.set_worker_asked(w.session, now.max(1));
+            if let Some(v) = current_verdict(store, session)
+                && let Some(verdict @ (Verdict::ConcludedPass | Verdict::ConcludedFail)) = Verdict::parse(&v.verdict)
+            {
+                let _ = store.set_worker(w.session, "ready", verdict == Verdict::ConcludedPass);
+            }
             self.log_once(
                 Some(w.project),
                 Some(w.issue),
@@ -2370,6 +2422,7 @@ impl Autopilot {
             return;
         }
         let _ = store.settle_verdicts(w.session);
+        crate::merging::clear(store, w.session);
         if self.send_back_unfinished(w, session) {
             return;
         }
@@ -2532,6 +2585,9 @@ impl Autopilot {
                 }
                 self.comment_once(w.issue, &format!("autopilot: {why}"));
                 self.log_once(Some(w.project), Some(w.issue), &format!("#{}: {}", w.issue, clip(&why, 200)));
+                if !matches!(&shipped.pushed, Some(Err(e)) if e.contains(PROTECTED_PR)) {
+                    self.tell_unpushed(w.project, Some(w.issue), &shipped.describe());
+                }
                 self.notify_capped(w.project, &format!("#{} merged but not pushed", w.issue), now);
             }
             Ok(shipped) => {
@@ -2567,6 +2623,12 @@ impl Autopilot {
             }
             Err(Unshipped::Gating(why) | Unshipped::MainRed(why)) => {
                 self.log_once(Some(w.project), Some(w.issue), &format!("#{}: {why}", w.issue));
+            }
+            Err(Unshipped::Diverged(why)) => {
+                let _ = store.set_worker(w.session, "merge_failed", true);
+                self.merge_failed_at(w.session, now, true);
+                self.comment_once(w.issue, &format!("autopilot: not merged: {why}"));
+                self.tell_unpushed(w.project, Some(w.issue), &why);
             }
             Err(Unshipped::SetupFailed(why)) => {
                 let _ = store.set_worker(w.session, "merge_failed", true);
@@ -2954,6 +3016,7 @@ pub enum Unshipped {
     Conflict(String),
     Failed(String),
     MissingBranch(String),
+    Diverged(String),
     MainDirty(String, Vec<String>),
     WorktreeDirty(String),
     WrongBranch(String),
@@ -2979,7 +3042,8 @@ impl Unshipped {
             | Unshipped::MainRed(why)
             | Unshipped::Gating(why)
             | Unshipped::Red(why)
-            | Unshipped::SetupFailed(why) => why.clone(),
+            | Unshipped::SetupFailed(why)
+            | Unshipped::Diverged(why) => why.clone(),
             Unshipped::MainDirty(kind, files) => {
                 format!("the main checkout has {kind}: {}", files.join("; "))
             }
@@ -3025,7 +3089,8 @@ fn explain(un: &Unshipped, branch: &str, main: &str) -> Option<Explained> {
         | Unshipped::Held(_)
         | Unshipped::MainRed(_)
         | Unshipped::Gating(_)
-        | Unshipped::SetupFailed(_) => None,
+        | Unshipped::SetupFailed(_)
+        | Unshipped::Diverged(_) => None,
         Unshipped::Red(why) => Some(Explained {
             cause: "f, the whole test run failed",
             detail: why.clone(),
@@ -3269,6 +3334,9 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     if !opens_pr && let Some(why) = crate::github::watch::held(store, project.id, session.issue_id) {
         return Err(Unshipped::MainRed(why));
     }
+    if !opens_pr && let Some(remote) = ship_remote(&project, main) {
+        take_remote_in(store, session, &project, main, &remote, on_default)?;
+    }
     let merged = crate::git::log_one(main, &["merge-base", "--is-ancestor", &tip, &main_name]).is_some();
     let mut old_failures = Vec::new();
     if !merged && let Some(gate) = crate::finish::gate_command(store, project.id, main).filter(|g| crate::gatescope::applies(main, g)) {
@@ -3390,6 +3458,16 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
             clip(e, 300)
         )));
     }
+    if let Some(Err(e)) = &pushed
+        && crate::git::is_behind_rejection(e)
+        && let (Some(b), Some(remote)) = (&before, ship_remote(&project, main))
+        && crate::git::log_one(main, &["merge-base", "--is-ancestor", &format!("refs/remotes/{remote}/{main_name}"), b]).is_none()
+    {
+        if crate::git::head(work).as_ref() != Some(b) {
+            let _ = crate::git::reset_hard(work, b);
+        }
+        return Err(Unshipped::Gating(format!("{main_name} moved on the remote during the push, it is taken in and tried again")));
+    }
     let pushed = pushed.map(|p| {
         p.map_err(|e| {
             if crate::git::is_protected_rejection(&e) {
@@ -3415,6 +3493,41 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         _ => None,
     };
     Ok(Shipped { branch, pushed, deployed, pr: None, already: None, old_failures })
+}
+
+fn take_remote_in(store: &Store, session: &Session, project: &Project, main: &Path, remote: &str, on_default: bool) -> Result<(), Unshipped> {
+    let main_name = &crate::git::default_branch(main, project.default_branch.as_deref()).unwrap_or_default();
+    let theirs = format!("refs/remotes/{remote}/{main_name}");
+    let within = |a: &str, b: &str| crate::git::log_one(main, &["merge-base", "--is-ancestor", a, b]).is_some();
+    if crate::git::log_one(main, &["rev-parse", "--verify", "--quiet", &theirs]).is_none() || within(&theirs, main_name) {
+        return Ok(());
+    }
+    let diverged = |why: String| Unshipped::Diverged(format!("{remote}/{main_name} cannot be merged into {main_name}: {why}"));
+    let temp = if on_default { None } else { Some(crate::git::TempTree::add(main, main_name).map_err(diverged)?) };
+    let work: &Path = temp.as_ref().map(|t| t.path.as_path()).unwrap_or(main);
+    if let Some(files) = crate::git::conflicts_with(work, &theirs) {
+        return Err(diverged(format!("conflicts in {files}")));
+    }
+    if !within(main_name, &theirs)
+        && let Some(gate) = crate::finish::gate_command(store, project.id, main).filter(|g| crate::gatescope::applies(main, g))
+    {
+        let tip = crate::git::head(work).ok_or_else(|| diverged("it has no head".into()))?;
+        let merge = crate::mergegate::Merge { project, main, main_name: &theirs, branch: main_name, source: main_name, tip: &tip };
+        match crate::mergegate::check(store, &merge, &gate).map_err(diverged)? {
+            crate::mergegate::Gate::Green(_) => {}
+            crate::mergegate::Gate::Running(why) => {
+                crate::merging::enter(store, session, MergePhase::Testing);
+                return Err(Unshipped::Gating(why));
+            }
+            crate::mergegate::Gate::Queued(why) => {
+                crate::merging::enter(store, session, MergePhase::Queued);
+                return Err(Unshipped::Gating(why));
+            }
+            crate::mergegate::Gate::Red(why) => return Err(diverged(format!("the whole test run of both failed: {why}"))),
+            crate::mergegate::Gate::SetupFailed(why) => return Err(Unshipped::SetupFailed(why)),
+        }
+    }
+    crate::git::merge_branch_signing(work, &theirs, project.sign_commits).map_err(diverged)
 }
 
 pub const PROTECTED_PR: &str = "protected, PR opened";
@@ -5808,6 +5921,126 @@ pub(crate) mod tests {
         assert_ne!(r.store.issue(issue).unwrap().state, IssueState::Done);
         assert!(r.store.session(sid).is_ok());
         assert!(!crate::pendingmerge::waiting(&r.store, sid));
+    }
+
+    async fn gated_at_ship(gate: &str) -> (Rig, Id, agentbench_core::SessionId) {
+        let r = rig(DONE);
+        let (issue, sid) = worked_on(&r).await;
+        passed(&r, sid).await;
+        std::fs::write(r.repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        r.store.set_setting(&format!("{}{}", crate::finish::GATE_SETTING_PREFIX, r.project), gate).unwrap();
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        (r, issue, sid)
+    }
+
+    async fn ticked_until(r: &Rig, done: impl Fn() -> bool) {
+        for _ in agent_core::testing::polls() {
+            r.ap.tick();
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{:#?}", feed(r));
+    }
+
+    #[tokio::test]
+    async fn a_turn_after_the_verdict_does_not_leave_the_merge_testing_for_ever() {
+        let (r, issue, sid) = gated_at_ship("sleep 1 || cargo test").await;
+        r.ap.tick();
+        let session = r.store.session(sid).unwrap();
+        assert_eq!(crate::merging::shown(&r.store, &session).map(|m| m.phase), Some(MergePhase::Testing));
+        r.ap.runner.tell(&session, "the host pressure has eased", Origin::new("autopilot", Some(sid))).unwrap();
+        r.ap.tick();
+        settle(&r).await;
+        ticked_until(&r, || r.store.issue(issue).unwrap().state == IssueState::Done).await;
+    }
+
+    #[tokio::test]
+    async fn a_merge_that_nothing_drives_any_more_is_resumed() {
+        let (r, issue, sid) = gated_at_ship("true || cargo test").await;
+        r.store.remove_worker(sid).unwrap();
+        r.store.settle_verdicts(sid).unwrap();
+        crate::merging::enter(&r.store, &r.store.session(sid).unwrap(), MergePhase::Testing);
+        ticked_until(&r, || r.store.issue(issue).unwrap().state == IssueState::Done).await;
+    }
+
+    fn pushed_past_us(r: &Rig, theirs: &str, ours: &str) -> std::path::PathBuf {
+        let bare = bare_remote(r);
+        git_in(&r.repo, &["push", "-q", "origin", "main"]);
+        let other = r._dir.path().join("other");
+        git_in(r._dir.path(), &["clone", "-q", "-b", "main", bare.to_str().unwrap(), other.to_str().unwrap()]);
+        commit_in(other.to_str().unwrap(), theirs);
+        git_in(&other, &["push", "-q", "origin", "main"]);
+        std::fs::write(r.repo.join(ours), "ours").unwrap();
+        git_in(&r.repo, &["add", ours]);
+        git_in(&r.repo, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "unpushed"]);
+        bare
+    }
+
+    fn told_the_supervisor(r: &Rig, what: &str) -> bool {
+        r.store.messages(r.boss.unwrap(), 0).unwrap().iter().any(|m| format!("{:?}", m.entry).contains(what))
+    }
+
+    #[tokio::test]
+    async fn a_main_pushed_past_us_is_merged_gated_and_pushed() {
+        let (r, issue, sid) = gated_at_ship("echo ran >>../gate-runs; true || cargo test").await;
+        let bare = pushed_past_us(&r, "theirs.txt", "ours.txt");
+        ticked_until(&r, || r.store.issue(issue).unwrap().state == IssueState::Done).await;
+        for file in ["theirs.txt", "ours.txt", "feature.txt"] {
+            assert!(remote_has(&bare, file), "{file} {sid}");
+        }
+        assert!(feed(&r).iter().all(|t| !t.contains("push failed")), "{:#?}", feed(&r));
+    }
+
+    #[cfg(unix)]
+    fn hook(dir: &std::path::Path, name: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_push_that_loses_the_race_is_retried() {
+        let (r, issue, _) = gated_at_ship("true || cargo test").await;
+        let bare = bare_remote(&r);
+        git_in(&r.repo, &["push", "-q", "origin", "main"]);
+        let other = r._dir.path().join("other");
+        git_in(r._dir.path(), &["clone", "-q", "-b", "main", bare.to_str().unwrap(), other.to_str().unwrap()]);
+        commit_in(other.to_str().unwrap(), "theirs.txt");
+        let once = r._dir.path().join("raced");
+        hook(
+            &r.repo.join(".git/hooks"),
+            "pre-push",
+            &format!("unset GIT_DIR; test -e {0} || {{ touch {0}; git -C {1} push -q origin main; }}", once.display(), other.display()),
+        );
+        ticked_until(&r, || r.store.issue(issue).unwrap().state == IssueState::Done).await;
+        assert!(once.exists());
+        for file in ["theirs.txt", "feature.txt"] {
+            assert!(remote_has(&bare, file), "{file}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rejected_push_is_told_to_the_supervisor() {
+        let (r, issue, _) = gated_at_ship("true || cargo test").await;
+        let bare = bare_remote(&r);
+        hook(&bare.join("hooks"), "pre-receive", "echo no-pushes-today >&2; exit 1");
+        ticked_until(&r, || told_the_supervisor(&r, "later merges stack up")).await;
+        assert_ne!(r.store.issue(issue).unwrap().state, IssueState::Done);
+    }
+
+    #[tokio::test]
+    async fn a_main_that_cannot_take_the_remote_in_is_told_to_the_supervisor() {
+        let (r, issue, _) = gated_at_ship("true || cargo test").await;
+        let bare = pushed_past_us(&r, "same.txt", "same.txt");
+        ticked_until(&r, || told_the_supervisor(&r, "same.txt")).await;
+        assert!(!remote_has(&bare, "feature.txt"));
+        assert_ne!(r.store.issue(issue).unwrap().state, IssueState::Done);
     }
 
     #[tokio::test]

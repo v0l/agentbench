@@ -701,6 +701,11 @@ pub fn reset_hard(dir: &Path, rev: &str) -> Result<(), String> {
     git(dir, &["reset", "--hard", "-q", rev]).map(|_| ())
 }
 
+pub fn is_behind_rejection(text: &str) -> bool {
+    let t = text.to_lowercase();
+    t.contains("non-fast-forward") || t.contains("(fetch first)") || t.contains("cannot lock ref")
+}
+
 pub fn is_protected_rejection(text: &str) -> bool {
     let t = text.to_lowercase();
     t.contains("repository rule violations")
