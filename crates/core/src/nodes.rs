@@ -499,6 +499,9 @@ pub const SESSION_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/projects"),
     ("GET", "/api/projects/{id}/notes"),
     ("GET", "/api/projects/{id}/worktrees"),
+    ("GET", "/api/devices"),
+    ("GET", "/api/devices/{id}"),
+    ("POST", "/api/devices/{id}"),
 ];
 
 pub fn route_matches(pattern: &str, path: &str) -> bool {

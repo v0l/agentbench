@@ -2689,6 +2689,35 @@ async fn forgetting_a_node_removes_it_while_the_old_revoke_call_still_only_revok
 }
 
 #[tokio::test]
+async fn a_session_token_takes_and_frees_a_device_lease_only_as_itself() {
+    let f = fixture();
+    let pid = project(&f).await;
+    let (s, p) = call(&f.app, "PATCH", &format!("/api/projects/{pid}"), Some(json!({"devices": [{"name": "campi"}]})), T).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let store = f.api.runner.store();
+    let tree = store.main_worktree(pid).unwrap();
+    let me = store.add_session(tree.id, "echo", "w", None, None).unwrap();
+    let peer = store.add_session(tree.id, "echo", "peer", None, None).unwrap();
+    let t = crate::scope::mint("secret", me.id);
+    let tok = Some(t.as_str());
+    let act = |action: &str, session: SessionId| Some(json!({"action": action, "session": session, "reason": "test"}));
+    let path = "/api/devices/campi";
+    for action in ["acquire", "steal", "release"] {
+        let (s, v) = call(&f.app, "POST", path, act(action, peer.id), tok).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{action} {v}");
+    }
+    let (s, v) = call(&f.app, "POST", path, act("acquire", me.id), tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    for read in ["/api/devices", path] {
+        let (s, v) = call(&f.app, "GET", read, None, tok).await;
+        assert_eq!(s, StatusCode::OK, "{read} {v}");
+    }
+    let (s, v) = call(&f.app, "POST", path, act("release", me.id), tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["message"], "released");
+}
+
+#[tokio::test]
 async fn a_session_token_files_in_its_own_project_and_nothing_else() {
     let f = fixture();
     let pid = project(&f).await;
