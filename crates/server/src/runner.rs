@@ -978,11 +978,20 @@ impl Runner {
         let id = session.to_string();
         let store = self.store.clone();
         crate::target_dirs::record_session_dirs(&store, session);
+        let target = store.session(session).ok().and_then(|s| {
+            let project = store.project(s.project_id).ok()?;
+            crate::target_dirs::session_dir(&store, &project.name, s.issue_id, session)
+        });
         let home = self.scratch_home.clone();
         std::thread::spawn(move || {
             agent_core::leftovers::stop_session(&id);
             if let Some(home) = home {
                 agent_native::node_area::remove_tmp(&home, &id);
+            }
+            if let Some(target) = target
+                && std::fs::remove_dir_all(&target).is_ok()
+            {
+                let _ = store.forget_target_dir(&target.to_string_lossy());
             }
         });
     }
@@ -2873,7 +2882,7 @@ fn file_name(name: &str) -> String {
 fn unsent(msg: &Message, text: &str, files: &[Attached]) -> Entry {
     let message = serde_json::json!({ "role": "user", "content": crate::agent::with_files(text, files) });
     let said = agentbench_core::Said::Typed { attachments: msg.attachments.clone(), from: msg.from.clone() };
-    Entry::Wire { messages: vec![agentbench_core::Sent { message, said }] }
+    Entry::Wire { messages: vec![agentbench_core::Sent { message, said, media: Vec::new() }] }
 }
 
 fn restart_note(at: i64) -> String {
@@ -2898,6 +2907,8 @@ struct SinkState {
     dirty: Option<Instant>,
     thinking: Option<(Id, String)>,
     tools: HashMap<String, (Id, serde_json::Value)>,
+    tails: HashMap<String, String>,
+    media: HashMap<String, Vec<agentbench_core::ToolMedia>>,
     errored: bool,
     parked: bool,
     needs_fresh_session: bool,
@@ -3108,6 +3119,11 @@ impl Sink {
         let mut st = self.lock();
         let mut typed = None;
         for s in &mut messages {
+            if s.message["role"] == "tool"
+                && let Some(media) = s.message["tool_call_id"].as_str().and_then(|id| st.media.remove(id))
+            {
+                s.media = media;
+            }
             if let agentbench_core::Said::Typed { attachments, from } = &mut s.said {
                 *attachments = std::mem::take(&mut st.prompt);
                 *from = std::mem::take(&mut st.from);
@@ -3460,8 +3476,25 @@ impl Io for Sink {
             }
             Event::Text { delta } => self.append(&delta, false),
             Event::Thinking { text } => self.append(&text, true),
-            Event::ToolStart { .. } | Event::ToolEnd { .. } | Event::Diagnostics { .. }
+            Event::ToolStart { .. } | Event::ToolEnd { .. } | Event::ToolOutput { .. } | Event::Diagnostics { .. }
                 if self.lock().raw => {}
+            Event::ToolMedia { call_id, media } => {
+                let kept: Vec<_> = media.into_iter().filter_map(|m| self.store.keep_tool_media(self.session, m)).collect();
+                if !kept.is_empty() {
+                    self.lock().media.insert(call_id, kept);
+                }
+            }
+            Event::ToolOutput { call_id, name, tail } => {
+                let open = self.lock().tools.get(&call_id).cloned();
+                if let Some((id, input)) = open {
+                    let tail = redact(&tail);
+                    self.lock().tails.insert(call_id.clone(), tail.clone());
+                    let entry = Entry::Tool { call_id, name, input, output: None, error: false, live: Some(tail), media: Vec::new() };
+                    if self.store.update_message(id, &entry).is_ok() {
+                        self.changed.notify_waiters();
+                    }
+                }
+            }
             Event::ToolStart { call_id, name, input } => {
                 self.watch_progress(&name);
                 crate::gatepass::tool_started(&self.store, self.session, &call_id, &name, &input);
@@ -3471,7 +3504,8 @@ impl Io for Sink {
                     name,
                     input: input.clone(),
                     output: None,
-                    error: false,
+                    error: false, live: None,
+                    media: Vec::new(),
                 };
                 if let Some(id) = self.entry(entry) {
                     self.lock().tools.insert(call_id, (id, input));
@@ -3485,13 +3519,15 @@ impl Io for Sink {
                     crate::process::tool_error(&self.store, &me, &name, &output);
                 }
                 let known = self.lock().tools.remove(&call_id);
+                let live = self.lock().tails.remove(&call_id);
+                let media = self.lock().media.remove(&call_id).unwrap_or_default();
                 if let Some((_, input)) = &known {
                     crate::gatepass::tool_ended(&self.store, self.session, &call_id, &name, input, &output, error);
                 }
                 match known {
                     Some((id, input)) => {
                         let entry =
-                            Entry::Tool { call_id, name, input, output: Some(output), error };
+                            Entry::Tool { call_id, name, input, output: Some(output), error, live, media };
                         let _ = self.store.update_message(id, &entry);
                         self.changed.notify_waiters();
                     }
@@ -3501,7 +3537,7 @@ impl Io for Sink {
                             name,
                             input: serde_json::Value::Null,
                             output: Some(output),
-                            error,
+                            error, live: None, media,
                         });
                     }
                 }
@@ -4238,6 +4274,7 @@ mod tests {
             io.emit(Event::Sent(vec![agentbench_core::Sent {
                 message: serde_json::json!({"role": "user", "content": turn.prompt}),
                 said: agentbench_core::Said::Typed { attachments: Vec::new(), from: Vec::new() },
+                media: Vec::new(),
             }]));
             for _ in agent_core::testing::polls() {
                 if let Some(steer) = io.steer() {
@@ -4245,6 +4282,7 @@ mod tests {
                     io.emit(Event::Sent(vec![agentbench_core::Sent {
                         message: serde_json::json!({"role": "user", "content": steer.text}),
                         said: agentbench_core::Said::Typed { attachments: Vec::new(), from: Vec::new() },
+                        media: Vec::new(),
                     }]));
                     io.emit(Event::Done);
                     return Ok(());
@@ -4375,6 +4413,62 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    struct Printing(Arc<tokio::sync::Notify>);
+
+    #[async_trait]
+    impl Agent for Printing {
+        fn name(&self) -> &str {
+            "scripted"
+        }
+        fn label(&self) -> &str {
+            "Scripted"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            "test".into()
+        }
+        fn resumable(&self) -> bool {
+            false
+        }
+        fn steerable(&self) -> bool {
+            true
+        }
+        async fn run(&self, _turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
+            let (call_id, name) = ("c".to_string(), "bash".to_string());
+            io.emit(Event::ToolStart { call_id: call_id.clone(), name: name.clone(), input: serde_json::json!({"command": "make"}) });
+            io.emit(Event::ToolOutput { call_id: call_id.clone(), name: name.clone(), tail: "compiling".into() });
+            self.0.notified().await;
+            io.emit(Event::ToolEnd { call_id: call_id.clone(), name: name.clone(), output: "done\n[exit 0 in 1.0s]".into(), error: false });
+            io.emit(Event::ToolOutput { call_id, name, tail: "late".into() });
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_running_command_keeps_its_live_lines_on_its_own_row_until_it_ends() {
+        let go = Arc::new(tokio::sync::Notify::new());
+        let store = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&store, "/tmp");
+        let s = store.add_session(main.id, "scripted", "t", None, None).unwrap();
+        let runner = Runner::new(store.clone(), vec![Box::new(Printing(go.clone()))]);
+        runner.send(&s, "go").unwrap();
+        let row = || {
+            store.messages_page(s.id, 0, None, 100).unwrap().into_iter().find_map(|m| match m.entry {
+                Entry::Tool { output, live, .. } => Some((output, live)),
+                _ => None,
+            })
+        };
+        while row().and_then(|(_, live)| live).is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(row(), Some((None, Some("compiling".to_string()))));
+        go.notify_one();
+        wait_idle(&runner, s.id).await;
+        assert_eq!(row(), Some((Some("done\n[exit 0 in 1.0s]".to_string()), Some("compiling".to_string()))));
     }
 
     async fn run_scripted(
@@ -5523,7 +5617,7 @@ mod tests {
         let (_, main) = crate::store::testing::project(&store, dir.path().to_str().unwrap());
         let s = store.add_session(main.id, "native", "t", None, None).unwrap();
         let row = |message: serde_json::Value| Entry::Wire {
-            messages: vec![Sent { message, said: Said::Plain }],
+            messages: vec![Sent { message, said: Said::Plain, media: Vec::new() }],
         };
         for e in [
             row(json!({"role": "system", "content": "s"})),
@@ -5571,7 +5665,7 @@ mod tests {
         let (_, main) = crate::store::testing::project(&store, dir.path().to_str().unwrap());
         let s = store.add_session(main.id, "native", "t", None, None).unwrap();
         let wire = |message: serde_json::Value| Entry::Wire {
-            messages: vec![Sent { message, said: Said::Plain }],
+            messages: vec![Sent { message, said: Said::Plain, media: Vec::new() }],
         };
         store.add_message(s.id, &wire(json!({"role": "system", "content": "s"}))).unwrap();
         let first = store
@@ -5581,6 +5675,7 @@ mod tests {
                     messages: vec![Sent {
                         message: json!({"role": "user", "content": "first"}),
                         said: Said::Typed { attachments: vec![], from: vec![] },
+                        media: Vec::new(),
                     }],
                 },
             )
@@ -5971,10 +6066,81 @@ mod tests {
                     {"id": "c1", "type": "function", "function": {"name": "list_issues", "arguments": ""}},
                 ]}),
                 said: agentbench_core::Said::Plain,
+                media: Vec::new(),
             }]));
             io.emit(Event::Done);
             Ok(())
         }
+    }
+
+    struct Looked;
+
+    #[async_trait::async_trait]
+    impl Agent for Looked {
+        fn name(&self) -> &str {
+            "looked"
+        }
+        fn label(&self) -> &str {
+            "Looked"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn about(&self) -> String {
+            "test".into()
+        }
+        fn resumable(&self) -> bool {
+            false
+        }
+        fn writes_log(&self) -> bool {
+            true
+        }
+        async fn run(&self, _turn: &Turn<'_>, io: &dyn Io) -> Result<(), String> {
+            let sent = |message| agentbench_core::Sent { message, said: agentbench_core::Said::Plain, media: Vec::new() };
+            io.emit(Event::Sent(vec![sent(serde_json::json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"/tmp/a/shot.png\"}"}},
+            ]}))]));
+            let mut png = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+            png.extend([0, 0, 0, 40, 0, 0, 0, 30, 8, 6, 0, 0, 0]);
+            io.emit(Event::ToolMedia {
+                call_id: "c1".into(),
+                media: vec![agent_native::media::SeenMedia {
+                    file: agent_native::media::SeenFile { name: "shot.png".into(), mime: "image/png".into(), data: png },
+                    full: None,
+                }],
+            });
+            io.emit(Event::Sent(vec![sent(serde_json::json!({"role": "tool", "tool_call_id": "c1", "content": "seen"}))]));
+            io.emit(Event::Done);
+            Ok(())
+        }
+    }
+
+    fn media_of(store: &Store, session: SessionId) -> Vec<agentbench_core::ToolMedia> {
+        agentbench_core::shown(&store.messages(session, 0).unwrap())
+            .into_iter()
+            .find_map(|m| match m.entry {
+                Entry::Tool { media, .. } => Some(media),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_picture_the_agent_read_is_kept_with_the_call_bounded_and_dies_with_the_session() {
+        let (runner, s) = setup(Box::new(Looked));
+        runner.send(&s, "look").unwrap();
+        wait_idle(&runner, s.id).await;
+        let store = runner.store();
+        let media = media_of(store, s.id);
+        assert_eq!((media[0].width, media[0].height, media[0].file.name.as_str()), (40, 30, "shot.png"));
+        let id = media[0].file.id;
+        assert_eq!(store.attachment(id).unwrap().1.len() as u64, media[0].file.size);
+        let own = store.add_attachment(s.id, "sent.txt", "text/plain", b"kept").unwrap();
+        store.set_tool_media_settings(&agentbench_core::ToolMediaSettings { max_mb: 0 }).unwrap();
+        assert!(store.attachment(id).is_err());
+        assert!(store.attachment(own.id).is_ok());
+        store.delete_session(s.id).unwrap();
+        assert!(store.attachment(own.id).is_err());
     }
 
     struct Trimmer;
@@ -6006,6 +6172,7 @@ mod tests {
                     {"type": "image_url", "image_url": {"url": "data:image/png;base64,NEW"}},
                 ]}),
                 said: agentbench_core::Said::Plain,
+                media: Vec::new(),
             }]));
             io.emit(Event::Trimmed(vec![agentbench_core::Trim::Picture {
                 url: "data:image/png;base64,OLD".into(),
@@ -6109,6 +6276,7 @@ mod tests {
                     {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
                 ]}),
                 said: agentbench_core::Said::Plain,
+                media: Vec::new(),
             }]));
             io.emit(Event::PicturesRemoved(agentbench_core::picture_refused("bad image")));
             io.emit(Event::Warning("retrying in 2s (1/3)".into()));
@@ -7470,7 +7638,7 @@ mod deferred_tests {
         let w = r.store.add_session(tree.id, "worker", "issue worker", None, Some(issue.id)).unwrap();
         let list = serde_json::json!({"items": [{"text": "run the tests", "status": "pending"}]});
         r.store
-            .add_message(w.id, &Entry::Tool { call_id: "t".into(), name: "todo_write".into(), input: list, output: Some(String::new()), error: false })
+            .add_message(w.id, &Entry::Tool { call_id: "t".into(), name: "todo_write".into(), input: list, output: Some(String::new()), error: false, live: None, media: Vec::new() })
             .unwrap();
         r.runner.send(&w, "go").unwrap();
         idle(&r.runner, w.id).await;

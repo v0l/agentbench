@@ -328,6 +328,7 @@ impl Io for Sink {
                 chat.rewrite(|entry| agentbench_core::apply_trims_to(entry, &trims))
             }
             Event::Sent(messages) => chat.sent(messages),
+            Event::ToolMedia { .. } => {}
             Event::Summary(text) => {
                 chat.entry(Entry::Summary { text });
             }
@@ -339,6 +340,7 @@ impl Io for Sink {
             Event::Started { .. }
             | Event::ToolStart { .. }
             | Event::ToolEnd { .. }
+            | Event::ToolOutput { .. }
             | Event::Steered { .. }
             | Event::Resumed => {}
         }

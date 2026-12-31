@@ -20,13 +20,12 @@ pub fn number(args: &Value, keys: &[&str]) -> Option<usize> {
         .map(|n| n as usize)
 }
 
-pub const PATH: [&str; 4] = ["path", "file_path", "filePath", "file"];
+pub use agent_call::PATH;
+use agent_call::{NEW, OLD};
 
 pub fn expand(path: &str, env: &[(String, String)]) -> Result<String, String> {
     agent_core::workspace::expand_env(path, env)
 }
-const OLD: [&str; 5] = ["old", "oldText", "old_text", "old_string", "old_str"];
-const NEW: [&str; 5] = ["new", "newText", "new_text", "new_string", "new_str"];
 
 pub fn args(raw: &str) -> Result<Value, String> {
     let raw = raw.trim();

@@ -66,6 +66,67 @@ fn no_workflow_checks_out_a_ref_taken_from_the_tag_input() {
     );
 }
 
+fn ci_files() -> Vec<(PathBuf, String)> {
+    let github = root().join(".github");
+    let mut paths: Vec<PathBuf> = fs::read_dir(github.join("workflows"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    paths.extend(
+        fs::read_dir(github.join("actions"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("action.yml")),
+    );
+    paths
+        .into_iter()
+        .map(|path| {
+            let text = fs::read_to_string(&path).unwrap();
+            (path, text)
+        })
+        .collect()
+}
+
+fn env_name(text: &str) -> &str {
+    let end = text
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
+#[test]
+fn every_env_expression_names_a_variable_the_file_declares() {
+    let mut offenders = Vec::new();
+    for (path, text) in ci_files() {
+        for (at, _) in text.match_indices("env.") {
+            if !text[..at].ends_with("{{ ") {
+                continue;
+            }
+            let name = env_name(&text[at + 4..]);
+            let declared = text
+                .lines()
+                .any(|line| line.trim_start().starts_with(&format!("{name}:")));
+            if !declared {
+                offenders.push(format!("{}: env.{name}", path.display()));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "runner variables are not in the env context and expand to nothing: {offenders:?}"
+    );
+}
+
+#[test]
+fn system_libraries_are_installed_only_by_the_media_libs_action() {
+    let offenders: Vec<String> = ci_files()
+        .into_iter()
+        .filter(|(path, _)| !path.ends_with("media-libs/action.yml"))
+        .filter(|(_, text)| text.split_whitespace().any(|word| word.ends_with("-dev")))
+        .map(|(path, _)| path.display().to_string())
+        .collect();
+    assert!(offenders.is_empty(), "second package list: {offenders:?}");
+}
+
 fn package_name(manifest: &str) -> String {
     manifest
         .lines()

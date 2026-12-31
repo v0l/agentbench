@@ -11,6 +11,7 @@ runs:
         sudo apt-get install -y --no-install-recommends \
           build-essential cmake curl git libasound2-dev libclang-dev \
           libdbus-1-dev libglib2.0-dev \
+          libgl1-mesa-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxkbcommon-dev libxrandr-dev \
           meson nasm ninja-build pkg-config tar unzip zip
         pipewire=$(apt-cache policy libpipewire-0.3-dev | awk '/Candidate:/ {print $2}')
         if dpkg --compare-versions "$pipewire" ge 0.3.65; then
@@ -20,12 +21,16 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       run: brew install nasm pkgconf
+    - name: Name the runner image
+      id: runner-image
+      shell: bash
+      run: echo "os=${ImageOS:?}" >> "$GITHUB_OUTPUT"
     - name: Restore the libraries
       id: cache
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: media-libs
-        key: media-libs-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ hashFiles('packaging/media-libs.sh') }}
+        key: media-libs-${{ runner.os }}-${{ runner.arch }}-${{ steps.runner-image.outputs.os }}-${{ hashFiles('packaging/media-libs.sh') }}
     - name: Build the libraries
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash

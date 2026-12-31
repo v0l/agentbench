@@ -1,14 +1,14 @@
 #![cfg(unix)]
 
+mod common;
+
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const LIMIT: Duration = agent_core::testing::LOADED_CEILING;
-const LIVE_PORT: u16 = 7420;
 
 struct Server {
     child: Child,
@@ -23,22 +23,6 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-    let port = listener.local_addr().unwrap().port();
-    assert_ne!(port, LIVE_PORT, "refusing to use the live server port");
-    drop(listener);
-    assert!(
-        std::net::TcpStream::connect_timeout(
-            &format!("127.0.0.1:{port}").parse().unwrap(),
-            Duration::from_millis(300)
-        )
-        .is_err(),
-        "port {port} is already in use, refusing to start"
-    );
-    port
 }
 
 fn binary() -> std::path::PathBuf {
@@ -84,48 +68,10 @@ fn start_with(bin: &Path, env: &[(&str, std::ffi::OsString)]) -> Server {
     let token =
         String::from_utf8_lossy(&out.stdout).lines().last().unwrap_or_default().trim().to_string();
     assert!(!token.is_empty());
-    let port = free_port();
-    let mut child = command(bin, dir.path())
-        .envs(env.iter().map(|(k, v)| (*k, v)))
-        .arg("--home")
-        .arg(&home)
-        .arg("--listen")
-        .arg(format!("127.0.0.1:{port}"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the server binary starts");
-    let (tx, rx) = mpsc::channel();
-    for stream in [
-        child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-        child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                let _ = tx.send(line);
-            }
-        });
-    }
-    let mut server = Server { child, base: format!("http://127.0.0.1:{port}"), token, lines: rx, _dir: dir };
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let mut seen = Vec::new();
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match server.lines.recv_timeout(left) {
-            Ok(line) if line.contains("listening on") => break,
-            Ok(line) => seen.push(line),
-            Err(_) => {
-                let _ = server.child.kill();
-                panic!("the server never said listening on; it printed:\n{}", seen.join("\n"));
-            }
-        }
-    }
-    server
+    let mut serve = command(bin, dir.path());
+    serve.envs(env.iter().map(|(k, v)| (*k, v))).arg("--home").arg(&home);
+    let up = common::serve_on_a_spare_port(serve);
+    Server { child: up.child, base: up.base, token, lines: up.lines, _dir: dir }
 }
 
 fn agent() -> ureq::Agent {

@@ -7,12 +7,38 @@ pub const GRACE: Duration = Duration::from_secs(600);
 
 pub const SHARED_TARGETS: &str = "/mnt/data";
 
+const MARKER: &str = ".agentbench";
+
+static OWNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn claim(owner: &str) {
+    let _ = OWNER.set(owner.to_string());
+}
+
+fn owner() -> &'static str {
+    OWNER.get().map_or("node", String::as_str)
+}
+
 pub fn area(home: &Path) -> PathBuf {
     home.join(".cache").join("agentbench")
 }
 
 pub fn tmp_root(home: &Path) -> PathBuf {
-    home.join(".a").join("t")
+    if dirs::home_dir().as_deref() == Some(home) { system_tmp_root() } else { home.join("tmp") }
+}
+
+#[cfg(unix)]
+fn system_tmp_root() -> PathBuf {
+    PathBuf::from(format!("/tmp/agentbench-{}", unsafe { libc::geteuid() }))
+}
+
+#[cfg(not(unix))]
+fn system_tmp_root() -> PathBuf {
+    std::env::temp_dir().join("agentbench")
+}
+
+fn legacy_roots(home: &Path) -> [PathBuf; 2] {
+    [home.join(".a").join("t"), area(home).join("tmp")]
 }
 
 pub fn legacy_tmp_name(session: &str) -> String {
@@ -41,9 +67,11 @@ pub fn tmp_for(home: &Path, session: &str) -> PathBuf {
 }
 
 pub fn remove_tmp(home: &Path, session: &str) {
+    let _ = std::fs::remove_dir_all(tmp_for(home, session));
     for name in [tmp_name(session), legacy_tmp_name(session), session.to_string()] {
-        let _ = std::fs::remove_dir_all(tmp_root(home).join(&name));
-        let _ = std::fs::remove_dir_all(area(home).join("tmp").join(&name));
+        for root in legacy_roots(home) {
+            let _ = std::fs::remove_dir_all(root.join(&name));
+        }
     }
 }
 
@@ -61,13 +89,27 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn prepare(home: &Path, session: &str, shared_targets: bool, mut env: Vec<(String, String)>) -> Vec<(String, String)> {
-    let tmp = tmp_for(home, session);
-    if private_dir(&tmp).is_ok() {
-        env.retain(|(k, _)| k != "TMPDIR");
-        env.push(("TMPDIR".into(), tmp.to_string_lossy().into_owned()));
+fn make_tmp(root: &Path, tmp: &Path) -> std::io::Result<()> {
+    private_dir(root)?;
+    let meta = std::fs::symlink_metadata(root)?;
+    if !meta.is_dir() || !owned_by_me(&meta) {
+        return Err(std::io::Error::other(format!("{} is not a folder of this user", root.display())));
     }
-    if shared_targets { env } else { own_target(&target_for(home, session), env) }
+    private_dir(tmp)?;
+    std::fs::write(tmp.join(MARKER), owner())
+}
+
+pub fn prepare(home: &Path, session: &str, shared_targets: bool, mut env: Vec<(String, String)>) -> (Vec<(String, String)>, Result<(), String>) {
+    let tmp = tmp_for(home, session);
+    let made = make_tmp(&tmp_root(home), &tmp).map_err(|e| {
+        let why = format!("the temp folder {} cannot be made: {e}. Tell the user to free or fix /tmp on this machine; nothing falls back to the home folder", tmp.display());
+        tracing::error!("{why}");
+        why
+    });
+    env.retain(|(k, _)| k != "TMPDIR");
+    env.push(("TMPDIR".into(), tmp.to_string_lossy().into_owned()));
+    let env = if shared_targets { env } else { own_target(&target_for(home, session), env) };
+    (env, made)
 }
 
 pub fn own_target(target: &Path, mut env: Vec<(String, String)>) -> Vec<(String, String)> {
@@ -92,7 +134,7 @@ fn owned_by_me(_: &std::fs::Metadata) -> bool {
     true
 }
 
-fn sweep_root(root: &Path, proc: &Path, keep: &HashSet<String>, grace: Duration) -> usize {
+fn sweep_root(root: &Path, proc: &Path, keep: &HashSet<String>, grace: Duration, marked: Option<&str>) -> usize {
     let Ok(read) = std::fs::read_dir(root) else { return 0 };
     let mut removed = 0;
     for entry in read.flatten() {
@@ -102,7 +144,7 @@ fn sweep_root(root: &Path, proc: &Path, keep: &HashSet<String>, grace: Duration)
         }
         let path = entry.path();
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        if !owned_by_me(&meta) {
+        if !owned_by_me(&meta) || marked.is_some_and(|m| std::fs::read_to_string(path.join(MARKER)).ok().as_deref() != Some(m)) {
             continue;
         }
         let newest = if meta.is_dir() { agent_core::builds::last_touched(&path) } else { meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0) };
@@ -123,11 +165,23 @@ pub fn sweep(home: &Path, keep: &HashSet<String>, grace: Duration) -> usize {
     sweep_with_proc(home, Path::new("/proc"), keep, grace)
 }
 
+fn tmp_names(keep: &HashSet<String>) -> HashSet<String> {
+    keep.iter().flat_map(|s| [tmp_name(s), legacy_tmp_name(s), s.clone()]).collect()
+}
+
+pub fn sweep_tmp(home: &Path, proc: &Path, keep: &HashSet<String>, grace: Duration) -> usize {
+    sweep_root(&tmp_root(home), proc, &tmp_names(keep), grace, Some(owner()))
+}
+
 pub fn sweep_with_proc(home: &Path, proc: &Path, keep: &HashSet<String>, grace: Duration) -> usize {
-    let tmp_keep: HashSet<String> = keep.iter().flat_map(|s| [tmp_name(s), legacy_tmp_name(s), s.clone()]).collect();
-    sweep_root(&tmp_root(home), proc, &tmp_keep, grace)
-        + sweep_root(&area(home).join("tmp"), proc, &tmp_keep, grace)
-        + sweep_root(&target_root(home), proc, keep, grace)
+    let names = tmp_names(keep);
+    let mut removed = sweep_tmp(home, proc, keep, grace);
+    for root in legacy_roots(home) {
+        removed += sweep_root(&root, proc, &names, grace, None);
+        let _ = std::fs::remove_dir(&root);
+    }
+    let _ = std::fs::remove_dir(home.join(".a"));
+    removed + sweep_root(&target_root(home), proc, keep, grace, None)
 }
 
 #[cfg(unix)]
@@ -173,7 +227,8 @@ pub fn disks(home: &Path) -> Vec<DiskRow> {
             rows.push(DiskRow { label: label.into(), path: path.to_string_lossy().into_owned(), free, total });
         }
     };
-    add("temp", tmp_root(home));
+    let tmp = tmp_root(home);
+    add("temp", tmp.ancestors().find(|p| p.is_dir()).map(Path::to_path_buf).unwrap_or(tmp.clone()));
     add("target", if shared_targets_here() { PathBuf::from(SHARED_TARGETS) } else { target_root(home) });
     rows
 }
@@ -187,11 +242,12 @@ mod tests {
     }
 
     #[test]
-    fn a_session_gets_a_private_tmpdir_under_the_home() {
+    fn a_session_gets_a_private_tmpdir() {
         let home = tempfile::tempdir().unwrap();
-        let env = prepare(home.path(), "s1", true, vec![("TMPDIR".into(), "/tmp".into()), ("A".into(), "b".into())]);
+        let (env, made) = prepare(home.path(), "s1", true, vec![("TMPDIR".into(), "/x".into()), ("A".into(), "b".into())]);
+        made.unwrap();
         let tmp = env_of(&env, "TMPDIR").unwrap();
-        assert_eq!(Path::new(&tmp), home.path().join(".a/t/s1"));
+        assert_eq!(Path::new(&tmp), home.path().join("tmp/s1"));
         assert!(Path::new(&tmp).is_dir());
         assert_eq!(env.iter().filter(|(k, _)| k == "TMPDIR").count(), 1);
         assert_eq!(env_of(&env, "A").as_deref(), Some("b"));
@@ -229,10 +285,10 @@ mod tests {
     fn the_sweep_keeps_the_tmpdir_of_a_live_session_named_by_its_full_id() {
         let home = tempfile::tempdir().unwrap();
         let id = "a397036d-d2f9-4556-9726-aff92287b5aa";
-        let env = prepare(home.path(), id, true, Vec::new());
+        let env = prepare(home.path(), id, true, Vec::new()).0;
         let tmp = PathBuf::from(env_of(&env, "TMPDIR").unwrap());
-        let before_upgrade = tmp_root(home.path()).join(id);
-        std::fs::create_dir(&before_upgrade).unwrap();
+        let before_upgrade = home.path().join(".a/t").join(id);
+        std::fs::create_dir_all(&before_upgrade).unwrap();
         let keep = HashSet::from([id.to_string()]);
         assert_eq!(sweep_with_proc(home.path(), &home.path().join("noproc"), &keep, Duration::ZERO), 0);
         assert!(tmp.is_dir() && before_upgrade.is_dir());
@@ -242,11 +298,11 @@ mod tests {
     #[test]
     fn without_a_shared_target_base_cargo_builds_under_the_home() {
         let home = tempfile::tempdir().unwrap();
-        let env = prepare(home.path(), "s1", false, Vec::new());
+        let env = prepare(home.path(), "s1", false, Vec::new()).0;
         let target = env_of(&env, "CARGO_TARGET_DIR").unwrap();
         assert_eq!(Path::new(&target), home.path().join(".cache/agentbench/target/s1"));
         assert!(Path::new(&target).is_dir());
-        let kept = prepare(home.path(), "s1", false, vec![("CARGO_TARGET_DIR".into(), "/x".into())]);
+        let kept = prepare(home.path(), "s1", false, vec![("CARGO_TARGET_DIR".into(), "/x".into())]).0;
         assert_eq!(env_of(&kept, "CARGO_TARGET_DIR").as_deref(), Some("/x"));
     }
 
@@ -263,25 +319,21 @@ mod tests {
 
         let live = tmp_for(home.path(), "live");
         let dead = tmp_for(home.path(), "dead");
-        std::fs::create_dir_all(&live).unwrap();
-        std::fs::create_dir_all(&dead).unwrap();
+        prepare(home.path(), "live", true, Vec::new()).1.unwrap();
+        prepare(home.path(), "dead", true, Vec::new()).1.unwrap();
         std::fs::write(live.join("cc1"), "x").unwrap();
         std::fs::write(dead.join("cc2"), "x").unwrap();
         std::os::unix::fs::symlink(&precious, dead.join("link")).unwrap();
         std::os::unix::fs::symlink(&outside_dir, dead.join("dirlink")).unwrap();
-        std::os::unix::fs::symlink(&outside_dir, tmp_root(home.path()).join("toplink")).unwrap();
-        std::fs::write(tmp_root(home.path()).join("stray"), "x").unwrap();
         let dead_target = target_for(home.path(), "dead");
         std::fs::create_dir_all(&dead_target).unwrap();
 
         let keep: HashSet<String> = ["live".to_string()].into();
         let removed = sweep(home.path(), &keep, Duration::ZERO);
-        assert_eq!(removed, 4);
+        assert_eq!(removed, 2);
         assert!(live.join("cc1").exists());
         assert!(!dead.exists());
         assert!(!dead_target.exists());
-        assert!(!tmp_root(home.path()).join("toplink").exists());
-        assert!(!tmp_root(home.path()).join("stray").exists());
         assert_eq!(std::fs::read_to_string(&precious).unwrap(), "keep");
         assert_eq!(std::fs::read_to_string(outside_dir.join("inner.txt")).unwrap(), "keep");
     }
@@ -329,6 +381,45 @@ mod tests {
         std::fs::create_dir_all(&fresh).unwrap();
         assert_eq!(sweep(home.path(), &HashSet::new(), GRACE), 0);
         assert!(fresh.exists());
+    }
+
+    #[test]
+    fn the_real_home_keeps_temp_files_under_tmp() {
+        let home = dirs::home_dir().unwrap();
+        let tmp = tmp_for(&home, "s1");
+        if cfg!(unix) {
+            assert!(tmp.starts_with("/tmp"), "{tmp:?}");
+        } else {
+            assert!(tmp.starts_with(std::env::temp_dir()), "{tmp:?}");
+        }
+    }
+
+    #[test]
+    fn a_tmp_that_cannot_hold_the_folder_is_reported_and_nothing_falls_back_to_home() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("tmp"), "full").unwrap();
+        let (env, made) = prepare(home.path(), "s1", true, Vec::new());
+        assert!(made.unwrap_err().contains("Tell the user"));
+        assert_eq!(env_of(&env, "TMPDIR").map(PathBuf::from), Some(tmp_for(home.path(), "s1")));
+        assert!(!home.path().join(".a").exists());
+    }
+
+    #[test]
+    fn the_sweep_leaves_folders_agentbench_did_not_make() {
+        let home = tempfile::tempdir().unwrap();
+        let foreign = tmp_root(home.path()).join("someone");
+        std::fs::create_dir_all(&foreign).unwrap();
+        prepare(home.path(), "gone", true, Vec::new()).1.unwrap();
+        assert_eq!(sweep(home.path(), &HashSet::new(), Duration::ZERO), 1);
+        assert!(foreign.exists() && !tmp_for(home.path(), "gone").exists());
+    }
+
+    #[test]
+    fn the_sweep_clears_the_old_home_temp_folders() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".a/t/dead")).unwrap();
+        sweep(home.path(), &HashSet::new(), Duration::ZERO);
+        assert!(!home.path().join(".a").exists());
     }
 
     #[test]

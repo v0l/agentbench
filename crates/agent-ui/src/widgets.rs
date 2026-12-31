@@ -51,9 +51,11 @@ pub fn code_block(
         ui,
         |ui| {
             ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical()
-                .id_salt(salt)
-                .max_height(320.0)
+            let all_id = egui::Id::unique(("code-all", &salt));
+            let mut all = ui.ctx().data(|d| d.get_temp::<bool>(all_id)).unwrap_or(false);
+            let shown = egui::ScrollArea::vertical()
+                .id_salt(&salt)
+                .max_height(if all { f32::INFINITY } else { 320.0 })
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.add(
@@ -63,6 +65,16 @@ pub fn code_block(
                         .wrap(),
                     );
                 });
+            if all || shown.content_size.y > shown.inner_rect.height() + 1.0 {
+                let lines = text.trim_end().lines().count();
+                let label = if all { "show less".to_string() } else { format!("show all {lines} lines") };
+                let key = ui.add(Key::new(label.as_str()));
+                key.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_str()));
+                if key.clicked() {
+                    all = !all;
+                    ui.ctx().data_mut(|d| d.insert_temp(all_id, all));
+                }
+            }
         },
     );
 }
@@ -149,13 +161,7 @@ pub fn press(ui: &mut Ui, label: &str, enabled: bool, key: Key) -> bool {
     r.clicked()
 }
 
-pub fn size(bytes: u64) -> String {
-    match bytes {
-        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
-        b if b >= 1 << 10 => format!("{:.0} KB", b as f64 / 1024.0),
-        b => format!("{b} B"),
-    }
-}
+pub use agent_call::size;
 
 pub fn ago(ms: i64, now: i64) -> String {
     let s = ((now - ms) / 1000).max(0);

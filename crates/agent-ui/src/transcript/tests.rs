@@ -124,7 +124,7 @@ fn draw(ui: &mut Ui, rig: &mut Rig) {
                 ui,
                 &mut show,
                 id,
-                &Item::Tool { name, input, output: output.as_deref(), error: *error, summary: None },
+                &Item::Tool { name, input, output: output.as_deref(), error: *error, summary: None, live: None, media: &[] },
             ),
             Owned::Questions { id: qid, questions, answers } => {
                 let qs: Vec<Question> = questions

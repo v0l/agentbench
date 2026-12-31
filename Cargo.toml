@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/agent-core", "crates/agent-native", "crates/agent-voice", "crates/agent-ui", "crates/server", "crates/app"]
+members = ["crates/core", "crates/agent-call", "crates/agent-core", "crates/agent-native", "crates/agent-voice", "crates/agent-ui", "crates/server", "crates/app"]
 
 [workspace.package]
 version = "0.17.0"
@@ -11,6 +11,7 @@ repository = "https://github.com/v0l/agentbench"
 
 [workspace.dependencies]
 agentbench-core = { path = "crates/core" }
+agent-call = { path = "crates/agent-call" }
 agent-core = { path = "crates/agent-core", default-features = false }
 agent-native = { path = "crates/agent-native" }
 agent-voice = { path = "crates/agent-voice" }

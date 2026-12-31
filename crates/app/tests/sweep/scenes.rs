@@ -185,7 +185,8 @@ fn fixture() -> Rich {
                     {"text": "run the tests for the billing crate", "status": "pending"},
                 ]}),
                 output: Some("ok".into()),
-                error: false,
+                error: false, live: None,
+                media: Vec::new(),
             },
         )
         .unwrap();

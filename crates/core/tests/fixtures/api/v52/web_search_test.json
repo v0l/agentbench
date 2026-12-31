@@ -1,0 +1,13 @@
+{
+  "rows": [
+    {
+      "best": 1.0,
+      "error": "",
+      "ms": 640,
+      "provider": "DuckDuckGo",
+      "query": "XTOOL A30M VCI",
+      "relevant": 7,
+      "results": 10
+    }
+  ]
+}

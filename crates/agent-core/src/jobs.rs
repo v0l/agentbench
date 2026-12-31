@@ -153,7 +153,7 @@ pub mod scope {
     const RETRY_DELAYS: &str = "0.01 0.02 0.04 0.08 0.16 0.32";
     pub const SYSTEMCTL_ENV: &str = "AGENTBENCH_SYSTEMCTL";
 
-    const START_SLICE: &str = "\"$p\" --user --scope --quiet --slice=\"$s\" \"$@\" 2>\"$e\" 3>&2; rc=$?; \
+    const START_SLICE: &str = "\"$p\" --user --scope --quiet --slice=\"$s\" \"$@\" 3>&2 2>\"$e\"; rc=$?; \
          if [ $rc -eq 0 ]; then rm -f \"$e\"; exit 0; fi; \
          if [ $rc -gt 128 ]; then rm -f \"$e\"; kill -$((rc-128)) $$; fi; \
          if ! grep -q -e \"stop' job queued\" -e \"was already loaded\" \"$e\"; then cat \"$e\" >&2; rm -f \"$e\"; exit $rc; fi; ";
@@ -670,6 +670,16 @@ mod tests {
     const DOLLARS: &str = r#"f=one.txt; echo "${f%%[!a-z]*} $f $$x" | sed "s/[0-9]*x$/pid/""#;
 
     #[tokio::test]
+    async fn a_command_in_a_slice_keeps_its_stderr_as_it_prints_it() {
+        for slice in [None, Some("agentbench-workers-t4455.slice")] {
+            let dir = tempfile::tempdir().unwrap();
+            let program = fake_systemd_run_of_a_version(dir.path(), true);
+            let (code, out, err) = run_wrapped(&program, slice, "echo out; echo err >&2").await;
+            assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "out\n", "err\n"), "slice={slice:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_scope_never_expands_dollars_in_the_command() {
         for knows_the_flag in [true, false] {
             for slice in [None, Some("agentbench-workers-t4364.slice")] {
@@ -689,6 +699,18 @@ mod tests {
         let _units = scope::tracked_units();
         let (code, out, err) = run_wrapped("systemd-run", None, DOLLARS).await;
         assert_eq!((code, out.as_str()), (Some(0), "one one.txt pid\n"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_command_in_a_slice_keeps_its_stderr_and_runs_once() {
+        for exit in [0, 7] {
+            let dir = tempfile::tempdir().unwrap();
+            let program = fake_systemd_run(dir.path(), 0);
+            let script = format!("echo hi; echo 'unit was already loaded' >&2; exit {exit}");
+            let (code, out, err) = run_wrapped(&program, Some("agentbench-workers-t4470.slice"), &script).await;
+            assert_eq!((code, out.as_str(), err.as_str()), (Some(exit), "hi\n", "unit was already loaded\n"));
+            assert_eq!(starts(dir.path()), "1");
+        }
     }
 
     #[tokio::test]

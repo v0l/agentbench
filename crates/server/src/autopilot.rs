@@ -2711,7 +2711,11 @@ impl Autopilot {
             return;
         }
         let workers = store.workers().unwrap_or_default();
-        let issues = crate::github::caps::startable(store, store.issues().unwrap_or_default(), crate::store::now());
+        let mut issues = crate::github::caps::startable(store, store.issues().unwrap_or_default(), crate::store::now());
+        for issue in issues.iter_mut().filter(|i| i.state == IssueState::Todo) {
+            let merging = crate::merging::unshipped_cited(store, issue);
+            issue.waiting_on.extend(merging.into_iter().filter(|n| !issue.depends_on.contains(n)));
+        }
         let mut live: HashSet<Id> = workers.iter().map(|w| w.issue).collect();
         for s in store.sessions().unwrap_or_default() {
             if let Some(i) = s.issue_id
@@ -5727,6 +5731,31 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_follow_up_of_an_issue_that_is_still_merging_starts_only_once_it_is_merged() {
+        let r = rig(DONE);
+        let (base, sid) = worked_on(&r).await;
+        passed(&r, sid).await;
+        std::fs::write(r.repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        r.store.set_setting(&format!("{}{}", crate::finish::GATE_SETTING_PREFIX, r.project), "sleep 2 || cargo test").unwrap();
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let next = todo(&r, &format!("follow up: measured in #{base}, do the rest"), 0, &[]);
+        let started = || r.store.workers().unwrap().iter().any(|w| w.issue == next);
+        r.ap.tick();
+        assert!(!started(), "{:#?}", feed(&r));
+        let why = format!("skipped #{next}: waiting on #{base}");
+        assert!(feed(&r).contains(&why), "{:#?}", feed(&r));
+        for _ in agent_core::testing::polls() {
+            r.ap.tick();
+            if started() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(started(), "{:#?}", feed(&r));
+        assert_eq!(r.store.issue(base).unwrap().state, IssueState::Done);
+    }
+
+    #[tokio::test]
     async fn an_autopilot_merge_shows_merging_and_stays_testing_across_ticks() {
         let r = rig(DONE);
         let (issue, sid) = worked_on(&r).await;
@@ -6145,7 +6174,7 @@ pub(crate) mod tests {
                     name: "bash".into(),
                     input: serde_json::json!({"command": "cargo test --workspace"}),
                     output: Some("test result: ok. 12 passed; 0 failed".into()),
-                    error: false,
+                    error: false, live: None, media: Vec::new()
                 },
             )
             .unwrap();
@@ -6201,7 +6230,7 @@ pub(crate) mod tests {
         assert!(crate::finish::gate_waived(&r.store, sid));
         settle_session(&r, sid).await;
         r.store
-            .add_message(sid, &Entry::Tool { call_id: "one".into(), name: "bash".into(), input: serde_json::json!({"command": "cargo test -p x --lib one"}), output: Some("test result: ok. 1 passed; 0 failed".into()), error: false })
+            .add_message(sid, &Entry::Tool { call_id: "one".into(), name: "bash".into(), input: serde_json::json!({"command": "cargo test -p x --lib one"}), output: Some("test result: ok. 1 passed; 0 failed".into()), error: false, live: None, media: Vec::new() })
             .unwrap();
         let session = r.store.session(sid).unwrap();
         let finish = crate::finish::for_session(&r.store, &session, "DONE #1").unwrap();
@@ -8707,7 +8736,7 @@ pub(crate) mod tests {
                     name: "bash".into(),
                     input: serde_json::json!({ "command": command }),
                     output: Some(out.into()),
-                    error,
+                    error, live: None, media: Vec::new()
                 },
             )
             .unwrap();
@@ -8814,7 +8843,7 @@ pub(crate) mod tests {
                     name: "edit_file".into(),
                     input: serde_json::json!({ "path": "a.rs" }),
                     output: Some("ok".into()),
-                    error: false,
+                    error: false, live: None, media: Vec::new()
                 },
             )
             .unwrap();

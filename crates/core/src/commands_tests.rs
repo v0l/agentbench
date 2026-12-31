@@ -13,6 +13,26 @@ const NARROW: [&str; 10] = [
     r#"python3 -m pytest tests/test_x.py::test_a -q"#,
 ];
 
+#[test]
+fn a_nextest_flag_value_is_not_a_test_filter() {
+    for flag in NEXTEST_VALUE_FLAGS {
+        let command = format!("set -o pipefail; echo start; nice -n 19 cargo nextest run -p elm {flag} 1 2>&1 | tee $TMPDIR/t.log");
+        assert_eq!(test_coverage(&command), vec![Coverage::Packages(vec!["elm".into()])], "{flag}");
+    }
+    assert_eq!(test_coverage("cargo nextest run -p elm --run-ignored all"), vec![Coverage::Packages(vec!["elm".into()])]);
+    for narrowed in ["--partition count:1/2", "--rerun abc", "-R latest", "--run-ignored only", "--run-ignored=ignored-only", "--platform-filter host", "--status-level fail name"] {
+        assert_eq!(test_coverage(&format!("cargo nextest run -p elm {narrowed}")), vec![], "{narrowed}");
+    }
+}
+
+const NEXTEST_VALUE_FLAGS: [&str; 33] = [
+    "--build-jobs", "--cargo-profile", "--cargo-message-format", "--test-threads", "--retries", "--flaky-result", "--max-fail", "--debugger",
+    "--tracer", "--no-tests", "--stress-count", "--stress-duration", "--failure-output", "--success-output", "--status-level",
+    "--final-status-level", "--show-progress", "--max-progress-running", "--message-format", "--message-format-version", "--archive-file",
+    "--archive-format", "--extract-to", "--cargo-metadata", "--workspace-remap", "--binaries-metadata", "--target-dir-remap",
+    "--build-dir-remap", "--config-file", "--user-config-file", "--tool-config-file", "-P", "--profile",
+];
+
 const BROAD: [&str; 10] = [
     r#"cd os-poc && cargo build --release --target x86_64-unknown-none -Z build-std=core,alloc,panic_abort 2>&1 | tail -40"#,
     r#"systemd-run --user --wait --collect -P -q -p MemoryMax=8G env CARGO_BUILD_JOBS=4 CARGO_TARGET_DIR=$HOME/scratch/t1850 cargo test --locked -p elm 2>&1 | grep -E 'FAILED|result|panicked'"#,

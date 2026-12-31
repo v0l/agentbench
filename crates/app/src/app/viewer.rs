@@ -90,6 +90,7 @@ impl App {
                     .flat_map(|m| match &m.entry {
                         Entry::File { file, .. } => vec![file.clone()],
                         Entry::User { attachments, .. } => attachments.clone(),
+                        Entry::Tool { media, .. } => media.iter().map(|m| m.opens().clone()).collect(),
                         _ => Vec::new(),
                     })
                     .filter(|f| f.is_image())

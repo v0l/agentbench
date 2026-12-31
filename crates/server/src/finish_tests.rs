@@ -127,7 +127,7 @@ fn a_gate_with_clippy_needs_a_green_clippy_run() {
 }
 
 fn tool(name: &str, input: serde_json::Value, output: &str, error: bool) -> Entry {
-    Entry::Tool { call_id: "c".into(), name: name.into(), input, output: Some(output.into()), error }
+    Entry::Tool { call_id: "c".into(), name: name.into(), input, output: Some(output.into()), error, live: None, media: Vec::new() }
 }
 
 fn bash(command: &str, output: &str, error: bool) -> Entry {
@@ -753,6 +753,15 @@ fn a_prefixed_nextest_run_is_judged_by_its_summary_line() {
         let got = check(&format!("     Summary [ 61.2s] 1934 tests run: {red}"));
         assert!(got.missing().is_some_and(|m| m.contains("failed")), "{red}: {got:?}");
     }
+}
+
+#[test]
+fn a_nextest_run_behind_a_prefix_with_status_flags_is_a_whole_run() {
+    let command = "set -o pipefail; echo start; nice -n 19 cargo nextest run --workspace --status-level fail --final-status-level fail 2>&1 | tee $TMPDIR/gate.log";
+    let output = "start\n    Starting 2324 tests across 40 binaries\n     Summary [ 177.0s] 2324 tests run: 2324 passed, 0 skipped";
+    let runs = runs_from([tool("bash", serde_json::json!({"command": command}), output, false)]);
+    let check = summary_check(Some("cargo nextest run --workspace"), false, None, &NO_CRATES, &runs);
+    assert!(check.missing().is_none(), "{check:?}");
 }
 
 #[test]

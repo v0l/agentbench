@@ -1,4 +1,6 @@
-use agentbench_core::{Automation, MergePhase, Merging, Session, SessionId, SessionStatus};
+use std::path::Path;
+
+use agentbench_core::{Automation, Id, Issue, IssueState, MergePhase, Merging, Session, SessionId, SessionStatus};
 use serde_json::{Value, json};
 
 use crate::store::{Store, now};
@@ -67,6 +69,27 @@ fn to_be_shipped(store: &Store, session: &Session) -> bool {
             .ok()
             .flatten()
             .is_some_and(|v| !v.no_ship && v.verdict == crate::autopilot::Verdict::ConcludedPass.as_str())
+}
+
+fn cited(text: &str) -> std::collections::BTreeSet<Id> {
+    text.split('#').skip(1).filter_map(|rest| rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()).collect()
+}
+
+pub(crate) fn unshipped_cited(store: &Store, issue: &Issue) -> Vec<Id> {
+    cited(&format!("{}\n{}", issue.title, issue.body))
+        .into_iter()
+        .filter(|n| *n != issue.id && still_to_be_merged(store, issue.project_id, *n))
+        .collect()
+}
+
+fn still_to_be_merged(store: &Store, project: Id, issue: Id) -> bool {
+    if !store.issue(issue).is_ok_and(|i| i.project_id == project && i.state != IssueState::Done) {
+        return false;
+    }
+    let Ok(main) = store.project(project).map(|p| p.path) else { return false };
+    store.sessions().unwrap_or_default().iter().filter(|s| s.issue_id == Some(issue) && to_be_shipped(store, s)).any(|s| {
+        crate::autopilot::head_of(store, s).is_some_and(|head| !crate::git::is_merged(Path::new(&main), &head))
+    })
 }
 
 pub(crate) fn shown(store: &Store, session: &Session) -> Option<Merging> {

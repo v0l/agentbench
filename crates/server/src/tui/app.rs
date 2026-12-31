@@ -1648,7 +1648,8 @@ pub mod tests {
             name: "bash".into(),
             input: serde_json::json!({}),
             output: output.map(str::to_string),
-            error: false,
+            error: false, live: None,
+            media: Vec::new(),
         };
         let mut msgs = vec![msg(1, tool(None))];
         for i in 2..=9 {

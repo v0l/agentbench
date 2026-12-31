@@ -909,7 +909,7 @@ pub(crate) mod tests {
         let (mut client, server) = pair().await;
         let store = crate::store::Store::memory().unwrap();
         let (token, _) = store.new_node_link("box").unwrap();
-        let links = Links::every(Duration::from_millis(500));
+        let links = Links::every(Duration::from_secs(10));
         tokio::spawn(serve(server, store.clone(), links.clone()));
         let w = greet(&mut client, hello(0, &token, "box", primary_version())).await.unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -973,7 +973,7 @@ pub(crate) mod tests {
         let (mut client, server) = pair().await;
         let store = crate::store::Store::memory().unwrap();
         let (token, _) = store.new_node_link("box").unwrap();
-        let mut links = Links::every(Duration::from_millis(500));
+        let mut links = Links::every(Duration::from_secs(20));
         links.mirror_every = Duration::from_millis(100);
         links.sources = Sources { skills: Some(skills.clone()), bin: Some(bin.clone()) };
         tokio::spawn(serve(server, store.clone(), links.clone()));

@@ -479,6 +479,7 @@ impl agentbench_server::agent::Agent for Steerer {
         let typed = |text: String| agentbench_core::Sent {
             message: serde_json::json!({"role": "user", "content": text}),
             said: agentbench_core::Said::Typed { attachments: Vec::new(), from: Vec::new() },
+            media: Vec::new(),
         };
         io.emit(Event::Sent(vec![typed(turn.prompt.to_string())]));
         let started = Instant::now();
@@ -1403,14 +1404,16 @@ fn a_busy_transcript_reads_cleanly() {
         name: "search_files".into(),
         input: serde_json::json!({"pattern": "apply_credit"}),
         output: Some("src/billing.rs:88: fn apply_credit(\nsrc/api.rs:210: apply_credit(".into()),
-        error: false,
+        error: false, live: None,
+        media: Vec::new(),
     });
     add(Entry::Tool {
         call_id: "2".into(),
         name: "read_file".into(),
         input: serde_json::json!({"path": "src/billing.rs", "offset": 80, "limit": 40}),
         output: Some("fn apply_credit(user: &User, amount: u64) {\n    ...\n}".into()),
-        error: false,
+        error: false, live: None,
+        media: Vec::new(),
     });
     add(Entry::Thinking {
         text: "Credits are applied without a ledger row, so the user can never see them.".into(),
@@ -1420,7 +1423,8 @@ fn a_busy_transcript_reads_cleanly() {
         name: "edit_file".into(),
         input: serde_json::json!({"path": "src/billing.rs", "old": "    user.credit += amount;", "new": "    user.credit += amount;\n    ledger.record(user, amount, Reason::Credit);"}),
         output: Some("edited src/billing.rs".into()),
-        error: false,
+        error: false, live: None,
+        media: Vec::new(),
     });
     add(Entry::Tool {
         call_id: "4".into(),
@@ -1430,7 +1434,8 @@ fn a_busy_transcript_reads_cleanly() {
             "error[E0425]: cannot find value `ledger`\n --> src/billing.rs:91\n[exit 101 in 4.2s]"
                 .into(),
         ),
-        error: true,
+        error: true, live: None,
+        media: Vec::new(),
     });
     add(Entry::Assistant { text: "Credits are added to the balance with no **ledger row**, which is why users cannot see them.\n\n1. Record every credit in `ledger`.\n2. Show the ledger on the billing page.\n\n```rust\nledger.record(user, amount, Reason::Credit);\n```".into() });
     add(Entry::Tool {
@@ -1438,7 +1443,8 @@ fn a_busy_transcript_reads_cleanly() {
         name: "list_files".into(),
         input: serde_json::json!({}),
         output: None,
-        error: false,
+        error: false, live: None,
+        media: Vec::new(),
     });
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
@@ -1456,6 +1462,100 @@ fn a_busy_transcript_reads_cleanly() {
     h.event(egui::Event::PointerMoved(egui::pos2(800.0, 300.0)));
     h.run_steps(4);
     shot(&mut h, "transcript-top");
+}
+
+#[test]
+fn a_command_shows_its_last_lines_while_it_runs_and_after_it_ends() {
+    let recorded: serde_json::Value = serde_json::from_str(include_str!("fixtures/bash_stream.json")).unwrap();
+    let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+    let live = text(recorded["tails"].as_array().unwrap().last().unwrap());
+    let output = text(&recorded["output"]);
+    let rig = rig();
+    let main = rig.store.worktrees(None).unwrap().into_iter().find(|w| w.main).unwrap();
+    let input = serde_json::json!({"command": "cargo test --color always"});
+    for (size, tag) in [([1280.0, 800.0], "desktop"), ([390.0, 844.0], "phone")] {
+        let s = rig.store.add_session(main.id, "native", &format!("run {tag}"), None, None).unwrap();
+        rig.store.add_message(s.id, &Entry::user("run the tests")).unwrap();
+        let row = |output: Option<String>, live: Option<String>| Entry::Tool {
+            call_id: "1".into(),
+            name: "bash".into(),
+            input: input.clone(),
+            error: output.is_some(),
+            output,
+            live,
+            media: Vec::new(),
+        };
+        let seen = Some(live.clone());
+        let id = rig.store.add_message(s.id, &row(None, Some(live.clone()))).unwrap().id;
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_session(s.id, s.project_id);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 2);
+        run_settled(&mut h, 3);
+        shot(&mut h, &format!("bash-running-{tag}"));
+        h.get_by_label_contains("error: test failed");
+        for n in 0..4 {
+            rig.store.add_message(s.id, &Entry::user(format!("queued {n}"))).unwrap();
+        }
+        until_quiet(&mut h, "the queued rows", |h| h.state().transcript_len(s.id) >= 6);
+        rig.store.update_message(id, &row(Some(output.clone()), seen)).unwrap();
+        until(&mut h, "the exit status", |h| h.query_by_label_contains("exit 101").is_some());
+        run_settled(&mut h, 3);
+        shot(&mut h, &format!("bash-ended-{tag}"));
+        assert!(h.query_by_label_contains("running 2 tests").is_none(), "{tag}: only the last lines while folded");
+        assert!(h.query_by_label_contains("\u{1b}").is_none(), "{tag}: colour codes are stripped");
+        h.get_by_label("bash").click();
+        run_settled(&mut h, 3);
+        shot(&mut h, &format!("bash-open-{tag}"));
+        assert!(h.query_by_label_contains("running 2 tests").is_some(), "{tag}: a click shows the whole output");
+    }
+}
+
+#[test]
+fn a_multi_part_edit_call_shows_every_edit_file_and_the_chained_command() {
+    let rig = rig();
+    let main = rig.store.worktrees(None).unwrap().into_iter().find(|w| w.main).unwrap();
+    let s = rig.store.add_session(main.id, "native", "chain", None, None).unwrap();
+    let add = |call: &str, name: &str, input: serde_json::Value, output: &str| {
+        let entry = Entry::Tool { call_id: call.into(), name: name.into(), input, output: Some(output.into()), error: false, live: None, media: Vec::new() };
+        rig.store.add_message(s.id, &entry).unwrap();
+    };
+    rig.store.add_message(s.id, &Entry::user("chain it")).unwrap();
+    add("1", "read_file", serde_json::json!({"path": "src/a.rs"}), "fn one() {}");
+    add(
+        "2",
+        "edit_file",
+        serde_json::json!({
+            "path": "src/a.rs",
+            "edits": [
+                {"oldText": "fn one() {}", "newText": "fn one() { FIRST_HUNK }"},
+                {"oldText": "fn two() {}", "newText": "fn two() { SECOND_HUNK }"},
+                {"oldText": "fn three() {}", "newText": "fn three() { THIRD_HUNK }"}
+            ],
+            "files": [{"path": "src/b.rs", "edits": [{"oldText": "mod b;", "newText": "mod b; // OTHER_FILE"}]}],
+            "then": "cargo test -p chained"
+        }),
+        "edited src/a.rs: 3 replacements\n\nedited src/b.rs: 1 replacement\n\n$ cargo test -p chained\nrunning 2 tests\ntest result: ok. CHAIN_OUTPUT\n[exit 0 in 4.2s]",
+    );
+    add("3", "bash", serde_json::json!({"command": "git status --short"}), " M src/a.rs\n[exit 0 in 0.0s]");
+    for (size, name) in [([1280.0, 800.0], "multi-edit"), ([390.0, 844.0], "multi-edit-phone")] {
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_session(s.id, s.project_id);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(s.id) >= 4);
+        run_settled(&mut h, 3);
+        shot(&mut h, &format!("{name}-closed"));
+        let closed = h.query_by_label_contains("cargo test -p chained").is_some();
+        h.get_by_label("edit_file").click();
+        run_settled(&mut h, 3);
+        shot(&mut h, &format!("{name}-open"));
+        assert!(closed, "{name}: the chained command shows while folded");
+        for want in ["FIRST_HUNK", "SECOND_HUNK", "THIRD_HUNK", "OTHER_FILE", "cargo test -p chained", "CHAIN_OUTPUT", "exit 0"] {
+            assert!(h.query_all_by_label_contains(want).next().is_some(), "{name}: {want} is missing");
+        }
+        h.get_by_label("edit_file").click();
+        run_settled(&mut h, 2);
+    }
 }
 
 #[test]
@@ -1505,7 +1605,8 @@ fn a_checklist_shows_its_items_in_the_transcript() {
                     {"text": "run the tests", "status": "pending"},
                 ]}),
                 output: Some("[x] read the code\n[~] write the fix\n[ ] run the tests".into()),
-                error: false,
+                error: false, live: None,
+                media: Vec::new(),
             },
         )
         .unwrap();
@@ -1584,7 +1685,7 @@ fn a_native_chat_shows_from_what_was_sent() {
     let main = rig.store.worktrees(None).unwrap().into_iter().find(|w| w.main).unwrap();
     let s = rig.store.add_session(main.id, "native", "list it", None, None).unwrap();
     let row = |messages: Vec<(serde_json::Value, Said)>| Entry::Wire {
-        messages: messages.into_iter().map(|(message, said)| Sent { message, said }).collect(),
+        messages: messages.into_iter().map(|(message, said)| Sent { message, said, media: Vec::new() }).collect(),
     };
     for e in [
         row(vec![(json!({"role": "system", "content": "You are a careful agent."}), Said::Plain)]),
@@ -1856,7 +1957,8 @@ fn a_bash_command_is_always_shown_whole_and_wrapped() {
                 name: "bash".into(),
                 input: serde_json::json!({ "command": long }),
                 output: Some("done".into()),
-                error: false,
+                error: false, live: None,
+                media: Vec::new(),
             },
         )
         .unwrap();
@@ -4642,6 +4744,60 @@ fn the_enlarge_key_grows_the_viewer_to_nearly_the_window_and_back() {
             let back = h.state().viewer_rect();
             assert!((back.size() - normal.size()).length() < 2.0, "{what}: {back:?} vs {normal:?}");
         }
+    }
+}
+
+#[test]
+fn what_an_agent_read_shows_under_the_call_and_opens_in_the_viewer() {
+    lumina_video_core::audio_output::set_null_output(true);
+    for (tag, size) in [("desktop", [1280.0, 800.0]), ("phone", [390.0, 844.0])] {
+        let rig = rig_with(Vec::new());
+        let session = rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap().id;
+        let keep = |name: &str, data: &[u8]| {
+            rig.store.add_attachment(session, name, agentbench_core::mime_for(name).unwrap(), data).unwrap()
+        };
+        let seen = |file: agentbench_core::Attachment, width, height, full| agentbench_core::ToolMedia { file, width, height, full };
+        let calls = [
+            ("render.png", "render.png: image, 2 KB", seen(keep("render.png", &png(600, 320)), 600, 320, None)),
+            ("clip.mp4", "clip.mp4: video, 8 frames", seen(keep("clip.jpg", &png(320, 180)), 320, 180, Some(keep("clip.mp4", include_bytes!("media/clip.mp4"))))),
+            ("tone.m4a", "tone.m4a: what is said in it, not the sound.\n\nthe build is green", seen(keep("tone.m4a", include_bytes!("media/tone.m4a")), 0, 0, None)),
+        ];
+        for (name, output, media) in calls {
+            let entry = Entry::Tool {
+                call_id: name.into(),
+                name: "read_file".into(),
+                input: serde_json::json!({ "path": format!("/tmp/x/{name}") }),
+                output: Some(output.into()),
+                error: false,
+                live: None,
+                media: vec![media],
+            };
+            rig.store.add_message(session, &entry).unwrap();
+        }
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        let project = rig.store.session(session).unwrap().project_id;
+        h.state_mut().open_session(session, project);
+        until(&mut h, "the thumbnails", |h| h.state().thumbnails_ready() == 2);
+        run_settled(&mut h, 5);
+        for label in ["attached render.png", "attached ▶ tone.m4a", "▶ clip.mp4"] {
+            let r = h.get_all_by_label_contains(label).next().unwrap_or_else(|| panic!("{tag}: no {label}")).rect();
+            assert!(r.left() >= 0.0 && r.right() <= size[0], "{tag} {label}: {r:?}");
+        }
+        h.get_all_by_label_contains("the build is green").next().expect("the transcript");
+        shot(&mut h, &format!("tool-media-{tag}"));
+        h.get_all_by_label_contains("attached render.png").next().unwrap().click_accesskit();
+        h.run_steps(3);
+        until(&mut h, "the viewer", |h| h.state().viewer_open() && h.state().viewer_ready());
+        assert!(h.state().viewer_scale() > 0.0, "{tag}");
+        shot(&mut h, &format!("tool-media-viewer-{tag}"));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        h.get_all_by_label_contains("▶ clip.mp4").last().unwrap().click_accesskit();
+        h.run_steps(3);
+        until(&mut h, "the video to play", |h| {
+            h.state().viewer_playback().is_some_and(|p| p.picture.is_some() && p.position > Duration::from_millis(200))
+        });
     }
 }
 

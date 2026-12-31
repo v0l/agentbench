@@ -21,7 +21,9 @@ hyper = "1"
 tower-service = "0.3"
 time = "0.3"
 sha2 = "0.10"
+imagesize = "0.13"
 agent-core = { workspace = true, features = ["mcp", "web"] }
+agent-call.workspace = true
 agent-native.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -1198,6 +1198,13 @@
     },
     "status": 400
   },
+  "GET /api/settings/tool-media": {
+    "content_type": "application/json",
+    "shape": {
+      "max_mb": "number"
+    },
+    "status": 200
+  },
   "GET /api/supervisor/log": {
     "content_type": "application/json",
     "shape": {
@@ -1893,5 +1900,12 @@
     "content_type": "text/plain",
     "shape": "some bytes of text/plain",
     "status": 422
+  },
+  "PUT /api/settings/tool-media": {
+    "content_type": "application/json",
+    "shape": {
+      "max_mb": "number"
+    },
+    "status": 200
   }
 }

@@ -14,6 +14,7 @@ pub mod native;
 pub mod node_area;
 pub mod node_deps;
 pub mod lock_wait;
+pub mod live;
 mod markup;
 mod process;
 pub mod progress;
@@ -137,6 +138,8 @@ pub enum Event {
     Thinking { text: String },
     ToolStart { call_id: String, name: String, input: Value },
     ToolEnd { call_id: String, name: String, output: String, error: bool },
+    ToolMedia { call_id: String, media: Vec<media::SeenMedia> },
+    ToolOutput { call_id: String, name: String, tail: String },
     Steered { text: String },
     Usage(Usage),
     Notice(String),
@@ -306,12 +309,14 @@ pub fn content_text(content: &Value) -> String {
     }
 }
 
+pub const TEMP_RULE: &str = "Temp files only under $TMPDIR, which is yours alone: logs, scratch files, scratch clones and checkouts made for comparison. Never create directories in the home folder or under /mnt.";
+
 pub fn brief(c: &Context) -> String {
     if c.supervisor {
-        return supervisor_brief(c);
+        return format!("{}\n\n{TEMP_RULE}", supervisor_brief(c));
     }
     if c.home {
-        return home_brief(c);
+        return format!("{}\n\n{TEMP_RULE}", home_brief(c));
     }
     let mut out = format!(
         "You are running inside agentbench, a harness that runs coding agents in git worktrees and keeps an issue tracker beside them. \
@@ -325,7 +330,14 @@ pub fn brief(c: &Context) -> String {
         out.push_str(&format!(" You were started on issue #{i}."));
     }
     if c.scratch_home.is_some() || c.on_node {
-        out.push_str(" Put logs and scratch files under $TMPDIR, which is yours alone, never under a fixed name in /tmp.");
+        out.push(' ');
+        out.push_str(TEMP_RULE);
+    }
+    if let Some(home) = &c.scratch_home
+        && let (_, Err(why)) = node_area::prepare(home, &c.session.to_string(), true, Vec::new())
+    {
+        out.push(' ');
+        out.push_str(&why);
     }
     let (url, pid) = (c.api_url.trim_end_matches('/'), c.project_id);
     let tracker = if c.untrusted_issue {
@@ -343,10 +355,9 @@ pub fn brief(c: &Context) -> String {
              - POST {url}/api/issues/ID/comments with {{\"body\"}} to leave a note for the user.\n"
         )
     };
+    let api = api_note(c, "AGENTBENCH_URL, AGENTBENCH_TOKEN, AGENTBENCH_SESSION and AGENTBENCH_PROJECT", &format!(" {tracker}"));
     out.push_str(&format!(
-        "\n\nThe agentbench REST API is at {url} and needs the header `Authorization: Bearer $AGENTBENCH_TOKEN` \
-         (also in the environment as AGENTBENCH_URL, AGENTBENCH_TOKEN, AGENTBENCH_SESSION and AGENTBENCH_PROJECT). \
-         {tracker}\
+        "\n\n{api}\
          Other agents may be working in other worktrees of this project. Stay in your own worktree. \
          When you need another worktree, create it with git worktree add beside the main checkout and agentbench will pick it up.\n\n",
     ));
@@ -359,6 +370,8 @@ pub fn brief(c: &Context) -> String {
     }
     if c.untrusted_issue {
         out.push_str(&untrusted_worker());
+    } else if c.on_node {
+        out.push_str(&ORCHESTRATION.replace(DEVICE_RULE, NODE_DEVICE_RULE));
     } else {
         out.push_str(ORCHESTRATION);
     }
@@ -375,9 +388,23 @@ pub fn brief(c: &Context) -> String {
     out
 }
 
+fn api_note(c: &Context, vars: &str, then: &str) -> String {
+    if c.on_node {
+        return "There is no REST API on this worker node, so use the tracker tools (list_issues, get_issue, file_issue, update_issue, comment_on_issue). ".into();
+    }
+    let url = c.api_url.trim_end_matches('/');
+    format!(
+        "The agentbench REST API is at {url} and needs the header `Authorization: Bearer $AGENTBENCH_TOKEN` \
+         (also in the environment as {vars}).{then}"
+    )
+}
+
+const DEVICE_RULE: &str = "- Before touching a shared device (a TV, a Pi), run `agentbench device acquire <name> \"why\"`, and `agentbench device release <name>` when your test is done. If it is held, work without it.\n";
+const NODE_DEVICE_RULE: &str = "- Shared devices (a TV, a Pi) cannot be leased from a worker node, so leave them alone and say in your reply what needs one.\n";
+
 const NODE_MAIN: &str = "<node_main>\n\
 This worktree is on a worker node. The node's default branch (main or master) is a copy of the primary's, refreshed from it by agentbench before every turn and again whenever a message or an answer reaches you: it equals the primary's default branch head at that moment. Only the primary commits to it, and you must never commit to it on the node. When you are told the default branch moved, `git merge <default>` inside this worktree takes the primary's current commits. A notice in the chat says each time the node's copy was refreshed.\n\n\
-Your temp files and builds stay under the node's home, not in /tmp or /mnt/data (a node has no /mnt/data and its /tmp can be full). Every command you run has TMPDIR set to `<node home>/.a/t/<last 10 hex of your session id>`, and, when the node has no /mnt/data, CARGO_TARGET_DIR set to `<node home>/.cache/agentbench/target/<your session id>`. Use those variables as they are given and do not point builds at /tmp. Agentbench removes both directories once your session no longer exists, and the Nodes view shows their free disk space.\n\
+Every command you run has TMPDIR set to your own folder under the node's /tmp, and, when the node has no /mnt/data, CARGO_TARGET_DIR set to `<node home>/.cache/agentbench/target/<your session id>`. Use those variables as they are given and do not point builds at /tmp. If /tmp cannot hold your files, say so to the user; do not use the home folder instead. Agentbench removes both directories once your session no longer exists, and the Nodes view shows their free disk space.\n\
 </node_main>";
 
 pub fn standalone_brief(c: &Context) -> String {
@@ -499,11 +526,10 @@ fn supervisor_brief(c: &Context) -> String {
          Levels now:\n{automation}\
          </automation>\n\n\
          {quota}\
-         The agentbench REST API is at {url} and needs the header `Authorization: Bearer $AGENTBENCH_TOKEN` \
-         (also in the environment as AGENTBENCH_URL, AGENTBENCH_TOKEN and AGENTBENCH_SESSION).",
+         {api}",
         session = c.session,
         rules = JUDGING_RULES,
-        url = c.api_url.trim_end_matches('/'),
+        api = api_note(c, "AGENTBENCH_URL, AGENTBENCH_TOKEN and AGENTBENCH_SESSION", ""),
         automation = c.automation,
         quota = if c.quota.trim().is_empty() {
             String::new()
@@ -522,12 +548,11 @@ fn home_brief(c: &Context) -> String {
          This is session {session}, a general chat in the user's home folder ({path}). It is not tied to a git repository: \
          expect odd jobs such as parsing or converting files, running skills, looking things up or small scripts. \
          Work wherever the task is, and keep files you make out of the way unless the user wants them.\n\n\
-         The agentbench REST API is at {url} and needs the header `Authorization: Bearer $AGENTBENCH_TOKEN` \
-         (also in the environment as AGENTBENCH_URL, AGENTBENCH_TOKEN and AGENTBENCH_SESSION). \
+         {api} \
          It holds the user's projects and issues; use it only if asked to.",
         session = c.session,
         path = c.project_path,
-        url = c.api_url.trim_end_matches('/'),
+        api = api_note(c, "AGENTBENCH_URL, AGENTBENCH_TOKEN and AGENTBENCH_SESSION", ""),
     )
 }
 
@@ -550,9 +575,10 @@ pub(crate) fn set_own_bin(env: &mut Vec<(String, String)>) {
 
 impl Context {
     pub fn env(&self) -> Vec<(String, String)> {
+        let (url, token) = if self.on_node { Default::default() } else { (self.api_url.clone(), self.token.clone()) };
         let mut pairs = vec![
-            ("URL", self.api_url.clone()),
-            ("TOKEN", self.token.clone()),
+            ("URL", url),
+            ("TOKEN", token),
             ("SESSION", self.session.to_string()),
             ("PROJECT", self.project_id.to_string()),
         ];
@@ -571,7 +597,7 @@ impl Context {
             None => env,
         };
         match &self.scratch_home {
-            Some(home) => node_area::prepare(home, &self.session.to_string(), true, env),
+            Some(home) => node_area::prepare(home, &self.session.to_string(), true, env).0,
             None => env,
         }
     }
@@ -717,6 +743,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_node_session_is_offered_no_rest_api_it_cannot_reach() {
+        for untrusted_issue in [false, true] {
+            let node = Context { on_node: true, untrusted_issue, issue: Some(7), ..context() };
+            let text = brief(&node);
+            for dead in [node.api_url.as_str(), "/api/", "AGENTBENCH_URL", "AGENTBENCH_TOKEN", "agentbench device"] {
+                assert!(!text.contains(dead), "a node brief offers {dead}");
+            }
+            assert!(text.contains("no REST API on this worker node"), "{text}");
+            let env: Vec<String> = node.env().into_iter().map(|(k, _)| k).collect();
+            assert!(!env.iter().any(|k| k == "AGENTBENCH_URL" || k == "AGENTBENCH_TOKEN"), "{env:?}");
+            assert!(env.iter().any(|k| k == "AGENTBENCH_SESSION"), "{env:?}");
+        }
+        let here = context();
+        assert!(brief(&here).contains("agentbench REST API is at http://127.0.0.1:7420") && brief(&here).contains("agentbench device acquire"));
+        assert!(here.env().iter().any(|(k, _)| k == "AGENTBENCH_TOKEN"));
+    }
 
     #[cfg(unix)]
     #[test]

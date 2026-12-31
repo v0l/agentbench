@@ -91,7 +91,8 @@ pub(super) async fn scoped_body(State(api): State<Api>, req: Request, next: Next
     let (parts, body) = req.into_parts();
     let method = parts.method.clone();
     let path = parts.uri.path().to_string();
-    if method != axum::http::Method::POST || path != "/api/issues" {
+    let device = agentbench_core::nodes::route_matches("/api/devices/{id}", &path);
+    if method != axum::http::Method::POST || (path != "/api/issues" && !device) {
         return next.run(Request::from_parts(parts, body)).await;
     }
     let Ok(me) = api.runner.store().session(session) else {
@@ -100,9 +101,15 @@ pub(super) async fn scoped_body(State(api): State<Api>, req: Request, next: Next
     let Ok(bytes) = axum::body::to_bytes(body, BODY_MAX).await else {
         return Failure(StatusCode::PAYLOAD_TOO_LARGE, "body too large".into()).into_response();
     };
-    let project = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v.get("project_id").and_then(|p| p.as_i64()));
-    if project != Some(me.project_id) {
-        return Failure(StatusCode::FORBIDDEN, "a session token can only file issues in its own project".into()).into_response();
+    let sent = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default();
+    let refused = if device {
+        (sent["session"].as_str().and_then(|s| s.parse().ok()) != Some(session))
+            .then_some("a session token can only lease a device for its own session")
+    } else {
+        (sent["project_id"].as_i64() != Some(me.project_id)).then_some("a session token can only file issues in its own project")
+    };
+    if let Some(why) = refused {
+        return Failure(StatusCode::FORBIDDEN, why.into()).into_response();
     }
     next.run(Request::from_parts(parts, axum::body::Body::from(bytes))).await
 }

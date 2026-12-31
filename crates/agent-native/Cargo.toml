@@ -11,6 +11,7 @@ repository.workspace = true
 testing = ["agent-core/testing"]
 
 [dependencies]
+agent-call.workspace = true
 agentbench-core = { workspace = true, features = ["pin"] }
 agent-core = { workspace = true, features = ["mcp", "web"] }
 serde.workspace = true

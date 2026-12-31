@@ -40,6 +40,64 @@ pub struct Media {
     pub parts: Vec<Value>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeenFile {
+    pub name: String,
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeenMedia {
+    pub file: SeenFile,
+    pub full: Option<SeenFile>,
+}
+
+fn base_name(source: &str) -> String {
+    Path::new(source.trim())
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "picture".into())
+}
+
+pub fn original(source: &str, data: &str) -> Option<SeenFile> {
+    let name = base_name(source);
+    let mime = agentbench_core::mime_for(&name).unwrap_or("application/octet-stream").to_string();
+    let data = STANDARD.decode(data).ok()?;
+    Some(SeenFile { name, mime, data })
+}
+
+pub fn seen(parts: &[Value], source: &str) -> Vec<SeenFile> {
+    let stem = base_name(source);
+    let found: Vec<(String, Vec<u8>)> = parts
+        .iter()
+        .filter_map(|part| {
+            if let Some((head, data)) = part["image_url"]["url"].as_str().and_then(|u| u.split_once(";base64,")) {
+                return Some((head.strip_prefix("data:")?.to_string(), STANDARD.decode(data).ok()?));
+            }
+            let audio = &part["input_audio"];
+            let format = audio["format"].as_str()?;
+            let mime = agentbench_core::mime_for(&format!("a.{format}"))?.to_string();
+            Some((mime, STANDARD.decode(audio["data"].as_str()?).ok()?))
+        })
+        .collect();
+    let many = found.len() > 1;
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(i, (mime, data))| {
+            let kept = agentbench_core::mime_for(&stem) == Some(mime.as_str());
+            let ext = mime.split_once('/').map_or("bin", |(_, e)| if e == "jpeg" { "jpg" } else { e });
+            let name = match (many, kept) {
+                (false, true) => stem.clone(),
+                (false, false) => format!("{stem}.{ext}"),
+                (true, _) => format!("{stem}-{}.{ext}", i + 1),
+            };
+            SeenFile { name, mime, data }
+        })
+        .collect()
+}
+
 pub fn kind(path: &str) -> Option<Kind> {
     let ext = Path::new(path.trim()).extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {

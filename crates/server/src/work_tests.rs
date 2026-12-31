@@ -271,7 +271,7 @@ fn quota_session(s: &Store, tree: Id, i: Id) -> SessionId {
     };
     say(Entry::User { text: "go".into(), attachments: vec![], from: vec![] });
     say(Entry::Assistant { text: "plan".into() });
-    say(Entry::Tool { call_id: "1".into(), name: "edit_file".into(), input: serde_json::json!({}), output: Some(String::new()), error: false });
+    say(Entry::Tool { call_id: "1".into(), name: "edit_file".into(), input: serde_json::json!({}), output: Some(String::new()), error: false, live: None, media: Vec::new() });
     say(Entry::Warning { text: "h m: quota exhausted, resumes at 10:00 UTC (in 1h)".into() });
     say(Entry::Notice { text: "quota available again, resuming".into() });
     say(Entry::Assistant { text: "done".into() });
@@ -514,7 +514,7 @@ fn cycling_session(s: &Store, tree: Id, i: Id, command: &str) -> SessionId {
     let say = |e: Entry| {
         s.add_message(w, &e).unwrap();
     };
-    let tool = |name: &str, input: serde_json::Value| Entry::Tool { call_id: "1".into(), name: name.into(), input, output: Some(String::new()), error: false };
+    let tool = |name: &str, input: serde_json::Value| Entry::Tool { call_id: "1".into(), name: name.into(), input, output: Some(String::new()), error: false, live: None, media: Vec::new() };
     say(Entry::User { text: "go".into(), attachments: vec![], from: vec![] });
     let mut stamps = vec![0];
     let mut at = 0;

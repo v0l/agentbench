@@ -325,11 +325,12 @@ fn a_wire_logged_reply_closes_the_user_ask() {
     let tool_only = Sent {
         message: serde_json::json!({"role": "assistant", "content": "", "tool_calls": [{"id": "1"}]}),
         said: Said::Plain,
+        media: Vec::new(),
     };
     w.store.add_message(w.boss.id, &Entry::Wire { messages: vec![tool_only] }).unwrap();
     close_replied(&w.store, w.boss.id);
     assert_eq!(w.store.open_items(w.boss.id).unwrap().len(), 1);
-    let reply = Sent { message: serde_json::json!({"role": "assistant", "content": "closed them"}), said: Said::Plain };
+    let reply = Sent { message: serde_json::json!({"role": "assistant", "content": "closed them"}), said: Said::Plain, media: Vec::new() };
     w.store.add_message(w.boss.id, &Entry::Wire { messages: vec![reply] }).unwrap();
     close_replied(&w.store, w.boss.id);
     assert!(w.store.open_items(w.boss.id).unwrap().is_empty());
@@ -845,7 +846,7 @@ fn a_refused_closing_call_does_not_leave_the_item_pending() {
 
 fn todo_list(w: &World, items: &[(&str, &str)]) {
     let list: Vec<serde_json::Value> = items.iter().map(|(t, s)| serde_json::json!({"text": t, "status": s})).collect();
-    let entry = Entry::Tool { call_id: "t".into(), name: "todo_write".into(), input: serde_json::json!({"items": list}), output: Some(String::new()), error: false };
+    let entry = Entry::Tool { call_id: "t".into(), name: "todo_write".into(), input: serde_json::json!({"items": list}), output: Some(String::new()), error: false, live: None, media: Vec::new() };
     w.store.add_message(w.worker.id, &entry).unwrap();
 }
 

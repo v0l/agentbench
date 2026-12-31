@@ -513,6 +513,7 @@ struct Settings {
     supervisor_model: String,
     supervisor_loaded: bool,
     restart: Option<agentbench_core::RestartSettings>,
+    tool_media: Option<agentbench_core::ToolMediaSettings>,
     shell: Option<agentbench_core::ShellSettings>,
     restart_asked: bool,
     disk: Option<agentbench_core::disk::DiskReport>,
@@ -3807,6 +3808,11 @@ impl App {
                     st.supervisor_loaded = true;
                 }
             }
+            Reply::ToolMediaSettings(r) => {
+                if let Some(st) = self.settings.as_mut() {
+                    st.tool_media = Some(r);
+                }
+            }
             Reply::RestartSettings(r) => {
                 if let Some(st) = self.settings.as_mut() {
                     st.restart = Some(r);
@@ -3973,7 +3979,10 @@ impl App {
         }
         t.loading = true;
         let first = t.rows.is_empty() || t.cached;
-        let tail = t.rows.iter().rev().take(3).map(|m| m.id).min().unwrap_or(0);
+        let recent = t.rows.iter().rev().take(3).map(|m| m.id).min();
+        let call = t.rows.iter().rev().find(|m| matches!(m.entry, Entry::Tool { .. }));
+        let running = call.filter(|m| matches!(m.entry, Entry::Tool { output: None, .. })).map(|m| m.id);
+        let tail = recent.into_iter().chain(running).min().unwrap_or(0);
         let after = if first { 0 } else { tail.saturating_sub(1) };
         if let Some(c) = &mut self.client {
             c.messages(sid, after, if first { FIRST_PAGE } else { usize::MAX >> 1 });
@@ -5806,7 +5815,8 @@ mod tests {
                 name: name.into(),
                 input,
                 output: None,
-                error: false,
+                error: false, live: None,
+                media: Vec::new(),
             },
             created_at: 0,
         };
