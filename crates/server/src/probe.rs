@@ -334,7 +334,32 @@ pub fn caps_with(root: Root, cache: std::sync::Arc<SshCache>, deadline: Duration
     found.unwrap_or(fallback)
 }
 
+#[derive(Default)]
+struct Kept {
+    read: Mutex<Option<(Instant, Vec<String>)>>,
+}
+
+impl Kept {
+    fn get(&self, every: Duration, probe: impl FnOnce() -> Vec<String>) -> Vec<String> {
+        let mut read = self.read.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, caps)) = read.as_ref()
+            && at.elapsed() < every
+        {
+            return caps.clone();
+        }
+        let caps = probe();
+        *read = Some((Instant::now(), caps.clone()));
+        caps
+    }
+}
+
+static SYSTEM: Kept = Kept { read: Mutex::new(None) };
+
 pub fn system_caps() -> Vec<String> {
+    SYSTEM.get(crate::pressure::SAMPLE_EVERY, probe_system)
+}
+
+fn probe_system() -> Vec<String> {
     let root = Root::system();
     if let Some(first) = refresh_in_background(&root) {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -465,6 +490,32 @@ mod tests {
             assert_eq!(caps(&format!("#!/bin/sh\n[ \"$*\" = \"{}\" ]\n", t.args.join(" "))), [t.cap]);
             assert!(caps("#!/bin/sh\nexit 1\n").is_empty(), "{} installed but not usable", t.cap);
         }
+    }
+
+    #[test]
+    fn reads_within_the_interval_share_one_probe_even_from_many_threads() {
+        let kept = Kept::default();
+        let probes = std::sync::atomic::AtomicUsize::new(0);
+        let probe = || vec![probes.fetch_add(1, std::sync::atomic::Ordering::SeqCst).to_string()];
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| assert_eq!(kept.get(Duration::from_secs(3600), probe), ["0"]));
+            }
+        });
+        assert_eq!(kept.get(Duration::ZERO, probe), ["1"], "an old reading is probed again");
+    }
+
+    #[test]
+    fn repeated_gui_reads_do_not_probe_the_machine_each_time() {
+        let runner = crate::runner::Runner::new(crate::store::Store::memory().unwrap(), vec![]);
+        let started = Instant::now();
+        let mut probed = std::collections::HashSet::new();
+        for _ in 0..50 {
+            crate::placing::candidates(&runner, 1, 2);
+            probed.insert(SYSTEM.read.lock().unwrap().as_ref().unwrap().0);
+        }
+        let intervals = started.elapsed().as_secs() / crate::pressure::SAMPLE_EVERY.as_secs();
+        assert!(probed.len() as u64 <= intervals + 2, "{} probes for 50 reads", probed.len());
     }
 
     #[test]
