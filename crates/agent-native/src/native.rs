@@ -6585,6 +6585,12 @@ mod tests {
         assert_eq!(tool_results(&third)[1], "layer F.Cu\n[a image/png picture, 1 KB, attached]");
         let last = third["messages"].as_array().unwrap().last().unwrap().clone();
         assert_eq!(last["content"][1]["image_url"]["url"], "data:image/png;base64,iVBORw0KGgo=");
+        let kept = io.events().into_iter().find_map(|e| match e {
+            Event::ToolMedia { media, .. } => Some(media),
+            _ => None,
+        });
+        let file = kept.expect("the picture of an MCP tool on a node is kept").remove(0).file;
+        assert_eq!((file.name.as_str(), file.mime.as_str()), ("mcp.png", "image/png"));
     }
 
     #[cfg(unix)]
@@ -6701,6 +6707,13 @@ for line in sys.stdin:
         assert!(text.contains("transcribed by whisper-base.en"), "{text}");
         assert!(text.contains("not the sound itself"), "{text}");
         assert!(text.contains("hello from agentbench"), "the words: {text}");
+        let kept = io.events().into_iter().find_map(|e| match e {
+            Event::ToolMedia { media, .. } => Some(media),
+            _ => None,
+        });
+        let file = kept.expect("the sound is kept to play").remove(0).file;
+        assert_eq!((file.name.as_str(), file.mime.as_str()), ("said.wav", "audio/wav"));
+        assert_eq!(file.data, std::fs::read(dir.path().join("said.wav")).unwrap());
     }
 
     #[test]
