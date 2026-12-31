@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -174,7 +175,13 @@ fn start(store: &Store, merge: &Merge, command: &str, ci: crate::ciplan::Plan, b
             let began = Instant::now();
             tracing::info!("merge gate: `{command}` started for {}, log {}, graphics drivers from CI {drivers:?}", record.tip, log.display());
             let limit = Duration::from_secs(minutes * 60);
-            let ran = Run { main: &main, base: &record.base, dir: &tree.path, target: &target, log: &log, limit, deadline: began + limit, setup: setup.as_deref(), lint: &lint, drivers: &drivers }.gate(&command);
+            let ran = Run { main: &main, base: &record.base, dir: &tree.path, target: &target, log: &log, limit, deadline: began + limit, setup: setup.as_deref(), lint: &lint, drivers: &drivers, toolchain: &RefCell::default() }.gate(&command);
+            if let Some(line) = &ran.reran {
+                let text = format!("merge gate: the Rust toolchain was missing files while {branch} was tested, ran the step once more: {line}");
+                if let Err(e) = store.log_autopilot(Some(project), None, &text) {
+                    tracing::error!("merge gate: the second run could not be noted: {e}");
+                }
+            }
             if let Err(e) = file_once(&store, project, &ran.old, &record.base) {
                 tracing::error!("merge gate: no issue could be filed for {}: {e}", ran.old.join(", "));
             }
@@ -262,6 +269,7 @@ const NEXTEST_BAD: [&str; 6] = ["FAIL [", "TIMEOUT [", "SIGSEGV [", "SIGABRT [",
 #[derive(Default)]
 struct Ran {
     unchecked: Vec<String>,
+    reran: Option<String>,
     red: Option<String>,
     setup_failed: Option<String>,
     flaky: Vec<String>,
@@ -371,6 +379,22 @@ fn broke_outside_a_test(text: &str) -> bool {
     text.lines().map(str::trim_start).any(|l| l.starts_with("error[") || l.starts_with("error: could not compile") || l.contains("process didn't exit successfully"))
 }
 
+fn toolchain_missing(text: &str) -> Option<&str> {
+    if !failed_tests(text).is_empty() {
+        return None;
+    }
+    text.lines().map(str::trim).find(|l| {
+        l.starts_with("sccache: ") && l.contains("cannot find binary path")
+            || l.starts_with("error: the self-contained linker was requested, but it wasn't found")
+            || l.contains("could not exec rust-lld")
+            || l.starts_with("error: the '") && l.contains("' binary, normally provided by the '")
+            || l.contains("librustc_driver") && (l.contains("error while loading shared libraries") || l.contains("Library not loaded"))
+            || l.starts_with("error[E0463]: can't find crate for `std`")
+            || l.starts_with("error[E0463]: can't find crate for `core`")
+            || l.starts_with("error[E0514]: found crate ")
+    })
+}
+
 fn alone(part: &str, head: &str, test: &Failed) -> String {
     let quoted = |s: &str| s.replace('\'', r"'\''");
     match &test.binary {
@@ -407,6 +431,13 @@ struct Run<'a> {
     setup: Option<&'a str>,
     lint: &'a [String],
     drivers: &'a [(String, String)],
+    toolchain: &'a RefCell<Toolchain>,
+}
+
+#[derive(Default)]
+struct Toolchain {
+    reran: Option<String>,
+    still_missing: Option<String>,
 }
 
 fn parse_exports(text: &str) -> Vec<(String, String)> {
@@ -430,6 +461,18 @@ fn parse_exports(text: &str) -> Vec<(String, String)> {
 
 impl Run<'_> {
     fn gate(&self, command: &str) -> Ran {
+        let mut ran = self.steps(command);
+        let seen = self.toolchain.take();
+        ran.reran = seen.reran;
+        if let Some(line) = seen.still_missing.filter(|_| ran.setup_failed.is_none())
+            && let Some(why) = ran.red.take()
+        {
+            ran.setup_failed = Some(format!("the Rust toolchain is missing files or is being replaced, seen in two runs: {line}\n{why}"));
+        }
+        ran
+    }
+
+    fn steps(&self, command: &str) -> Ran {
         let mut ran = Ran::default();
         let mut env: Vec<(String, String)> = self.drivers.to_vec();
         if let Some(setup) = self.setup {
@@ -459,14 +502,17 @@ impl Run<'_> {
             if status.success() {
                 continue;
             }
+            let here_missing = self.toolchain.borrow_mut().still_missing.take();
             let there = crate::git::TempTree::detached(self.main, self.base).is_ok_and(|t| {
                 let base = Run { dir: &t.path, ..*self };
                 base.shell(step, &self.log.with_extension("base.log"), &env).is_ok_and(|(status, _)| !status.success())
             });
-            if there {
+            let base_missing = self.toolchain.borrow_mut().still_missing.take();
+            if there && (here_missing.is_some() || base_missing.is_none()) {
                 ran.unchecked.push(step.clone());
                 continue;
             }
+            self.toolchain.borrow_mut().still_missing = here_missing.or(base_missing);
             ran.red = Some(format!("the CI lint step `{step}` exited with {status}; full log on the primary, {}:\n{}", log.display(), failures(&text)));
             return ran;
         }
@@ -580,6 +626,19 @@ impl Run<'_> {
     }
 
     fn shell(&self, command: &str, log: &Path, env: &[(String, String)]) -> Result<(std::process::ExitStatus, String), String> {
+        let missing = |(status, text): &(std::process::ExitStatus, String)| toolchain_missing(text).filter(|_| !status.success()).map(str::to_string);
+        let first = self.shell_once(command, log, env)?;
+        let Some(line) = missing(&first) else { return Ok(first) };
+        tracing::warn!("merge gate: the Rust toolchain was missing files, running `{command}` once more: {line}");
+        self.toolchain.borrow_mut().reran = Some(line);
+        let second = Run { deadline: Instant::now() + self.limit, ..*self }.shell_once(command, log, env)?;
+        if let Some(line) = missing(&second) {
+            self.toolchain.borrow_mut().still_missing = Some(line);
+        }
+        Ok(second)
+    }
+
+    fn shell_once(&self, command: &str, log: &Path, env: &[(String, String)]) -> Result<(std::process::ExitStatus, String), String> {
         let Run { dir, target, limit, deadline, .. } = *self;
         let out = std::fs::File::create(log).map_err(|e| format!("could not write {}: {e}", log.display()))?;
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;

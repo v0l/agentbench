@@ -180,7 +180,7 @@ fn add(plan: &mut Plan, workflow: &Value, pinned: bool, host: &str) {
             for line in lint_lines(script) {
                 let (install, line) = match chosen.as_deref().filter(|_| !pinned) {
                     Some(t) => (
-                        format!("rustup toolchain install {t} --profile minimal --component clippy,rustfmt --no-self-update || echo 'using the installed {t}'; "),
+                        format!("{{ cargo +{t} clippy --version && cargo +{t} fmt --version; }} >/dev/null 2>&1 || rustup toolchain install {t} --profile minimal --component clippy,rustfmt --no-self-update || echo 'using the installed {t}'; "),
                         line.replacen("cargo ", &format!("cargo +{t} "), 1),
                     ),
                     None => (String::new(), line),
@@ -210,7 +210,8 @@ mod tests {
         let got = plan(include_str!("../../../.github/workflows/ci.yml"), false);
         let first = &got.lint[0];
         assert!(first.contains("cargo +stable clippy --locked --workspace --all-targets"), "{first}");
-        assert!(first.contains("rustup toolchain install stable") && first.contains("export CARGO_TERM_COLOR='always'"), "{first}");
+        assert!(first.contains("cargo +stable clippy --version && cargo +stable fmt --version; } >/dev/null 2>&1 || rustup toolchain install stable"), "an installed toolchain is shared with running builds and must not be updated: {first}");
+        assert!( first.contains("export CARGO_TERM_COLOR='always'"), "{first}");
         assert!(got.uncovered.iter().any(|p| p.starts_with("windows")), "{:?}", got.uncovered);
     }
 

@@ -534,6 +534,75 @@ fn a_pool_timeout_only_the_branch_has_is_a_real_failure() {
     assert!(why.contains("real, failed alone too: a::db"), "{why}");
 }
 
+const TOOLCHAIN_SWAPPED: [&str; 8] = [
+    "error[E0463]: can't find crate for `std`\n\nerror: could not compile `p` (bin \"p\") due to 1 previous error",
+    "error[E0514]: found crate `serde` compiled by an incompatible version of rustc\n\nerror: could not compile `p` (bin \"p\") due to 1 previous error",
+    "sccache: cannot find binary path",
+    "error: the self-contained linker was requested, but it wasn't found in the target's sysroot, or in rustc's sysroot\n\nerror: could not compile `p` (bin \"p\") due to 1 previous error",
+    "  = note: lld-wrapper: could not exec rust-lld: No such file or directory (os error 2)\n\nerror: could not compile `p` (bin \"p\") due to 1 previous error",
+    "error: process didn't exit successfully: `rustc -vV` (exit status: 1)\n--- stderr\nerror: the 'rustc' binary, normally provided by the 'rustc' component, is not applicable to the 'stable-x86_64-unknown-linux-gnu' toolchain",
+    "error: the 'cargo' binary, normally provided by the 'cargo' component, is not applicable to the 'stable-x86_64-unknown-linux-gnu' toolchain",
+    "error: process didn't exit successfully: `/t/bin/rustc -vV` (exit status: 127)\n--- stderr\n/t/bin/rustc: error while loading shared libraries: librustc_driver-4f6ebaf8368ebbbd.so: cannot open shared object file: No such file or directory",
+];
+
+fn gate_that_says(text: &str, then: &str) -> (Gate, usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let (said, runs, script) = (dir.path().join("said"), dir.path().join("runs"), dir.path().join("script"));
+    std::fs::write(&said, text).unwrap();
+    let body = format!("echo x >> '{1}'\n[ $(wc -l < '{1}') -gt 1 ] && {then} && exit 0\ncat '{0}'\nexit 101\n", said.display(), runs.display());
+    std::fs::write(&script, body).unwrap();
+    let (gate, ..) = gate_of(&format!("sh '{}'", script.display()));
+    (gate, std::fs::read_to_string(&runs).unwrap().lines().count())
+}
+
+#[test]
+fn a_toolchain_replaced_during_the_gate_is_run_once_more() {
+    for said in TOOLCHAIN_SWAPPED {
+        assert_eq!(gate_that_says(said, "true"), (Gate::Green(Vec::new()), 2), "{said}");
+    }
+}
+
+#[test]
+fn a_toolchain_still_missing_after_the_second_run_does_not_blame_the_branch() {
+    for said in TOOLCHAIN_SWAPPED {
+        let (gate, runs) = gate_that_says(said, "false");
+        let Gate::SetupFailed(why) = gate else { panic!("{said}: {gate:?}") };
+        assert!(why.contains("toolchain"), "{why}");
+        assert_eq!(runs, 2, "{said}");
+    }
+}
+
+fn lint_gate(here: &str, on_base: &str) -> Ran {
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, _project, repo, _) = branch_to_merge(dir.path());
+    let (work, log) = (dir.path().join("work"), dir.path().join("gate.log"));
+    git(&repo, &["worktree", "add", "-q", &work.to_string_lossy(), "work"]);
+    let lint = [format!("if [ -f b ]; then echo \"{here}\"; else echo \"{on_base}\"; fi; false")];
+    let limit = Duration::from_secs(60);
+    Run { main: &repo, base: "main", dir: &work, target: dir.path(), log: &log, limit, deadline: Instant::now() + limit, setup: None, lint: &lint, drivers: &[], toolchain: &RefCell::default() }.gate("")
+}
+
+#[test]
+fn a_toolchain_lost_only_on_the_default_branch_does_not_excuse_a_lint_failure() {
+    let missing = "sccache: cannot find binary path";
+    let ran = lint_gate("error: unused variable", missing);
+    assert!(ran.unchecked.is_empty() && ran.setup_failed.is_some_and(|w| w.contains("unused variable")));
+    let ran = lint_gate(missing, missing);
+    assert!(ran.unchecked.len() == 1 && ran.setup_failed.is_none() && ran.red.is_none(), "a lint tool this machine never had must not block every merge");
+}
+
+#[test]
+fn a_code_failure_is_not_run_again_as_a_toolchain_failure() {
+    for said in [
+        "error[E0308]: mismatched types\nerror: could not compile `p` (bin \"p\") due to 1 previous error".to_string(),
+        format!("test a::broken ... FAILED\n{}", TOOLCHAIN_SWAPPED[0]),
+    ] {
+        let (gate, runs) = gate_that_says(&said, "true");
+        assert!(matches!(gate, Gate::Red(_)), "{said}: {gate:?}");
+        assert_eq!(runs, 1, "{said}");
+    }
+}
+
 #[test]
 fn a_gate_whose_setup_fails_is_a_setup_failure_and_the_tests_do_not_run() {
     let dir = tempfile::tempdir().unwrap();
