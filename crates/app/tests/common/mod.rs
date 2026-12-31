@@ -6,6 +6,7 @@ use agentbench_server::agent::JsonCommand;
 use agentbench_server::store::Store;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -228,6 +229,7 @@ fn rig_model_full(
     extra: Vec<Box<dyn agentbench_server::agent::Agent>>,
     models: Option<PathBuf>,
 ) -> Rig {
+    abort_on_stall(wait_ceiling());
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("demo");
     repo(&main);
@@ -476,25 +478,13 @@ impl Watchdog {
         let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = progress.clone();
         let what = what.to_string();
-        let (stop, rx) = std::sync::mpsc::channel::<()>();
-        std::thread::spawn(move || {
-            let mut last = usize::MAX;
-            loop {
-                match rx.recv_timeout(ceiling) {
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        let now = seen.load(std::sync::atomic::Ordering::SeqCst);
-                        if now == last {
-                            on_expire(format!(
-                                "a frame step hung for {ceiling:?} waiting for {what} after {now} frames"
-                            ));
-                            return;
-                        }
-                        last = now;
-                    }
-                    _ => return,
-                }
-            }
-        });
+        let stop = expire_when_still(
+            ceiling,
+            move || seen.load(std::sync::atomic::Ordering::SeqCst),
+            move |frames| {
+                on_expire(format!("a frame step hung for {ceiling:?} waiting for {what} after {frames} frames"))
+            },
+        );
         Watchdog { progress, stop: Some(stop) }
     }
 
@@ -510,11 +500,60 @@ impl Drop for Watchdog {
     }
 }
 
+fn expire_when_still(
+    ceiling: Duration,
+    mark: impl Fn() -> usize + Send + 'static,
+    on_expire: impl FnOnce(usize) + Send + 'static,
+) -> std::sync::mpsc::Sender<()> {
+    let (stop, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let mut last = None;
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(ceiling) {
+            let now = mark();
+            if last == Some(now) {
+                on_expire(now);
+                return;
+            }
+            last = Some(now);
+        }
+    });
+    stop
+}
+
+fn thread_report() -> String {
+    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else { return String::new() };
+    tasks
+        .flatten()
+        .map(|task| {
+            let read = |file| std::fs::read_to_string(task.path().join(file)).unwrap_or_default();
+            format!(
+                "thread {} {} waiting in {}\n",
+                task.file_name().to_string_lossy(),
+                read("comm").trim(),
+                read("wchan")
+            )
+        })
+        .collect()
+}
+
+fn abort_hung(msg: String) -> ! {
+    let _ = writeln!(std::io::stderr(), "{msg}\n{}", thread_report());
+    std::process::abort();
+}
+
+pub fn abort_on_stall(ceiling: Duration) {
+    static GUARD: std::sync::OnceLock<std::sync::mpsc::Sender<()>> = std::sync::OnceLock::new();
+    beat();
+    GUARD.get_or_init(|| {
+        let mark = || progress() + COMPLETED.load(std::sync::atomic::Ordering::SeqCst);
+        expire_when_still(ceiling, mark, move |_| {
+            abort_hung(format!("the test binary made no progress for {ceiling:?}"))
+        })
+    });
+}
+
 pub fn watch_steps(what: &str) -> Watchdog {
-    Watchdog::arm(what, wait_ceiling(), |msg| {
-        eprintln!("{msg}");
-        std::process::abort();
-    })
+    Watchdog::arm(what, wait_ceiling(), |msg| abort_hung(msg))
 }
 
 pub fn harness(url: String) -> Harness<'static, App> {
@@ -555,6 +594,7 @@ pub fn harness_cfg(storage: Vec<(String, String)>, cfg: Cfg) -> Harness<'static,
 }
 
 pub fn harness_unsettled(storage: Vec<(String, String)>, cfg: Cfg) -> Harness<'static, App> {
+    abort_on_stall(wait_ceiling());
     let _build = build_lock();
     let mut h = Harness::builder()
         .with_size(cfg.size)

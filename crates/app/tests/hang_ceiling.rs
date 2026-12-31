@@ -8,6 +8,29 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 }
 
 #[test]
+fn a_hang_outside_any_wait_aborts_and_names_the_stuck_threads() {
+    const CHILD: &str = "AGENTBENCH_HANG_CHILD";
+    const NAME: &str = "a_hang_outside_any_wait_aborts_and_names_the_stuck_threads";
+    if std::env::var_os(CHILD).is_some() {
+        common::abort_on_stall(Duration::from_millis(200));
+        let (_never, blocked) = std::sync::mpsc::channel::<()>();
+        let _ = blocked.recv_timeout(Duration::from_secs(30));
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([NAME, "--exact"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "the stuck run passed");
+    assert!(err.contains("no progress"), "{err}");
+    if cfg!(target_os = "linux") {
+        assert!(err.contains(&NAME[..15]), "{err}");
+    }
+}
+
+#[test]
 fn a_lock_held_by_another_binary_fails_fast_naming_the_lock() {
     let _serial = serial();
     let path = std::env::temp_dir().join(format!("agentbench-hang-ceiling-{}.lock", std::process::id()));
