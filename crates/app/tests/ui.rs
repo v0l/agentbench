@@ -479,6 +479,7 @@ impl agentbench_server::agent::Agent for Steerer {
         let typed = |text: String| agentbench_core::Sent {
             message: serde_json::json!({"role": "user", "content": text}),
             said: agentbench_core::Said::Typed { attachments: Vec::new(), from: Vec::new() },
+            media: Vec::new(),
         };
         io.emit(Event::Sent(vec![typed(turn.prompt.to_string())]));
         let started = Instant::now();
@@ -1404,6 +1405,7 @@ fn a_busy_transcript_reads_cleanly() {
         input: serde_json::json!({"pattern": "apply_credit"}),
         output: Some("src/billing.rs:88: fn apply_credit(\nsrc/api.rs:210: apply_credit(".into()),
         error: false, live: None,
+        media: Vec::new(),
     });
     add(Entry::Tool {
         call_id: "2".into(),
@@ -1411,6 +1413,7 @@ fn a_busy_transcript_reads_cleanly() {
         input: serde_json::json!({"path": "src/billing.rs", "offset": 80, "limit": 40}),
         output: Some("fn apply_credit(user: &User, amount: u64) {\n    ...\n}".into()),
         error: false, live: None,
+        media: Vec::new(),
     });
     add(Entry::Thinking {
         text: "Credits are applied without a ledger row, so the user can never see them.".into(),
@@ -1421,6 +1424,7 @@ fn a_busy_transcript_reads_cleanly() {
         input: serde_json::json!({"path": "src/billing.rs", "old": "    user.credit += amount;", "new": "    user.credit += amount;\n    ledger.record(user, amount, Reason::Credit);"}),
         output: Some("edited src/billing.rs".into()),
         error: false, live: None,
+        media: Vec::new(),
     });
     add(Entry::Tool {
         call_id: "4".into(),
@@ -1431,6 +1435,7 @@ fn a_busy_transcript_reads_cleanly() {
                 .into(),
         ),
         error: true, live: None,
+        media: Vec::new(),
     });
     add(Entry::Assistant { text: "Credits are added to the balance with no **ledger row**, which is why users cannot see them.\n\n1. Record every credit in `ledger`.\n2. Show the ledger on the billing page.\n\n```rust\nledger.record(user, amount, Reason::Credit);\n```".into() });
     add(Entry::Tool {
@@ -1439,6 +1444,7 @@ fn a_busy_transcript_reads_cleanly() {
         input: serde_json::json!({}),
         output: None,
         error: false, live: None,
+        media: Vec::new(),
     });
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
@@ -1477,6 +1483,7 @@ fn a_command_shows_its_last_lines_while_it_runs_and_after_it_ends() {
             error: output.is_some(),
             output,
             live,
+            media: Vec::new(),
         };
         let seen = Some(live.clone());
         let id = rig.store.add_message(s.id, &row(None, Some(live.clone()))).unwrap().id;
@@ -1510,7 +1517,7 @@ fn a_multi_part_edit_call_shows_every_edit_file_and_the_chained_command() {
     let main = rig.store.worktrees(None).unwrap().into_iter().find(|w| w.main).unwrap();
     let s = rig.store.add_session(main.id, "native", "chain", None, None).unwrap();
     let add = |call: &str, name: &str, input: serde_json::Value, output: &str| {
-        let entry = Entry::Tool { call_id: call.into(), name: name.into(), input, output: Some(output.into()), error: false, live: None };
+        let entry = Entry::Tool { call_id: call.into(), name: name.into(), input, output: Some(output.into()), error: false, live: None, media: Vec::new() };
         rig.store.add_message(s.id, &entry).unwrap();
     };
     rig.store.add_message(s.id, &Entry::user("chain it")).unwrap();
@@ -1599,6 +1606,7 @@ fn a_checklist_shows_its_items_in_the_transcript() {
                 ]}),
                 output: Some("[x] read the code\n[~] write the fix\n[ ] run the tests".into()),
                 error: false, live: None,
+                media: Vec::new(),
             },
         )
         .unwrap();
@@ -1677,7 +1685,7 @@ fn a_native_chat_shows_from_what_was_sent() {
     let main = rig.store.worktrees(None).unwrap().into_iter().find(|w| w.main).unwrap();
     let s = rig.store.add_session(main.id, "native", "list it", None, None).unwrap();
     let row = |messages: Vec<(serde_json::Value, Said)>| Entry::Wire {
-        messages: messages.into_iter().map(|(message, said)| Sent { message, said }).collect(),
+        messages: messages.into_iter().map(|(message, said)| Sent { message, said, media: Vec::new() }).collect(),
     };
     for e in [
         row(vec![(json!({"role": "system", "content": "You are a careful agent."}), Said::Plain)]),
@@ -1950,6 +1958,7 @@ fn a_bash_command_is_always_shown_whole_and_wrapped() {
                 input: serde_json::json!({ "command": long }),
                 output: Some("done".into()),
                 error: false, live: None,
+                media: Vec::new(),
             },
         )
         .unwrap();

@@ -138,6 +138,7 @@ pub enum Event {
     Thinking { text: String },
     ToolStart { call_id: String, name: String, input: Value },
     ToolEnd { call_id: String, name: String, output: String, error: bool },
+    ToolMedia { call_id: String, media: Vec<media::SeenMedia> },
     ToolOutput { call_id: String, name: String, tail: String },
     Steered { text: String },
     Usage(Usage),

@@ -335,6 +335,17 @@ pub(super) async fn get_restart(State(api): State<Api>) -> Reply<agentbench_core
     Ok(Json(crate::restart::settings(api.runner.store())))
 }
 
+pub(super) async fn get_tool_media(State(api): State<Api>) -> Reply<agentbench_core::ToolMediaSettings> {
+    Ok(Json(api.runner.store().tool_media_settings()))
+}
+
+pub(super) async fn put_tool_media(
+    State(api): State<Api>,
+    Json(body): Json<agentbench_core::ToolMediaSettings>,
+) -> Reply<agentbench_core::ToolMediaSettings> {
+    api.runner.store().set_tool_media_settings(&body).map(Json).map_err(|e| bad(e.0))
+}
+
 pub(super) async fn put_restart(
     State(api): State<Api>,
     Json(body): Json<agentbench_core::RestartSettings>,
@@ -378,6 +389,7 @@ pub(super) fn routes() -> Router<Api> {
         .route("/api/settings/cross-project", get(get_cross).delete(clear_cross))
         .route("/api/settings/autorun", get(get_autorun).put(put_autorun))
         .route("/api/settings/restart", get(get_restart).put(put_restart))
+        .route("/api/settings/tool-media", get(get_tool_media).put(put_tool_media))
         .route("/api/settings/shell", get(get_shell).put(put_shell))
         .route("/api/web-search", get(get_web_search))
         .route("/api/web-search/test", post(test_web_search))

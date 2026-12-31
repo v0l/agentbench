@@ -555,7 +555,7 @@ mod tests {
             wire.push(json!({"role": "tool", "tool_call_id": format!("c{k}"), "content": big}));
         }
         wire.push(json!({"role": "assistant", "content": "done"}));
-        let sent = wire.into_iter().map(|message| Sent { message, said: Said::Plain }).collect();
+        let sent = wire.into_iter().map(|message| Sent { message, said: Said::Plain, media: Vec::new() }).collect();
         store.add_message(id, &Entry::Wire { messages: sent }).unwrap();
         let r = replay(&store, id, 200_000, 80, 3).unwrap();
         assert_eq!(r.stored, 4);
@@ -580,7 +580,7 @@ mod tests {
         use agentbench_core::{Entry, Said, Sent};
         let r = crate::ctx_fixture::recorded();
         let (store, id, _d) = session();
-        let sent = r.messages.iter().map(|m| Sent { message: m.clone(), said: Said::Plain }).collect();
+        let sent = r.messages.iter().map(|m| Sent { message: m.clone(), said: Said::Plain, media: Vec::new() }).collect();
         store.add_message(id, &Entry::Wire { messages: sent }).unwrap();
         let out = replay(&store, id, agentbench_core::DEFAULT_CONTEXT, agentbench_core::DEFAULT_COMPACT_AT, 3).unwrap();
         assert!(out.stored >= 4 && out.context_after < out.context_before);

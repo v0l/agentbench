@@ -1565,6 +1565,41 @@ pub struct Attachment {
     pub size: u64,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolMedia {
+    pub file: Attachment,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<Attachment>,
+}
+
+impl ToolMedia {
+    pub fn opens(&self) -> &Attachment {
+        self.full.as_ref().unwrap_or(&self.file)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolMediaSettings {
+    #[serde(default = "tool_media_default_mb")]
+    pub max_mb: u64,
+}
+
+pub const TOOL_MEDIA_DEFAULT_MB: u64 = 512;
+
+fn tool_media_default_mb() -> u64 {
+    TOOL_MEDIA_DEFAULT_MB
+}
+
+impl Default for ToolMediaSettings {
+    fn default() -> Self {
+        ToolMediaSettings { max_mb: TOOL_MEDIA_DEFAULT_MB }
+    }
+}
+
 /// What a client sends with a message: the file, base64 encoded.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Upload {
@@ -1708,6 +1743,8 @@ pub enum Entry {
         error: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         live: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<ToolMedia>,
     },
     Error {
         text: String,
@@ -1735,6 +1772,8 @@ pub struct Sent {
     pub message: Value,
     #[serde(default)]
     pub said: Said,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<ToolMedia>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1852,14 +1891,15 @@ fn tool_output(content: &Value) -> (String, bool) {
 pub const SHOWN_PER_ROW: i64 = 256;
 
 pub fn shown(rows: &[Message]) -> Vec<Message> {
-    let mut results: std::collections::HashMap<&str, (String, bool)> = Default::default();
+    let mut results: std::collections::HashMap<&str, (String, bool, &[ToolMedia])> = Default::default();
     for row in rows {
         if let Entry::Wire { messages } = &row.entry {
-            for Sent { message, .. } in messages {
+            for Sent { message, media, .. } in messages {
                 if message["role"] == "tool"
                     && let Some(id) = message["tool_call_id"].as_str()
                 {
-                    results.insert(id, tool_output(&message["content"]));
+                    let (output, error) = tool_output(&message["content"]);
+                    results.insert(id, (output, error, media));
                 }
             }
         }
@@ -1869,7 +1909,7 @@ pub fn shown(rows: &[Message]) -> Vec<Message> {
         let mut entries = Vec::new();
         match &row.entry {
             Entry::Wire { messages } => {
-                for Sent { message, said } in messages {
+                for Sent { message, said, .. } in messages {
                     let text = content_text(&message["content"]);
                     match (message["role"].as_str().unwrap_or_default(), said) {
                         (_, Said::Kept) => {}
@@ -1878,7 +1918,7 @@ pub fn shown(rows: &[Message]) -> Vec<Message> {
                             name: SYSTEM_PROMPT.into(),
                             input: Value::Null,
                             output: Some(text),
-                            error: false, live: None,
+                            error: false, live: None, media: Vec::new(),
                         }),
                         ("assistant", _) => {
                             if !text.trim().is_empty() {
@@ -1887,9 +1927,9 @@ pub fn shown(rows: &[Message]) -> Vec<Message> {
                             }
                             for call in message["tool_calls"].as_array().into_iter().flatten() {
                                 let call_id = call["id"].as_str().unwrap_or_default().to_string();
-                                let (output, error) = match results.get(call_id.as_str()) {
-                                    Some((o, e)) => (Some(o.clone()), *e),
-                                    None => (None, false),
+                                let (output, error, media) = match results.get(call_id.as_str()) {
+                                    Some((o, e, m)) => (Some(o.clone()), *e, m.to_vec()),
+                                    None => (None, false, Vec::new()),
                                 };
                                 entries.push(Entry::Tool {
                                     name: call["function"]["name"]
@@ -1899,7 +1939,7 @@ pub fn shown(rows: &[Message]) -> Vec<Message> {
                                     input: tool_input(&call["function"]["arguments"]),
                                     call_id,
                                     output,
-                                    error, live: None,
+                                    error, live: None, media,
                                 });
                             }
                         }
@@ -3720,7 +3760,8 @@ pub struct CardState {
 
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
 pub const ROW_TEXT_CHARS: usize = 160;
-pub const API_VERSION: u32 = 51;
+pub const API_VERSION: u32 = 52;
+pub const API_TOOL_MEDIA: u32 = 52;
 pub const API_LIVE_OUTPUT: u32 = 51;
 pub const API_MERGING: u32 = 50;
 pub const API_GITHUB_ISSUES: u32 = 49;
@@ -3980,18 +4021,22 @@ mod tests {
                         {"type": "image_url", "image_url": {"url": "data:image/png;base64,NEW"}},
                     ]}),
                     said: Said::Plain,
+                    media: Vec::new(),
                 },
                 Sent {
                     message: serde_json::json!({"role": "tool", "tool_call_id": "c1", "content": "long"}),
                     said: Said::Plain,
+                    media: Vec::new(),
                 },
                 Sent {
                     message: serde_json::json!({"role": "tool", "tool_call_id": "c2", "content": "kept"}),
                     said: Said::Plain,
+                    media: Vec::new(),
                 },
                 Sent {
                     message: serde_json::json!({"role": "tool", "tool_call_id": "c1", "content": "other answer"}),
                     said: Said::Plain,
+                    media: Vec::new(),
                 },
             ],
         };
@@ -4035,7 +4080,7 @@ mod tests {
             name: "bash".into(),
             input: serde_json::json!({"command": "ls"}),
             output: Some("a".into()),
-            error: false, live: None,
+            error: false, live: None, media: Vec::new()
         };
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["kind"], "tool");

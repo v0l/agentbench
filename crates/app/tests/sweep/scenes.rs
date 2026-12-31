@@ -186,6 +186,7 @@ fn fixture() -> Rich {
                 ]}),
                 output: Some("ok".into()),
                 error: false, live: None,
+                media: Vec::new(),
             },
         )
         .unwrap();

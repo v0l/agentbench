@@ -268,6 +268,7 @@ fn rig_model_full(
                 input: serde_json::json!({"command": "ls -la"}),
                 output: Some("README.md".into()),
                 error: false, live: None,
+                media: Vec::new(),
             },
         )
         .unwrap();
@@ -947,6 +948,7 @@ pub fn long_chat(rig: &Rig, turns: usize) -> agentbench_core::Session {
                 "src/billing.rs:88: fn apply_credit(\nsrc/api.rs:210: apply_credit(".into(),
             ),
             error: false, live: None,
+            media: Vec::new(),
         });
         add(Entry::Tool {
             call_id: format!("b{n}"),
@@ -954,6 +956,7 @@ pub fn long_chat(rig: &Rig, turns: usize) -> agentbench_core::Session {
             input: serde_json::json!({"command": "cargo test -p billing"}),
             output: Some(long_out.clone()),
             error: n % 7 == 3, live: None,
+            media: Vec::new(),
         });
         add(Entry::Assistant {
             text: format!(

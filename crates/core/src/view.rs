@@ -269,7 +269,7 @@ mod tests {
             name: name.into(),
             input: serde_json::json!({"cmd": "ls"}),
             output: Some(output.into()),
-            error: false, live: None,
+            error: false, live: None, media: Vec::new()
         }
     }
 

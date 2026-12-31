@@ -418,8 +418,14 @@ fn entry_lines(m: &Message, expanded: bool, width: usize) -> Vec<Line<'static>> 
                 (truncate(first, width.saturating_sub(10)), dim().add_modifier(Modifier::ITALIC)),
             ])]
         }
-        Entry::Tool { name, input, output, error, live, .. } => {
-            tool_lines(name, input, output, *error, live.as_deref(), expanded, width)
+        Entry::Tool { name, input, output, error, live, media, .. } => {
+            let mut lines = tool_lines(name, input, output, *error, live.as_deref(), expanded, width);
+            for m in media {
+                let f = m.opens();
+                let label = agent_call::media_label(&f.name, &f.mime, f.size, m.width, m.height);
+                lines.push(line(vec![("  ".into(), dim()), (truncate(&label, width.saturating_sub(2)), dim())]));
+            }
+            lines
         }
         Entry::Question { question, answer, .. } => {
             let answers = answer.as_ref().map(|a| [a.clone()]);
@@ -1232,6 +1238,7 @@ mod tests {
             input: serde_json::json!({"command": "ls -la"}),
             output: Some(output.into()),
             error, live: None,
+            media: Vec::new(),
         };
         let mut a = app();
         a.open(
@@ -1622,7 +1629,7 @@ mod tests {
 
     fn long_chat() -> App {
         let mut a = app();
-        let tool = |id, name: &str| msg(id, Entry::Tool { call_id: format!("c{id}"), name: name.into(), input: serde_json::json!({}), output: Some("out".into()), error: false, live: None });
+        let tool = |id, name: &str| msg(id, Entry::Tool { call_id: format!("c{id}"), name: name.into(), input: serde_json::json!({}), output: Some("out".into()), error: false, live: None, media: Vec::new() });
         let mut rows = Vec::new();
         for i in 0..20 {
             let base = i * 10 + 1;

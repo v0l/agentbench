@@ -3585,7 +3585,7 @@ mod tests {
 
     fn wire_user(b: &Boss, text: &str) {
         use agentbench_core::{Said, Sent};
-        let sent = Sent { message: json!({"role": "user", "content": text}), said: Said::Typed { attachments: vec![], from: vec![] } };
+        let sent = Sent { message: json!({"role": "user", "content": text}), said: Said::Typed { attachments: vec![], from: vec![] }, media: Vec::new() };
         b.s.add_message(b.worker, &agentbench_core::Entry::Wire { messages: vec![sent] }).unwrap();
     }
 

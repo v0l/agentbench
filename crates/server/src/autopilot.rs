@@ -6145,7 +6145,7 @@ pub(crate) mod tests {
                     name: "bash".into(),
                     input: serde_json::json!({"command": "cargo test --workspace"}),
                     output: Some("test result: ok. 12 passed; 0 failed".into()),
-                    error: false, live: None,
+                    error: false, live: None, media: Vec::new()
                 },
             )
             .unwrap();
@@ -6201,7 +6201,7 @@ pub(crate) mod tests {
         assert!(crate::finish::gate_waived(&r.store, sid));
         settle_session(&r, sid).await;
         r.store
-            .add_message(sid, &Entry::Tool { call_id: "one".into(), name: "bash".into(), input: serde_json::json!({"command": "cargo test -p x --lib one"}), output: Some("test result: ok. 1 passed; 0 failed".into()), error: false, live: None })
+            .add_message(sid, &Entry::Tool { call_id: "one".into(), name: "bash".into(), input: serde_json::json!({"command": "cargo test -p x --lib one"}), output: Some("test result: ok. 1 passed; 0 failed".into()), error: false, live: None, media: Vec::new() })
             .unwrap();
         let session = r.store.session(sid).unwrap();
         let finish = crate::finish::for_session(&r.store, &session, "DONE #1").unwrap();
@@ -8707,7 +8707,7 @@ pub(crate) mod tests {
                     name: "bash".into(),
                     input: serde_json::json!({ "command": command }),
                     output: Some(out.into()),
-                    error, live: None,
+                    error, live: None, media: Vec::new()
                 },
             )
             .unwrap();
@@ -8814,7 +8814,7 @@ pub(crate) mod tests {
                     name: "edit_file".into(),
                     input: serde_json::json!({ "path": "a.rs" }),
                     output: Some("ok".into()),
-                    error: false, live: None,
+                    error: false, live: None, media: Vec::new()
                 },
             )
             .unwrap();

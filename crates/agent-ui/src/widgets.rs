@@ -161,13 +161,7 @@ pub fn press(ui: &mut Ui, label: &str, enabled: bool, key: Key) -> bool {
     r.clicked()
 }
 
-pub fn size(bytes: u64) -> String {
-    match bytes {
-        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
-        b if b >= 1 << 10 => format!("{:.0} KB", b as f64 / 1024.0),
-        b => format!("{b} B"),
-    }
-}
+pub use agent_call::size;
 
 pub fn ago(ms: i64, now: i64) -> String {
     let s = ((now - ms) / 1000).max(0);

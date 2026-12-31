@@ -629,7 +629,7 @@ mod tests {
                 name: "bash".into(),
                 input: json!({ "command": command }),
                 output: Some(output.into()),
-                error, live: None,
+                error, live: None, media: Vec::new()
             },
         }
     }
@@ -716,7 +716,7 @@ mod tests {
                 name: "edit_file".into(),
                 input: json!({ "path": "a.rs" }),
                 output: Some("ok".into()),
-                error: false, live: None,
+                error: false, live: None, media: Vec::new()
             },
             ..said(id, &[])
         }

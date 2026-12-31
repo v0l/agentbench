@@ -16,6 +16,19 @@ fn text<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|k| v.get(*k).and_then(Value::as_str))
 }
 
+pub fn size(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b if b >= 1 << 10 => format!("{:.0} KB", b as f64 / 1024.0),
+        b => format!("{b} B"),
+    }
+}
+
+pub fn media_label(name: &str, mime: &str, bytes: u64, width: u32, height: u32) -> String {
+    let shape = if width > 0 && !mime.starts_with("video/") { format!("  {width}x{height}") } else { String::new() };
+    format!("{name}  {}{shape}", size(bytes))
+}
+
 pub fn shell_command(input: &Value) -> Option<&str> {
     text(input, &["command"]).filter(|c| !c.trim().is_empty())
 }

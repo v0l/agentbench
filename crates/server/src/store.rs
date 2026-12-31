@@ -442,6 +442,7 @@ DELETE FROM cards WHERE json_extract(body, '$.kind') NOT IN ('add_project', 'glo
 DELETE FROM settings WHERE key LIKE '%triage%';
 INSERT INTO settings (key, value) VALUES ('purge_model_drafts', '1');
 "#,
+    "ALTER TABLE attachments ADD COLUMN tool INTEGER NOT NULL DEFAULT 0;",
 ];
 
 #[cfg(test)]
@@ -537,6 +538,7 @@ const LATE_COLUMNS: &[(&str, &str, &str)] = &[
     ("messages", "reply", "TEXT"),
 ];
 
+const TOOL_MEDIA_MB: &str = "tool_media_max_mb";
 const PURGE_MODEL_DRAFTS: &str = r#"
 DELETE FROM outbox WHERE status = 'proposed' AND asked_by = 'agentbench'
     AND EXISTS (SELECT 1 FROM settings WHERE key = 'purge_model_drafts')
@@ -4627,6 +4629,53 @@ impl Store {
         })
     }
 
+    pub fn tool_media_settings(&self) -> agentbench_core::ToolMediaSettings {
+        let max_mb = self.setting(TOOL_MEDIA_MB).ok().flatten().and_then(|v| v.parse().ok());
+        max_mb.map_or_else(Default::default, |max_mb| agentbench_core::ToolMediaSettings { max_mb })
+    }
+
+    pub fn set_tool_media_settings(&self, s: &agentbench_core::ToolMediaSettings) -> Result<agentbench_core::ToolMediaSettings> {
+        self.set_setting(TOOL_MEDIA_MB, &s.max_mb.to_string())?;
+        self.trim_tool_media()?;
+        Ok(self.tool_media_settings())
+    }
+
+    fn tool_media_max_bytes(&self) -> u64 {
+        self.tool_media_settings().max_mb.saturating_mul(1 << 20)
+    }
+
+    fn trim_tool_media(&self) -> Result<()> {
+        let max = i64::try_from(self.tool_media_max_bytes()).unwrap_or(i64::MAX);
+        self.db().execute(
+            "DELETE FROM attachments WHERE id IN (SELECT id FROM
+                 (SELECT id, SUM(LENGTH(data)) OVER (ORDER BY id DESC) AS total FROM attachments WHERE tool = 1)
+              WHERE total > ?1)",
+            [max],
+        )?;
+        Ok(())
+    }
+
+    fn add_tool_file(&self, session: SessionId, name: &str, mime: &str, data: &[u8]) -> Option<agentbench_core::Attachment> {
+        if data.len() as u64 > self.tool_media_max_bytes() {
+            tracing::info!("tool media of {} bytes is over the store limit, not kept", data.len());
+            return None;
+        }
+        let kept = self.add_attachment(session, name, mime, data).and_then(|a| {
+            self.db().execute("UPDATE attachments SET tool = 1 WHERE id = ?1", [a.id])?;
+            Ok(a)
+        });
+        kept.inspect_err(|e| tracing::warn!("tool media not kept: {}", e.0)).ok()
+    }
+
+    pub fn keep_tool_media(&self, session: SessionId, m: agent_native::media::SeenMedia) -> Option<agentbench_core::ToolMedia> {
+        let size = imagesize::blob_size(&m.file.data).ok();
+        let full = m.full.and_then(|f| self.add_tool_file(session, &f.name, &f.mime, &f.data));
+        let file = self.add_tool_file(session, &m.file.name, &m.file.mime, &m.file.data)?;
+        self.trim_tool_media().inspect_err(|e| tracing::warn!("tool media not trimmed: {}", e.0)).ok();
+        let (width, height) = size.map_or((0, 0), |s| (s.width as u32, s.height as u32));
+        Some(agentbench_core::ToolMedia { file, width, height, full })
+    }
+
     /// An attachment and its bytes.
     pub fn attachment(&self, id: Id) -> Result<(agentbench_core::Attachment, Vec<u8>)> {
         self.db()
@@ -5475,6 +5524,7 @@ mod tests {
                 messages: vec![agentbench_core::Sent {
                     message: serde_json::json!({ "role": "assistant", "content": text }),
                     said: agentbench_core::Said::Plain,
+                    media: Vec::new(),
                 }],
             }
         };
@@ -5555,10 +5605,12 @@ mod tests {
                     agentbench_core::Sent {
                         message: serde_json::json!({"role": "assistant", "content": "", "tool_calls": [{"id": call, "type": "function", "function": {"name": "bash", "arguments": "{}"}}]}),
                         said: agentbench_core::Said::Plain,
+                        media: Vec::new(),
                     },
                     agentbench_core::Sent {
                         message: serde_json::json!({"role": "tool", "tool_call_id": call, "content": "out"}),
                         said: agentbench_core::Said::Plain,
+                        media: Vec::new(),
                     },
                 ],
             }
@@ -5646,6 +5698,7 @@ mod tests {
                     input: serde_json::json!({"command": "ls"}),
                     output: Some("a".into()),
                     error: false, live: None,
+                    media: Vec::new(),
                 },
                 Entry::Notice { text: "note".into() },
                 Entry::Summary { text: "so far".into() },

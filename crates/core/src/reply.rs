@@ -177,7 +177,7 @@ mod tests {
             row(1, Entry::user("is it shipped?"), None),
             row(2, Entry::Assistant { text: "yes".into() }, None),
             row(3, Entry::user("and the app?"), None),
-            row(4, Entry::Tool { call_id: String::new(), name: "x".into(), input: serde_json::Value::Null, output: None, error: false, live: None }, None),
+            row(4, Entry::Tool { call_id: String::new(), name: "x".into(), input: serde_json::Value::Null, output: None, error: false, live: None, media: Vec::new() }, None),
         ];
         assert_eq!(open_messages(&rows), vec![3]);
         let mut later = rows.clone();

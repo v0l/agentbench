@@ -1984,7 +1984,7 @@ fn replay(entries: &[Entry]) -> Vec<Value> {
 /// An entry written before the transcript held what was sent, as the messages it was replayed
 /// as then. Each old chat is turned into these once, so its replay never changes again.
 pub fn wire_of(entry: &Entry, role: &str) -> Vec<Sent> {
-    let plain = |message: Value| Sent { message, said: Said::Plain };
+    let plain = |message: Value| Sent { message, said: Said::Plain, media: Vec::new() };
     match entry {
         Entry::User { text, attachments, from } => {
             let content = if attachments.is_empty() {
@@ -1996,6 +1996,7 @@ pub fn wire_of(entry: &Entry, role: &str) -> Vec<Sent> {
             vec![Sent {
                 message: json!({ "role": "user", "content": content }),
                 said: Said::Typed { attachments: attachments.clone(), from: from.clone() },
+                media: Vec::new(),
             }]
         }
         Entry::Assistant { text } => vec![plain(json!({ "role": "assistant", "content": text }))],
@@ -2061,6 +2062,7 @@ pub fn wire_of(entry: &Entry, role: &str) -> Vec<Sent> {
         Entry::Diagnostics { text, broken } => vec![Sent {
             message: json!({ "role": role, "content": text }),
             said: Said::Diagnostics { broken: broken.clone() },
+            media: Vec::new(),
         }],
         _ => Vec::new(),
     }
@@ -2106,9 +2108,10 @@ impl<'a> Log<'a> {
             .map(|id| Sent {
                 message: json!({ "role": "tool", "tool_call_id": id, "content": "no result: the turn ended first" }),
                 said: Said::Plain,
+                media: Vec::new(),
             })
             .collect();
-        sent.extend(prompt.map(|message| Sent { message, said: Said::Typed { attachments: Vec::new(), from: Vec::new() } }));
+        sent.extend(prompt.map(|message| Sent { message, said: Said::Typed { attachments: Vec::new(), from: Vec::new() }, media: Vec::new() }));
         if sent.is_empty() {
             return;
         }
@@ -2121,7 +2124,7 @@ impl<'a> Log<'a> {
     }
 
     fn say(&mut self, message: Value, said: Said) {
-        self.io.emit(Event::Sent(vec![Sent { message: message.clone(), said }]));
+        self.io.emit(Event::Sent(vec![Sent { message: message.clone(), said, media: Vec::new() }]));
         self.messages.push(message);
     }
 
@@ -2143,7 +2146,7 @@ impl<'a> Log<'a> {
     }
 
     fn open(&mut self, opening: Vec<Value>) {
-        let sent = opening.iter().map(|m| Sent { message: m.clone(), said: Said::Plain }).collect();
+        let sent = opening.iter().map(|m| Sent { message: m.clone(), said: Said::Plain, media: Vec::new() }).collect();
         self.io.emit(Event::Sent(sent));
         self.messages.splice(0..0, opening);
     }
@@ -2676,6 +2679,7 @@ impl Agent for Native {
             let mut edited: Vec<std::path::PathBuf> = Vec::new();
             let mut ending: Option<String> = None;
             for call in &reply.calls {
+                let attached_before = attached.len();
                 let parsed = files::args(&call.args);
                 let input = parsed.clone().unwrap_or(Value::String(call.args.clone()));
                 io.emit(Event::ToolStart {
@@ -2865,6 +2869,12 @@ impl Agent for Native {
                     Ok(o) => (o.clone(), false),
                     Err(e) => (agent_core::fds::explain(e), true),
                 };
+                if !error {
+                    let media = seen_media(host.as_ref(), &at, name, &input, &attached[attached_before..]).await;
+                    if !media.is_empty() {
+                        io.emit(Event::ToolMedia { call_id: call.id.clone(), media });
+                    }
+                }
                 io.emit(Event::ToolEnd {
                     call_id: call.id.clone(),
                     name: call.name.clone(),
@@ -3100,12 +3110,12 @@ async fn roll(
     let system = messages.first().filter(|m| m["role"] == "system").cloned();
     let tail: Vec<Value> = messages[cut..].to_vec();
     io.emit(Event::Summary(text.clone()));
-    let plain = |message: Value| Sent { message, said: Said::Plain };
+    let plain = |message: Value| Sent { message, said: Said::Plain, media: Vec::new() };
     let mut opening: Vec<Sent> = system.into_iter().map(plain).collect();
     opening
         .push(plain(json!({ "role": "user", "content": format!("{SUMMARY_PREAMBLE}\n\n{text}") })));
     let carry_on = tail.is_empty();
-    opening.extend(tail.into_iter().map(|message| Sent { message, said: Said::Kept }));
+    opening.extend(tail.into_iter().map(|message| Sent { message, said: Said::Kept, media: Vec::new() }));
     if carry_on {
         opening.push(plain(json!({ "role": "user", "content": ROLLING_CARRY_ON })));
     }
@@ -3304,6 +3314,39 @@ async fn transcribe(
         "{shown}: {seconds:.1}s of audio, transcribed by {model} on the {on}. These are the words \
          spoken, not the sound itself: you cannot hear the voice, its tone or its timing.\n\n{words}"
     ))
+}
+
+async fn seen_media(
+    host: &dyn ToolHost,
+    at: &Place,
+    name: &str,
+    args: &Value,
+    parts: &[Value],
+) -> Vec<media::SeenMedia> {
+    let path = files::text(args, &["path"]).filter(|_| name == "read_file");
+    let source = path.unwrap_or(name);
+    let mut shown = media::seen(parts, source);
+    let whole = match path.and_then(media::kind) {
+        Some(media::Kind::Video) => true,
+        Some(media::Kind::Audio) => shown.is_empty(),
+        _ => false,
+    };
+    let full = match path.filter(|_| whole) {
+        Some(path) => host
+            .file(at, "file_bytes", &json!({ "path": path }))
+            .await
+            .ok()
+            .and_then(|ran| media::original(path, &ran.text)),
+        None => None,
+    };
+    match (path.and_then(media::kind), full) {
+        (Some(media::Kind::Video), Some(full)) => {
+            shown.truncate(1);
+            shown.into_iter().map(|file| media::SeenMedia { file, full: Some(full.clone()) }).collect()
+        }
+        (Some(media::Kind::Audio), Some(file)) => vec![media::SeenMedia { file, full: None }],
+        _ => shown.into_iter().map(|file| media::SeenMedia { file, full: None }).collect(),
+    }
 }
 
 /// What the user said, with any pictures, sound or video they attached shown to the model.
@@ -5116,7 +5159,7 @@ mod tests {
     }
 
     fn wired(messages: Vec<Value>) -> Entry {
-        Entry::Wire { messages: messages.into_iter().map(|message| Sent { message, said: Said::Plain }).collect() }
+        Entry::Wire { messages: messages.into_iter().map(|message| Sent { message, said: Said::Plain, media: Vec::new() }).collect() }
     }
 
     #[tokio::test]
@@ -6393,7 +6436,7 @@ mod tests {
         ];
         let io = TestIo::new(Arc::new(FakeApi));
         let rows = vec![Entry::Wire {
-            messages: log.iter().map(|m| Sent { message: m.clone(), said: Said::Plain }).collect(),
+            messages: log.iter().map(|m| Sent { message: m.clone(), said: Said::Plain, media: Vec::new() }).collect(),
         }];
         let turn = Turn {
             prompt: "two",
@@ -6417,7 +6460,7 @@ mod tests {
     #[test]
     fn a_stored_slash_command_row_is_never_replayed_to_the_model() {
         let wire = |text: &str| Entry::Wire {
-            messages: vec![Sent { message: json!({"role": "user", "content": text}), said: Said::Plain }],
+            messages: vec![Sent { message: json!({"role": "user", "content": text}), said: Said::Plain, media: Vec::new() }],
         };
         let entries = [wire("one"), Entry::user("/model high"), Entry::Notice { text: "this chat now uses high".into() }, wire("two")];
         assert_eq!(
@@ -6429,7 +6472,7 @@ mod tests {
     #[test]
     fn a_tool_result_saved_after_the_next_prompt_is_replayed_before_it() {
         let row =
-            |message: Value| Entry::Wire { messages: vec![Sent { message, said: Said::Plain }] };
+            |message: Value| Entry::Wire { messages: vec![Sent { message, said: Said::Plain, media: Vec::new() }] };
         let call = json!({"role": "assistant", "content": "", "tool_calls": [
             {"id": "a", "type": "function", "function": {"name": "bash", "arguments": "{}"}},
         ]});
@@ -6444,7 +6487,7 @@ mod tests {
         let row = |messages: Vec<Value>| Entry::Wire {
             messages: messages
                 .into_iter()
-                .map(|message| Sent { message, said: Said::Plain })
+                .map(|message| Sent { message, said: Said::Plain, media: Vec::new() })
                 .collect(),
         };
         let call = json!({"role": "assistant", "content": "", "tool_calls": [
@@ -6565,6 +6608,32 @@ for line in sys.stdin:
         let base = Model::default();
         assert!(!offered(&base, false, false).iter().any(|t| t.name == "mcp"));
         assert!(offered(&base, true, false).iter().any(|t| t.name == "mcp"));
+    }
+
+    #[tokio::test]
+    async fn what_read_file_shows_is_handed_on_to_be_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = STANDARD.decode(crate::media::tests::TINY_PNG).unwrap();
+        std::fs::write(dir.path().join("shot.png"), &png).unwrap();
+        let (url, _asked) = stub(vec![
+            vec![call("c1", "read_file", json!({"path": "shot.png"}))],
+            vec![say("a red box")],
+        ]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "look", &io).await.unwrap();
+        let kept: Vec<_> = io
+            .events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::ToolMedia { call_id, media } => Some((call_id, media)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].0, "c1");
+        let file = &kept[0].1[0].file;
+        assert_eq!((file.name.as_str(), file.mime.as_str(), &file.data), ("shot.png", "image/png", &png));
     }
 
     #[tokio::test]
@@ -6753,7 +6822,7 @@ for line in sys.stdin:
     }
 
     fn screenshots(count: usize) -> Vec<Entry> {
-        let plain = |message: Value| Sent { message, said: Said::Plain };
+        let plain = |message: Value| Sent { message, said: Said::Plain, media: Vec::new() };
         (0..count)
             .map(|i| Entry::Wire {
                 messages: vec![
@@ -7117,7 +7186,7 @@ for line in sys.stdin:
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let (url, asked, heads) = stub_heads(listener, vec![vec![say("Topic: login\n\nWe fixed login.")]]);
         let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
-        let plain = |message: Value| Sent { message, said: Said::Plain };
+        let plain = |message: Value| Sent { message, said: Said::Plain, media: Vec::new() };
         let filler = "x".repeat(400);
         let mut entries = vec![Entry::Wire {
             messages: vec![plain(json!({ "role": "system", "content": "sys" }))],
@@ -7177,6 +7246,7 @@ for line in sys.stdin:
             messages: vec![Sent {
                 message: json!({"role": "user", "content": "judge it"}),
                 said: Said::Typed { attachments: Vec::new(), from: vec!["judge ab12".into()] },
+                media: Vec::new(),
             }],
         }];
         assert_eq!(
@@ -7242,7 +7312,7 @@ for line in sys.stdin:
                 name: "bash".into(),
                 input: json!({"command": "ls"}),
                 output: Some("a".into()),
-                error: false, live: None,
+                error: false, live: None, media: Vec::new()
             },
             Entry::Assistant { text: "there is a".into() },
         ]);

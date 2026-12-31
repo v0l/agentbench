@@ -1614,6 +1614,7 @@ async fn the_transcript_leaves_out_inline_image_data() {
                 {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{blob}")}},
             ]}),
             said: Said::Plain,
+            media: Vec::new(),
         }],
     };
     f.api.runner.store().add_message(id, &wire).unwrap();
@@ -1644,6 +1645,7 @@ async fn a_big_transcript_is_sent_gzipped_to_a_client_that_accepts_it() {
         messages: vec![Sent {
             message: json!({"role": "user", "content": text}),
             said: Said::Plain,
+            media: Vec::new(),
         }],
     };
     f.api.runner.store().add_message(id, &wire).unwrap();
@@ -2578,6 +2580,11 @@ async fn the_recorded_api_fixtures_match_this_server() {
     assert_eq!(restart, json!({"drain_secs": 90, "supervisor_may_restart": false}));
     keep("restart_settings", &restart);
     let _: agentbench_core::RestartSettings = serde_json::from_value(restart).unwrap();
+    let (s, tool_media) = call(&f.app, "PUT", "/api/settings/tool-media", Some(json!({"max_mb": 64})), T).await;
+    assert_eq!(s, StatusCode::OK, "{tool_media}");
+    assert_eq!(tool_media, json!({"max_mb": 64}));
+    keep("tool_media_settings", &tool_media);
+    let _: agentbench_core::ToolMediaSettings = serde_json::from_value(tool_media).unwrap();
     keep("request_restart", &json!({"drain_secs": 0}));
     keep("restarted", &json!(agentbench_core::Restarted { waited: 2, finished: 1, interrupted: 1, restarting: true, ..Default::default() }));
     let _: Vec<agentbench_core::PullRequest> = serde_json::from_value(pulls).unwrap();
@@ -2989,6 +2996,7 @@ async fn rewinding_refuses_a_running_turn_a_foreign_message_and_another_agents_c
         messages: vec![agentbench_core::Sent {
             message: json!({"role": "assistant", "content": "work"}),
             said: agentbench_core::Said::Plain,
+            media: Vec::new(),
         }],
     };
     let tool = store.add_message(s.id, &said).unwrap();
@@ -3029,7 +3037,7 @@ async fn edit_and_resend_replaces_the_message_text_and_the_next_request_keeps_th
     let runner = Runner::new(store.clone(), vec![Box::new(native)]);
     let s = store.add_session(tree.id, "native", "t", None, None).unwrap();
     let wire = |message: serde_json::Value, said: Said| Entry::Wire {
-        messages: vec![Sent { message, said }],
+        messages: vec![Sent { message, said, media: Vec::new() }],
     };
     let first = store
         .add_message(

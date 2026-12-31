@@ -92,7 +92,7 @@ mod tests {
     }
 
     fn wire(role: &str, content: serde_json::Value, said: agentbench_core::Said) -> agentbench_core::Sent {
-        agentbench_core::Sent { message: serde_json::json!({"role": role, "content": content}), said }
+        agentbench_core::Sent { message: serde_json::json!({"role": role, "content": content}), said, media: Vec::new() }
     }
 
     #[test]
@@ -229,7 +229,7 @@ mod tests {
                     name: "bash".into(),
                     input: serde_json::json!({"command": "ls"}),
                     output: Some(filler.repeat(8)),
-                    error: false, live: None,
+                    error: false, live: None, media: Vec::new()
                 },
             };
             store.add_message(s.id, &entry).unwrap();

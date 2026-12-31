@@ -346,6 +346,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ignore",
+ "imagesize",
  "libc",
  "portable-pty",
  "ratatui",

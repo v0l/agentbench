@@ -14,7 +14,7 @@ fn assistant(at: i64) -> Message {
 }
 
 fn tool(at: i64, name: &str, input: serde_json::Value) -> Message {
-    row(at, Entry::Tool { call_id: at.to_string(), name: name.into(), input, output: Some(String::new()), error: false, live: None })
+    row(at, Entry::Tool { call_id: at.to_string(), name: name.into(), input, output: Some(String::new()), error: false, live: None, media: Vec::new() })
 }
 
 fn bash(at: i64, command: &str) -> Message {

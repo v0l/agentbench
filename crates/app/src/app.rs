@@ -5810,6 +5810,7 @@ mod tests {
                 input,
                 output: None,
                 error: false, live: None,
+                media: Vec::new(),
             },
             created_at: 0,
         };
