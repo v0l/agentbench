@@ -14,6 +14,17 @@ const DEFAULT_MINUTES: u64 = 60;
 const TAIL_LINES: usize = 40;
 const LEAST_SAID: usize = 4;
 const UNREACHABLE: [&str; 4] = ["PoolTimedOut", "pool timed out while waiting", "Connection refused", "ECONNREFUSED"];
+const GPU_STARVED: [&str; 9] = [
+    "Device(OutOfMemory)",
+    "Device(Lost)",
+    "wgpu error: Out of Memory",
+    "GPU is out of memory",
+    "ERROR_OUT_OF_DEVICE_MEMORY",
+    "ERROR_DEVICE_LOST",
+    "CUDA_ERROR_OUT_OF_MEMORY",
+    "CUDA error: out of memory",
+    "CUDA out of memory",
+];
 
 static RUNNING: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Default::default);
 
@@ -111,7 +122,7 @@ pub fn check(store: &Store, merge: &Merge, command: &str) -> Result<Gate, String
     if command.is_empty() {
         store.log_autopilot(Some(merge.project.id), None, &format!("merge gate: tests of {} passed before, running only the CI lint steps", merge.branch)).map_err(|e| e.0)?;
     }
-    let started = start(store, merge, command, ci.lint, base, key);
+    let started = start(store, merge, command, ci, base, key);
     if started.is_err() {
         running().remove(merge.main);
     }
@@ -144,7 +155,7 @@ fn target_dir(store: &Store, merge: &Merge) -> PathBuf {
     if root.is_dir() { root.join(format!("{}-merge", merge.project.name)) } else { merge.main.join("target") }
 }
 
-fn start(store: &Store, merge: &Merge, command: &str, lint: Vec<String>, base: String, key: String) -> Result<(), String> {
+fn start(store: &Store, merge: &Merge, command: &str, ci: crate::ciplan::Plan, base: String, key: String) -> Result<(), String> {
     let tree = crate::git::TempTree::detached(merge.main, &base)?;
     crate::git::merge_branch_signing(&tree.path, merge.source, false)?;
     let minutes = store.setting(MINUTES_SETTING).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_MINUTES);
@@ -154,15 +165,16 @@ fn start(store: &Store, merge: &Merge, command: &str, lint: Vec<String>, base: S
     let main = merge.main.to_path_buf();
     let command = narrowed(&tree.path, &base, command);
     let setup = setup_command(&store, merge.project.id);
+    let (lint, drivers) = (ci.lint, crate::ciplan::installed_drivers(ci.drivers));
     let record = Record { tip: merge.tip.to_string(), base, red: None, setup_failed: None, old: Vec::new() };
     let (project, branch) = (merge.project.id, merge.branch.to_string());
     std::thread::Builder::new()
         .name("merge-gate".into())
         .spawn(move || {
             let began = Instant::now();
-            tracing::info!("merge gate: `{command}` started for {}, log {}", record.tip, log.display());
+            tracing::info!("merge gate: `{command}` started for {}, log {}, graphics drivers from CI {drivers:?}", record.tip, log.display());
             let limit = Duration::from_secs(minutes * 60);
-            let ran = Run { main: &main, base: &record.base, dir: &tree.path, target: &target, log: &log, limit, deadline: began + limit, setup: setup.as_deref(), lint: &lint }.gate(&command);
+            let ran = Run { main: &main, base: &record.base, dir: &tree.path, target: &target, log: &log, limit, deadline: began + limit, setup: setup.as_deref(), lint: &lint, drivers: &drivers }.gate(&command);
             if let Err(e) = file_once(&store, project, &ran.old, &record.base) {
                 tracing::error!("merge gate: no issue could be filed for {}: {e}", ran.old.join(", "));
             }
@@ -376,6 +388,10 @@ fn unreachable(text: &str) -> bool {
     UNREACHABLE.iter().any(|said| text.contains(said))
 }
 
+fn gpu_starved(text: &str, test: &Failed) -> bool {
+    output_of(text, &test.name).iter().any(|l| GPU_STARVED.iter().any(|said| l.contains(said)))
+}
+
 fn passed(text: &str, test: &Failed) -> bool {
     text.lines().map(str::trim).any(|l| l.contains(&test.name) && (l.starts_with("PASS [") || l.ends_with("... ok")))
 }
@@ -390,6 +406,7 @@ struct Run<'a> {
     deadline: Instant,
     setup: Option<&'a str>,
     lint: &'a [String],
+    drivers: &'a [(String, String)],
 }
 
 fn parse_exports(text: &str) -> Vec<(String, String)> {
@@ -414,7 +431,7 @@ fn parse_exports(text: &str) -> Vec<(String, String)> {
 impl Run<'_> {
     fn gate(&self, command: &str) -> Ran {
         let mut ran = Ran::default();
-        let mut env: Vec<(String, String)> = Vec::new();
+        let mut env: Vec<(String, String)> = self.drivers.to_vec();
         if let Some(setup) = self.setup {
             let log = self.log.with_extension("setup.log");
             let (status, text) = match self.shell(setup, &log, &env) {
@@ -428,7 +445,7 @@ impl Run<'_> {
                 ran.setup_failed = Some(format!("the gate setup `{setup}` exited with {status}; log {}:\n{}", log.display(), failures(&text)));
                 return ran;
             }
-            env = parse_exports(&text);
+            env.extend(parse_exports(&text));
         }
         for step in self.lint {
             let log = self.log.with_extension("lint.log");
@@ -491,6 +508,7 @@ impl Run<'_> {
                     Err(_) => failing.push((test, false, text.clone())),
                 }
             }
+            let (mut starved, failing): (Vec<_>, Vec<_>) = failing.into_iter().partition(|(test, _, from)| gpu_starved(from, test));
             let mut real = Vec::new();
             let mut said: Vec<(Failed, String)> = Vec::new();
             let all_unreachable = failing.iter().all(|(_, cut_off, _)| *cut_off);
@@ -498,7 +516,8 @@ impl Run<'_> {
             let old_before = ran.old.len();
             if !failing.is_empty() {
                 let tree = crate::git::TempTree::detached(self.main, self.base).inspect_err(|e| tracing::warn!("merge gate: no tree of {}: {e}", self.base));
-                for (test, _, from) in failing {
+                for (test, cut_off, from) in failing {
+                    let mut base_starved = None;
                     let there = tree.as_ref().is_ok_and(|t| {
                         let base = Run { dir: &t.path, ..*self };
                         let Ok((status, text)) = base.shell(&script(&test), &self.log.with_extension("base.log"), &env) else { return false };
@@ -506,8 +525,15 @@ impl Run<'_> {
                         if failed && unreachable(&text) {
                             base_unreachable.push(test.to_string());
                         }
+                        if failed && gpu_starved(&text, &test) {
+                            base_starved = Some(text);
+                        }
                         failed
                     });
+                    if let Some(text) = base_starved {
+                        starved.push((test, cut_off, text));
+                        continue;
+                    }
                     let list = if there { &mut ran.old } else { &mut real };
                     if !list.contains(&test.to_string()) {
                         list.push(test.to_string());
@@ -522,15 +548,27 @@ impl Run<'_> {
                 ran.setup_failed = Some(format!("the test database or service is unreachable, also on the default branch: {}\n{red}", base_unreachable.join(", ")));
                 return ran;
             }
+            let starved_names = starved.iter().map(|(t, ..)| t.to_string()).collect::<Vec<_>>().join(", ");
+            if !starved.is_empty() {
+                ran.old.truncate(old_before);
+            }
             if !real.is_empty() {
                 let mut why = format!("real, failed alone too: {}", real.join(", "));
                 if !ran.flaky.is_empty() {
                     why += &format!("\nload flaky, passed alone: {}", ran.flaky.join(", "));
                 }
+                if !starved.is_empty() {
+                    why += &format!("\nnot judged, the GPU was out of memory or lost: {starved_names}");
+                }
                 if !ran.old.is_empty() {
                     why += &format!("\nalready failing on the default branch: {}", ran.old.join(", "));
                 }
                 ran.red = Some(format!("{why}\n{}{red}", assertions(said.iter().map(|(t, from)| (t, from.as_str())))));
+                return ran;
+            }
+            if !starved.is_empty() {
+                let said = assertions(starved.iter().map(|(t, _, from)| (t, from.as_str())));
+                ran.setup_failed = Some(format!("the GPU was out of memory or lost, which says nothing about the branch: {starved_names}\n{said}{red}"));
                 return ran;
             }
             if at + 1 == parts.len() {
