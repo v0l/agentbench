@@ -2556,6 +2556,7 @@ impl Agent for Native {
                 }
             }
             let mut shrunk = false;
+            let mut failed_routes = Vec::new();
             let reply = loop {
                 match complete(&model, turn.context.session, &messages, &tools, self.patience, &self.pace, io).await {
                     Ok(reply) => break reply,
@@ -2578,6 +2579,12 @@ impl Agent for Native {
                     Err(e) if agentbench_core::context_error(&e) => {
                         io.emit(Event::NeedsFreshSession);
                         return Err(format!("{CONTEXT_WINDOW_NOTE}\n{e}"));
+                    }
+                    Err(e) if unusable_response(&e) => {
+                        let ladder = Ladder { base: &base, allowed: &allowed };
+                        if !leave_route(ladder, &mut model, &mut failed_routes, chat_effort, turn.context, io, self.patience.probe).await {
+                            return Err(e);
+                        }
                     }
                     Err(e) => return Err(e),
                 }
@@ -3382,6 +3389,41 @@ pub fn set_model_args(session: agentbench_core::SessionId, level: &str) -> Value
     json!({ "id": session.to_string(), "model": level })
 }
 
+fn other_routes(base: &Model, model: &Model, allowed: &[&'static str], failed: &[(String, String)]) -> Vec<&'static str> {
+    let set = levels(base);
+    let Some(on) = current_level(base, model).and_then(|on| set.iter().position(|l| *l == on)) else {
+        return Vec::new();
+    };
+    set[on + 1..]
+        .iter()
+        .chain(set[..on].iter().rev())
+        .copied()
+        .filter(|l| allowed.contains(l))
+        .filter(|l| base.level(l).is_some_and(|m| !failed.contains(&(m.model, m.url))))
+        .collect()
+}
+
+async fn leave_route(
+    ladder: Ladder<'_>,
+    model: &mut Model,
+    failed: &mut Vec<(String, String)>,
+    chat_effort: Option<&str>,
+    cx: &Context,
+    io: &dyn Io,
+    probe: Duration,
+) -> bool {
+    failed.push((model.model.clone(), model.url.clone()));
+    for level in other_routes(ladder.base, model, ladder.allowed, failed) {
+        let args = json!({ "level": level, "reason": format!("{} kept giving unusable responses", model.model.trim()) });
+        match switch(ladder, model, chat_effort, &args, cx, io, probe).await {
+            Ok(_) => return true,
+            Err(e) => tracing::warn!(level, error = %e, "could not move to another model route"),
+        }
+    }
+    false
+}
+
+#[derive(Clone, Copy)]
 struct Ladder<'a> {
     base: &'a Model,
     allowed: &'a [&'static str],
@@ -3844,6 +3886,8 @@ async fn attempt_once(
         }
         return Err(if status.as_u16() == 400 && accepted_efforts(&e).is_some() && body_has_effort(body) {
             Failure::EffortRefused(e)
+        } else if status.is_server_error() && unusable_response(&e) {
+            Failure::Transient(e)
         } else if matches!(status.as_u16(), 502..=504) {
             Failure::Outage(e)
         } else if status.is_server_error() && status.as_u16() != 500 {
@@ -4643,13 +4687,19 @@ fn refusal(message: String) -> Failure {
     let limited = lower.contains("rate limit") || lower.contains("quota");
     match crate::quota::retry_after_ms(&reqwest::header::HeaderMap::new(), &message) {
         Some(ms) if limited => Failure::Limited { message, retry_after_ms: Some(ms) },
+        _ if unusable_response(&message) => Failure::Transient(message),
         _ if provider_outage(&lower) => Failure::Outage(message),
         _ => Failure::Fatal(message),
     }
 }
 
-fn provider_outage(lower: &str) -> bool {
-    let client_error = [
+fn unusable_response(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("unusable response") && !client_error(&lower) && !agentbench_core::context_error(error)
+}
+
+fn client_error(lower: &str) -> bool {
+    [
         "status: some(4",
         "insufficient credits",
         "not supported",
@@ -4657,8 +4707,13 @@ fn provider_outage(lower: &str) -> bool {
         "too long",
         "invalid api key",
         "invalid key",
-    ];
-    if client_error.iter().any(|s| lower.contains(s)) {
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+}
+
+fn provider_outage(lower: &str) -> bool {
+    if client_error(lower) {
         return false;
     }
     [
@@ -9347,6 +9402,114 @@ for line in sys.stdin:
             assert_eq!(seen.lock().unwrap().len(), 2, "{message}");
             assert!(io.events().iter().any(|e| matches!(e, Event::Outage(w) if w.contains("provider unreachable"))));
         }
+    }
+
+    const UNUSABLE: &str = "Provider error: upstream returned an unusable response";
+
+    fn unusable() -> Vec<Value> {
+        vec![json!({ "error": { "message": UNUSABLE } })]
+    }
+
+    async fn run_on(base: Model, level: &str, api: Arc<dyn Api>) -> (Result<(), String>, Vec<Event>) {
+        let dir = tempfile::tempdir().unwrap();
+        let native = Native::new(base);
+        let io = TestIo::new(api);
+        let c = context();
+        let turn = Turn {
+            prompt: "go",
+            files: &[],
+            cwd: dir.path(),
+            model: Some(level),
+            effort: None,
+            resume: None,
+            history: &[],
+            context: &c,
+        };
+        let ended = native.run(&turn, &io).await;
+        (ended, io.events())
+    }
+
+    fn models_asked(asked: &std::sync::mpsc::Receiver<Value>) -> Vec<String> {
+        asked.try_iter().map(|b| b["model"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn an_unusable_response_is_retried_on_the_same_route() {
+        let (url, asked) = stub(vec![unusable(), vec![say("hi")]]);
+        let (ended, _) = run_on(Model { url, ..three_levels() }, "medium", Arc::new(FakeApi)).await;
+        ended.unwrap();
+        assert_eq!(models_asked(&asked), ["mid", "mid"]);
+    }
+
+    #[tokio::test]
+    async fn a_route_that_keeps_giving_unusable_responses_is_left_for_another_level() {
+        let tries = 1 + RETRIES as usize;
+        for (on, barred, want, level) in [
+            ("low", false, "mid", "medium"),
+            ("medium", false, "huge", "high"),
+            ("high", false, "mid", "medium"),
+            ("medium", true, "tiny", "low"),
+        ] {
+            let mut replies = vec![unusable(); tries];
+            replies.push(vec![say("hi")]);
+            let (url, asked) = stub(replies);
+            let api: Arc<dyn Api> = if barred { Arc::new(NoHigh) } else { Arc::new(FakeApi) };
+            let (ended, events) = run_on(Model { url, ..three_levels() }, on, api).await;
+            ended.unwrap();
+            let models = models_asked(&asked);
+            assert_eq!(models.len(), tries + 1, "{on}");
+            assert_eq!(models.last().unwrap(), want, "{on}");
+            assert!(
+                events.iter().any(|e| matches!(e, Event::Notice(n) if n.starts_with(&format!("switched to {level}: {want}")))),
+                "{on}: {events:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn when_every_level_gives_unusable_responses_each_is_tried_once_and_the_turn_fails() {
+        let tries = 1 + RETRIES as usize;
+        let (url, asked) = stub(vec![unusable(); tries * 4]);
+        let (ended, _) = run_on(Model { url, ..three_levels() }, "medium", Arc::new(FakeApi)).await;
+        assert!(ended.unwrap_err().contains(UNUSABLE));
+        let mut models = models_asked(&asked);
+        assert_eq!(models.len(), tries * 3);
+        models.dedup();
+        assert_eq!(models, ["mid", "huge", "tiny"]);
+    }
+
+    #[tokio::test]
+    async fn a_model_outside_the_levels_is_not_moved_off_by_an_unusable_response() {
+        let (url, asked) = stub(vec![unusable(); 2 * (1 + RETRIES as usize)]);
+        let (ended, _) = run_on(Model { url, ..three_levels() }, "picked-by-hand", Arc::new(FakeApi)).await;
+        assert!(ended.unwrap_err().contains(UNUSABLE));
+        let models = models_asked(&asked);
+        assert_eq!(models.len(), 1 + RETRIES as usize);
+        assert!(models.iter().all(|m| m == "picked-by-hand"), "{models:?}");
+    }
+
+    #[tokio::test]
+    async fn an_unusable_response_sent_as_an_http_error_is_retried() {
+        use crate::testing::quota::{Reply, ok, server};
+        for status in [500, 502] {
+            let failed = Reply { status, headers: vec![], body: json!({ "error": { "message": UNUSABLE } }).to_string() };
+            let (url, seen) = server(vec![failed, ok(usage_events(json!({})))], None);
+            let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+            let io = TestIo::new(Arc::new(FakeApi));
+            run(&native, Path::new("."), "go", &io).await.unwrap();
+            assert_eq!(seen.lock().unwrap().len(), 2, "{status}");
+            assert!(io.events().iter().any(|e| matches!(e, Event::Warning(w) if w.contains("retrying in"))), "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unusable_response_about_the_context_window_is_not_retried() {
+        let full = vec![json!({ "error": { "message": format!("{UNUSABLE}: context window") } })];
+        let (url, asked) = stub(vec![full; 2]);
+        let (ended, events) = run_on(Model { url, ..three_levels() }, "medium", Arc::new(FakeApi)).await;
+        assert!(ended.unwrap_err().contains(CONTEXT_WINDOW_NOTE));
+        assert!(events.iter().any(|e| matches!(e, Event::NeedsFreshSession)));
+        assert_eq!(models_asked(&asked), ["mid"]);
     }
 
     #[tokio::test]

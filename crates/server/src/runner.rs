@@ -5704,6 +5704,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_worker_on_a_route_giving_unusable_responses_moves_level_and_stays_there() {
+        use crate::agent::native::{Level, Model, Native};
+        use crate::titles::fake::{server, streamed};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let error = json!({"error": {"message": "Provider error: upstream returned an unusable response"}});
+        let failed = (200, format!("data: {error}\n\n"));
+        let mut replies = vec![failed; 4];
+        replies.push((200, streamed(json!({"content": "ok"}))));
+        let (url, seen) = server(replies);
+        let store = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&store, dir.path().to_str().unwrap());
+        let s = store.add_session(main.id, "native", "t", None, None).unwrap();
+        store.set_model(s.id, Some("code-high")).unwrap();
+        let level = |model: &str| Level { model: model.into(), ..Level::default() };
+        let model = Model {
+            url,
+            model: "code-high".into(),
+            low: level("code"),
+            medium: level("code-high"),
+            high: level("code-x-high"),
+            ..Model::default()
+        };
+        let runner = Runner::new(store.clone(), vec![Box::new(Native::new(model.clone()))]);
+        runner.shared_model().set(model);
+        runner.send(&s, "go").unwrap();
+        assert_eq!(wait_idle(&runner, s.id).await.status, SessionStatus::Idle);
+        let asked: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| a["tools"].as_array().is_some_and(|t| !t.is_empty()))
+            .map(|a| a["model"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(asked, ["code-high", "code-high", "code-high", "code-high", "code-x-high"]);
+        let kept = store.session(s.id).unwrap().model;
+        assert!(matches!(kept.as_deref(), Some("high" | "code-x-high")), "{kept:?}");
+    }
+
+    #[tokio::test]
     async fn a_native_worker_told_to_switch_to_a_barred_level_stays_where_it_is() {
         use crate::agent::native::{Level, Model, Native};
         use crate::titles::fake::{server, streamed};
