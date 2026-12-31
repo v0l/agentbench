@@ -448,6 +448,65 @@ fn a_database_unreachable_on_both_trees_is_a_setup_failure_and_files_nothing() {
     }
 }
 
+fn panicking(name: &str, said: &str) -> String {
+    format!("echo 'test {name} ... FAILED'; echo; echo '---- {name} stdout ----'; echo \"thread '{name}' (1) panicked at src/a.rs:1:1:\"; echo '{said}'")
+}
+
+#[test]
+fn a_test_that_finds_the_gpu_full_or_lost_is_a_setup_failure_and_files_nothing() {
+    let recorded = [
+        "called `Result::unwrap()` on an `Err` value: RequestDeviceError { inner: Core(Device(OutOfMemory)) }",
+        "a device: RequestDeviceError { inner: Core(Device(Lost)) }",
+        "wgpu error: Out of Memory",
+        "  left: Some(\"3D not drawn: the GPU is out of memory\")",
+    ];
+    for said in recorded.into_iter().chain(GPU_STARVED) {
+        let fail = panicking("a::gpu", said);
+        for on_base in ["echo 'test a::gpu ... ok'".to_string(), format!("{fail}; false")] {
+            let cargo = fake_cargo(&fail, &format!("if [ -f b ]; then {fail}; false; else {on_base}; fi"));
+            let (gate, store, _) = gate_of(&format!("{cargo}cargo test"));
+            let Gate::SetupFailed(why) = gate else { panic!("{said}: {gate:?}") };
+            assert!(why.contains("GPU was out of memory or lost") && why.contains("a::gpu") && why.contains(said.trim()), "{why}");
+            assert!(store.issues().unwrap().is_empty(), "{said}: no issue for a full GPU");
+        }
+    }
+}
+
+#[test]
+fn a_real_failure_beside_a_full_gpu_is_red_and_names_only_the_real_one() {
+    let (gpu, broken) = (panicking("a::gpu", "Core(Device(OutOfMemory))"), panicking("a::broken", "left is not right"));
+    let cargo = fake_cargo(
+        &format!("{gpu}; {broken}"),
+        &format!("case \"$*\" in *a::gpu*) {gpu}; false;; *) if [ -f b ]; then {broken}; false; else echo 'test a::broken ... ok'; fi;; esac"),
+    );
+    let (gate, ..) = gate_of(&format!("{cargo}cargo test"));
+    let Gate::Red(why) = gate else { panic!("{gate:?}") };
+    assert!(why.contains("real, failed alone too: a::broken\n"), "{why}");
+    assert!(why.contains("not judged, the GPU was out of memory or lost: a::gpu\n"), "{why}");
+}
+
+#[test]
+fn the_gate_tests_with_the_graphics_driver_ci_uses_unless_the_setup_says_otherwise() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, project, repo, _) = branch_to_merge(dir.path());
+    let icd = dir.path().join("lvp.json");
+    std::fs::write(&icd, "{}").unwrap();
+    git(&repo, &["checkout", "-q", "work"]);
+    std::fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+    let workflow = format!("on: [push]\nenv:\n  VK_ICD_FILENAMES: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo test\n", icd.display());
+    std::fs::write(repo.join(".github/workflows/ci.yml"), workflow.replace("ubuntu", std::env::consts::OS)).unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "ci"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    let tip = crate::git::log_one(&repo, &["rev-parse", "work"]).unwrap();
+    let merge = Merge { project: &project, main: &repo, main_name: "main", branch: "work", source: "refs/heads/work", tip: &tip };
+    let wants = |value: &str| format!("test \"$VK_ICD_FILENAMES\" = '{value}'");
+    assert_eq!(finished(&store, &merge, &wants(&icd.to_string_lossy())), Gate::Green(Vec::new()));
+    set_setup_command(&store, project.id, "echo 'export VK_ICD_FILENAMES=/own.json'").unwrap();
+    store.set_setting(&format!("merge_gate/{}/work", project.id), "").unwrap();
+    assert_eq!(finished(&store, &merge, &wants("/own.json")), Gate::Green(Vec::new()));
+}
+
 #[test]
 fn a_pool_timeout_only_the_branch_has_is_a_real_failure() {
     let cargo = fake_cargo(

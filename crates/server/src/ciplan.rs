@@ -5,6 +5,40 @@ use std::path::Path;
 pub struct Plan {
     pub lint: Vec<String>,
     pub uncovered: Vec<String>,
+    pub drivers: Vec<(String, String)>,
+}
+
+const VULKAN_DRIVER_LISTS: [&str; 2] = ["VK_ICD_FILENAMES", "VK_DRIVER_FILES"];
+const GL_DRIVER_CHOICES: [&str; 3] = ["__EGL_VENDOR_LIBRARY_FILENAMES", "LIBGL_ALWAYS_SOFTWARE", "GALLIUM_DRIVER"];
+
+fn installed_as(asked: &Path) -> Option<std::path::PathBuf> {
+    if asked.is_file() {
+        return Some(asked.to_path_buf());
+    }
+    let driver = |p: &Path| p.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next()).map(str::to_string);
+    let wanted = driver(asked)?;
+    let mut same: Vec<_> = std::fs::read_dir(asked.parent()?)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json") && driver(p).as_ref() == Some(&wanted))
+        .collect();
+    same.sort();
+    same.into_iter().next()
+}
+
+pub fn installed_drivers(mut drivers: Vec<(String, String)>) -> Vec<(String, String)> {
+    for (name, list) in drivers.iter_mut().filter(|(name, _)| VULKAN_DRIVER_LISTS.contains(&name.as_str())) {
+        let here: Vec<_> = std::env::split_paths(list.as_str()).filter_map(|p| installed_as(&p)).collect();
+        match std::env::join_paths(&here) {
+            Ok(found) if !here.is_empty() => *list = found.to_string_lossy().into_owned(),
+            _ => {
+                tracing::warn!("merge gate: CI tests with {name}={list}, which is not installed here, so the tests use this machine's own graphics driver");
+                return Vec::new();
+            }
+        }
+    }
+    drivers
 }
 
 pub fn of(repo: &Path, rev: &str) -> Plan {
@@ -80,7 +114,7 @@ fn quoted(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn exports(holder: &Value) -> String {
+fn variables(holder: &Value) -> Vec<(String, String)> {
     let vars = holder.get("env").and_then(Value::as_mapping);
     vars.into_iter()
         .flatten()
@@ -91,9 +125,24 @@ fn exports(holder: &Value) -> String {
                 Value::Bool(b) => b.to_string(),
                 _ => return None,
             };
-            (!value.contains("${{")).then(|| format!("export {}={}; ", k.as_str().unwrap_or_default(), quoted(&value)))
+            (!value.contains("${{")).then(|| (k.as_str().unwrap_or_default().to_string(), value))
         })
         .collect()
+}
+
+fn exports(holder: &Value) -> String {
+    variables(holder).iter().map(|(name, value)| format!("export {name}={}; ", quoted(value))).collect()
+}
+
+fn runs_tests(script: &str) -> bool {
+    ["cargo test", "cargo nextest run"].iter().any(|c| script.contains(c))
+}
+
+fn drivers(holders: [&Value; 3]) -> Vec<(String, String)> {
+    let mut chosen = std::collections::BTreeMap::new();
+    chosen.extend(holders.into_iter().flat_map(variables));
+    chosen.retain(|name: &String, _| VULKAN_DRIVER_LISTS.iter().chain(&GL_DRIVER_CHOICES).any(|d| d == name));
+    chosen.into_iter().collect()
 }
 
 fn lint_lines(script: &str) -> Vec<String> {
@@ -124,6 +173,9 @@ fn add(plan: &mut Plan, workflow: &Value, pinned: bool, host: &str) {
                 continue;
             }
             let Some(script) = step.get("run").and_then(Value::as_str) else { continue };
+            if plan.drivers.is_empty() && runs_tests(script) {
+                plan.drivers = drivers([workflow, job, step]);
+            }
             let dir = step.get("working-directory").and_then(Value::as_str).filter(|d| !d.contains("${{"));
             for line in lint_lines(script) {
                 let (install, line) = match chosen.as_deref().filter(|_| !pinned) {
@@ -181,6 +233,42 @@ jobs:
         assert_eq!(plan(workflow, false).uncovered, ["macos-latest"]);
         assert!(plan(workflow, false).lint[0].contains("cargo +1.89.0 fmt --all -- --check"));
         assert_eq!(plan(workflow, true).lint, ["( cargo fmt --all -- --check )"]);
+    }
+
+    #[test]
+    fn the_graphics_driver_of_the_ci_test_step_is_read_from_every_level() {
+        let icd = ("VK_ICD_FILENAMES".to_string(), "/lvp.json".to_string());
+        let egl = ("__EGL_VENDOR_LIBRARY_FILENAMES".to_string(), "/mesa.json".to_string());
+        let env = |pad: &str| format!("{pad}env:\n{pad}  CARGO_TERM_COLOR: always\n{pad}  VK_ICD_FILENAMES: /lvp.json\n{pad}  __EGL_VENDOR_LIBRARY_FILENAMES: /mesa.json\n");
+        for level in 0..3 {
+            let at = |l: usize, pad: &str| if l == level { env(pad) } else { String::new() };
+            for test in ["cargo test --workspace", "xvfb-run -a cargo test", "cargo nextest run --locked"] {
+                let workflow = format!(
+                    "on: [push]\n{}jobs:\n  a:\n    runs-on: ubuntu-latest\n{}    steps:\n      - run: cargo build\n      - run: {test}\n{}",
+                    at(0, ""),
+                    at(1, "    "),
+                    at(2, "        ")
+                );
+                assert_eq!(plan(&workflow, false).drivers, [icd.clone(), egl.clone()], "{workflow}");
+            }
+        }
+        let elsewhere = format!("on: [push]\njobs:\n  a:\n    runs-on: windows-latest\n{}    steps:\n      - run: cargo test\n", env("    "));
+        assert!(plan(&elsewhere, false).drivers.is_empty());
+        let this_repo = plan(include_str!("../../../.github/workflows/ci.yml"), false).drivers;
+        assert!(this_repo.iter().any(|(name, value)| name == "VK_ICD_FILENAMES" && value.contains("lvp")), "{this_repo:?}");
+    }
+
+    #[test]
+    fn a_ci_vulkan_driver_this_machine_lacks_is_not_forced_on_the_tests() {
+        let dir = tempfile::tempdir().unwrap();
+        let icd = dir.path().join("lvp.json");
+        let egl = ("__EGL_VENDOR_LIBRARY_FILENAMES".to_string(), "/nonexistent".to_string());
+        let asked = vec![("VK_ICD_FILENAMES".to_string(), icd.to_string_lossy().into_owned()), egl];
+        assert!(installed_drivers(asked.clone()).is_empty());
+        std::fs::write(&icd, "{}").unwrap();
+        assert_eq!(installed_drivers(asked.clone()), asked);
+        let other_distro = vec![("VK_ICD_FILENAMES".to_string(), dir.path().join("lvp.x86_64.json").to_string_lossy().into_owned())];
+        assert_eq!(installed_drivers(other_distro), asked[..1]);
     }
 
     #[test]
