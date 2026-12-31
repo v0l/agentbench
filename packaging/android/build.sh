@@ -31,7 +31,7 @@ APP=crates/app
 if [ ! -x "$KOTLIN_HOME/bin/kotlinc" ]; then
     echo "fetching kotlinc $KOTLIN_VERSION"
     mkdir -p "$(dirname "$KOTLIN_HOME")"
-    curl -fsSL -o /tmp/kotlinc.zip \
+    curl -fsSL --retry 3 -o /tmp/kotlinc.zip \
         "https://github.com/JetBrains/kotlin/releases/download/v$KOTLIN_VERSION/kotlin-compiler-$KOTLIN_VERSION.zip"
     unzip -q -o /tmp/kotlinc.zip -d "$(dirname "$KOTLIN_HOME")"
 fi
@@ -59,14 +59,10 @@ rm -rf "$OUT"; mkdir -p "$OUT/res" "$OUT/dex"
 
 echo "== media3"
 MAVEN=$HOME/.cache/agentbench-android/maven
-mkdir -p "$MAVEN" "$OUT/jars"
-while read -r sum path; do
+mkdir -p "$OUT/jars"
+packaging/android/fetch-jars.sh packaging/android/media3.sha256 "$MAVEN"
+while read -r _ path; do
     file=$MAVEN/$path
-    if ! echo "$sum  $file" | sha256sum -c --status 2>/dev/null; then
-        mkdir -p "$(dirname "$file")"
-        curl -fsSL --retry 3 -o "$file" "https://$path"
-        echo "$sum  $file" | sha256sum -c --quiet
-    fi
     name=$(basename "$file")
     case "$name" in
         *.aar) unzip -q -p "$file" classes.jar > "$OUT/jars/${name%.aar}.jar" ;;
