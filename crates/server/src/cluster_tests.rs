@@ -71,7 +71,11 @@ async fn a_node_pairs_sends_readings_and_is_cut_off_when_revoked() {
     let home = tempfile::tempdir().unwrap();
     let mut w = worker(home.path(), &p.link("builder"));
     let run = tokio::spawn(async move { w.session_once().await });
-    assert!(until(|| async { p.nodes().await.first().is_some_and(|n| n.online && n.readings.is_some()) }).await, "no readings arrived");
+    let arrived = until(|| async { run.is_finished() || p.nodes().await.first().is_some_and(|n| n.online && n.readings.is_some()) }).await;
+    if run.is_finished() {
+        panic!("the link ended before it was revoked: {:?}", run.await);
+    }
+    assert!(arrived, "no readings arrived");
     let nodes = p.nodes().await;
     assert_eq!(nodes[0].name, "builder");
     assert_eq!(nodes[0].version, env!("CARGO_PKG_VERSION"));
@@ -91,6 +95,25 @@ async fn a_node_pairs_sends_readings_and_is_cut_off_when_revoked() {
     let mut again = worker(home.path(), "");
     let refused = again.session_once().await.unwrap_err();
     assert!(refused.contains("revoked"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_node_finishes_its_slow_probes_before_it_dials() {
+    static PROBED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}", listener.local_addr().unwrap());
+    let link = agentbench_core::pairing::Pairing { url, token: "t".into(), fp: "AA:BB".into(), ..Default::default() }.link();
+    let home = tempfile::tempdir().unwrap();
+    let mut w = worker(home.path(), &link);
+    w.caps = || {
+        std::thread::sleep(Duration::from_millis(300));
+        PROBED.store(true, std::sync::atomic::Ordering::SeqCst);
+        vec![]
+    };
+    let run = tokio::spawn(async move { w.session_once().await });
+    let _dialled = listener.accept().await.unwrap();
+    assert!(PROBED.load(std::sync::atomic::Ordering::SeqCst), "the primary's hello wait was running while the node still probed");
+    run.abort();
 }
 
 #[tokio::test]

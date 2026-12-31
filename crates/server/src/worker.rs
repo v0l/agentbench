@@ -103,14 +103,18 @@ impl Worker {
     }
 
     pub async fn session_once(&mut self) -> Result<(), String> {
-        let mut ws = link::dial(&self.saved.url, &self.saved.fp).await?;
+        let (agents, probe) = (self.home.join("agents"), self.caps);
+        let gathered = tokio::task::spawn_blocking(move || {
+            let capacity = agentbench_core::nodes::Capacity { held: agent_native::remote::Node::held(&agents), ..link::capacity() };
+            (capacity, std::panic::catch_unwind(probe).unwrap_or_default())
+        });
+        let (capacity, probed) = gathered.await.map_err(|e| format!("reading this machine failed: {e}"))?;
         let credential = if self.saved.node_id == 0 { self.token.clone() } else { self.saved.secret.clone() };
-        let mut capacity = link::capacity();
-        capacity.held = agent_native::remote::Node::held(&self.home.join("agents"));
         let mut hello = link::hello_with(self.saved.node_id, &credential, &self.name, &self.version, capacity);
         if let Wire::Hello { caps, .. } = &mut hello {
-            caps.extend(tokio::task::spawn_blocking(self.caps).await.unwrap_or_default());
+            caps.extend(probed);
         }
+        let mut ws = link::dial(&self.saved.url, &self.saved.fp).await?;
         let welcome = link::greet(&mut ws, hello).await?;
         if self.saved.node_id == 0 {
             self.saved.node_id = welcome.node_id;
