@@ -4960,6 +4960,7 @@ mod tests {
             .unwrap()
             .execute_batch(&format!(
                 "ALTER TABLE cards RENAME TO triage_proposals;
+                 ALTER TABLE attachments DROP COLUMN tool;
                  DROP INDEX cards_fingerprint;
                  CREATE INDEX triage_fingerprint ON triage_proposals(fingerprint);
                  INSERT INTO triage_proposals (fingerprint, body, created_at) VALUES ('a', '{{\"kind\":\"labels\"}}', 0), ('b', '{{\"kind\":\"global_note\"}}', 0);

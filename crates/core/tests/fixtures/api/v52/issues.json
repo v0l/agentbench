@@ -2,7 +2,7 @@
   {
     "blocks": [],
     "body": "details",
-    "created_at": 1798678785213,
+    "created_at": 1798680078820,
     "depends_on": [],
     "external_author": null,
     "external_number": null,
@@ -23,7 +23,7 @@
     "state": "doing",
     "title": "Fix it",
     "trust": "trusted",
-    "updated_at": 1798678785213,
+    "updated_at": 1798680078821,
     "waiting_on": []
   }
 ]

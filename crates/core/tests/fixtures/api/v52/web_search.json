@@ -17,10 +17,10 @@
       "avg_ms": 420,
       "dead": false,
       "empty": 0,
-      "failed": 0,
+      "failed": 1,
       "group": "scraper",
       "junk": 1,
-      "last_error": "",
+      "last_error": "403, blocked",
       "name": "DuckDuckGo",
       "ok": 3,
       "problem": ""

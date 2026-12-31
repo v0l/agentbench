@@ -123,6 +123,7 @@ fn reserialised(name: &str, json: &Value) -> Result<Value, String> {
         "outbox" => via::<OutboxList>(name, json),
         "github_settings" => via::<GithubSettings>(name, json),
         "restart_settings" => via::<RestartSettings>(name, json),
+        "tool_media_settings" => via::<ToolMediaSettings>(name, json),
         "restarted" => via::<Restarted>(name, json),
         "supervisor_log" => via::<SupervisorLog>(name, json),
         "supervisor_log_settings" => via::<LogSettings>(name, json),
@@ -141,7 +142,7 @@ fn reserialised(name: &str, json: &Value) -> Result<Value, String> {
     }
 }
 
-const RESPONSES: [&str; 26] = ["autopilot", "open_messages", "message_closed", "search", "overview", "overview_open", "overview_list", "issue_page", "sessions", "issues", "messages", "changes", "pulls", "outbox", "github_settings", "restart_settings", "restarted", "supervisor_log", "supervisor_log_settings", "web_search", "web_search_test", "issue_work", "work_summary", "nodes", "node_link", "node_forgotten"];
+const RESPONSES: [&str; 27] = ["tool_media_settings", "autopilot", "open_messages", "message_closed", "search", "overview", "overview_open", "overview_list", "issue_page", "sessions", "issues", "messages", "changes", "pulls", "outbox", "github_settings", "restart_settings", "restarted", "supervisor_log", "supervisor_log_settings", "web_search", "web_search_test", "issue_work", "work_summary", "nodes", "node_link", "node_forgotten"];
 
 fn fixture_dir(version: u32) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/api/v{version}"))
@@ -252,6 +253,7 @@ fn check(name: &str, json: &Value) -> Result<(), String> {
         "outbox" => response_still_holds::<OutboxList>(name, json),
         "github_settings" => response_still_holds::<GithubSettings>(name, json),
         "restart_settings" => response_still_holds::<RestartSettings>(name, json),
+        "tool_media_settings" => response_still_holds::<ToolMediaSettings>(name, json),
         "restarted" => response_still_holds::<Restarted>(name, json),
         "supervisor_log" => response_still_holds::<SupervisorLog>(name, json),
         "supervisor_log_settings" => response_still_holds::<LogSettings>(name, json),
