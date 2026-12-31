@@ -7601,6 +7601,7 @@ for line in sys.stdin:
         assert!(io.events().iter().any(|e| matches!(e, Event::Usage(u) if u.file_edits == 1)));
     }
 
+    #[cfg(unix)]
     fn tails(io: &TestIo) -> Vec<String> {
         io.events()
             .iter()
