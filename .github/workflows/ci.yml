@@ -134,5 +134,9 @@ jobs:
         run: |
           mkdir -p ~/.android
           keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -dname "CN=Android Debug" -keyalg RSA -validity 10000
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/agentbench-android/maven
+          key: android-jars-${{ hashFiles('packaging/android/media3.sha256') }}
       - name: Build the APK
         run: ./packaging/android/build.sh
