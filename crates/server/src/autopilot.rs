@@ -2711,7 +2711,11 @@ impl Autopilot {
             return;
         }
         let workers = store.workers().unwrap_or_default();
-        let issues = crate::github::caps::startable(store, store.issues().unwrap_or_default(), crate::store::now());
+        let mut issues = crate::github::caps::startable(store, store.issues().unwrap_or_default(), crate::store::now());
+        for issue in issues.iter_mut().filter(|i| i.state == IssueState::Todo) {
+            let merging = crate::merging::unshipped_cited(store, issue);
+            issue.waiting_on.extend(merging.into_iter().filter(|n| !issue.depends_on.contains(n)));
+        }
         let mut live: HashSet<Id> = workers.iter().map(|w| w.issue).collect();
         for s in store.sessions().unwrap_or_default() {
             if let Some(i) = s.issue_id
@@ -5724,6 +5728,31 @@ pub(crate) mod tests {
             .status()
             .unwrap();
         assert_eq!(listed(&r, sid).get("merge"), None);
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_of_an_issue_that_is_still_merging_starts_only_once_it_is_merged() {
+        let r = rig(DONE);
+        let (base, sid) = worked_on(&r).await;
+        passed(&r, sid).await;
+        std::fs::write(r.repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        r.store.set_setting(&format!("{}{}", crate::finish::GATE_SETTING_PREFIX, r.project), "sleep 2 || cargo test").unwrap();
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let next = todo(&r, &format!("follow up: measured in #{base}, do the rest"), 0, &[]);
+        let started = || r.store.workers().unwrap().iter().any(|w| w.issue == next);
+        r.ap.tick();
+        assert!(!started(), "{:#?}", feed(&r));
+        let why = format!("skipped #{next}: waiting on #{base}");
+        assert!(feed(&r).contains(&why), "{:#?}", feed(&r));
+        for _ in agent_core::testing::polls() {
+            r.ap.tick();
+            if started() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(started(), "{:#?}", feed(&r));
+        assert_eq!(r.store.issue(base).unwrap().state, IssueState::Done);
     }
 
     #[tokio::test]

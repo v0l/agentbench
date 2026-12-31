@@ -362,6 +362,17 @@ mod tests {
     }
 
     #[test]
+    fn a_follow_up_with_no_gpu_word_still_needs_the_gpu_under_a_gh_auth_setting() {
+        let set = [GH_AUTH.to_string()];
+        let title = "V4.1 Flash decode: raise the expert hit rate on fresh text, or compute the missed experts on the CPU";
+        let body = "Measured in #4471 at tp=2, 512k context: 18.7 ms of a 45 ms step is one rank waiting.\n\nDone: fresh text decode within 20% of the repeated prompt figure, same tokens.";
+        let got = derive(title, body, &[], "inference-bench", Some(&set));
+        assert!(got.iter().any(|g| g == GPU), "{got:?}");
+        let i9 = agentbench_core::nodes::Node { name: "i9".into(), caps: vec![GH_AUTH.into()], ..Default::default() };
+        assert!(node_refusal(&i9, &got).unwrap().contains("lacks gpu"));
+    }
+
+    #[test]
     fn a_project_setting_keeps_the_gpu_pin_of_every_pinned_project() {
         let set = [GH_AUTH.to_string()];
         let title = "The engine cannot run tensor parallel: make tp=2 load and serve";
