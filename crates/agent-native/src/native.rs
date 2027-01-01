@@ -1696,7 +1696,7 @@ fn tool_section(tools: &[Spec]) -> String {
 
 const SPOKEN_INPUT: &str = "A message starting with SST was recorded by speech recognition: expect misheard words and homophones, and do not quote the tag back.";
 
-const LOOP_RULE: &str = "Repeating an identical call that returns an identical result is stopped: the third time in a row is not run, and a fourth ends the turn. Change the command or the approach instead.";
+const LOOP_RULE: &str = "Repeating an identical call that returns an identical result is stopped: the third time in a row is not run, and a fourth ends the turn. Alternating calls that repeat the same call with the same result inside a short window are stopped the same way. Change the command or the approach instead.";
 
 fn section(tag: &str, body: &str) -> String {
     format!("<{tag}>\n{}\n</{tag}>\n\n", body.trim())
@@ -1860,6 +1860,8 @@ struct Streak {
     warned: bool,
 }
 
+const LOOP_WINDOW: usize = 20;
+
 fn call_key(name: &str, input: &Value) -> String {
     format!("{name} {input}")
 }
@@ -1881,6 +1883,24 @@ fn waits_for_change(name: &str, input: &Value) -> bool {
         "bash_output" => input.get("until").is_some() || input.get("wait_s").is_some(),
         _ => false,
     }
+}
+
+fn windowed_hit(history: &[(String, u64, String)], key: &str, guard: usize) -> Option<String> {
+    let other_repeats = history.iter().filter(|(k, _, _)| k != key).count() >= 2;
+    if !other_repeats {
+        return None;
+    }
+    let mut groups: Vec<(&u64, usize, &String)> = Vec::new();
+    for (k, h, f) in history {
+        if k == key {
+            if let Some(g) = groups.iter_mut().find(|(gh, _, _)| *gh == h) {
+                g.1 += 1;
+            } else {
+                groups.push((h, 1, f));
+            }
+        }
+    }
+    groups.into_iter().find(|(_, n, _)| *n >= guard.saturating_sub(1).max(1)).map(|(_, _, f)| f.clone())
 }
 
 fn looping_message(name: &str, input: &Value, count: usize, first_line: &str) -> String {
@@ -2500,6 +2520,8 @@ impl Agent for Native {
         let mut cut_short = 0u32;
         let mut repeats: Option<Repeats> = None;
         let mut streak: Option<Streak> = None;
+        let mut history: Vec<(String, u64, String)> = Vec::new();
+        let mut windowed_warned = false;
         let mut last_error = String::new();
         let mut warned_context = false;
         let mut degenerate = 0usize;
@@ -2662,6 +2684,8 @@ impl Agent for Native {
             cut_short = 0;
             if reply.thought || !reply.text.trim().is_empty() {
                 streak = None;
+                history.clear();
+                windowed_warned = false;
             }
             if reply.text.trim().is_empty() && reply.calls.is_empty() {
                 empty_completions += 1;
@@ -2723,6 +2747,16 @@ impl Agent for Native {
                     Some(PARKED_CALL.to_string())
                 } else if ending.is_some() {
                     Some("not run: the turn ended because this call kept failing".to_string())
+                } else if let Some(first_line) = (base.loop_guard > 0 && !waits_for_change(name, &input)).then(|| windowed_hit(&history, &key, base.loop_guard)).flatten() {
+                    let count = history.iter().filter(|(k, _, _)| *k == key).count() + 1;
+                    if windowed_warned {
+                        ending = Some(looping_ending(name, &input, count, &first_line));
+                        io.emit(Event::Looping(format!(
+                            "the model was looping on {name} {input}: {count} identical calls with the same result in a short window, the turn was ended"
+                        )));
+                    }
+                    windowed_warned = true;
+                    Some(looping_message(name, &input, count, &first_line))
                 } else if let Some(s) = streak.as_mut().filter(|s| {
                     base.loop_guard > 0
                         && s.key == key
@@ -2831,6 +2865,12 @@ impl Agent for Native {
                     .map(|o| self.secrets.scrub(&session_key, &o))
                     .map_err(|e| self.secrets.scrub(&session_key, &e));
                 if blocked.is_none() {
+                    if let Ok(out) = &result
+                        && !waits_for_change(name, &input)
+                    {
+                        history.push((key.clone(), result_hash(out), first_line_of(out)));
+                        history.drain(..history.len().saturating_sub(LOOP_WINDOW));
+                    }
                     match &result {
                         Ok(out) if !waits_for_change(name, &input) => {
                             let hash = result_hash(out);
@@ -9730,6 +9770,30 @@ for line in sys.stdin:
         let last = all_results(&asked).pop().unwrap();
         assert_eq!(last.len(), 3);
         assert!(last.iter().all(|r| !r.contains("looping")), "{last:?}");
+    }
+
+    #[test]
+    fn windowed_hit_counts_same_result_only_within_window() {
+        let h = |key: &str, hash: u64, line: &str| (key.to_string(), hash, line.to_string());
+        assert_eq!(windowed_hit(&[h("a", 1, "x"), h("b", 9, "y"), h("a", 1, "x"), h("b", 9, "y")], "a", 3).as_deref(), Some("x"));
+        assert_eq!(windowed_hit(&[h("a", 1, "x"), h("b", 9, "y"), h("a", 2, "x2"), h("b", 9, "y")], "a", 3), None);
+        assert_eq!(windowed_hit(&[h("a", 1, "x"), h("b", 9, "y"), h("a", 1, "x")], "a", 3), None);
+    }
+
+    #[tokio::test]
+    async fn alternating_identical_calls_are_stopped_in_a_window() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("poll.txt"), "same").unwrap();
+        let a = |i: usize| call(&format!("a{i}"), "read_file", json!({"path": "poll.txt"}));
+        let b = |i: usize| call(&format!("b{i}"), "read_file", json!({"path": "other.txt"}));
+        std::fs::write(dir.path().join("other.txt"), "other").unwrap();
+        let replies = vec![vec![a(1)], vec![b(1)], vec![a(2)], vec![b(2)], vec![a(3)], vec![b(3)], vec![a(4)], vec![say("done")]];
+        let (url, asked) = stub(replies);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let last = all_results(&asked).pop().unwrap();
+        assert!(last[4].contains("looping") || last[4].contains("you are looping"), "{last:?}");
     }
 
     #[tokio::test]
