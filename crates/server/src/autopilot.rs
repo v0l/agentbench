@@ -754,6 +754,13 @@ pub fn human_ahead_of_supervisor(store: &Store, session: &Session) -> bool {
     human > said.max(judged)
 }
 
+fn awaits_user(store: &Store, session: &Session, v: &Judged) -> bool {
+    v.no_ship
+        && v.verdict == Verdict::ConcludedPass.as_str()
+        && !holds_by_default(store, session)
+        && session.issue_id.is_none_or(|i| store.issue(i).is_ok_and(|i| i.state != IssueState::Done))
+}
+
 fn verdict_line(v: &Judged) -> String {
     let held = if v.no_ship { ", branch held" } else { "" };
     format!("supervisor {} judged {}{held}: {}", v.judge, v.verdict, clip(&v.reason, 300))
@@ -1841,7 +1848,8 @@ impl Autopilot {
                 continue;
             }
             let Some(v) = current_verdict(store, s).filter(|v| {
-                v.verdict == Verdict::ConcludedFail.as_str() || v.verdict == Verdict::ConcludedPass.as_str() && v.no_ship
+                v.verdict == Verdict::ConcludedFail.as_str()
+                    || v.verdict == Verdict::ConcludedPass.as_str() && v.no_ship && !awaits_user(store, s, v)
             }) else {
                 continue;
             };
@@ -1890,7 +1898,7 @@ impl Autopilot {
                 && s.issue_id.is_some()
                 && level(store, s.project_id) >= Automation::Ship
                 && store.worktree(s.worktree_id).is_ok_and(|t| !t.main);
-            if ships_first || !self.branch_is_merged_or_none(s) {
+            if ships_first || awaits_user(store, s, &v) || !self.branch_is_merged_or_none(s) {
                 continue;
             }
             self.close_finished(s, &format!("nothing is left to merge; {}", verdict_line(&v)));
@@ -6798,11 +6806,48 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_held_pass_stays_open_until_its_issue_is_done() {
+        for (tracked, commit) in [(true, true), (true, false), (false, true), (false, false)] {
+            let case = format!("tracked={tracked} commit={commit}");
+            let (r, a, sid) = finished_worker(DONE).await;
+            let tree = r.store.worktree(r.store.session(sid).unwrap().worktree_id).unwrap();
+            if commit {
+                commit_in(&tree.path, "mockup.html");
+            }
+            r.ap.tick();
+            if !tracked {
+                r.store.remove_worker(sid).unwrap();
+            }
+            judge_shipping(&r, sid, Some(true));
+            let mut loose = r.store.session(sid).unwrap();
+            loose.issue_id = None;
+            let v = current_verdict(&r.store, &loose).unwrap();
+            assert!(awaits_user(&r.store, &loose, &v), "{case}: a held session with no issue waits too");
+            for _ in 0..4 {
+                r.ap.tick();
+            }
+            assert!(r.store.session(sid).is_ok(), "{case}: the user still has to see it");
+            assert!(Path::new(&tree.path).exists(), "{case}");
+            r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+            for _ in 0..4 {
+                r.ap.tick();
+            }
+            assert!(r.store.session(sid).is_err(), "{case}: closed once done");
+        }
+    }
+
+    #[tokio::test]
     async fn a_failed_or_held_child_is_closed_and_its_branch_kept() {
         for (verdict, no_ship) in [("concluded_fail", false), ("concluded_pass", true)] {
             for (tracked, dirty) in [(true, false), (false, false), (true, true)] {
                 let case = format!("{verdict} no_ship={no_ship} tracked={tracked} dirty={dirty}");
                 let (r, a, sid, tree) = judged_held(verdict, no_ship, tracked, dirty, false).await;
+                if no_ship {
+                    r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+                    for _ in 0..3 {
+                        r.ap.tick();
+                    }
+                }
                 let branch = tree.branch.clone().unwrap();
                 assert!(r.store.session(sid).is_err(), "{case}: closed");
                 assert!(r.store.workers().unwrap().iter().all(|w| w.session != sid), "{case}: no worker left");

@@ -745,7 +745,7 @@ fn agentbench_specs() -> Vec<Spec> {
                     "verdict": json!({ "type": "string", "enum": ["concluded_pass", "concluded_fail", "needs_followup", "waiting_on_user", "blocked"] }),
                     "reason": string("Why, in a sentence; shown on the issue and in the autopilot feed"),
                     "followup": string("For needs_followup: the message the worker gets"),
-                    "no_ship": boolean("True records the verdict without merging or pushing the branch. Default: true for a review issue, else false"),
+                    "no_ship": boolean("True records the verdict without merging or pushing the branch, and a held pass keeps the session open until its issue is done. Default: true for a review issue, else false"),
                 }),
                 &["id", "verdict", "reason"],
             ),
