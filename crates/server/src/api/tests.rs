@@ -2656,6 +2656,12 @@ async fn the_recorded_api_fixtures_match_this_server() {
         ..Default::default()
     };
     keep("autopilot", &json!(agentbench_core::AutopilotState { enabled: true, cap: 4, workers: 2, pressure: Some(pressure), host_caps: vec![agentbench_core::slots::HostCap { name: "primary".into(), state: agentbench_core::PressureState::Pressure, status: "pressure".into(), online: true, cap: 1, configured: 2, running: 1, held_back: 1, held_why: "memory 6 GB over its line (pressure_ram_pct 80)".into(), ..Default::default() }], combined_cap: 3, ..Default::default() }));
+    keep("request_drop_branch", &json!({"project": "demo", "name": "issue-1-fix", "reason": "not wanted"}));
+    keep("branches", &json!(agentbench_core::branches::BranchReport {
+        at: 1,
+        branches: vec![agentbench_core::branches::BranchRow { project_id: 1, project: "demo".into(), name: "issue-1-fix".into(), state: "open".into(), ahead: 2, owned: true, idle: true, issue_id: Some(1), dirty: vec!["a.txt".into()], ..Default::default() }],
+        worktrees: vec![agentbench_core::KeptWorktree { project_id: 1, path: "/w".into(), why: "merged".into(), dirty: vec!["a.txt".into()], since: 1, issue_id: Some(1), ..Default::default() }],
+    }));
     keep("nodes", &json!([agentbench_core::nodes::Node { id: 1, name: "builder".into(), running: 1, cap: 4, last_placed: true, created_at: 1, last_seen: 2, version: "0.1.0".into(), api_version: 24, os: "linux".into(), arch: "x86_64".into(), ..Default::default() }]));
 }
 

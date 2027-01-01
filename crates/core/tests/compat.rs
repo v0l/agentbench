@@ -131,6 +131,7 @@ fn reserialised(name: &str, json: &Value) -> Result<Value, String> {
         "web_search_test" => via::<WebSearchTestResult>(name, json),
         "issue_work" => via::<work::IssueWork>(name, json),
         "work_summary" => via::<work::WorkSummary>(name, json),
+        "branches" => via::<branches::BranchReport>(name, json),
         "nodes" => via::<Vec<nodes::Node>>(name, json),
         "node_link" => via::<nodes::NodeLinkMade>(name, json),
         "node_forgotten" => via::<nodes::NodeForgotten>(name, json),
@@ -142,7 +143,7 @@ fn reserialised(name: &str, json: &Value) -> Result<Value, String> {
     }
 }
 
-const RESPONSES: [&str; 27] = ["tool_media_settings", "autopilot", "open_messages", "message_closed", "search", "overview", "overview_open", "overview_list", "issue_page", "sessions", "issues", "messages", "changes", "pulls", "outbox", "github_settings", "restart_settings", "restarted", "supervisor_log", "supervisor_log_settings", "web_search", "web_search_test", "issue_work", "work_summary", "nodes", "node_link", "node_forgotten"];
+const RESPONSES: [&str; 28] = ["branches", "tool_media_settings", "autopilot", "open_messages", "message_closed", "search", "overview", "overview_open", "overview_list", "issue_page", "sessions", "issues", "messages", "changes", "pulls", "outbox", "github_settings", "restart_settings", "restarted", "supervisor_log", "supervisor_log_settings", "web_search", "web_search_test", "issue_work", "work_summary", "nodes", "node_link", "node_forgotten"];
 
 fn fixture_dir(version: u32) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/api/v{version}"))
@@ -261,6 +262,8 @@ fn check(name: &str, json: &Value) -> Result<(), String> {
         "web_search_test" => response_still_holds::<WebSearchTestResult>(name, json),
         "issue_work" => response_still_holds::<work::IssueWork>(name, json),
         "work_summary" => response_still_holds::<work::WorkSummary>(name, json),
+        "branches" => response_still_holds::<branches::BranchReport>(name, json),
+        "request_drop_branch" => decodes::<branches::DropBranch>(name, json).map(|_| ()),
         "nodes" => response_still_holds::<Vec<nodes::Node>>(name, json),
         "node_link" => response_still_holds::<nodes::NodeLinkMade>(name, json),
         "node_forgotten" => response_still_holds::<nodes::NodeForgotten>(name, json),

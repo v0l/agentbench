@@ -218,6 +218,7 @@ pub fn state(store: &Store) -> AutopilotState {
         activity: store.autopilot_log(30).unwrap_or_default(),
         pressure: None,
         kept_worktrees: crate::worktree_sweep::load_kept(store),
+        idle_branches: store.idle_branches(),
         nodes: Vec::new(),
         host_caps: Vec::new(),
         combined_cap: 0,
@@ -1185,10 +1186,13 @@ impl Autopilot {
         }
     }
 
-    fn set_state(&self, issue: Id, state: IssueState) {
-        let _ = self
-            .store()
-            .update_issue(issue, &IssuePatch { state: Some(state), ..Default::default() });
+    fn set_state(&self, issue: Id, state: IssueState) -> bool {
+        let done = self.store().update_issue(issue, &IssuePatch { state: Some(state), ..Default::default() });
+        if let Err(e) = &done {
+            self.comment_once(issue, &format!("autopilot: {}", e.0));
+            self.log_once(self.store().issue(issue).ok().map(|i| i.project_id), Some(issue), &e.0);
+        }
+        done.is_ok()
     }
 
     pub(crate) fn add_labels(&self, issue: Id, add: &[&str]) -> bool {
@@ -1652,15 +1656,16 @@ impl Autopilot {
 
     fn sweep_worktrees_at(&self, now: i64) {
         let store = self.store();
-        if !flag(store, ENABLED) || !auto_close_on(store) {
-            return;
-        }
+        let remove = flag(store, ENABLED) && auto_close_on(store);
         {
             let mut at = self.swept_at.lock().unwrap_or_else(|e| e.into_inner());
             if at.is_some_and(|t| now - t < crate::worktree_sweep::SWEEP_EVERY_MS) {
                 return;
             }
             *at = Some(now);
+        }
+        for (p, name) in crate::branches::scan_now(&self.runner, now, remove) {
+            self.log(Some(p), None, &format!("deleted merged branch {name}"));
         }
         let tracked: HashSet<_> = store.workers().unwrap_or_default().iter().map(|w| w.session).collect();
         let running = |id: SessionId| self.runner.is_running(id);
@@ -1672,20 +1677,38 @@ impl Autopilot {
                 grace_ms: crate::worktree_sweep::GRACE_MS,
                 running: &running,
                 worked: &worked,
+                remove,
             },
         );
         for id in &done.ended {
             self.runner.end(*id);
         }
         for (p, path) in &done.removed {
-            self.log(Some(*p), None, &format!("removed merged clean worktree {path}"));
+            self.log(Some(*p), None, &format!("removed clean idle worktree {path}"));
         }
         for (p, path) in &done.pruned {
             self.log(Some(*p), None, &format!("pruned worktree {path}, its folder is gone"));
         }
         crate::worktree_sweep::save_kept(store, &done.kept);
+        self.tell_branches(now);
+        if !remove {
+            return;
+        }
         self.sweep_target_dirs(now);
         self.sweep_node_builds();
+    }
+
+    fn tell_branches(&self, now: i64) {
+        let store = self.store();
+        if !flag(store, ENABLED) {
+            return;
+        }
+        let Some(sup) = self.runner.supervisor_session() else { return };
+        let Some(text) = crate::branches::notice(store, now) else { return };
+        if let Err(e) = self.runner.tell(&sup, &text, Origin::new("branches", None)) {
+            crate::branches::untold(store);
+            tracing::error!("the supervisor could not be told about unmerged branches: {}", e.0);
+        }
     }
 
     fn sweep_node_builds(&self) {
@@ -1834,7 +1857,7 @@ impl Autopilot {
             let tidied = crate::tools::close_chat(store, Some(&self.runner), s, false, None);
             let _ = store.remove_worker(s.id);
             let kept = match (&tidied, tree.branch.as_deref().filter(|_| !tree.main)) {
-                (Ok(Some(t)), Some(b)) if !t.branch_deleted => format!("; branch {b} is kept"),
+                (Ok(Some(t)), Some(b)) if t.branch_kept.is_some() => format!("; branch {b} is kept"),
                 _ => String::new(),
             };
             let line = format!("closed session {} ({}){kept}", s.id, verdict_line(&v));
@@ -1984,7 +2007,7 @@ impl Autopilot {
             return false;
         };
         match tree.branch.as_deref().filter(|_| !tree.main) {
-            Some(b) => crate::git::is_merged(Path::new(&project.path), b),
+            Some(b) => crate::git::landed(Path::new(&project.path), b, project.default_branch.as_deref()),
             None => false,
         }
     }
@@ -2015,11 +2038,10 @@ impl Autopilot {
         if others_busy {
             return;
         }
-        let project = store.project(s.project_id).ok();
         let removal = if tree.main {
             Ok(())
         } else {
-            crate::projects::remove_worktree(store, tree.id, false)
+            crate::projects::remove_worktree(store, tree.id, false).map(|_| ())
         };
         if let Err(e) = removal {
             self.log_once(
@@ -2031,10 +2053,6 @@ impl Autopilot {
         }
         self.runner.end(s.id);
         let _ = store.delete_session(s.id);
-        if let (Some(b), Some(p), false) = (tree.branch.as_deref(), &project, tree.main) {
-            let main = Path::new(&p.path);
-            let _ = crate::git::delete_merged_branch(main, b, crate::git::default_branch(main, p.default_branch.as_deref()).as_deref());
-        }
         self.log(
             Some(s.project_id),
             s.issue_id,
@@ -2616,7 +2634,7 @@ impl Autopilot {
                     self.close_finished(session, &format!("merged; {line}"));
                 }
                 let closed = closed && store.session(w.session).is_err();
-                self.set_state(w.issue, IssueState::Done);
+                let done = self.set_state(w.issue, IssueState::Done);
                 self.comment(
                     w.issue,
                     &if closed {
@@ -2625,7 +2643,7 @@ impl Autopilot {
                         format!("autopilot: {}; {line}.", shipped.describe())
                     },
                 );
-                self.log(Some(w.project), Some(w.issue), &format!("{}, #{} done; {line}", shipped.describe(), w.issue));
+                self.log(Some(w.project), Some(w.issue), &format!("{}, #{} {}; {line}", shipped.describe(), w.issue, if done { "done" } else { "stays open" }));
                 if let Some(Err(e)) = &shipped.deployed {
                     self.notify(&format!("#{} merged but the deploy failed: {}", w.issue, clip(e, 160)));
                 }
@@ -3243,6 +3261,12 @@ pub fn ship(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         }
         Err(Unshipped::Gating(_)) => {}
         Err(un) => crate::merging::failed(store, session, &un.why()),
+    }
+    match &done {
+        Ok(Shipped { pushed: Some(Err(e)), .. }) => crate::branches::merge_problem(store, session, &format!("merged but not pushed: {e}"), true),
+        Ok(_) | Err(Unshipped::Held(_)) => crate::branches::merge_problem(store, session, "", false),
+        Err(Unshipped::NoBranch | Unshipped::Gating(_)) => {}
+        Err(un) => crate::branches::merge_problem(store, session, &format!("merge failed: {}", un.why()), false),
     }
     done
 }
@@ -4419,6 +4443,120 @@ pub(crate) mod tests {
         (a, w.session)
     }
 
+    fn boss_call(r: &Rig, tool: &str, args: serde_json::Value) -> serde_json::Value {
+        r.ap.runner.tools().call(tool, &args, r.boss.unwrap()).unwrap()
+    }
+
+    fn unmerged(r: &Rig) -> String {
+        boss_call(r, "list_branches", serde_json::json!({}))["branches"].to_string()
+    }
+
+    fn done_error(r: &Rig, issue: Id) -> String {
+        let patch = IssuePatch { state: Some(IssueState::Done), ..Default::default() };
+        r.store.update_issue(issue, &patch).expect_err("an issue with unmerged commits cannot be done").0
+    }
+
+    fn branch_of(r: &Rig, sid: agentbench_core::SessionId) -> String {
+        r.store.worktree(r.store.session(sid).unwrap().worktree_id).unwrap().branch.unwrap()
+    }
+
+    fn said_on(r: &Rig, issue: Id) -> String {
+        r.store.comments(issue).unwrap().into_iter().map(|c| c.body).collect::<Vec<_>>().join("\n")
+    }
+
+    const HOURS: i64 = 60 * 60_000;
+
+    #[tokio::test]
+    async fn leak_close_session_with_an_unmerged_branch_keeps_it_on_the_issue() {
+        let r = rig(DONE);
+        let (issue, sid) = worked_on(&r).await;
+        let branch = branch_of(&r, sid);
+        boss_call(&r, "close_session", serde_json::json!({"id": sid.to_string()}));
+        assert!(r.store.session(sid).is_err());
+        assert!(done_error(&r, issue).contains(&branch));
+        assert!(said_on(&r, issue).contains(&branch), "{}", said_on(&r, issue));
+        assert!(unmerged(&r).contains(&branch));
+    }
+
+    #[tokio::test]
+    async fn leak_a_held_verdict_keeps_its_branch_tracked_until_it_is_dropped() {
+        let r = rig(DONE);
+        let (issue, sid) = worked_on(&r).await;
+        let branch = branch_of(&r, sid);
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        auto_close(&r);
+        boss_call(&r, "judge_session", serde_json::json!({"id": sid.to_string(), "verdict": "concluded_pass", "reason": "hold it", "no_ship": true}));
+        ticked_until(&r, || r.store.issue(issue).unwrap().state == IssueState::Review).await;
+        r.ap.tick();
+        assert!(r.store.session(sid).is_ok(), "held work stays open");
+        assert!(done_error(&r, issue).contains(&branch));
+        boss_call(&r, "close_session", serde_json::json!({"id": sid.to_string()}));
+        assert!(done_error(&r, issue).contains(&branch));
+        assert!(said_on(&r, issue).contains("concluded_pass, held"), "{}", said_on(&r, issue));
+        let rows = unmerged(&r);
+        assert!(rows.contains(&branch) && rows.contains("concluded_pass, held"), "{rows}");
+        boss_call(&r, "drop_branch", serde_json::json!({"project": r.project, "branch": branch, "reason": "the user chose another"}));
+        r.store.update_issue(issue, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+        assert!(!unmerged(&r).contains(&branch));
+    }
+
+    #[tokio::test]
+    async fn leak_a_failed_merge_stays_listed_until_it_is_resolved() {
+        let (r, issue, sid) = gated_at_ship("true || cargo test").await;
+        let branch = branch_of(&r, sid);
+        commit_in(r.repo.to_str().unwrap(), "other.txt");
+        std::fs::write(r.repo.join("feature.txt"), "theirs").unwrap();
+        commit_in(r.repo.to_str().unwrap(), "another.txt");
+        assert!(ship(&r.store, &r.store.session(sid).unwrap()).is_err());
+        r.store.remove_worker(sid).unwrap();
+        boss_call(&r, "close_session", serde_json::json!({"id": sid.to_string()}));
+        r.ap.tick_at(crate::store::now() + 4 * HOURS);
+        assert!(done_error(&r, issue).contains(&branch));
+        let rows = unmerged(&r);
+        assert!(rows.contains(&branch) && rows.contains("merge failed"), "{rows}");
+        git_in(&r.repo, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "merge", "-q", "-X", "ours", "--no-edit", &branch]);
+        r.ap.tick_at(crate::store::now() + 8 * HOURS);
+        assert!(!unmerged(&r).contains(&branch), "{}", unmerged(&r));
+        r.store.update_issue(issue, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+    }
+
+    #[tokio::test]
+    async fn leak_a_restart_in_the_middle_of_a_merge_does_not_lose_the_unpushed_branch() {
+        let (r, _, sid) = gated_at_ship("true || cargo test").await;
+        let bare = bare_remote(&r);
+        git_in(&r.repo, &["push", "-q", "origin", "main"]);
+        let branch = branch_of(&r, sid);
+        crate::merging::enter(&r.store, &r.store.session(sid).unwrap(), MergePhase::Merging);
+        crate::git::merge_branch(&r.repo, &branch).unwrap();
+        r.store.remove_worker(sid).unwrap();
+        boss_call(&r, "close_session", serde_json::json!({"id": sid.to_string()}));
+        let restarted = Autopilot::new(r.ap.runner.clone());
+        restarted.tick_at(crate::store::now() + 4 * HOURS);
+        assert!(!remote_has(&bare, "feature.txt"));
+        let rows = unmerged(&r);
+        assert!(rows.contains(&branch) && rows.contains("has not finished"), "{rows}");
+        git_in(&r.repo, &["push", "-q", "origin", "main"]);
+        restarted.tick_at(crate::store::now() + 8 * HOURS);
+        assert!(!unmerged(&r).contains(&branch), "{}", unmerged(&r));
+    }
+
+    #[tokio::test]
+    async fn the_supervisor_is_told_once_about_an_idle_unmerged_branch() {
+        let r = rig(DONE);
+        let (_, sid) = worked_on(&r).await;
+        let branch = branch_of(&r, sid);
+        r.store.remove_worker(sid).unwrap();
+        boss_call(&r, "close_session", serde_json::json!({"id": sid.to_string()}));
+        let told = || said_to_boss(&r).into_iter().filter(|t| t.contains("hold unmerged work") && t.contains(&branch)).count();
+        let at = crate::store::now() + 4 * HOURS;
+        r.ap.tick_at(at);
+        assert!(until_s(|| told() == 1).await, "{:?}", said_to_boss(&r));
+        r.ap.tick_at(at + HOURS);
+        idle(&r, r.boss.unwrap()).await;
+        assert_eq!(told(), 1);
+        assert_eq!(state(&r.store).idle_branches, 1);
+    }
+
     #[tokio::test]
     async fn a_done_issue_with_a_merged_branch_loses_its_session_and_worktree_only_when_auto_close_is_on() {
         let r = rig(DONE);
@@ -4460,15 +4598,18 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn an_unmerged_branch_keeps_its_session_even_when_the_issue_is_done() {
+    async fn an_issue_marked_done_too_early_stays_open_until_its_branch_is_merged() {
         let r = rig(DONE);
         let (a, sid) = worked_on(&r).await;
         passed(&r, sid).await;
         auto_close(&r);
-        r.ap.set_state(a, IssueState::Done);
-        set_level(&r.store, r.project, Some(Automation::Ship));
+        assert!(!r.ap.set_state(a, IssueState::Done));
+        assert_ne!(r.store.issue(a).unwrap().state, IssueState::Done);
         r.ap.tick();
         assert!(r.store.session(sid).is_ok());
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        ticked_until(&r, || r.store.issue(a).unwrap().state == IssueState::Done).await;
+        assert!(r.repo.join("feature.txt").exists(), "its work is on the default branch");
     }
 
     #[tokio::test]
@@ -6694,6 +6835,10 @@ pub(crate) mod tests {
             }
             assert!(r.store.session(sid).is_ok(), "{case}: the user still has to see it");
             assert!(Path::new(&tree.path).exists(), "{case}");
+            if commit {
+                assert!(done_error(&r, a).contains("unmerged work"), "{case}");
+                crate::git::merge_branch(&r.repo, tree.branch.as_deref().unwrap()).unwrap();
+            }
             r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
             for _ in 0..4 {
                 r.ap.tick();
@@ -6709,10 +6854,8 @@ pub(crate) mod tests {
                 let case = format!("{verdict} no_ship={no_ship} tracked={tracked} dirty={dirty}");
                 let (r, a, sid, tree) = judged_held(verdict, no_ship, tracked, dirty, false).await;
                 if no_ship {
-                    r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
-                    for _ in 0..3 {
-                        r.ap.tick();
-                    }
+                    assert!(done_error(&r, a).contains("unmerged work"), "{case}");
+                    boss_call(&r, "close_session", serde_json::json!({"id": sid.to_string()}));
                 }
                 let branch = tree.branch.clone().unwrap();
                 assert!(r.store.session(sid).is_err(), "{case}: closed");
@@ -6721,7 +6864,8 @@ pub(crate) mod tests {
                 assert!(found.success(), "{case}: branch kept");
                 assert_eq!(Path::new(&tree.path).exists(), dirty, "{case}: only a dirty tree stays");
                 assert!(!r.repo.join("feature.txt").exists(), "{case}: not merged");
-                let named = r.store.comments(a).unwrap().iter().filter(|c| c.body.contains("closed session") && c.body.contains(&branch)).count();
+                let said = if no_ship { "The session of branch" } else { "closed session" };
+                let named = r.store.comments(a).unwrap().iter().filter(|c| c.body.contains(said) && c.body.contains(&branch)).count();
                 assert_eq!(named, 1, "{case}: the kept branch is named once");
             }
         }

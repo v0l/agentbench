@@ -333,6 +333,7 @@ pub struct Tidied {
     pub branch_deleted: bool,
     pub branch_kept: Option<String>,
     pub kept: Option<String>,
+    pub issue: Option<Id>,
 }
 
 pub fn tidy_worktree(
@@ -358,52 +359,57 @@ pub fn tidy_worktree(
         return Ok(Tidied { kept: Some(kept), ..Default::default() });
     }
     let path = Path::new(&w.path);
-    if !force && (path.exists() || w.node != 0) && git::is_dirty(path).unwrap_or(false) {
-        let kept = format!("uncommitted changes in {}", w.path);
-        return Ok(Tidied { kept: Some(kept), ..Default::default() });
-    }
-    let project = store.project(w.project_id)?;
-    remove_worktree(store, w.id, force)?;
-    let mut out = Tidied { removed: Some(w.path.clone()), ..Default::default() };
-    if let Some(b) = w.branch {
-        let main = Path::new(&project.path);
-        let default = git::default_branch(main, project.default_branch.as_deref());
-        match git::delete_merged_branch(main, &b, default.as_deref()) {
-            Ok(()) => out.branch_deleted = true,
-            Err(_) if !git::is_merged(main, &b) => {
-                out.branch_kept = Some(format!("{b}: not merged into the default branch"))
-            }
-            Err(e) => out.branch_kept = Some(format!("{b}: {e}")),
+    let keep = |why: String| {
+        let closed = crate::branches::after_close(store, &w, Some(&why));
+        Ok(Tidied { kept: Some(why), branch_kept: closed.kept, issue: closed.issue, ..Default::default() })
+    };
+    if !force && (path.exists() || w.node != 0) {
+        match git::is_dirty(path) {
+            Ok(false) => {}
+            Ok(true) => return keep(format!("uncommitted changes in {}: {}", w.path, git::dirty_files(path, 5).join(", "))),
+            Err(e) => return keep(format!("{} could not be checked for uncommitted changes: {e}", w.path)),
         }
     }
-    Ok(out)
+    match remove_worktree(store, w.id, force) {
+        Ok(closed) => Ok(Tidied {
+            removed: Some(w.path.clone()),
+            branch_deleted: closed.deleted,
+            branch_kept: closed.kept,
+            kept: None,
+            issue: closed.issue,
+        }),
+        Err(e) => keep(format!("{} could not be removed: {}", w.path, e.0)),
+    }
 }
 
-pub fn remove_worktree(store: &Store, worktree_id: Id, force: bool) -> Result<(), StoreError> {
-    let w = store.worktree(worktree_id)?;
+pub fn remove_worktree(store: &Store, worktree_id: Id, force: bool) -> Result<crate::branches::Closed, StoreError> {
+    let mut w = store.worktree(worktree_id)?;
     if w.main {
         return Err(StoreError("the main worktree is the project itself".into()));
     }
     let project = store.project(w.project_id)?;
-    let path = Path::new(&w.path);
+    let path = PathBuf::from(&w.path);
+    let path = path.as_path();
     if w.node != 0 {
         let host = crate::node_git::remote(path).ok_or_else(|| StoreError(format!("node {} is offline", w.node)))?;
-        if !force && git::is_dirty(path).unwrap_or(false) {
+        if !force && git::is_dirty(path).map_err(err)? {
             return Err(StoreError(format!("{} has uncommitted changes", w.label())));
         }
+        w = crate::branches::secure(store, &w).map_err(err)?;
         crate::node_git::remove_worktree(&host, path, force).map_err(err)?;
         crate::node_git::unroute(path);
         store.place_worktree(&w.path, None)?;
     } else if path.exists() {
-        if !force && git::is_dirty(path).unwrap_or(false) {
+        if !force && git::is_dirty(path).map_err(err)? {
             return Err(StoreError(format!("{} has uncommitted changes", w.label())));
         }
+        w = crate::branches::secure(store, &w).map_err(err)?;
         git::remove_worktree(Path::new(&project.path), path, force).map_err(err)?;
     }
     store.forget_worktree(worktree_id)?;
     sync(store, w.project_id, None)?;
     crate::target_dirs::release(store, &w, &crate::target_dirs::Ctx::system(store));
-    Ok(())
+    Ok(crate::branches::after_close(store, &w, None))
 }
 
 #[cfg(test)]

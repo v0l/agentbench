@@ -30,6 +30,7 @@
       }
     ],
     "idle": "bool",
+    "idle_branches": "number",
     "idle_minutes": "number",
     "intake_per_hour": "number",
     "judge_unset_goals": "bool",
@@ -129,6 +130,53 @@
     "waiting_for_host": [],
     "workers": "number",
     "workers_slice": "string"
+  },
+  "branches": {
+    "at": "number",
+    "branches": [
+      {
+        "ahead": "number",
+        "created_at": "number",
+        "dirty": [
+          "string"
+        ],
+        "ended_at": "number",
+        "head": "string",
+        "idle": "bool",
+        "issue_id": "number",
+        "issue_state": "string",
+        "last_commit_at": "number",
+        "name": "string",
+        "node": "number",
+        "node_name": "string",
+        "owned": "bool",
+        "problem": "string",
+        "project": "string",
+        "project_id": "number",
+        "reason": "string",
+        "session": "null",
+        "session_open": "bool",
+        "state": "string",
+        "verdict": "string",
+        "worktree": "string"
+      }
+    ],
+    "worktrees": [
+      {
+        "branch": "null",
+        "busy": "bool",
+        "dirty": [
+          "string"
+        ],
+        "issue_id": "number",
+        "path": "string",
+        "project": "string",
+        "project_id": "number",
+        "since": "number",
+        "verdict": "string",
+        "why": "string"
+      }
+    ]
   },
   "changes": {
     "changes": [],
@@ -468,6 +516,7 @@
         }
       ],
       "idle": "bool",
+      "idle_branches": "number",
       "idle_minutes": "number",
       "intake_per_hour": "number",
       "judge_unset_goals": "bool",
@@ -663,7 +712,6 @@
         "created_at": "number",
         "cwd": "string",
         "effort": "null",
-        "history_rev": "number",
         "id": "string",
         "issue_id": "null",
         "model": "null",
@@ -781,6 +829,7 @@
         }
       ],
       "idle": "bool",
+      "idle_branches": "number",
       "idle_minutes": "number",
       "intake_per_hour": "number",
       "judge_unset_goals": "bool",
@@ -956,7 +1005,6 @@
         "created_at": "number",
         "cwd": "string",
         "effort": "null",
-        "history_rev": "number",
         "id": "string",
         "issue_id": "null",
         "model": "null",
@@ -1074,6 +1122,7 @@
         }
       ],
       "idle": "bool",
+      "idle_branches": "number",
       "idle_minutes": "number",
       "intake_per_hour": "number",
       "judge_unset_goals": "bool",
@@ -1277,7 +1326,6 @@
         "created_at": "number",
         "cwd": "string",
         "effort": "null",
-        "history_rev": "number",
         "id": "string",
         "issue_id": "null",
         "model": "null",
@@ -1425,7 +1473,6 @@
       "created_at": "number",
       "cwd": "string",
       "effort": "null",
-      "history_rev": "number",
       "id": "string",
       "issue_id": "null",
       "model": "null",

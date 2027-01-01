@@ -4,7 +4,7 @@ Rewind removes a message of yours and everything after it from the chat and from
 
 ## API
 
-`POST /api/sessions/{id}/rewind` with `{ "message_id", "text"?, "attachments"?, "keep_attachments"? }`, answering `{ "rewound": n }`, the number of rows removed. `API_REWIND_REMOVES` (53) is the capability. `AgentInfo.rewinds` tells a client which agents can do it.
+`POST /api/sessions/{id}/rewind` with `{ "message_id", "text"?, "attachments"?, "keep_attachments"? }`, answering `{ "rewound": n }`, the number of rows removed. `API_REWIND_REMOVES` (54) is the capability. `AgentInfo.rewinds` tells a client which agents can do it.
 
 Refused with 409 while a turn runs ("stop it before rewinding"), when the session's node is offline, and for a message that is not a plain user message ("only a user message of this session can be rewound to"). A message of another session is a 404.
 

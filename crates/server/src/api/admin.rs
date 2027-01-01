@@ -76,6 +76,23 @@ pub(super) async fn post_disk_sweep(State(api): State<Api>, body: Option<Json<ag
     Ok(Json(out))
 }
 
+pub(super) async fn get_branches(State(api): State<Api>) -> Json<agentbench_core::branches::BranchReport> {
+    Json(crate::branches::report(api.runner.store()))
+}
+
+pub(super) async fn drop_branch(State(api): State<Api>, Json(req): Json<agentbench_core::branches::DropBranch>) -> Reply<agentbench_core::branches::BranchRow> {
+    let store = api.runner.store().clone();
+    let row = tokio::task::spawn_blocking(move || {
+        let project = if req.project_id != 0 { req.project_id } else { crate::branches::project_named(&store, &req.project)? };
+        crate::branches::drop_branch(&store, project, &req.name, &req.reason, "the user")
+    })
+        .await
+        .map_err(|e| bad(e.to_string()))?
+        .map_err(bad)?;
+    changed(&api);
+    Ok(Json(row))
+}
+
 pub(super) async fn get_approvals(State(api): State<Api>) -> Json<Vec<agentbench_core::OpenApproval>> {
     Json(api.runner.open_approvals())
 }
@@ -172,6 +189,8 @@ pub fn watch_worktrees(api: Api, every: Duration) {
 pub(super) fn routes() -> Router<Api> {
     Router::new()
         .route("/api/disk", get(get_disk))
+        .route("/api/branches", get(get_branches))
+        .route("/api/branches/drop", post(drop_branch))
         .route("/api/debug/connection", get(get_connection))
         .route("/api/debug/spawns", get(get_spawns))
         .route("/api/disk/sweep", post(post_disk_sweep))

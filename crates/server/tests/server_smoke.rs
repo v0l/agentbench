@@ -378,6 +378,7 @@ const CLI_RUNS: &[(&str, &[&str])] = &[
     ("workers-slice", &[]),
     ("gate-scope", &["--dir", env!("CARGO_MANIFEST_DIR"), "--base", "HEAD"]),
     ("fds", &[]),
+    ("branches", &[]),
     ("disk", &[]),
     ("approvals", &[]),
     ("routes", &[]),

@@ -29,6 +29,7 @@
     }
   ],
   "idle": false,
+  "idle_branches": 0,
   "idle_minutes": 0,
   "intake_per_hour": 0,
   "judge_unset_goals": false,

@@ -102,6 +102,7 @@ pub const SOURCES: &[&str] = &[
     "ledger",
     "server",
     "merge",
+    "branches",
 ];
 
 pub const FIXED_NOTICES: &[(&str, &str)] = &[

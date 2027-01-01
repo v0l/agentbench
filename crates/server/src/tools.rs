@@ -1377,6 +1377,7 @@ fn describe(tool: &str, args: &Value) -> String {
         "stop_session" => "stop a session",
         "close_session" => "close a session",
         "create_worktree" => "make a worktree",
+        "drop_branch" => "drop a branch",
         "merge_branch" => "merge a branch and push it",
         "main_checkout" => "change the main checkout",
         other => other,
@@ -1519,12 +1520,12 @@ impl StoreApi {
                 }
                 if !matches!(done.pushed, Some(Err(_))) {
                     if let Some(i) = other.issue_id {
-                        s.update_issue(i, &IssuePatch { state: Some(IssueState::Done), ..Default::default() })
-                            .map_err(|e| e.0)?;
-                        let _ = s.add_comment(
-                            i,
-                            &NewComment { author: Some("supervisor".into()), body: format!("merge_branch: {}", done.describe()) },
-                        );
+                        let mut said = format!("merge_branch: {}", done.describe());
+                        if let Err(e) = s.update_issue(i, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }) {
+                            out["issue_open"] = json!(e.0);
+                            said.push_str(&format!(". The issue stays open: {}", e.0));
+                        }
+                        let _ = s.add_comment(i, &NewComment { author: Some("supervisor".into()), body: said });
                     }
                     let _ = s.remove_worker(other.id);
                     if let Ok(runner) = self.runner.get() {
@@ -1563,6 +1564,7 @@ fn tidied_json(t: crate::projects::Tidied) -> Value {
     });
     if let Some(k) = t.branch_kept {
         out["branch_kept"] = json!(k);
+        out["tracked_on_issue"] = json!(t.issue);
     }
     out
 }
@@ -2901,6 +2903,29 @@ impl Api for StoreApi {
                 let p = s.pause_project(p.id, &reason, "supervisor").map_err(|e| e.0)?;
                 json!({ "paused": p.name, "reason": p.paused.map(|x| x.reason) })
             }
+            "drop_branch" => {
+                if !sup {
+                    return Err("only the supervisor chat can use drop_branch".into());
+                }
+                let named = args.get("project").filter(|v| !v.is_null()).ok_or("drop_branch needs `project`")?;
+                let p = self.find_project(named)?;
+                let name = text(args, "branch").ok_or("drop_branch needs `branch`")?;
+                let reason = text(args, "reason").ok_or("drop_branch needs a `reason`")?;
+                let row = crate::branches::drop_branch(s, p.id, &name, &reason, "supervisor")?;
+                json!({ "dropped": row.name, "project": row.project, "head": row.head, "reason": row.reason, "issue": row.issue_id })
+            }
+            "list_branches" => {
+                let scoped = if everywhere { None } else { Some(project) };
+                let now = crate::store::now();
+                let report = crate::branches::report(s);
+                let rows: Vec<Value> = report
+                    .branches
+                    .iter()
+                    .filter(|b| scoped.is_none_or(|p| b.project_id == p))
+                    .map(|b| json!({ "project": b.project, "branch": b.name, "idle": b.idle, "issue": b.issue_id, "about": b.line(now) }))
+                    .collect();
+                json!({ "scanned_at": report.at, "branches": rows })
+            }
             "resume_project" => {
                 let named = args.get("project").filter(|v| !v.is_null()).ok_or("resume_project needs `project`")?;
                 let p = self.find_project(named)?;
@@ -2964,6 +2989,7 @@ impl Api for StoreApi {
                 | "groom_done"
                 | "pause_project"
                 | "resume_project"
+                | "drop_branch"
                 | "judge_issue"
                 | "set_automation"
                 | "approve_action"
@@ -5080,7 +5106,7 @@ mod tests {
         assert!(out["worktree_removed"].is_null(), "{out}");
         assert_eq!(
             out["worktree_kept"],
-            format!("uncommitted changes in {}", path.display()).as_str()
+            format!("uncommitted changes in {}: ?? draft.txt", path.display()).as_str()
         );
         assert!(path.exists());
         assert!(f.s.session(chat.id).is_err(), "the chat is closed either way");
