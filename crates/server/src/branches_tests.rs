@@ -254,6 +254,33 @@ fn a_branch_the_user_made_is_listed_but_never_deleted() {
 }
 
 #[test]
+#[ignore = "scans the clone named by BRANCH_SCAN_REPO and deletes its merged branches"]
+fn a_scan_of_a_real_clone_deletes_only_landed_branches() {
+    let main = PathBuf::from(std::env::var("BRANCH_SCAN_REPO").unwrap());
+    let store = Store::memory().unwrap();
+    let project = crate::projects::add(&store, &main, None, false).unwrap();
+    let default = git::default_branch(&main, None).unwrap();
+    let before: BTreeMap<String, String> = git::refs_under(&main, "refs/heads/").unwrap().into_iter().collect();
+    for name in before.keys().filter(|n| **n != default) {
+        store.save_branch(&Entry { owned: true, ..fresh(&store, project.id, name) }).unwrap();
+    }
+    let busy = |_: &Session| false;
+    let began = std::time::Instant::now();
+    let gone = scan(&store, &Scan { now: now(), grace_ms: 1_000, busy: &busy, remove: true, hosts: Vec::new() });
+    println!("{} branches, {} deleted in {:?}", before.len(), gone.len(), began.elapsed());
+    for (_, name) in &gone {
+        let sha = &before[name];
+        if !Command::new("git").arg("-C").arg(&main).args(["merge-base", "--is-ancestor", sha, &default]).status().unwrap().success() {
+            println!("landed by patch: {name} {sha}");
+        }
+    }
+    println!("{}", report_text(&report(&store), now()));
+    let left = git::refs_under(&main, "refs/heads/").unwrap().len();
+    assert_eq!(left, before.len() - gone.len());
+    assert_eq!(rows(&store, false).len(), left - 1, "every branch left is listed");
+}
+
+#[test]
 fn a_scan_that_may_not_remove_deletes_nothing() {
     let r = rig();
     let issue = r.issue("keep");
