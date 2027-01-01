@@ -101,14 +101,14 @@ type Result<T> = std::result::Result<T, StoreError>;
 
 impl Store {
     pub fn branch_entries(&self, project: Option<Id>) -> Result<Vec<Entry>> {
-        let db = self.db();
+        let db = self.read_db();
         let mut stmt = db.prepare("SELECT * FROM branch_ledger WHERE ?1 IS NULL OR project_id = ?1 ORDER BY project_id, last_commit_at, name")?;
         let rows = stmt.query_map([project], entry_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn branch_entry(&self, project: Id, name: &str) -> Result<Option<Entry>> {
-        Ok(self.db().query_row("SELECT * FROM branch_ledger WHERE project_id = ?1 AND name = ?2", params![project, name], entry_row).optional()?)
+        Ok(self.read_db().query_row("SELECT * FROM branch_ledger WHERE project_id = ?1 AND name = ?2", params![project, name], entry_row).optional()?)
     }
 
     pub fn save_branch(&self, e: &Entry) -> Result<()> {
@@ -143,7 +143,7 @@ impl Store {
     }
 
     pub fn idle_branches(&self) -> u32 {
-        self.db()
+        self.read_db()
             .query_row("SELECT COUNT(*) FROM branch_ledger WHERE state = 'open' AND idle = 1 AND owned = 1", [], |r| r.get(0))
             .unwrap_or(0)
     }
@@ -160,7 +160,7 @@ fn save(store: &Store, e: &Entry) {
 fn issue_in_name(store: &Store, project: Id, name: &str) -> Option<Id> {
     let n: i64 = name.strip_prefix("issue-")?.split('-').next()?.parse().ok()?;
     store
-        .db()
+        .read_db()
         .query_row(
             "SELECT id FROM issues WHERE project_id = ?1 AND ((source != 'github' AND id = ?2) OR (source = 'github' AND external_number = ?2)) LIMIT 1",
             params![project, n],

@@ -5106,7 +5106,7 @@ mod tests {
         assert!(out["worktree_removed"].is_null(), "{out}");
         assert_eq!(
             out["worktree_kept"],
-            format!("uncommitted changes in {}", path.display()).as_str()
+            format!("uncommitted changes in {}: ?? draft.txt", path.display()).as_str()
         );
         assert!(path.exists());
         assert!(f.s.session(chat.id).is_err(), "the chat is closed either way");

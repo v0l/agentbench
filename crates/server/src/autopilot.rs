@@ -4583,16 +4583,18 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn an_unmerged_branch_keeps_its_session_and_its_issue_cannot_be_done() {
+    async fn an_issue_marked_done_too_early_stays_open_until_its_branch_is_merged() {
         let r = rig(DONE);
         let (a, sid) = worked_on(&r).await;
         passed(&r, sid).await;
         auto_close(&r);
         assert!(!r.ap.set_state(a, IssueState::Done));
         assert_ne!(r.store.issue(a).unwrap().state, IssueState::Done);
-        set_level(&r.store, r.project, Some(Automation::Ship));
         r.ap.tick();
         assert!(r.store.session(sid).is_ok());
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        ticked_until(&r, || r.store.issue(a).unwrap().state == IssueState::Done).await;
+        assert!(r.repo.join("feature.txt").exists(), "its work is on the default branch");
     }
 
     #[tokio::test]
