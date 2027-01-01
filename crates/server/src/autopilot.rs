@@ -1943,6 +1943,15 @@ impl Autopilot {
                         self.log(Some(s.project_id), s.issue_id, &format!("{name}: could not ask for a rebase: {}", clip(&e.0, 160)));
                     }
                 }
+                Err(un @ Unshipped::Markers(_)) => {
+                    let _ = store.settle_verdicts(s.id);
+                    self.log(Some(s.project_id), s.issue_id, &format!("{name} not merged: {}; sent back", un.why()));
+                    if let Some(tell) = explain(&un, &name, "").and_then(|e| e.tell)
+                        && let Err(e) = self.runner.tell(s, &tell, Origin::new("autopilot", Some(s.id)))
+                    {
+                        self.log(Some(s.project_id), s.issue_id, &format!("{name}: could not send the markers back: {}", clip(&e.0, 160)));
+                    }
+                }
                 Err(un) => {
                     if matches!(un, Unshipped::Diverged(_)) {
                         let _ = store.settle_verdicts(s.id);
@@ -3014,6 +3023,7 @@ fn rebase_request(files: &str) -> String {
 pub enum Unshipped {
     NoBranch,
     Conflict(String),
+    Markers(String),
     Failed(String),
     MissingBranch(String),
     Diverged(String),
@@ -3033,6 +3043,7 @@ impl Unshipped {
         match self {
             Unshipped::NoBranch => "there is no branch to merge".into(),
             Unshipped::Conflict(files) => conflict_line(files),
+            Unshipped::Markers(at) => format!("the branch adds unresolved conflict markers in {}", clip(at, 300)),
             Unshipped::Failed(why)
             | Unshipped::MissingBranch(why)
             | Unshipped::WorktreeDirty(why)
@@ -3095,6 +3106,11 @@ fn explain(un: &Unshipped, branch: &str, main: &str) -> Option<Explained> {
             cause: "f, the whole test run failed",
             detail: why.clone(),
             tell: Some(red_request(why)),
+        }),
+        Unshipped::Markers(at) => Some(Explained {
+            cause: "g, the branch adds conflict markers",
+            detail: clip(at, 600),
+            tell: Some(told(&un.why())),
         }),
         Unshipped::Failed(why) => Some(Explained {
             cause: "a, git merge failed",
@@ -3337,6 +3353,13 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
     if !opens_pr && let Some(remote) = ship_remote(&project, main) {
         take_remote_in(store, session, &project, main, &remote, on_default)?;
     }
+    let markers = crate::git::added_conflict_markers(main, &format!("{main_name}...{source}")).map_err(fail)?;
+    if !markers.is_empty() {
+        return Err(Unshipped::Markers(markers.join(", ")));
+    }
+    if !opens_pr && let Some(remote) = ship_remote(&project, main) {
+        refuse_unpushed_markers(main, &remote, &main_name, &source)?;
+    }
     let merged = crate::git::log_one(main, &["merge-base", "--is-ancestor", &tip, &main_name]).is_some();
     let mut old_failures = Vec::new();
     if !merged && let Some(gate) = crate::finish::gate_command(store, project.id, main).filter(|g| crate::gatescope::applies(main, g)) {
@@ -3493,6 +3516,19 @@ fn ship_now(store: &Store, session: &Session) -> Result<Shipped, Unshipped> {
         _ => None,
     };
     Ok(Shipped { branch, pushed, deployed, pr: None, already: None, old_failures })
+}
+
+fn refuse_unpushed_markers(main: &Path, remote: &str, main_name: &str, source: &str) -> Result<(), Unshipped> {
+    let theirs = format!("refs/remotes/{remote}/{main_name}");
+    if crate::git::log_one(main, &["rev-parse", "--verify", "--quiet", &theirs]).is_none() {
+        return Ok(());
+    }
+    let Some(merged) = crate::gatepass::merged_tree(main, main_name, source) else { return Ok(()) };
+    let markers = crate::git::added_conflict_markers(main, &format!("{theirs}..{merged}")).map_err(Unshipped::Failed)?;
+    if markers.is_empty() {
+        return Ok(());
+    }
+    Err(Unshipped::Diverged(format!("{main_name} has unpushed commits with unresolved conflict markers in {}; resolve them on {main_name} first", markers.join(", "))))
 }
 
 fn take_remote_in(store: &Store, session: &Session, project: &Project, main: &Path, remote: &str, on_default: bool) -> Result<(), Unshipped> {
@@ -7687,6 +7723,60 @@ pub(crate) mod tests {
         assert!(msg.contains("blob.bin") && msg.contains("smudge filter blobs failed") && msg.contains("run `git merge"), "{msg}");
         assert!(!r.repo.join(".git/MERGE_HEAD").exists());
         assert!(!crate::git::is_dirty(&r.repo).unwrap());
+    }
+
+    fn write_markers(dir: &std::path::Path) {
+        std::fs::write(dir.join("CHANGELOG.md"), "# Log\n<<<<<<< HEAD\n- a\n=======\n- b\n>>>>>>> origin/main\n").unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_branch_that_adds_conflict_markers_is_sent_back_and_main_stays() {
+        let r = rig(DONE);
+        let (a, sid) = worked_on(&r).await;
+        set_level(&r.store, r.project, Some(Automation::Ship));
+        let tree = r.store.worktree(r.store.session(sid).unwrap().worktree_id).unwrap();
+        write_markers(std::path::Path::new(&tree.path));
+        git_in(std::path::Path::new(&tree.path), &["add", "."]);
+        git_in(std::path::Path::new(&tree.path), &["commit", "-qm", "Merge origin/main"]);
+        let before = crate::git::head(&r.repo);
+        passed(&r, sid).await;
+        r.ap.tick();
+        assert_eq!(crate::git::head(&r.repo), before);
+        assert_eq!(r.store.issue(a).unwrap().state, IssueState::Doing);
+        settle(&r).await;
+        let msg = told(&r, sid).join("\n");
+        assert!(msg.contains("conflict markers in CHANGELOG.md:2, CHANGELOG.md:6"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn unpushed_conflict_markers_on_main_are_never_pushed() {
+        let r = rig(DONE);
+        let bare = bare_remote(&r);
+        let (_, sid, tree) = judged_feature(&r).await;
+        git_in(&r.repo, &["push", "-q", "origin", "main"]);
+        write_markers(&r.repo);
+        git_in(&r.repo, &["add", "."]);
+        git_in(&r.repo, &["commit", "-qm", "Merge origin/main"]);
+        let e = merge_tool(&r, sid).unwrap_err();
+        assert!(e.contains("unpushed commits") && e.contains("CHANGELOG.md:2"), "{e}");
+        assert!(!remote_has(&bare, "CHANGELOG.md") && !remote_has(&bare, "feature.txt"));
+        let tree = std::path::PathBuf::from(tree.path);
+        git_in(&tree, &["merge", "-q", "--no-edit", "main"]);
+        std::fs::write(tree.join("CHANGELOG.md"), "# Log\n- a\n- b\n").unwrap();
+        git_in(&tree, &["commit", "-qam", "Resolve"]);
+        judge(&r, sid, "concluded_pass", None).unwrap();
+        merge_tool(&r, sid).unwrap();
+        assert!(remote_has(&bare, "CHANGELOG.md") && remote_has(&bare, "feature.txt"));
+    }
+
+    #[tokio::test]
+    async fn main_checkout_refuses_to_commit_conflict_markers() {
+        let r = rig(DONE);
+        write_markers(&r.repo);
+        let before = crate::git::head(&r.repo);
+        let e = main_checkout(&r, serde_json::json!({"action": "commit", "message": "m"})).unwrap_err();
+        assert!(e.contains("CHANGELOG.md:2, CHANGELOG.md:6"), "{e}");
+        assert_eq!(crate::git::head(&r.repo), before);
     }
 
     #[tokio::test]

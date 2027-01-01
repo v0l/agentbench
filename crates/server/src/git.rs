@@ -764,6 +764,43 @@ pub fn dirty_files(path: &Path, limit: usize) -> Vec<String> {
         .unwrap_or_default()
 }
 
+pub fn added_conflict_markers(dir: &Path, range: &str) -> Result<Vec<String>, String> {
+    let args = [
+        "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/",
+        "-G^(<<<<<<<|>>>>>>>) ", range, "--",
+    ];
+    git(dir, &args).map(|diff| markers_in_diff(&diff))
+}
+
+fn markers_in_diff(diff: &str) -> Vec<String> {
+    let (mut file, mut line, mut header) = ("", 0usize, true);
+    let mut found = Vec::new();
+    for l in diff.lines() {
+        if l.starts_with("diff --git ") {
+            header = true;
+        } else if let Some(hunk) = l.strip_prefix("@@ ") {
+            header = false;
+            let start = hunk.split_whitespace().find_map(|w| w.strip_prefix('+'));
+            line = start.and_then(|s| s.split(',').next()?.parse().ok()).unwrap_or(0);
+        } else if header {
+            if let Some(path) = l.strip_prefix("+++ ") {
+                let path = path.trim_end_matches('\t').trim_matches('"');
+                file = path.strip_prefix("b/").unwrap_or(path);
+            }
+        } else if let Some(added) = l.strip_prefix('+') {
+            if is_conflict_marker(added) {
+                found.push(format!("{file}:{line}"));
+            }
+            line += 1;
+        }
+    }
+    found
+}
+
+fn is_conflict_marker(line: &str) -> bool {
+    line.starts_with("<<<<<<< ") || line.starts_with(">>>>>>> ")
+}
+
 pub fn conflicts_with(main: &Path, branch: &str) -> Option<String> {
     let out = std_command()
         .arg("-C")
@@ -1041,6 +1078,11 @@ pub fn commit_paths(
         add.extend(paths.iter().map(String::as_str));
     }
     git(main, &add)?;
+    let markers = added_conflict_markers(main, "--cached")?;
+    if !markers.is_empty() {
+        git(main, &["reset", "-q"])?;
+        return Err(format!("unresolved conflict markers in {}; nothing is committed until they are resolved", markers.join(", ")));
+    }
     let out = command(main, signing_for(sign_commits))
         .args(["commit", "-q", "-m", message])
         .output()
@@ -1463,6 +1505,61 @@ mod tests {
         std::fs::write(repo.join("c"), "x").unwrap();
         commit_paths(&repo, "add c", &[], false).unwrap();
         assert!(!dir.path().join(".git/gpg-started").exists(), "the commit asked for a signature");
+    }
+
+    fn marked(ours: &str, theirs: &str) -> String {
+        format!("top\n{} HEAD\n{ours}\n{}\n{theirs}\n{} origin/main\nend\n", "<".repeat(7), "=".repeat(7), ">".repeat(7))
+    }
+
+    fn commit_all(repo: &Path, message: &str) {
+        git(repo, &["add", "-A"]).unwrap();
+        git(repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]).unwrap();
+    }
+
+    #[test]
+    fn only_the_conflict_markers_a_branch_adds_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        testing::repo(&repo);
+        std::fs::write(repo.join("old.md"), marked("a", "b")).unwrap();
+        commit_all(&repo, "old markers");
+        git(&repo, &["checkout", "-q", "-b", "feat"]).unwrap();
+        let quoted = format!("Title\n{}\n  {} HEAD\n{}x\nHeading\n{}\n++ b/fake.md\n", "=".repeat(7), "<".repeat(7), ">".repeat(8), ">".repeat(7));
+        std::fs::write(repo.join("fine.md"), quoted).unwrap();
+        std::fs::write(repo.join("old.md"), format!("{}more\n", marked("a", "b"))).unwrap();
+        commit_all(&repo, "no new markers");
+        assert_eq!(added_conflict_markers(&repo, "main...feat").unwrap(), Vec::<String>::new());
+
+        std::fs::write(repo.join("CHANGELOG with space.md"), marked("ours", "theirs").replace('\n', "\r\n")).unwrap();
+        commit_all(&repo, "Merge origin/main");
+        let found = added_conflict_markers(&repo, "main...feat").unwrap();
+        assert_eq!(found, ["CHANGELOG with space.md:2", "CHANGELOG with space.md:6"]);
+
+        std::fs::write(repo.join("CHANGELOG with space.md"), "ours\ntheirs\n").unwrap();
+        commit_all(&repo, "resolve");
+        assert!(added_conflict_markers(&repo, "main...feat").unwrap().is_empty());
+        assert!(added_conflict_markers(&repo, "main...absent").is_err());
+    }
+
+    #[test]
+    fn two_branches_that_add_a_changelog_entry_at_the_same_place_merge_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        testing::repo(&repo);
+        let log = repo.join("CHANGELOG.md");
+        std::fs::write(repo.join(".gitattributes"), include_str!("../../../.gitattributes")).unwrap();
+        std::fs::write(&log, "## [Unreleased]\n\n- old\n").unwrap();
+        commit_all(&repo, "base");
+        git(&repo, &["checkout", "-q", "-b", "feat"]).unwrap();
+        std::fs::write(&log, "## [Unreleased]\n\n- feat\n- old\n").unwrap();
+        commit_all(&repo, "feat");
+        git(&repo, &["checkout", "-q", "main"]).unwrap();
+        std::fs::write(&log, "## [Unreleased]\n\n- main\n- old\n").unwrap();
+        commit_all(&repo, "main");
+        assert_eq!(conflicts_with(&repo, "feat"), None);
+        merge_branch(&repo, "feat").unwrap();
+        let text = std::fs::read_to_string(&log).unwrap().replace('\r', "");
+        assert_eq!(text, "## [Unreleased]\n\n- main\n- feat\n- old\n");
     }
 
     #[test]

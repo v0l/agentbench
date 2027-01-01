@@ -274,6 +274,14 @@ fn mine(api: &StoreApi, me: &Session, args: &Value) -> Result<Session, String> {
     Ok(child)
 }
 
+fn refuse_markers(at: &Path, source: &str) -> Result<(), String> {
+    let markers = crate::git::added_conflict_markers(at, &format!("HEAD...{source}"))?;
+    if markers.is_empty() {
+        return Ok(());
+    }
+    Err(format!("the child's branch adds unresolved conflict markers in {}; send_message it to resolve them and commit, then call merge_child again", markers.join(", ")))
+}
+
 fn merge_into(runner: &Runner, project: &Project, into: &Worktree, from: &Worktree, branch: &str) -> Result<Option<Vec<String>>, String> {
     let store = runner.store();
     let main = Path::new(&project.path);
@@ -286,6 +294,7 @@ fn merge_into(runner: &Runner, project: &Project, into: &Worktree, from: &Worktr
         if let Some(files) = crate::git::conflicts_with(at, &source) {
             return Ok(Some(files.split(", ").map(str::to_string).collect()));
         }
+        refuse_markers(at, &source)?;
         crate::git::merge_branch_signing(at, &source, project.sign_commits)?;
         return Ok(None);
     }
@@ -296,6 +305,7 @@ fn merge_into(runner: &Runner, project: &Project, into: &Worktree, from: &Worktr
         crate::node_git::send_branch(&host, project, branch)?;
         crate::node_git::node_ref(branch)
     };
+    refuse_markers(at, &source)?;
     let Err(why) = crate::node_git::run_text(&host, at, &["merge", "--no-edit", &source]) else { return Ok(None) };
     let files: Vec<String> = crate::node_git::run_text(&host, at, &["diff", "--name-only", "--diff-filter=U"])
         .unwrap_or_default()
@@ -786,6 +796,18 @@ mod tests {
         let err = r.call("merge_child", json!({"id": ids(&out)[0].to_string()})).unwrap_err();
         assert!(err.contains("?? loose.txt") && err.contains("M parent.txt"), "{err}");
         assert!(r.store.session(ids(&out)[0]).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_child_that_committed_conflict_markers_is_refused_and_kept() {
+        let r = rig(r#"p=$(cat); case "$p" in marked*) printf '<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n' > parent.txt; git commit -qam marked;; esac; echo '{"text":"done"}'"#);
+        let out = r.call("start_children", json!({"children": [{"prompt": "marked"}]})).unwrap();
+        r.settled().await;
+        let before = crate::git::head(Path::new(&r.tree(r.parent.id).path));
+        let err = r.call("merge_child", json!({"id": ids(&out)[0].to_string()})).unwrap_err();
+        assert!(err.contains("parent.txt:1, parent.txt:5"), "{err}");
+        assert!(r.store.session(ids(&out)[0]).is_ok());
+        assert_eq!(crate::git::head(Path::new(&r.tree(r.parent.id).path)), before);
     }
 
     #[tokio::test]
