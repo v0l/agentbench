@@ -9,7 +9,7 @@ pub fn required(tool: &str) -> Option<Automation> {
             Automation::Assist
         }
         "start_session" | "start_children" | "merge_child" | "send_message" | "stop_session" | "close_session"
-        | "create_worktree" => Automation::Delegate,
+        | "create_worktree" | "drop_branch" => Automation::Delegate,
         "merge_branch" | "main_checkout" => Automation::Ship,
         _ => return None,
     })

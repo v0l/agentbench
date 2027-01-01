@@ -372,6 +372,23 @@ pub fn ctx_command(home: &std::path::Path, action: CtxAction) -> Result<String, 
 }
 
 #[derive(Subcommand)]
+pub enum BranchAction {
+    #[command(about = "Scan now on a store no server is using. Without --yes no merged branch is deleted.")]
+    Scan {
+        #[arg(long, help = "Delete the branches whose work is merged.")]
+        yes: bool,
+    },
+    #[command(about = "End a branch whose work is not wanted. Its last commit stays under refs/agentbench/dropped/.")]
+    Drop {
+        #[arg(help = "The project, by name or id.")]
+        project: String,
+        branch: String,
+        #[arg(long, help = "Why its commits are not wanted.")]
+        reason: String,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum DiskAction {
     #[command(about = "Delete what the policy lists. Without --yes it only prints what it would delete and why.")]
     Sweep {
@@ -436,6 +453,48 @@ pub fn disk_sweep_text(s: &agentbench_core::disk::DiskSweep) -> String {
         out.push_str("\nnothing was deleted, add --yes to delete");
     }
     out
+}
+
+pub async fn branches_command(home: &std::path::Path, url: Option<String>, token: Option<String>, json: bool, action: Option<BranchAction>) -> Result<String, String> {
+    let now = crate::store::now();
+    let show = |r: &agentbench_core::branches::BranchReport| match json {
+        true => serde_json::to_string_pretty(r).map_err(|e| e.to_string()),
+        false => Ok(crate::branches::report_text(r, now).trim_end().to_string()),
+    };
+    let dropped = |r: &agentbench_core::branches::BranchRow| format!("dropped {} in {}: {}", r.name, r.project, r.reason);
+    match (resolve_target(home, url, token)?, action) {
+        (Target::Remote(_), Some(BranchAction::Scan { .. })) => Err("the running server scans by itself every 10 minutes; `branches` shows the last scan".into()),
+        (Target::Remote(server), None) => {
+            let v = remote_call(&server, reqwest::Method::GET, "/api/branches", None).await?;
+            show(&serde_json::from_value(v).map_err(|e| e.to_string())?)
+        }
+        (Target::Remote(server), Some(BranchAction::Drop { project, branch, reason })) => {
+            let body = agentbench_core::branches::DropBranch { project, name: branch, reason, ..Default::default() };
+            let v = remote_call(&server, reqwest::Method::POST, "/api/branches/drop", serde_json::to_value(body).ok()).await?;
+            Ok(dropped(&serde_json::from_value(v).map_err(|e| e.to_string())?))
+        }
+        (Target::Local(home), action) => {
+            let store = Store::open_with_memory(&home.join("agentbench.db"), crate::memory::default_root()).map_err(|e| e.0)?;
+            match action {
+                None => show(&crate::branches::report(&store)),
+                Some(BranchAction::Drop { project, branch, reason }) => {
+                    let id = crate::branches::project_named(&store, &project)?;
+                    crate::branches::drop_branch(&store, id, &branch, &reason, "the user").map(|r| dropped(&r))
+                }
+                Some(BranchAction::Scan { yes }) => {
+                    let busy = |s: &agentbench_core::Session| matches!(s.status, agentbench_core::SessionStatus::Running | agentbench_core::SessionStatus::Waiting);
+                    let began = std::time::Instant::now();
+                    let gone = crate::branches::scan(&store, &crate::branches::Scan { now, grace_ms: crate::worktree_sweep::GRACE_MS, busy: &busy, remove: yes, hosts: Vec::new() });
+                    let took = began.elapsed();
+                    let mut out = show(&crate::branches::report(&store))?;
+                    if !json {
+                        out.push_str(&format!("\nscan took {took:.1?}, deleted {} merged branches{}", gone.len(), if yes { "" } else { "; add --yes to delete merged ones" }));
+                    }
+                    Ok(out)
+                }
+            }
+        }
+    }
 }
 
 pub async fn disk_command(home: &std::path::Path, url: Option<String>, token: Option<String>, action: Option<DiskAction>) -> Result<String, String> {
@@ -955,6 +1014,13 @@ pub enum Command {
         rows: usize,
         #[arg(long, help = "Print one JSON object.")]
         json: bool,
+    },
+    #[command(about = "List every branch whose work is not merged yet and every kept worktree: age, issue, verdict, failed merges, uncommitted files.")]
+    Branches {
+        #[arg(long, global = true, help = "Print one JSON object.")]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<BranchAction>,
     },
     #[command(about = "Show the build directory inventory and what the policy will do.")]
     Disk {
@@ -2074,6 +2140,12 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         }
         return Ok(());
     }
+    if let Some(Command::Branches { .. }) = &cli.command {
+        let Some(Command::Branches { json, action }) = cli.command else { unreachable!() };
+        let out = branches_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), json, action).await?;
+        println!("{out}");
+        return Ok(());
+    }
     if let Some(Command::Disk { .. }) = &cli.command {
         let Some(Command::Disk { action }) = cli.command else { unreachable!() };
         let out = disk_command(&home, std::env::var("AGENTBENCH_URL").ok(), std::env::var("AGENTBENCH_TOKEN").ok(), action).await?;
@@ -2289,6 +2361,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         Command::Fds { .. } => unreachable!("handled before the store opens"),
         Command::PlayCheck { .. } => Err("play-check is part of the agentbench window binary, not agentbench-server".into()),
         Command::StallCheck { .. } => Err("stall-check is part of the agentbench window binary, not agentbench-server".into()),
+        Command::Branches { .. } => unreachable!("handled before the store opens"),
         Command::Disk { .. } => unreachable!("handled before the store opens"),
         Command::Ctx { .. } => unreachable!("handled before the store opens"),
         Command::Approvals => unreachable!("handled before the store opens"),

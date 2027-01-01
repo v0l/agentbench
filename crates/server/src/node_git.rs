@@ -295,6 +295,32 @@ pub fn remove_worktree(host: &RemoteHost, path: &Path, force: bool) -> Result<()
     run_text(host, &main, &args).map(|_| ())
 }
 
+pub type Heads = Vec<(String, String)>;
+
+pub fn clone_heads(host: &Arc<RemoteHost>, project: &Project) -> Result<Option<(PathBuf, Heads)>, String> {
+    let dest = clone_dir(host, project)?;
+    if run_text(host, &dest, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+        run_text(host, Path::new(""), &["@home"])?;
+        return Ok(None);
+    }
+    route(&dest, host.clone());
+    let heads = crate::git::refs_under(&dest, "refs/heads/")?;
+    Ok(Some((dest, heads)))
+}
+
+pub fn bring(host: &RemoteHost, at: &Path, rev: &str, default: &str, main: &Path, target: &str) -> Result<bool, String> {
+    let args = ["bundle", "create", "-", rev, &format!("^refs/heads/{default}")].iter().map(|s| s.to_string()).collect();
+    let bundle = match run(host, at, args, Vec::new(), true) {
+        Ok((_, b)) => b,
+        Err(e) if e.contains("empty bundle") => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+    std::fs::write(file.path(), &bundle).map_err(|e| e.to_string())?;
+    local(main, &["fetch", "-q", &file.path().to_string_lossy(), &format!("+{rev}:{target}")])?;
+    Ok(true)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Fetched {
     pub branch: String,
@@ -315,19 +341,12 @@ pub fn fetch_back(store: &Store, tree: &Worktree) -> Result<Option<Fetched>, Str
         return Ok(None);
     }
     let head = run_text(&host, at, &["rev-parse", "--verify", "HEAD"])?.trim().to_string();
-    let args = ["bundle", "create", "-", "HEAD", &format!("^refs/heads/{default}")].iter().map(|s| s.to_string()).collect();
-    let bundle = match run(&host, at, args, Vec::new(), true) {
-        Ok((_, b)) => b,
-        Err(e) if e.contains("empty bundle") => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
-    std::fs::write(file.path(), &bundle).map_err(|e| e.to_string())?;
     let main = Path::new(&project.path);
     let held = checked_out_on_primary(main, &branch);
     let target = if held { node_ref(&branch) } else { format!("refs/heads/{branch}") };
-    let spec = format!("+HEAD:{target}");
-    local(main, &["fetch", "-q", &file.path().to_string_lossy(), &spec])?;
+    if !bring(&host, at, "HEAD", &default, main, &target)? {
+        return Ok(None);
+    }
     if !held {
         let _ = local(main, &["update-ref", "-d", &node_ref(&branch)]);
     }
@@ -710,6 +729,47 @@ mod tests {
         assert!(text.contains("node head not fetched: "), "{text}");
         let feed = r.store.autopilot_log(20).unwrap();
         assert!(feed.iter().any(|e| e.text.contains("node head not fetched: ")), "{feed:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn leak_a_node_branch_reaches_the_primary_before_its_worktree_goes() {
+        let r = rig().await;
+        let node = node_id(&r);
+        let issue = r.store.add_issue(&agentbench_core::NewIssue { project_id: r.project.id, title: "far".into(), ..Default::default() }).unwrap();
+        let wt = add_worktree(&r.store, &r.host, node, &r.project, &format!("issue-{}-far", issue.id), None).unwrap();
+        r.store.add_session(wt.id, "echo", "w", None, Some(issue.id)).unwrap();
+        let head = node_commit(&r, Path::new(&wt.path), "far.txt");
+        let users = r.store.sessions().unwrap();
+        users.iter().for_each(|s| r.store.delete_session(s.id).unwrap());
+        let _ = crate::projects::remove_worktree(&r.store, wt.id, false).unwrap();
+        assert!(local(&r.main, &["cat-file", "-e", &head]).is_ok(), "the commit made after the last fetch is on the primary");
+        let done = agentbench_core::IssuePatch { state: Some(agentbench_core::IssueState::Done), ..Default::default() };
+        let e = r.store.update_issue(issue.id, &done).expect_err("the node's commits are not merged");
+        assert!(e.0.contains("unmerged work"), "{}", e.0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_scan_finds_a_branch_left_in_a_node_clone_and_a_drop_deletes_it_there_too() {
+        let r = rig().await;
+        let node = node_id(&r);
+        let wt = add_worktree(&r.store, &r.host, node, &r.project, "swarm-left-behind", None).unwrap();
+        let head = node_commit(&r, Path::new(&wt.path), "left.txt");
+        let clone = main_of(Path::new(&wt.path)).unwrap();
+        sh(&clone, &["worktree", "remove", &wt.path]);
+        r.store.forget_worktree(wt.id).unwrap();
+        let busy = |_: &agentbench_core::Session| false;
+        let scan = || {
+            let hosts = vec![(node, r.host.clone())];
+            crate::branches::scan(&r.store, &crate::branches::Scan { now: crate::store::now() + 7_200_000, grace_ms: 1, busy: &busy, remove: true, hosts })
+        };
+        scan();
+        let row = crate::branches::rows(&r.store, false).into_iter().find(|b| b.name == "swarm-left-behind").expect("listed");
+        assert_eq!((row.node, row.head.as_str(), row.ahead), (node, head.as_str(), 1));
+        assert!(local(&r.main, &["cat-file", "-e", &head]).is_ok(), "its commits are copied to the primary");
+        crate::branches::drop_branch(&r.store, r.project.id, "swarm-left-behind", "not wanted", "test").unwrap();
+        scan();
+        assert!(crate::branches::rows(&r.store, false).is_empty());
+        assert!(!crate::git::refs_under(&clone, "refs/heads/").unwrap().iter().any(|(n, _)| n == "swarm-left-behind"));
     }
 
     #[tokio::test(flavor = "multi_thread")]

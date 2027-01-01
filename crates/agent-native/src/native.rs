@@ -460,7 +460,7 @@ impl Native {
 }
 
 /// The tools the tracker answers, through `Api`.
-pub const AGENTBENCH_TOOLS: [&str; 54] = [
+pub const AGENTBENCH_TOOLS: [&str; 56] = [
     "merge_child",
     "start_children",
     "result_search",
@@ -509,6 +509,8 @@ pub const AGENTBENCH_TOOLS: [&str; 54] = [
     "groom_done",
     "pause_project",
     "resume_project",
+    "list_branches",
+    "drop_branch",
     "judge_issue",
     "estimate_issue",
     "list_nodes",
@@ -819,6 +821,23 @@ fn agentbench_specs() -> Vec<Spec> {
             "resume_project",
             "Supervisor chat only. Resume a paused project, so idle messages about it start again.",
             object(json!({ "project": string("The project, by name or id") }), &["project"]),
+        ),
+        Spec::new(
+            "list_branches",
+            "List the branches whose work is not in the default branch yet, node clones included: age, issue, verdict, failed merges and uncommitted files. Every branch stays here until it is merged, or dropped with a reason.",
+            object(json!({ "project": string("Supervisor chat only: one project, by name or id. Without it, every project") }), &[]),
+        ),
+        Spec::new(
+            "drop_branch",
+            "Supervisor chat only. End a branch whose work is not wanted: it is deleted, its last commit is kept under refs/agentbench/dropped/, and the reason is recorded on its issue. Refused while a worktree still has it checked out.",
+            object(
+                json!({
+                    "project": string("The project, by name or id"),
+                    "branch": string("The branch"),
+                    "reason": string("Why its commits are not wanted"),
+                }),
+                &["project", "branch", "reason"],
+            ),
         ),
         Spec::new(
             "stop_session",

@@ -42,6 +42,9 @@ fn set(store: &Store, session: &Session, phase: MergePhase, why: Option<String>)
 
 pub(crate) fn enter(store: &Store, session: &Session, phase: MergePhase) {
     set(store, session, phase, None);
+    if phase == MergePhase::Merging {
+        crate::branches::merge_problem(store, session, "a merge started and has not finished", true);
+    }
 }
 
 pub(crate) fn failed(store: &Store, session: &Session, why: &str) {
@@ -53,6 +56,7 @@ pub(crate) fn abandon(store: &Store, session: SessionId, why: &str) {
         && let Ok(session) = store.session(session)
     {
         failed(store, &session, why);
+        crate::branches::merge_problem(store, &session, &format!("merge failed: {why}"), false);
     }
 }
 
@@ -86,9 +90,9 @@ fn still_to_be_merged(store: &Store, project: Id, issue: Id) -> bool {
     if !store.issue(issue).is_ok_and(|i| i.project_id == project && i.state != IssueState::Done) {
         return false;
     }
-    let Ok(main) = store.project(project).map(|p| p.path) else { return false };
+    let Ok(project) = store.project(project) else { return false };
     store.sessions().unwrap_or_default().iter().filter(|s| s.issue_id == Some(issue) && to_be_shipped(store, s)).any(|s| {
-        crate::autopilot::head_of(store, s).is_some_and(|head| !crate::git::is_merged(Path::new(&main), &head))
+        crate::autopilot::head_of(store, s).is_some_and(|head| !crate::git::landed(Path::new(&project.path), &head, project.default_branch.as_deref()))
     })
 }
 

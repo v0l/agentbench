@@ -352,6 +352,7 @@ pub(crate) fn merge(api: &StoreApi, me: &Session, args: &Value) -> Result<Value,
     store.delete_session(child.id).map_err(|e| e.0)?;
     forget(store, child.id);
     crate::ledger::child_handled(store, me.id, child.id);
+    crate::branches::carried(store, project.id, &branch, into.label().as_ref());
     let tidied = crate::projects::tidy_worktree(store, from.id, false, Some(me.worktree_id)).map_err(|e| e.0)?;
     let mut branch_deleted = tidied.branch_deleted;
     if tidied.removed.is_some() && !branch_deleted {

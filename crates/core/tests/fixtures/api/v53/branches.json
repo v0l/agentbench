@@ -1,0 +1,47 @@
+{
+  "at": 1,
+  "branches": [
+    {
+      "ahead": 2,
+      "created_at": 0,
+      "dirty": [
+        "a.txt"
+      ],
+      "ended_at": 0,
+      "head": "",
+      "idle": true,
+      "issue_id": 1,
+      "issue_state": "",
+      "last_commit_at": 0,
+      "name": "issue-1-fix",
+      "node": 0,
+      "node_name": "",
+      "owned": true,
+      "problem": "",
+      "project": "demo",
+      "project_id": 1,
+      "reason": "",
+      "session": null,
+      "session_open": false,
+      "state": "open",
+      "verdict": "",
+      "worktree": ""
+    }
+  ],
+  "worktrees": [
+    {
+      "branch": null,
+      "busy": false,
+      "dirty": [
+        "a.txt"
+      ],
+      "issue_id": 1,
+      "path": "/w",
+      "project": "",
+      "project_id": 1,
+      "since": 1,
+      "verdict": "",
+      "why": "merged"
+    }
+  ]
+}

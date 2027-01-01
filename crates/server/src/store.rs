@@ -1674,6 +1674,7 @@ impl Store {
             }
         }
         conn.execute_batch(AFTER_COLUMNS)?;
+        conn.execute_batch(crate::branches::SCHEMA)?;
         conn.execute_batch(crate::ctx::SCHEMA)?;
         for (table, column, definition) in LATE_COLUMNS {
             let present = conn
@@ -2276,6 +2277,12 @@ impl Store {
                     t
                 ],
             )?;
+            if !tree.main {
+                db.execute(
+                    "UPDATE branch_ledger SET head = ?3, ahead = 0 WHERE project_id = ?1 AND name = ?2 AND state = 'open' AND head != ?3",
+                    params![project_id, tree.branch, tree.head.as_deref().unwrap_or_default()],
+                )?;
+            }
         }
         for gone in before.iter().filter(|w| w.node == 0 && !seen.iter().any(|t| t.path == w.path)) {
             let in_use: i64 = db.query_row(
@@ -2671,6 +2678,12 @@ impl Store {
         let mut issue = self.issue(id)?;
         let before = issue.clone();
         let was_done = issue.state == IssueState::Done;
+        if patch.state == Some(IssueState::Done)
+            && !was_done
+            && let Some(why) = crate::branches::done_refusal(self, id)
+        {
+            return Err(StoreError(why));
+        }
         if let Some(project) = patch.project.filter(|p| *p != issue.project_id) {
             self.project(project)?;
             let db = self.db();
@@ -3256,6 +3269,8 @@ impl Store {
         let db = self.db();
         db.execute("UPDATE sessions SET issue_id = ?1, updated_at = ?2 WHERE id = ?3", params![issue, now(), id])?;
         Store::changed(&db, "session", id)?;
+        drop(db);
+        crate::branches::track_session(self, id);
         Ok(())
     }
 
@@ -3322,6 +3337,7 @@ impl Store {
             Store::changed(&db, "session", id)?;
         }
         self.work_sync(id);
+        crate::branches::track_session(self, id);
         self.session(id)
     }
 

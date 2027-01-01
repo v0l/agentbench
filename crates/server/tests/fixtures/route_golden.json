@@ -111,6 +111,7 @@
         }
       ],
       "idle": "bool",
+      "idle_branches": "number",
       "idle_minutes": "number",
       "intake_per_hour": "number",
       "judge_unset_goals": "bool",
@@ -194,6 +195,15 @@
       "waiting_for_host": [],
       "workers": "number",
       "workers_slice": "string"
+    },
+    "status": 200
+  },
+  "GET /api/branches": {
+    "content_type": "application/json",
+    "shape": {
+      "at": "number",
+      "branches": [],
+      "worktrees": []
     },
     "status": 200
   },
@@ -535,6 +545,7 @@
           }
         ],
         "idle": "bool",
+        "idle_branches": "number",
         "idle_minutes": "number",
         "intake_per_hour": "number",
         "judge_unset_goals": "bool",
@@ -1353,6 +1364,7 @@
         }
       ],
       "idle": "bool",
+      "idle_branches": "number",
       "idle_minutes": "number",
       "intake_per_hour": "number",
       "judge_unset_goals": "bool",
@@ -1471,6 +1483,13 @@
       "error": "string"
     },
     "status": 404
+  },
+  "POST /api/branches/drop": {
+    "content_type": "application/json",
+    "shape": {
+      "error": "string"
+    },
+    "status": 400
   },
   "POST /api/devices/{name}": {
     "content_type": "text/plain",

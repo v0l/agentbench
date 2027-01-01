@@ -2,6 +2,7 @@ pub mod approval;
 pub mod commands;
 pub mod areas;
 pub mod delivery;
+pub mod branches;
 pub mod disk;
 pub mod nest;
 pub mod nodes;
@@ -3311,6 +3312,8 @@ pub struct AutopilotState {
     pub combined_cap: u32,
     #[serde(default)]
     pub workers_slice: String,
+    #[serde(default)]
+    pub idle_branches: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -3344,6 +3347,32 @@ pub struct KeptWorktree {
     pub branch: Option<String>,
     #[serde(default)]
     pub why: String,
+    #[serde(default)]
+    pub dirty: Vec<String>,
+    #[serde(default)]
+    pub since: i64,
+    #[serde(default)]
+    pub busy: bool,
+    #[serde(default)]
+    pub issue_id: Option<Id>,
+    #[serde(default)]
+    pub verdict: String,
+}
+
+impl KeptWorktree {
+    pub fn line(&self, now: i64) -> String {
+        let mut out = vec![self.path.clone(), self.why.clone()];
+        if self.since > 0 {
+            out.push(format!("last used {} ago", span((now - self.since).max(0))));
+        }
+        if let Some(i) = self.issue_id {
+            out.push(format!("#{i}"));
+        }
+        if !self.verdict.is_empty() {
+            out.push(self.verdict.clone());
+        }
+        out.join("; ")
+    }
 }
 
 impl AutopilotState {
@@ -3358,6 +3387,11 @@ impl AutopilotState {
         let base = match self.disk_low_free {
             0 => base,
             free => format!("{base}; disk {} free", disk::gb_text(free)),
+        };
+        let base = match self.idle_branches {
+            0 => base,
+            1 => format!("{base}; 1 branch left unmerged"),
+            n => format!("{base}; {n} branches left unmerged"),
         };
         match self.pressure.as_ref().and_then(HostPressure::line) {
             Some(p) if self.enabled => format!("{base}; {p}"),
@@ -3760,7 +3794,8 @@ pub struct CardState {
 
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
 pub const ROW_TEXT_CHARS: usize = 160;
-pub const API_VERSION: u32 = 52;
+pub const API_VERSION: u32 = 53;
+pub const API_BRANCHES: u32 = branches::API_BRANCHES;
 pub const API_TOOL_MEDIA: u32 = 52;
 pub const API_LIVE_OUTPUT: u32 = 51;
 pub const API_MERGING: u32 = 50;
@@ -3877,7 +3912,8 @@ pub struct ApiError {
 
 pub const UNTRUSTED_OPEN: &str = "<<<UNTRUSTED TEXT from ";
 pub const UNTRUSTED_CLOSE: &str = "<<<END UNTRUSTED TEXT from ";
-pub const UNTRUSTED_BARRED_TOOLS: [&str; 10] = [
+pub const UNTRUSTED_BARRED_TOOLS: [&str; 11] = [
+    "drop_branch",
     "update_issue",
     "file_issue",
     "start_session",

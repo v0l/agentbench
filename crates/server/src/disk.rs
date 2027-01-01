@@ -125,7 +125,7 @@ fn root_owned(path: &Path) -> bool {
 }
 
 fn tree_merged(project: &Project, tree: &Worktree) -> bool {
-    tree.branch.as_deref().is_some_and(|b| crate::git::is_merged(Path::new(&project.path), b))
+    tree.branch.as_deref().is_some_and(|b| crate::git::landed(Path::new(&project.path), b, project.default_branch.as_deref()))
 }
 
 fn session_open(s: &Session, trees: &[Worktree], projects: &[Project]) -> bool {

@@ -500,8 +500,7 @@ fn target_settled(store: &Store, target: SessionId, kind: &str) -> bool {
         return false;
     };
     let Some(branch) = tree.branch.as_deref().filter(|_| !tree.main) else { return false };
-    let main = Path::new(&project.path);
-    crate::git::is_merged(main, branch)
+    crate::git::landed(Path::new(&project.path), branch, project.default_branch.as_deref())
 }
 
 fn settled_why(store: &Store, target: SessionId) -> &'static str {

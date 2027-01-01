@@ -3974,6 +3974,41 @@ fn the_disk_panel_lists_build_dirs_and_sweeps_only_after_a_confirm() {
 }
 
 #[test]
+fn the_branches_page_lists_unmerged_work_at_desktop_and_phone_width() {
+    for (size, tag) in [([1280.0, 800.0], "desktop"), ([390.0, 844.0], "phone")] {
+        let rig = rig();
+        let project = rig.store.projects().unwrap().into_iter().find(|p| p.has_worktrees()).unwrap();
+        let name = "issue-4640-a-long-branch-name-that-has-to-wrap-on-a-phone";
+        let row = agentbench_server::branches::Entry {
+            project_id: project.id,
+            name: name.into(),
+            state: agentbench_core::branches::OPEN.into(),
+            problem: "merge failed: conflict in src/lib.rs".into(),
+            head: "0123456789abcdef0123456789abcdef01234567".into(),
+            ahead: 3,
+            owned: true,
+            idle: true,
+            dirty: vec!["notes.md".into()],
+            last_commit_at: 1,
+            created_at: 1,
+            ..Default::default()
+        };
+        rig.store.save_branch(&row).unwrap();
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_settings_page("branches");
+        h.run_steps(4);
+        until_label(&mut h, name);
+        shot(&mut h, &format!("settings-branches-{tag}"));
+        let r = h.get_by_label(name).rect();
+        assert!(r.min.x >= 0.0 && r.max.x <= size[0], "branch at {size:?}: {r:?}");
+        let about = h.get_by_label_contains("3 unmerged commits").rect();
+        assert!(about.min.x >= 0.0 && about.max.x <= size[0], "details at {size:?}: {about:?}");
+        assert!(h.query_by_label_contains("merge failed: conflict").is_some());
+    }
+}
+
+#[test]
 fn the_supervisor_header_has_no_level_chip_and_the_panel_no_levels_key() {
     let rig = rig();
     let mut h = harness(rig.url.clone());

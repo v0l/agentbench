@@ -100,6 +100,7 @@ pub enum Reply {
     OpenMessages(SessionId, Vec<agentbench_core::OpenMessage>),
     Search(agentbench_core::SearchResults),
     Disk(agentbench_core::disk::DiskReport),
+    Branches(agentbench_core::branches::BranchReport),
     Done(String),
     ApprovalGone(String),
     Failed(String),
@@ -1120,6 +1121,14 @@ impl Client {
         let req = self.request(Method::GET, "/api/disk", None);
         self.dispatch(req, |res| match res.ok().and_then(|b| serde_json::from_slice(&b).ok()) {
             Some(r) => Reply::Disk(r),
+            None => Reply::Done(String::new()),
+        });
+    }
+
+    pub fn branches(&mut self) {
+        let req = self.request(Method::GET, "/api/branches", None);
+        self.dispatch(req, |res| match res.ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+            Some(r) => Reply::Branches(r),
             None => Reply::Done(String::new()),
         });
     }

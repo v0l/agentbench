@@ -315,9 +315,9 @@ fn reuse_or_clear(main: &Path, branch: &str, path: &Path) -> Result<(), String> 
     if is_dirty(path)? {
         return Err(format!("{} has uncommitted changes", path.display()));
     }
-    if is_merged(main, branch) {
+    if landed(main, branch, None) {
         remove_worktree(main, path, false)?;
-        delete_branch(main, branch)?;
+        drop_branch(main, branch)?;
     }
     Ok(())
 }
@@ -416,10 +416,6 @@ fn leftover_files(dir: &Path, limit: usize) -> Vec<String> {
     out
 }
 
-pub fn delete_branch(main: &Path, branch: &str) -> Result<(), String> {
-    git(main, &["branch", "-d", branch]).map(|_| ())
-}
-
 pub fn drop_branch(main: &Path, branch: &str) -> Result<(), String> {
     git(main, &["branch", "-D", branch]).map(|_| ())
 }
@@ -469,16 +465,99 @@ pub fn merged_into_default(main: &Path, rev: &str, default: &str) -> bool {
 }
 
 fn merged_into_default_uncached(main: &Path, rev: &str, default: &str) -> bool {
-    if git(main, &["merge-base", "--is-ancestor", rev, &format!("refs/heads/{default}")]).is_ok() {
+    let mut tips = vec![format!("refs/heads/{default}")];
+    if let Some(remote) = push_remote(main) {
+        let tracked = format!("refs/remotes/{remote}/{default}");
+        if git(main, &["rev-parse", "--verify", "--quiet", &tracked]).is_ok() {
+            tips.push(tracked);
+        }
+    }
+    tips.iter().any(|t| git(main, &["merge-base", "--is-ancestor", rev, t]).is_ok()) || tips.iter().any(|t| same_work(main, rev, t))
+}
+
+fn same_work(main: &Path, rev: &str, tip: &str) -> bool {
+    let Ok(base) = merge_base(main, tip, rev) else { return false };
+    let plain = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
+    let Ok(files) = git(main, &["diff", "--name-only", "-z", "--no-renames", &base, rev]) else { return false };
+    let Some(file) = files.split('\0').find(|f| !f.is_empty()) else { return false };
+    let range = format!("{tip}..{rev}");
+    let linear = git(main, &["rev-list", "--count", "--merges", &range]).is_ok_and(|n| n.trim() == "0");
+    if linear && git(main, &["cherry", tip, rev]).is_ok_and(|o| !o.trim().is_empty() && o.lines().all(|l| l.starts_with("- "))) {
         return true;
     }
-    push_remote(main).is_some_and(|remote| {
-        git(
-            main,
-            &["merge-base", "--is-ancestor", rev, &format!("refs/remotes/{remote}/{default}")],
-        )
-        .is_ok()
-    })
+    let tree = git(main, &["rev-parse", &format!("{tip}^{{tree}}")]).unwrap_or_default();
+    if !tree.is_empty() && git(main, &["merge-tree", "--write-tree", "--no-messages", tip, rev]).is_ok_and(|t| t.trim() == tree.trim()) {
+        return true;
+    }
+    let whole = patch_ids(main, &[&["diff"], &plain[..], &[&base, rev]].concat());
+    let since = format!("{base}..{tip}");
+    let only = format!(":(literal){file}");
+    let landed = patch_ids(main, &[&["log", "-p", "--full-diff", "--no-merges"], &plain[..], &[&since, "--", &only]].concat());
+    whole.first().is_some_and(|id| landed.contains(id))
+}
+
+fn patch_ids(main: &Path, args: &[&str]) -> Vec<String> {
+    use std::process::Stdio;
+    count_spawn(main, args);
+    let Ok(mut source) = command(main, false).args(args).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+        return Vec::new();
+    };
+    let ids = source.stdout.take().and_then(|out| command(main, false).args(["patch-id", "--stable"]).stdin(out).output().ok());
+    let whole = source.wait().is_ok_and(|s| s.success());
+    ids.filter(|_| whole)
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.split_whitespace().next().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+pub fn resolve(main: &Path, rev: &str) -> Option<String> {
+    if rev.len() >= 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(rev.to_string());
+    }
+    crate::gitfs::branch_sha(main, rev)
+        .or_else(|| git(main, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn landed(main: &Path, rev: &str, configured: Option<&str>) -> bool {
+    let Some(default) = default_branch(main, configured) else { return is_merged(main, rev) };
+    rev == default || resolve(main, rev).is_some_and(|sha| merged_into_default(main, &sha, &default))
+}
+
+pub fn pushed(main: &Path, sha: &str, default: &str) -> bool {
+    push_remote(main).is_none_or(|remote| git(main, &["merge-base", "--is-ancestor", sha, &format!("refs/remotes/{remote}/{default}")]).is_ok())
+}
+
+pub fn refs_under(main: &Path, prefix: &str) -> Result<Vec<(String, String)>, String> {
+    if crate::node_git::remote(main).is_none() {
+        let found = crate::gitfs::refs_under(main, prefix);
+        if !found.is_empty() {
+            return Ok(found.into_iter().collect());
+        }
+        if prefix != "refs/heads/" {
+            return Ok(Vec::new());
+        }
+    }
+    let out = git(main, &["for-each-ref", "--format=%(objectname) %(refname)", prefix])?;
+    Ok(out.lines().filter_map(|l| l.split_once(' ')).filter_map(|(sha, name)| Some((name.strip_prefix(prefix)?.to_string(), sha.to_string()))).collect())
+}
+
+pub fn branches_with(main: &Path, sha: &str) -> Vec<String> {
+    git(main, &["for-each-ref", "--format=%(refname:lstrip=2)", "--contains", sha, "refs/heads/"])
+        .map(|o| o.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+pub fn has_commit(main: &Path, sha: &str) -> bool {
+    git(main, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_ok()
+}
+
+pub fn keep_ref(main: &Path, name: &str, sha: &str) -> Result<(), String> {
+    git(main, &["update-ref", name, sha]).map(|_| ())
+}
+
+pub fn delete_ref(main: &Path, name: &str) -> Result<(), String> {
+    git(main, &["update-ref", "-d", name]).map(|_| ())
 }
 
 pub fn in_origin(main: &Path, rev: &str, default: &str, remote: Option<&str>) -> Option<String> {
@@ -587,22 +666,6 @@ pub fn tracked_and_untracked(path: &Path) -> Result<(Vec<String>, Vec<String>), 
             .insert(path.to_path_buf(), (stamp, found.clone()));
     }
     Ok(found)
-}
-
-pub fn delete_merged_branch(
-    main: &Path,
-    branch: &str,
-    default: Option<&str>,
-) -> Result<(), String> {
-    if delete_branch(main, branch).is_ok() {
-        return Ok(());
-    }
-    match default {
-        Some(d) if d != branch && merged_into_default(main, &format!("refs/heads/{branch}"), d) => {
-            git(main, &["branch", "-D", branch]).map(|_| ())
-        }
-        _ => Err(format!("{branch} is not merged into the default branch")),
-    }
 }
 
 pub fn current_branch(dir: &Path) -> Option<String> {

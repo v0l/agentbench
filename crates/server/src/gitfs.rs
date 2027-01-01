@@ -50,6 +50,33 @@ pub fn ref_sha(common: &Path, name: &str) -> Option<String> {
     })
 }
 
+fn loose_refs(dir: &Path, name: &str, out: &mut std::collections::BTreeMap<String, String>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(part) = e.file_name().into_string() else { continue };
+        let name = if name.is_empty() { part } else { format!("{name}/{part}") };
+        if e.path().is_dir() {
+            loose_refs(&e.path(), &name, out);
+        } else if let Some(sha) = read(&e.path()).filter(|t| is_sha(t)) {
+            out.insert(name, sha);
+        }
+    }
+}
+
+pub fn refs_under(dir: &Path, prefix: &str) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(common) = git_dir(dir).map(|g| common_dir(&g)) else { return out };
+    for l in read(&common.join("packed-refs")).unwrap_or_default().lines() {
+        if let Some((sha, name)) = l.split_once(' ')
+            && let Some(name) = name.strip_prefix(prefix)
+            && is_sha(sha)
+        {
+            out.insert(name.to_string(), sha.to_string());
+        }
+    }
+    loose_refs(&common.join(prefix), "", &mut out);
+    out
+}
+
 pub fn head_sha(dir: &Path) -> Option<String> {
     let gd = git_dir(dir)?;
     let common = common_dir(&gd);

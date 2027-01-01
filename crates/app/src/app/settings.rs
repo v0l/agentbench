@@ -78,6 +78,8 @@ impl App {
             disk: None,
             disk_asked: false,
             disk_polled: 0,
+            branches: None,
+            branches_polled: 0,
             web_search: None,
             web_test: None,
             web_testing: false,
@@ -159,6 +161,7 @@ impl App {
         let scanning = self.font_scan.is_some();
         let main_list = self.agent_models.get("native").cloned();
         let mut autopilot_action: Option<AutopilotAction> = None;
+        let has_branches = self.client.as_ref().is_some_and(|h| h.server_has(h.focus().unwrap_or(0), agentbench_core::API_BRANCHES));
         let mut disk_sweep_now = false;
         let default_level = self.default_level();
         let judge_default = self
@@ -180,6 +183,7 @@ impl App {
                         (Page::Speech, "speech"),
                         (Page::Autopilot, "autopilot"),
                         (Page::Disk, "disk"),
+                        (Page::Branches, "branches"),
                         (Page::Agent, "agent"),
                         (Page::Titles, "titles"),
                     ]
@@ -287,6 +291,8 @@ impl App {
                     speech_devices(ui, &st.speech, st.audio.as_ref(), can_close);
                 } else if st.page == Page::Disk {
                     disk_sweep_now = disk_section(ui, st.disk.as_ref(), &mut st.disk_asked);
+                } else if st.page == Page::Branches {
+                    branches_section(ui, st.branches.as_ref());
                 } else if st.page == Page::Autopilot {
                     autopilot_action = autopilot_section(ui, default_level, judge_default);
                 } else if !can_close && st.place == Where::Remote {
@@ -584,6 +590,14 @@ impl App {
         {
             st.disk_polled = now_ms();
             c.disk();
+        }
+        if st.page == Page::Branches
+            && has_branches
+            && now_ms() - st.branches_polled > 10_000
+            && let Some(c) = &mut self.client
+        {
+            st.branches_polled = now_ms();
+            c.branches();
         }
         if disk_sweep_now
             && let Some(c) = &mut self.client
@@ -1744,6 +1758,41 @@ fn speech_devices(
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+fn branches_section(ui: &mut Ui, report: Option<&agentbench_core::branches::BranchReport>) {
+    let Some(r) = report else {
+        section(ui, "unmerged branches", "every project and node", |ui| hint(ui, "asking the server"));
+        return;
+    };
+    let now = now_ms();
+    let seen = if r.at == 0 { "not scanned yet".to_string() } else { format!("scanned {} ago", agentbench_core::span((now - r.at).max(0))) };
+    section(ui, "unmerged branches", &seen, |ui| {
+        if r.branches.is_empty() {
+            hint(ui, "every branch is merged or dropped");
+        }
+        for b in r.branches.iter().filter(|b| b.idle).chain(r.branches.iter().filter(|b| !b.idle)) {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                Line::new().set(&b.name).size(12.0).show(ui);
+                note(ui, format!("{}, {}", b.project, if b.idle { "nobody is on it" } else { "in progress" }), LEGEND);
+            });
+            hint(ui, &b.line(now));
+        }
+    });
+    if r.worktrees.is_empty() {
+        return;
+    }
+    section(ui, "kept worktrees", "uncommitted work is never deleted", |ui| {
+        for k in &r.worktrees {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                Line::new().set(k.branch.as_deref().unwrap_or(&k.path)).size(12.0).show(ui);
+                note(ui, k.project.clone(), LEGEND);
+            });
+            hint(ui, &k.line(now));
+        }
+    });
 }
 
 fn disk_section(ui: &mut Ui, report: Option<&agentbench_core::disk::DiskReport>, asked: &mut bool) -> bool {
