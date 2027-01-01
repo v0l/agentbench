@@ -53,6 +53,27 @@ fn fake_cargo(full: &str, alone: &str) -> String {
     format!("cargo() {{ case \"$*\" in *--exact*|*' -E '*) {alone};; *) {full}; false;; esac; }}; ")
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gate_run_first_deletes_its_build_dir_when_over_the_cap() {
+    use std::os::fd::AsRawFd;
+    let exe = std::env::current_exe().unwrap();
+    let dir = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
+    let (store, project, repo, tip) = branch_to_merge(dir.path());
+    store.set_setting(crate::disk::MERGE_MAX_GB, "1").unwrap();
+    let target = dir.path().join("demo-merge");
+    std::fs::create_dir(&target).unwrap();
+    let big = std::fs::File::create(target.join("big")).unwrap();
+    assert_eq!(unsafe { libc::posix_fallocate(big.as_raw_fd(), 0, (1 << 30) + 4096) }, 0);
+    drop(big);
+    let merge = Merge { project: &project, main: &repo, main_name: "main", branch: "work", source: "refs/heads/work", tip: &tip };
+    let gate = finished(&store, &merge, "true");
+    assert!(matches!(gate, Gate::Green(_)), "{gate:?}");
+    assert!(!target.join("big").exists());
+    let feed = store.autopilot_log(10).unwrap();
+    assert!(feed.iter().any(|e| e.text.contains("merge gate cap")), "{feed:?}");
+}
+
 #[test]
 fn a_ci_lint_step_that_fails_only_on_the_branch_makes_the_gate_red() {
     let dir = tempfile::tempdir().unwrap();

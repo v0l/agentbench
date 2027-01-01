@@ -1,11 +1,11 @@
 use crate::store::Store;
-use crate::target_dirs::{Ctx, LOW_FREE_PERCENT, owned_issue, resolve};
+use crate::target_dirs::{Ctx, LOW_FREE_PERCENT, is_low, owned_issue, resolve};
 use agent_core::builds::{last_touched, size, used_by};
 use agentbench_core::disk::{
-    DELETE, DiskDir, DiskRemoval, DiskReport, DiskSweep, KEEP, OWNER_HAND, OWNER_ISSUE, OWNER_LINK,
-    OWNER_SHARED, OWNER_TRASH, TRIM, gb_text, idle_text,
+    DELETE, DiskDir, DiskRemoval, DiskReport, DiskSweep, KEEP, OWNER_HAND, OWNER_ISSUE, OWNER_KEPT,
+    OWNER_LINK, OWNER_MERGE, OWNER_SHARED, OWNER_TRASH, TRIM, gb_text, idle_text,
 };
-use agentbench_core::{Id, Project, Session, SessionStatus, Worktree};
+use agentbench_core::{Id, IssueState, Project, Session, SessionStatus, Worktree};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +17,10 @@ pub const HAND_HOURS: &str = "cargo_target_hand_hours";
 pub const ISSUE_HOURS: &str = "cargo_target_issue_hours";
 pub const MAX_GB: &str = "cargo_target_max_gb_per_project";
 pub const AUTO: &str = "cargo_target_auto";
-pub const DEFAULT_IDLE_DAYS: u64 = 3;
+pub const MERGE_MAX_GB: &str = "cargo_target_merge_max_gb";
+pub const DEFAULT_MERGE_MAX_GB: u64 = 100;
+pub const DEFAULT_IDLE_DAYS: u64 = 2;
+const GB: u64 = 1024 * 1024 * 1024;
 pub const DEFAULT_HAND_HOURS: u64 = 24;
 pub const DEFAULT_ISSUE_HOURS: u64 = 6;
 const HOUR_MS: i64 = 3_600_000;
@@ -29,6 +32,7 @@ pub struct Config {
     pub hand_hours: u64,
     pub issue_hours: u64,
     pub max_gb: u64,
+    pub merge_max_gb: u64,
     pub auto: String,
 }
 
@@ -45,7 +49,8 @@ pub fn config(store: &Store) -> Config {
         hand_hours: n(HAND_HOURS, DEFAULT_HAND_HOURS).max(1),
         issue_hours: n(ISSUE_HOURS, DEFAULT_ISSUE_HOURS).max(1),
         max_gb: n(MAX_GB, 0),
-        auto: auto.unwrap_or_else(|| "pressure".into()),
+        merge_max_gb: n(MERGE_MAX_GB, DEFAULT_MERGE_MAX_GB),
+        auto: auto.unwrap_or_else(|| "always".into()),
     }
 }
 
@@ -167,12 +172,11 @@ fn world(store: &Store, ctx: &Ctx) -> World {
     }
 }
 
-fn holder(
-    w: &World,
-    path: &Path,
-    project: Option<&Project>,
-    issue: Option<(Id, &[i64])>,
-) -> Option<String> {
+fn never_deleted(name: &str) -> bool {
+    matches!(name, ".sccache" | "sccache" | "tools") || name.starts_with("ffmpeg-webos-")
+}
+
+fn holder(w: &World, path: &Path, issue: Option<(Id, &[i64])>) -> Option<String> {
     if let Some(pid) = w.holders.user_of(path) {
         return Some(format!("process {pid} uses it"));
     }
@@ -184,6 +188,24 @@ fn holder(
             return Some(format!("session {} is running with it", s.id));
         }
     }
+    if let Some((id, numbers)) = issue
+        && let Some(s) = w.sessions.iter().find(|s| on_issue(s, id, numbers) && running(s))
+    {
+        return Some(format!("session {} is running on the issue", s.id));
+    }
+    None
+}
+
+fn on_issue(s: &Session, id: Id, numbers: &[i64]) -> bool {
+    s.issue_id.is_some_and(|i| i == id || numbers.contains(&i))
+}
+
+fn recent_holder(
+    w: &World,
+    project: Option<&Project>,
+    issue: Option<(Id, &[i64])>,
+    done: bool,
+) -> Option<String> {
     if let Some(p) = project
         && issue.is_none()
         && let Some(s) = w.sessions.iter().find(|s| s.project_id == p.id && running(s))
@@ -191,9 +213,11 @@ fn holder(
         return Some(format!("session {} of the project is running", s.id));
     }
     if let Some((id, numbers)) = issue {
-        let own = |i: Option<Id>| i.is_some_and(|i| i == id || numbers.contains(&i));
-        if let Some(s) =
-            w.sessions.iter().find(|s| own(s.issue_id) && session_open(s, &w.trees, &w.projects))
+        if !done
+            && let Some(s) = w
+                .sessions
+                .iter()
+                .find(|s| on_issue(s, id, numbers) && session_open(s, &w.trees, &w.projects))
         {
             return Some(format!("session {} still on the issue", s.id));
         }
@@ -224,6 +248,9 @@ fn classify(
     if let Some(p) = w.projects.iter().find(|p| p.name == name) {
         return (OWNER_SHARED, Some(p.clone()), None, Vec::new());
     }
+    if let Some(p) = w.projects.iter().find(|p| name.strip_suffix("-merge") == Some(&p.name)) {
+        return (OWNER_MERGE, Some(p.clone()), None, Vec::new());
+    }
     let owner = w
         .projects
         .iter()
@@ -244,6 +271,7 @@ fn describe(owner: &str, project: &str) -> String {
         OWNER_SHARED => "project shared".into(),
         OWNER_ISSUE => format!("{project} issue dir"),
         OWNER_TRASH => "interrupted delete".into(),
+        OWNER_MERGE => format!("{project} merge gate dir"),
         _ => "hand named".into(),
     }
 }
@@ -274,7 +302,8 @@ pub fn plan(store: &Store, ctx: &Ctx, cfg: &Config) -> Vec<Row> {
             rows.push(Row { dir, path });
             continue;
         }
-        if !meta.is_dir() || (name.starts_with('.') && !name.starts_with(TRASH)) {
+        let kept = never_deleted(&name);
+        if !meta.is_dir() || (name.starts_with('.') && !name.starts_with(TRASH) && !kept) {
             continue;
         }
         dir.last_used = last_touched(&path);
@@ -283,7 +312,9 @@ pub fn plan(store: &Store, ctx: &Ctx, cfg: &Config) -> Vec<Row> {
             dir.sized = *at >= dir.last_used && ctx.now - at < SIZE_FRESH_MS;
         }
         let idle_ms = (ctx.now - dir.last_used).max(0);
-        let (owner, project, issue, numbers) = if name.starts_with(TRASH) {
+        let (owner, project, issue, numbers) = if kept {
+            (OWNER_KEPT, None, None, Vec::new())
+        } else if name.starts_with(TRASH) {
             (OWNER_TRASH, None, None, Vec::new())
         } else {
             classify(&w, ctx, store, &name)
@@ -291,16 +322,26 @@ pub fn plan(store: &Store, ctx: &Ctx, cfg: &Config) -> Vec<Row> {
         dir.owner = owner.into();
         dir.project = project.as_ref().map(|p| p.name.clone()).unwrap_or_default();
         dir.issue = issue;
+        let idle_limit = cfg.idle_days as i64 * 24 * HOUR_MS;
         let threshold_ms = match owner {
-            OWNER_SHARED => cfg.idle_days as i64 * 24 * HOUR_MS,
-            OWNER_ISSUE => cfg.issue_hours as i64 * HOUR_MS,
+            OWNER_SHARED | OWNER_MERGE => idle_limit,
+            OWNER_ISSUE => (cfg.issue_hours as i64 * HOUR_MS).min(idle_limit),
             OWNER_TRASH => 0,
-            _ => cfg.hand_hours as i64 * HOUR_MS,
+            _ => (cfg.hand_hours as i64 * HOUR_MS).min(idle_limit),
         };
-        let held = holder(&w, &path, project.as_ref(), issue.map(|i| (i, numbers.as_slice())));
+        let on = issue.map(|i| (i, numbers.as_slice()));
+        let done =
+            issue.is_some_and(|i| store.issue(i).is_ok_and(|x| x.state == IssueState::Done));
+        let recent = idle_ms < idle_limit && owner != OWNER_MERGE;
+        let held = holder(&w, &path, on).or_else(|| {
+            recent.then(|| recent_holder(&w, project.as_ref(), on, done)).flatten()
+        });
         dir.live = held.is_some();
         dir.live_reason = held.clone().unwrap_or_default();
-        if root_owned(&path) {
+        if kept {
+            dir.action = KEEP.into();
+            dir.reason = "cache or toolchain, never deleted".into();
+        } else if root_owned(&path) {
             dir.needs_user = true;
             dir.action = KEEP.into();
             dir.reason = "owned by another user, needs sudo".into();
@@ -325,7 +366,7 @@ pub fn plan(store: &Store, ctx: &Ctx, cfg: &Config) -> Vec<Row> {
             && !dir.live
             && !dir.needs_user
             && cfg.max_gb > 0
-            && dir.bytes > cfg.max_gb * 1024 * 1024 * 1024
+            && dir.bytes > cfg.max_gb * GB
         {
             dir.action = TRIM.into();
             dir.reason = format!(
@@ -335,9 +376,54 @@ pub fn plan(store: &Store, ctx: &Ctx, cfg: &Config) -> Vec<Row> {
                 cfg.idle_days
             );
         }
+        if owner == OWNER_MERGE
+            && dir.action == KEEP
+            && !dir.live
+            && over_merge_cap(cfg, dir.bytes)
+        {
+            dir.reason = format!(
+                "{} over the {} GB merge gate cap, deleted before the next gate run",
+                gb_text(dir.bytes),
+                cfg.merge_max_gb
+            );
+        }
         rows.push(Row { dir, path });
     }
     rows
+}
+
+fn over_merge_cap(cfg: &Config, bytes: u64) -> bool {
+    cfg.merge_max_gb > 0 && bytes > cfg.merge_max_gb.saturating_mul(GB)
+}
+
+pub fn cap_merge_dir(
+    store: &Store,
+    ctx: &Ctx,
+    path: &Path,
+    size_of: &dyn Fn(&Path) -> u64,
+) -> Option<DiskRemoval> {
+    let cfg = config(store);
+    if cfg.merge_max_gb == 0 || !still_safe(ctx, path) {
+        return None;
+    }
+    let bytes = size_of(path);
+    if !over_merge_cap(&cfg, bytes) {
+        return None;
+    }
+    let row = Row {
+        dir: DiskDir {
+            name: path.file_name()?.to_str()?.to_string(),
+            path: path.to_string_lossy().into_owned(),
+            bytes,
+            sized: true,
+            reason: format!("over the {} GB merge gate cap, before a gate run", cfg.merge_max_gb),
+            ..Default::default()
+        },
+        path: path.to_path_buf(),
+    };
+    let mut out = DiskSweep::default();
+    remove_whole(store, ctx, &row, false, false, &mut out);
+    out.removed.pop()
 }
 
 pub fn needs_user_commands(rows: &[Row]) -> Vec<String> {
@@ -412,6 +498,7 @@ fn spawn_remove(path: PathBuf, background: bool) {
 fn still_safe(ctx: &Ctx, path: &Path) -> bool {
     root_ok(&ctx.root)
         && path.parent() == Some(ctx.root.as_path())
+        && !path.file_name().and_then(|n| n.to_str()).is_some_and(never_deleted)
         && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
         && !root_owned(path)
         && used_by(&ctx.proc, path).is_none()
@@ -583,7 +670,7 @@ pub fn sweep(
             for r in rows.iter().filter(|r| r.dir.action == TRIM) {
                 let freed = trim(store, ctx, r, cfg, dry, background, &mut out);
                 out.freed += freed;
-                let limit = cfg.max_gb * 1024 * 1024 * 1024;
+                let limit = cfg.max_gb * GB;
                 let left =
                     r.dir.bytes.max(cached_or_measured(store, &r.path)).saturating_sub(freed);
                 if left > limit {
@@ -608,6 +695,7 @@ pub fn sweep(
                     !r.dir.live
                         && !r.dir.needs_user
                         && r.dir.owner != OWNER_LINK
+                        && r.dir.owner != OWNER_KEPT
                         && ctx.now - r.dir.last_used >= floor
                 })
                 .collect();
@@ -641,6 +729,11 @@ pub fn sweep(
         }
     }
     out
+}
+
+pub fn auto_mode(cfg: &Config, free: Option<(u64, u64)>) -> Mode {
+    let low = free.is_some_and(|(free, total)| is_low(free, total));
+    if cfg.auto == "always" && !low { Mode::Policy } else { Mode::Pressure }
 }
 
 pub fn log_line(r: &DiskRemoval) -> String {
@@ -721,6 +814,108 @@ mod tests {
         &rows.iter().find(|x| x.dir.name == name).unwrap().dir
     }
 
+    fn session(r: &Rig, issue: Option<i64>, status: SessionStatus) {
+        let main = r.store.main_worktree(r.project.id).unwrap();
+        let s = r.store.add_session(main.id, "echo", "w", None, issue).unwrap();
+        r.store.set_status(s.id, status).unwrap();
+    }
+
+    #[test]
+    fn cleanup_runs_by_itself_without_disk_pressure_after_two_days() {
+        let r = rig();
+        let cfg = config(&r.store);
+        assert_eq!((cfg.auto.as_str(), cfg.idle_days), ("always", 2));
+    }
+
+    #[test]
+    fn a_merge_gate_dir_over_the_cap_is_deleted_before_a_run() {
+        let r = rig();
+        let dir = build(&r.root, "demo-merge", 4);
+        let cap = DEFAULT_MERGE_MAX_GB * GB;
+        assert_eq!(cap_merge_dir(&r.store, &ctx(&r, 0), &dir, &|_| cap), None);
+        holding(&r, 7, &dir);
+        assert_eq!(cap_merge_dir(&r.store, &ctx(&r, 0), &dir, &|_| cap + 1), None);
+        std::fs::remove_dir_all(r.proc.join("7")).unwrap();
+        r.store.set_setting(MERGE_MAX_GB, "0").unwrap();
+        assert_eq!(cap_merge_dir(&r.store, &ctx(&r, 0), &dir, &|_| cap + 1), None);
+        r.store.set_setting(MERGE_MAX_GB, "1").unwrap();
+        let gone = cap_merge_dir(&r.store, &ctx(&r, 0), &dir, &|_| GB + 1).unwrap();
+        assert!(gone.reason.contains("merge gate cap"), "{}", gone.reason);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn low_disk_still_takes_the_pressure_order() {
+        let cfg = config(&rig().store);
+        assert_eq!(auto_mode(&cfg, Some((50, 100))), Mode::Policy);
+        assert_eq!(auto_mode(&cfg, None), Mode::Policy);
+        assert_eq!(auto_mode(&cfg, Some((5, 100))), Mode::Pressure);
+        let only = Config { auto: "pressure".into(), ..cfg };
+        assert_eq!(auto_mode(&only, Some((50, 100))), Mode::Pressure);
+    }
+
+    #[test]
+    fn a_merge_gate_dir_has_its_own_owner_and_goes_when_unused() {
+        let r = rig();
+        build(&r.root, "demo-merge", 4);
+        let fresh = plan(&r.store, &ctx(&r, HOUR_MS), &config(&r.store));
+        assert_eq!(action(&fresh, "demo-merge").owner, "merge gate");
+        assert_eq!(action(&fresh, "demo-merge").action, KEEP);
+        let old = plan(&r.store, &ctx(&r, 3 * DAY), &config(&r.store));
+        assert_eq!(action(&old, "demo-merge").action, DELETE);
+    }
+
+    #[test]
+    fn a_done_issue_with_only_idle_sessions_frees_its_dir() {
+        let r = rig();
+        let id = done_issue(&r);
+        session(&r, Some(id), SessionStatus::Idle);
+        build(&r.root, &format!("demo-{id}"), 4);
+        let rows = plan(&r.store, &ctx(&r, 7 * HOUR_MS), &config(&r.store));
+        let row = action(&rows, &format!("demo-{id}"));
+        assert_eq!(row.action, DELETE, "{}", row.reason);
+    }
+
+    #[test]
+    fn any_dir_untouched_for_two_days_that_nothing_uses_goes() {
+        let r = rig();
+        let open = r
+            .store
+            .add_issue(&NewIssue { project_id: r.project.id, title: "o".into(), ..Default::default() })
+            .unwrap()
+            .id;
+        session(&r, Some(open), SessionStatus::Idle);
+        session(&r, None, SessionStatus::Running);
+        let names = ["demo".to_string(), format!("demo-{open}"), "sup-ab".into(), "demo-verify-3".into()];
+        for n in &names {
+            build(&r.root, n, 4);
+        }
+        let rows = plan(&r.store, &ctx(&r, 2 * DAY + HOUR_MS), &config(&r.store));
+        for n in &names {
+            let row = action(&rows, n);
+            assert_eq!(row.action, DELETE, "{n}: {}", row.reason);
+        }
+    }
+
+    #[test]
+    fn caches_and_toolchains_are_never_deleted() {
+        let r = rig();
+        let names = [".sccache", "sccache", "tools", "ffmpeg-webos-7.1"];
+        for n in names {
+            build(&r.root, n, 4);
+        }
+        let rows = plan(&r.store, &ctx(&r, 30 * DAY), &config(&r.store));
+        for n in names {
+            let row = action(&rows, n);
+            assert_eq!(row.action, KEEP, "{n}: {}", row.reason);
+            assert!(row.reason.contains("never deleted"), "{}", row.reason);
+        }
+        for mode in [Mode::Policy, Mode::Pressure] {
+            let out = run(&r, 30 * DAY, mode, false, Some((1, 1000)));
+            assert!(out.removed.is_empty(), "{:?}", out.removed);
+        }
+    }
+
     #[test]
     fn the_policy_keeps_fresh_and_live_dirs_and_marks_the_idle_ones() {
         let r = rig();
@@ -753,7 +948,7 @@ mod tests {
     }
 
     #[test]
-    fn an_issue_dir_with_a_live_session_or_an_unmerged_worktree_is_never_listed_for_deletion() {
+    fn an_issue_dir_is_kept_by_a_running_session_and_for_two_days_by_an_unmerged_worktree() {
         let r = rig();
         let i = r
             .store
@@ -800,12 +995,14 @@ mod tests {
         assert_eq!(row.action, KEEP, "{}", row.reason);
         assert!(row.live);
         r.store.set_status(s.id, SessionStatus::Stopped).unwrap();
-        let rows = plan(&r.store, &ctx(&r, 30 * DAY), &config(&r.store));
+        let rows = plan(&r.store, &ctx(&r, 30 * HOUR_MS), &config(&r.store));
         assert_eq!(
             action(&rows, &format!("demo-{}", i.id)).action,
             KEEP,
             "the branch is not merged"
         );
+        let rows = plan(&r.store, &ctx(&r, 3 * DAY), &config(&r.store));
+        assert_eq!(action(&rows, &format!("demo-{}", i.id)).action, DELETE);
     }
 
     #[test]
