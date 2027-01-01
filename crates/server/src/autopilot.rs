@@ -1716,7 +1716,7 @@ impl Autopilot {
         let probe = self.disk_probe.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let root = ctx.root.clone();
         let free = move || probe(&root);
-        let mode = if cfg.auto == "always" { crate::disk::Mode::Policy } else { crate::disk::Mode::Pressure };
+        let mode = crate::disk::auto_mode(&cfg, free());
         let out = crate::disk::sweep(store, &ctx, &cfg, &free, mode, false, true);
         for r in &out.removed {
             self.log(None, None, &crate::disk::log_line(r));
@@ -7355,7 +7355,7 @@ pub(crate) mod tests {
         let later = now + crate::target_dirs::STALE_MS + 60_000;
         r.ap.tick_at(later);
         assert!(!dir.exists());
-        assert!(feed(&r).iter().any(|l| l.contains("freed 0.0 GB") && l.contains(&dir.to_string_lossy().to_string())), "{:?}", feed(&r));
+        assert!(feed(&r).iter().any(|l| l.contains("0.0 GB") && l.contains(&dir.to_string_lossy().to_string())), "{:?}", feed(&r));
         std::fs::create_dir_all(&dir).unwrap();
         r.ap.tick_at(later + 60_000);
         assert!(dir.exists(), "the sweep runs every ten minutes, not every tick");

@@ -1,5 +1,5 @@
 use crate::store::{Store, TargetDir};
-use agentbench_core::{Id, Issue, IssueSource, IssueState, Project, Session, SessionId, Worktree};
+use agentbench_core::{Id, Issue, IssueSource, IssueState, Project, Session, SessionId, SessionStatus, Worktree};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -247,7 +247,7 @@ pub fn sweep(store: &Store, ctx: &Ctx) -> Vec<Freed> {
             continue;
         };
         let Some(issue) = resolve(store, project.id, number) else { continue };
-        if issue.state != IssueState::Done || sessions.iter().any(|s| s.issue_id == Some(issue.id)) {
+        if issue.state != IssueState::Done || busy(&sessions, issue.id) {
             continue;
         }
         if ctx.now - last_touched(path) < STALE_MS || used_by(&ctx.proc, path).is_some() {
@@ -265,12 +265,16 @@ pub fn sweep(store: &Store, ctx: &Ctx) -> Vec<Freed> {
     out
 }
 
+fn busy(sessions: &[Session], issue: Id) -> bool {
+    sessions.iter().any(|s| s.issue_id == Some(issue) && matches!(s.status, SessionStatus::Running | SessionStatus::Waiting))
+}
+
 pub fn done_names(store: &Store) -> Vec<String> {
     let sessions = store.sessions().unwrap_or_default();
     let projects: Vec<Project> = store.projects().unwrap_or_default().into_iter().filter(|p| p.has_worktrees()).collect();
     let mut out = Vec::new();
     for issue in store.issues().unwrap_or_default() {
-        if issue.state != IssueState::Done || sessions.iter().any(|s| s.issue_id == Some(issue.id)) {
+        if issue.state != IssueState::Done || busy(&sessions, issue.id) {
             continue;
         }
         let Some(project) = projects.iter().find(|p| p.id == issue.project_id) else { continue };
@@ -460,8 +464,12 @@ mod tests {
         let finished_but_open = issue(&s, "open session", IssueState::Done);
         let fresh = issue(&s, "fresh", IssueState::Done);
         let main = s.store.main_worktree(s.project.id).unwrap();
+        let worker = s.store.add_session(main.id, "echo", "w", None, Some(finished_but_open.id)).unwrap();
+        s.store.set_status(worker.id, SessionStatus::Running).unwrap();
+        let idle = issue(&s, "idle session", IssueState::Done);
+        s.store.add_session(main.id, "echo", "w", None, Some(idle.id)).unwrap();
         s.store.add_session(main.id, "echo", "w", None, Some(running.id)).unwrap();
-        s.store.add_session(main.id, "echo", "w", None, Some(finished_but_open.id)).unwrap();
+        let idle_dir = build_dir(&s.root, &format!("demo-{}", idle.id));
         let done_dir = build_dir(&s.root, &format!("demo-{}", done.id));
         let running_dir = build_dir(&s.root, &format!("demo-{}", running.id));
         let open_dir = build_dir(&s.root, &format!("demo-{}", finished_but_open.id));
@@ -473,10 +481,11 @@ mod tests {
         let fresh_dir = build_dir(&s.root, &format!("demo-{}", fresh.id));
 
         let freed = sweep(&s.store, &ctx(&s, STALE_MS + 60_000));
-        assert_eq!(freed.iter().map(|f| f.issue).collect::<Vec<_>>(), vec![Some(done.id), Some(fresh.id)]);
+        assert!(!idle_dir.exists(), "an idle session of a done issue does not keep its dir");
+        assert_eq!(freed.len(), 3, "{freed:?}");
         assert!(!done_dir.exists() && !fresh_dir.exists());
         assert!(running_dir.exists(), "a running worker keeps its dir");
-        assert!(open_dir.exists(), "a session still on the issue keeps its dir");
+        assert!(open_dir.exists(), "a running session on a done issue keeps its dir");
         assert!(shared.exists(), "the shared project dir is never touched");
         assert!(unknown.exists(), "an issue the tracker does not know is left alone");
     }

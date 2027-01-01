@@ -172,6 +172,14 @@ fn start(store: &Store, merge: &Merge, command: &str, ci: crate::ciplan::Plan, b
     std::thread::Builder::new()
         .name("merge-gate".into())
         .spawn(move || {
+            let ctx = crate::target_dirs::Ctx::system(&store);
+            if let Some(r) = crate::disk::cap_merge_dir(&store, &ctx, &target, &agent_core::builds::size) {
+                let text = crate::disk::log_line(&r);
+                tracing::info!("{text}");
+                if let Err(e) = store.log_autopilot(Some(project), None, &text) {
+                    tracing::error!("merge gate: the deleted build dir could not be noted: {e}");
+                }
+            }
             let began = Instant::now();
             tracing::info!("merge gate: `{command}` started for {}, log {}, graphics drivers from CI {drivers:?}", record.tip, log.display());
             let limit = Duration::from_secs(minutes * 60);

@@ -6,6 +6,8 @@ pub const OWNER_ISSUE: &str = "issue";
 pub const OWNER_SHARED: &str = "shared";
 pub const OWNER_HAND: &str = "hand named";
 pub const OWNER_TRASH: &str = "trash";
+pub const OWNER_MERGE: &str = "merge gate";
+pub const OWNER_KEPT: &str = "cache";
 pub const OWNER_LINK: &str = "symlink";
 
 pub const KEEP: &str = "keep";

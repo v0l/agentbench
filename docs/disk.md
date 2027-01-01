@@ -6,12 +6,14 @@ Every directory directly under the build root (`cargo_target_root`, default `/mn
 
 | Owner | What it is | Deleted when |
 |---|---|---|
-| issue | `<project>-<issue>` and `<project>-<issue>-<tail>`, the issue is known to the tracker | untouched for `cargo_target_issue_hours` (default 6) and no open session is on the issue and its worktree branch is merged or gone |
-| shared | a directory named exactly like a project | untouched for `cargo_target_idle_days` (default 3) and no session of the project is running |
+| issue | `<project>-<issue>` and `<project>-<issue>-<tail>`, the issue is known to the tracker | untouched for `cargo_target_issue_hours` (default 6) and, unless the issue is done, no open session is on the issue and its worktree branch is merged or gone |
+| shared | a directory named exactly like a project | untouched for `cargo_target_idle_days` (default 2) and no session of the project is running |
+| merge gate | `<project>-merge` | untouched for `cargo_target_idle_days`, or over `cargo_target_merge_max_gb` (default 100, 0 for no cap) just before a gate run |
 | hand named | anything else, including `<project>-supervisor*` and unknown names | untouched for `cargo_target_hand_hours` (default 24) |
+| cache | `.sccache`, `sccache`, `tools`, `ffmpeg-webos-*` | never |
 | trash | `.trash-*`, left by an interrupted delete | at once |
 
-The 3 day default for shared directories is measured from this machine's own build directories on 8 Dec: the project directories that were still in use had been touched within 2 days of each other, while the stale ones (kids-free-games, route96, irish-crime-tracker, bench-suite, zap-stream-app, llm-router) were 6 to 15 days old. 3 days frees all of them and keeps every directory touched in the last 3 days.
+Every directory untouched for `cargo_target_idle_days` (default 2) is deleted whatever its owner, unless a process uses it or a running session is on it. Open idle sessions and unmerged worktrees keep an issue directory only until then. Once the issue is done, idle sessions do not keep it at all.
 
 Last use is the newest modification time found in the directory and two levels below it, or the `.agentbench-last-used` marker the harness writes when a session is started on an issue directory.
 
@@ -32,7 +34,7 @@ The directory is renamed to `.trash-<time>-<name>` in the same directory, then r
 
 ## Automatic sweep
 
-`cargo_target_auto` is `pressure` (default), `always` or `off`.
+`cargo_target_auto` is `always` (default), `pressure` or `off`. With `always`, a disk under the free space line switches to the pressure order.
 
 - `pressure`: only when free space on the build disk is under `LOW_FREE_PERCENT` (10 percent of that disk). The sweep deletes the largest idle directory first and stops as soon as free space is back above the line plus the size of the largest shared directory, so one rebuild fits. A directory that is not yet past its idle time can be taken in this mode, but a live one never is.
 - `always`: the policy tiers on the autopilot's ten minute sweep.
