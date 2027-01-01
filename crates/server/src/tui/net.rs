@@ -221,6 +221,7 @@ impl Net {
             "message_id": message_id,
             "text": if text.is_empty() { None } else { Some(text) },
             "attachments": [],
+            "keep_attachments": !text.is_empty(),
         });
         let r = self
             .post::<serde_json::Value>(&format!("/api/sessions/{id}/rewind"), Some(&body))

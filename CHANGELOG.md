@@ -6,6 +6,12 @@ All notable changes to Agentbench are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Rewind removes the chosen message and everything after it, and nothing runs. Edit and resend replaces them with your new text and files.
+
+### Fixed
+- `/clear` no longer lets the supervisor quote your earlier messages back to the agent.
+
 ## [0.17.0] - 2026-12-31
 
 Update every worker node together with the primary. The desktop app now needs the FFmpeg and PipeWire libraries on Linux, and automatic pull request reviews need `bubblewrap` and `passt`. Node sessions now use the node's own tools and logins.

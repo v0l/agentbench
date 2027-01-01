@@ -287,6 +287,8 @@ pub(super) struct Rewind {
     text: Option<String>,
     #[serde(default)]
     attachments: Vec<agentbench_core::Upload>,
+    #[serde(default)]
+    keep_attachments: bool,
 }
 
 pub(super) async fn open_messages(
@@ -357,13 +359,15 @@ pub(super) async fn rewind(
 ) -> Reply<serde_json::Value> {
     let session = api.runner.store().session(id).map_err(|e| Failure(StatusCode::NOT_FOUND, e.0))?;
     crate::autopilot::mark_human(api.runner.store(), &session);
-    let rewound = api
-        .runner
-        .rewind(id, req.message_id, req.text.as_deref(), &req.attachments)
-        .map_err(|e| {
-            let status = if e.is_missing() { StatusCode::NOT_FOUND } else { StatusCode::CONFLICT };
-            Failure(status, e.0)
-        })?;
+    let refused = |e: crate::store::StoreError| {
+        let status = if e.is_missing() { StatusCode::NOT_FOUND } else { StatusCode::CONFLICT };
+        Failure(status, e.0)
+    };
+    let mut attachments = req.attachments;
+    if req.keep_attachments {
+        attachments.extend(api.runner.uploads_of(id, req.message_id).map_err(refused)?);
+    }
+    let rewound = api.runner.rewind(id, req.message_id, req.text.as_deref(), &attachments).map_err(refused)?;
     changed(&api);
     Ok(Json(json!({ "rewound": rewound })))
 }

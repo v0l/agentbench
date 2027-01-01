@@ -6388,14 +6388,6 @@ fn the_whole_project_view_renders_tall() {
     }
 }
 
-fn rewound_rig(rig: &Rig) -> agentbench_core::SessionId {
-    let session = rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
-    let first = rig.store.add_message(session.id, &agentbench_core::Entry::user("first, the one kept")).unwrap();
-    rig.store.add_message(session.id, &agentbench_core::Entry::user("a later ask")).unwrap();
-    rig.store.rewind_after(session.id, first.id, "r1").unwrap();
-    session.id
-}
-
 #[test]
 fn the_rewind_action_shows_on_user_messages_at_desktop_and_phone_width() {
     for size in [[1280.0, 800.0], [390.0, 844.0], [412.0, 900.0]] {
@@ -6451,70 +6443,107 @@ fn the_rewind_icons_show_on_the_last_user_message_only_under_touch() {
 }
 
 #[test]
-fn rewinding_asks_then_truncates_the_transcript() {
+fn rewinding_asks_then_removes_the_message_and_all_after_it() {
     let rig = rig();
     let base = rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
-    let session = rig.store.add_session(base.worktree_id, "native", "rewind me", None, None).unwrap();
-    let first = rig.store.add_message(session.id, &agentbench_core::Entry::user("say hello")).unwrap();
-    rig.store.add_message(session.id, &agentbench_core::Entry::Assistant { text: "Hello from the agent.".into() }).unwrap();
-    let mut h = harness(rig.url.clone());
-    until(&mut h, "the overview", |h| h.state().overview().is_some());
-    h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 2);
-    h.run_steps(3);
-    shot(&mut h, "rewind-before");
-    click_label(&mut h, "rewind to here");
-    until(&mut h, "the confirm", |h| h.query_by_label("rewind").is_some());
-    shot(&mut h, "rewind-confirm");
-    h.get_by_label("rewind").click();
-    until(&mut h, "the marker", |_h| {
-        rig.store.messages(session.id, 0).unwrap().iter().any(|m| m.rewound.is_some())
-    });
-    until(&mut h, "the refetched transcript", |h| h.state().transcript_len(session.id) >= 3);
-    h.run_steps(5);
-    shot(&mut h, "rewind-after");
-    let rows = rig.store.messages(session.id, 0).unwrap();
-    assert_eq!(rows.iter().find(|m| m.id == first.id).unwrap().rewound.as_deref(), Some(agentbench_core::REWOUND_HEAD));
-    assert!(rows.iter().any(|m| matches!(&m.entry, agentbench_core::Entry::Notice { text } if text.contains("Rewound"))));
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        let width = size[0] as u32;
+        let session = rig.store.add_session(base.worktree_id, "native", &format!("rewind me {width}"), None, None).unwrap();
+        rig.store.add_message(session.id, &agentbench_core::Entry::user("say hello")).unwrap();
+        rig.store.add_message(session.id, &agentbench_core::Entry::Assistant { text: "Hello from the agent.".into() }).unwrap();
+        let asked = rig.store.add_message(session.id, &agentbench_core::Entry::user("and a second ask")).unwrap();
+        rig.store.add_message(session.id, &agentbench_core::Entry::Assistant { text: "Second answer.".into() }).unwrap();
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_session(session.id, session.project_id);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 4);
+        run_settled(&mut h, 3);
+        shot(&mut h, &format!("rewind-before-{width}"));
+        h.get_all_by_label("rewind to here").last().unwrap().click();
+        until(&mut h, "the confirm", |h| h.query_by_label("rewind").is_some());
+        shot(&mut h, &format!("rewind-confirm-{width}"));
+        assert!(sideways(&h, size).is_empty());
+        h.get_by_label("rewind").click();
+        until(&mut h, "the rewind", |_h| rig.store.message_row(session.id, asked.id).is_err());
+        until_quiet(&mut h, "the shorter transcript", |h| (1..3).contains(&h.state().transcript_len(session.id)));
+        run_settled(&mut h, 5);
+        shot(&mut h, &format!("rewind-after-{width}"));
+        assert!(h.query_by_label_contains("and a second ask").is_none(), "gone at {size:?}");
+        assert!(h.query_by_label_contains("rewound, ").is_none(), "no folded block at {size:?}");
+        assert!(h.state().draft_of(session.id).is_empty(), "a plain rewind leaves the composer empty");
+        assert!(sideways(&h, size).is_empty());
+        assert!(!rig.store.session(session.id).unwrap().status.busy(), "nothing runs");
+    }
 }
 
 #[test]
-fn edit_and_resend_puts_the_message_in_the_composer_and_sending_rewinds() {
+fn edit_and_resend_puts_the_message_in_the_composer_and_sending_replaces_it() {
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        let width = size[0] as u32;
+        let rig = rig();
+        let base = rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
+        let session = rig.store.add_session(base.worktree_id, "native", "edit me", None, None).unwrap();
+        let first = rig.store.add_message(session.id, &agentbench_core::Entry::user("refused ask")).unwrap();
+        rig.store.add_message(session.id, &agentbench_core::Entry::Assistant { text: "I cannot help.".into() }).unwrap();
+        let mut h = harness_at(rig.url.clone(), size);
+        until(&mut h, "the overview", |h| h.state().overview().is_some());
+        h.state_mut().open_session(session.id, session.project_id);
+        until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 2);
+        h.run_steps(3);
+        if width == 390 {
+            h.hover_at(h.get_by_label_contains("refused ask").rect().center());
+            run_settled(&mut h, 4);
+        }
+        click_label(&mut h, "edit and resend");
+        run_settled(&mut h, 4);
+        assert_eq!(h.state().draft_of(session.id), "refused ask");
+        shot(&mut h, &format!("edit-resend-composer-{width}"));
+        h.get_by_label("editing a sent message");
+        assert!(sideways(&h, size).is_empty());
+        h.key_press(egui::Key::Enter);
+        until(&mut h, "the rewind", |_h| rig.store.message_row(session.id, first.id).is_err());
+        let rows = rig.store.messages(session.id, 0).unwrap();
+        assert!(rows.iter().all(|m| m.id > first.id), "{rows:?}");
+    }
+}
+
+#[test]
+fn a_refused_resend_keeps_the_new_text_in_the_composer() {
     let rig = rig();
     let base = rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
     let session = rig.store.add_session(base.worktree_id, "native", "edit me", None, None).unwrap();
     let first = rig.store.add_message(session.id, &agentbench_core::Entry::user("refused ask")).unwrap();
-    rig.store.add_message(session.id, &agentbench_core::Entry::Assistant { text: "I cannot help.".into() }).unwrap();
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
     h.state_mut().open_session(session.id, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 2);
-    h.run_steps(3);
+    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(session.id) >= 1);
+    run_settled(&mut h, 3);
     click_label(&mut h, "edit and resend");
-    assert_eq!(h.state().draft_of(session.id), "refused ask");
-    shot(&mut h, "edit-resend-composer");
+    run_settled(&mut h, 4);
+    rig.store.rewind_from(session.id, first.id).unwrap();
     h.key_press(egui::Key::Enter);
-    until(&mut h, "the rewind", |_h| {
-        rig.store.messages(session.id, 0).unwrap().iter().any(|m| m.rewound.is_some())
-    });
-    let rows = rig.store.messages(session.id, 0).unwrap();
-    assert_eq!(rows.iter().find(|m| m.id == first.id).unwrap().rewound.as_deref(), Some(agentbench_core::REWOUND_HEAD));
+    until(&mut h, "the refusal", |h| h.state().last_error().is_some_and(|e| e.contains("not found")));
+    run_settled(&mut h, 4);
+    assert_eq!(h.state().draft_of(session.id), "refused ask");
+    h.get_by_label("editing a sent message");
+    h.get_by_label("cancel edit").click();
+    until(&mut h, "the cancelled edit", |h| h.state().draft_of(session.id).is_empty());
 }
 
 #[test]
-fn the_collapsed_rewound_block_expands() {
+fn a_rewind_done_by_another_client_drops_the_rows_from_an_open_chat() {
     let rig = rig();
-    let sid = rewound_rig(&rig);
-    let session = rig.store.session(sid).unwrap();
+    let base = rig.store.sessions().unwrap().into_iter().find(|s| s.title == "say hello").unwrap();
+    let session = rig.store.add_session(base.worktree_id, "native", "edit me", None, None).unwrap();
+    rig.store.add_message(session.id, &agentbench_core::Entry::user("kept ask")).unwrap();
+    let gone = rig.store.add_message(session.id, &agentbench_core::Entry::user("gone ask")).unwrap();
     let mut h = harness(rig.url.clone());
     until(&mut h, "the overview", |h| h.state().overview().is_some());
-    h.state_mut().open_session(sid, session.project_id);
-    until_quiet(&mut h, "the transcript", |h| h.state().transcript_len(sid) >= 5);
-    run_settled(&mut h, 4);
-    shot(&mut h, "rewound-collapsed");
-    h.get_by_label_contains("rewound, ").click();
-    h.run_steps(4);
-    shot(&mut h, "rewound-expanded");
+    h.state_mut().open_session(session.id, session.project_id);
+    until(&mut h, "both rows", |h| h.query_by_label_contains("gone ask").is_some());
+    rig.store.rewind_from(session.id, gone.id).unwrap();
+    until(&mut h, "the row to go", |h| h.query_by_label_contains("gone ask").is_none());
+    h.get_by_label_contains("kept ask");
 }
 
 #[test]

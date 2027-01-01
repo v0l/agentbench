@@ -2987,27 +2987,54 @@ async fn rewinding_truncates_the_conversation_and_keeps_the_later_rows() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert_eq!(body["rewound"], 2);
+    assert_eq!(body["rewound"], 3);
     assert!(
         crate::autopilot::user_driven(&store, &store.session(s.id).unwrap()),
         "a rewind is a user driven turn, so no judge request goes out"
     );
+    assert!(!f.api.runner.is_running(s.id));
+    assert_eq!(store.session(s.id).unwrap().history_rev, 1);
+    let (_, rows) = call(&f.app, "GET", &format!("/api/sessions/{}/messages", s.id), None, T).await;
+    assert_eq!(rows, json!([]));
+    assert!(store.messages_since_summary(s.id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn edit_and_resend_of_a_supervisor_chat_row_sends_only_the_new_text_and_its_files() {
+    use crate::agent::native::{Model, Native};
+    use crate::titles::fake::{server, streamed};
+    use base64::Engine;
+    let f = fixture();
+    let pid = project(&f).await;
+    let (url, seen) = server(vec![(200, streamed(json!({"content": "redone"})))]);
+    let store = f.api.runner.store().clone();
+    let tree = store.main_worktree(pid).unwrap();
+    let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+    let runner = Runner::new(store.clone(), vec![Box::new(native)]);
+    let s = store.add_session(tree.id, "native", "t", None, None).unwrap();
+    let first = store.add_message(s.id, &Entry::user("orig-ask")).unwrap();
+    store.add_message(s.id, &Entry::Assistant { text: "reply-to-drop".into() }).unwrap();
+    let file = agentbench_core::Upload {
+        name: "a.txt".into(),
+        mime: "text/plain".into(),
+        data: base64::engine::general_purpose::STANDARD.encode(b"kept"),
+    };
+    runner.rewind(s.id, first.id, Some("changed-ask"), &[file]).unwrap();
+    for _ in agent_core::testing::polls() {
+        if !runner.is_running(s.id) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let rows = store.messages(s.id, 0).unwrap();
-    assert_eq!(rows.len(), 4, "nothing deleted: three plus the notice");
+    assert!(rows.iter().all(|m| m.rewound.is_none() && m.id > first.id), "{rows:?}");
     let shown = agentbench_core::shown(&rows);
-    let texts: Vec<String> = shown.iter().map(|m| m.entry.text().to_string()).collect();
-    assert_eq!(
-        texts,
-        ["one", "two", "done", "Rewound 2 messages to this point. Edits and commands after this point were not undone."],
-        "every row stays visible, the app collapses the rewound ones"
-    );
-    let live: Vec<String> = store
-        .messages_since_summary(s.id)
-        .unwrap()
-        .into_iter()
-        .map(|m| m.entry.text().to_string())
-        .collect();
-    assert_eq!(live, ["one", "Rewound 2 messages to this point. Edits and commands after this point were not undone."]);
+    let mine: Vec<&Entry> = shown.iter().map(|m| &m.entry).filter(|e| matches!(e, Entry::User { .. })).collect();
+    let Entry::User { text, attachments, .. } = mine[0] else { panic!("{mine:?}") };
+    assert_eq!((mine.len(), text.contains("changed-ask"), attachments.len()), (1, true, 1), "{mine:?}");
+    let asked = serde_json::to_string(&*seen.lock().unwrap()).unwrap();
+    assert!(asked.contains("changed-ask"), "{asked}");
+    assert!(!asked.contains("orig-ask") && !asked.contains("reply-to-drop"), "{asked}");
 }
 
 #[tokio::test]
@@ -3084,8 +3111,7 @@ async fn edit_and_resend_replaces_the_message_text_and_the_next_request_keeps_th
         .rewind(s.id, first.id, Some("changed-ask"), &[])
         .unwrap();
     let rows = store.messages(s.id, 0).unwrap();
-    assert_eq!(rows[0].entry.text(), "changed-ask");
-    assert_eq!(rows[0].rewound.as_deref(), Some(agentbench_core::REWOUND_HEAD));
+    assert!(rows.iter().all(|m| m.id > first.id && m.rewound.is_none()), "{rows:?}");
     for _ in agent_core::testing::polls() {
         if !runner.is_running(s.id) {
             break;
@@ -3114,7 +3140,7 @@ async fn edit_and_resend_replaces_the_message_text_and_the_next_request_keeps_th
         .filter_map(|m| m["content"].as_str())
         .collect();
     assert!(
-        texts.iter().all(|t| !t.contains("reply-to-drop")),
+        texts.iter().all(|t| !t.contains("reply-to-drop") && !t.contains("orig-ask")),
         "the rewound reply is not in the request: {texts:?}"
     );
     assert!(messages.iter().any(|m| m["role"] == "system"), "the system prompt leads");

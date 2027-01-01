@@ -110,7 +110,7 @@ pub const VOICE_SETTING: &str = "supervisor_voice";
 
 fn styled_for_voice(prompt: &str, voice: bool, supervisor: bool) -> String {
     if voice && supervisor {
-        format!("{prompt}\n\n[voice mode] {VOICE_STYLE}")
+        format!("{prompt}\n\n{}{VOICE_STYLE}", agentbench_core::notice::VOICE_MARK)
     } else {
         prompt.to_string()
     }
@@ -640,7 +640,7 @@ impl Runner {
             Some((Some(e), _)) => {
                 store.add_message(
                     session.id,
-                    &Entry::Notice { text: format!("/{} expanded from a prompt template", e.name) },
+                    &Entry::Notice { text: format!("/{} {EXPANDED_NOTICE}", e.name) },
                 )?;
                 Some(e.text)
             }
@@ -1424,6 +1424,22 @@ impl Runner {
         Some(dropped)
     }
 
+    pub fn uploads_of(&self, session: SessionId, at: Id) -> Result<Vec<Upload>, StoreError> {
+        use base64::Engine;
+        let row = self.store.message_row(session, at)?;
+        let shown = agentbench_core::shown(std::slice::from_ref(&row));
+        let Some(Entry::User { attachments, .. }) = shown.into_iter().map(|m| m.entry).find(|e| matches!(e, Entry::User { .. })) else {
+            return Ok(Vec::new());
+        };
+        attachments
+            .iter()
+            .map(|a| {
+                let (a, data) = self.store.session_attachment(session, a.id)?;
+                Ok(Upload { name: a.name, mime: a.mime, data: base64::engine::general_purpose::STANDARD.encode(data) })
+            })
+            .collect()
+    }
+
     pub fn rewind(
         &self,
         session_id: SessionId,
@@ -1435,6 +1451,9 @@ impl Runner {
             return Err(StoreError(
                 "the session has a running turn, stop it before rewinding".into(),
             ));
+        }
+        if let Some(why) = self.agents_disabled() {
+            return Err(StoreError(format!("{why}: no agent runs here")));
         }
         let session = self.store.session(session_id)?;
         self.check_session_dir(&session)?;
@@ -1455,68 +1474,75 @@ impl Runner {
         {
             return Err(StoreError("only a user message of this session can be rewound to".into()));
         }
-        let old_text = shown.first().map(|m| m.entry.text().to_string()).unwrap_or_default();
-        let edit = text.is_some_and(|t| !t.trim().is_empty()) || !attachments.is_empty();
-        let body = text.unwrap_or_default().trim().to_string();
-        if edit {
-            let decoded = attachments
-                .iter()
-                .map(|u| {
-                    use base64::Engine;
-                    let data = base64::engine::general_purpose::STANDARD
-                        .decode(u.data.trim())
-                        .map_err(|e| StoreError(format!("{} is not base64: {e}", u.name)))?;
-                    if data.len() > agentbench_core::ATTACHMENT_MAX {
-                        return Err(StoreError(format!(
-                            "{} is over {} MB",
-                            u.name,
-                            agentbench_core::ATTACHMENT_MAX >> 20
-                        )));
-                    }
-                    Ok((u, data))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut kept = Vec::new();
-            for (u, data) in decoded {
-                let name = file_name(&u.name);
-                let mime = Some(u.mime.trim())
-                    .filter(|m| !m.is_empty())
-                    .or_else(|| agentbench_core::mime_for(&name))
-                    .unwrap_or("application/octet-stream");
-                kept.push(self.store.add_attachment(session_id, &name, mime, &data)?);
-            }
-            let entry = match &row.entry {
-                Entry::Wire { messages } => {
-                    let mut messages = messages.clone();
-                    let at = messages
-                        .iter()
-                        .position(|s| matches!(s.said, agentbench_core::Said::Typed { .. }))
-                        .unwrap_or(0);
-                    messages[at].message["content"] = serde_json::json!(body);
-                    messages[at].said = agentbench_core::Said::Typed { attachments: kept, from: Vec::new() };
-                    Entry::Wire { messages }
-                }
-                _ => Entry::User { text: body, attachments: kept, from: Vec::new() },
-            };
-            self.store.update_message(row.id, &entry)?;
+        let body = agentbench_core::notice::typed_text(text.unwrap_or_default());
+        let edit = !body.is_empty() || !attachments.is_empty();
+        decode_uploads(attachments)?;
+        if attachments.is_empty()
+            && let Some((cmd, arg)) = agentbench_core::parse_slash(body)
+        {
+            self.check_command(&session, cmd.name, arg)?;
         }
-        let count = self.store.rewind_after(session_id, row.id, &Runner::rewind_id(row.id))?;
+        let from = self.rewind_start(session_id, row.id)?;
+        let removed = self.store.rewind_from(session_id, from)?;
+        self.store.clear_agent_session(session_id)?;
         self.store.set_title_auto(session_id, true)?;
-        let notice = format!(
-            "Rewound {} message{} to this point{}. Edits and commands after this point were not undone.",
-            count.saturating_sub(1),
-            if count > 2 { "s" } else { "" },
-            if edit { ", with this message edited" } else { "" },
-        );
-        self.store.add_message(session_id, &Entry::Notice { text: notice })?;
-        self.record_rewind(&session, row.id, count.saturating_sub(1), &old_text);
+        self.drop_held(session_id);
+        let typed: Vec<String> = agentbench_core::shown(&removed)
+            .into_iter()
+            .filter_map(|m| match m.entry {
+                Entry::User { text, from, .. } if from.is_empty() => {
+                    Some(agentbench_core::notice::typed_text(&text).to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        self.record_rewind(&session, row.id, removed.len(), typed.first().map_or("", String::as_str));
         if self.is_supervisor(&session) {
-            crate::ledger::rewound(&self.store, session_id, row.created_at);
+            crate::ledger::rewound(&self.store, session_id, row.created_at, &typed);
         }
-        if count > 1 {
-            self.carry_on(&self.store.session(session_id)?)?;
+        tracing::info!(
+            "rewound session {session_id} from message {}: {} rows removed, {}",
+            row.id,
+            removed.len(),
+            if edit { "sending the edited message" } else { "nothing runs" }
+        );
+        self.changed.notify_waiters();
+        if edit {
+            self.send_inner(&self.store.session(session_id)?, body, attachments, false, None, None)?;
         }
-        Ok(count.saturating_sub(1))
+        Ok(removed.len())
+    }
+
+    fn rewind_start(&self, session: SessionId, at: Id) -> Result<Id, StoreError> {
+        let rows = self.store.messages(session, 0)?;
+        let before: Vec<_> = rows.iter().take_while(|m| m.id < at).collect();
+        let conversation = before.iter().any(|m| match &m.entry {
+            Entry::Wire { messages } => messages.iter().any(|s| s.message["role"] != "system"),
+            Entry::User { .. } | Entry::Assistant { .. } | Entry::Summary { .. } => true,
+            _ => false,
+        });
+        if !conversation {
+            return Ok(0);
+        }
+        Ok(match before.last() {
+            Some(m) if matches!(&m.entry, Entry::Notice { text } if text.ends_with(EXPANDED_NOTICE)) => m.id,
+            _ => at,
+        })
+    }
+
+    fn drop_held(&self, session: SessionId) {
+        let _lock = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut held) = self
+            .store
+            .setting(HELD_SETTING)
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str::<Vec<Held>>(&v).ok())
+        else {
+            return;
+        };
+        held.retain(|h| h.session != session);
+        let _ = self.store.set_setting(HELD_SETTING, &serde_json::to_string(&held).unwrap_or_default());
     }
 
     fn record_rewind(&self, session: &Session, at: Id, rewound: usize, old_text: &str) {
@@ -1533,10 +1559,6 @@ impl Runner {
                 &agentbench_core::NewComment { author: Some("agentbench".into()), body: line },
             );
         }
-    }
-
-    fn rewind_id(id: Id) -> String {
-        format!("r{id}")
     }
 
     pub fn answer(
@@ -1717,7 +1739,7 @@ impl Runner {
         if let Some(e) = &expanded {
             self.store.add_message(
                 session.id,
-                &Entry::Notice { text: format!("/{} expanded from a prompt template", e.name) },
+                &Entry::Notice { text: format!("/{} {EXPANDED_NOTICE}", e.name) },
             )?;
         }
         let text = expanded.as_ref().map_or(text, |e| e.text.trim());
@@ -1731,29 +1753,7 @@ impl Runner {
         if self.is_supervisor(session) {
             self.remember_voice(voice);
         }
-        if uploads.len() > agentbench_core::ATTACHMENTS_MAX {
-            return Err(StoreError(format!(
-                "at most {} files go with one message",
-                agentbench_core::ATTACHMENTS_MAX
-            )));
-        }
-        let decoded = uploads
-            .iter()
-            .map(|u| {
-                use base64::Engine;
-                let data = base64::engine::general_purpose::STANDARD
-                    .decode(u.data.trim())
-                    .map_err(|e| StoreError(format!("{} is not base64: {e}", u.name)))?;
-                if data.len() > agentbench_core::ATTACHMENT_MAX {
-                    return Err(StoreError(format!(
-                        "{} is over {} MB",
-                        u.name,
-                        agentbench_core::ATTACHMENT_MAX >> 20
-                    )));
-                }
-                Ok((u, data))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let decoded = decode_uploads(uploads)?;
         if text.is_empty() && decoded.is_empty() {
             return Err(StoreError("nothing to send".into()));
         }
@@ -1866,6 +1866,10 @@ impl Runner {
                 self.store.add_message(session.id, &Entry::Summary { text: String::new() })?;
                 self.store.clear_agent_session(session.id)?;
                 self.store.set_title_auto(session.id, true)?;
+                self.drop_held(session.id);
+                if self.is_supervisor(session) {
+                    crate::ledger::cleared(&self.store, session.id);
+                }
                 note("the agent starts afresh from here; the transcript above is kept".into())
             }
             "model" => {
@@ -2872,6 +2876,27 @@ fn digest_of(all: Vec<Deferred>) -> Message {
 }
 
 /// A name safe to write to disk and show: the last part of what was sent, never empty.
+const EXPANDED_NOTICE: &str = "expanded from a prompt template";
+
+fn decode_uploads(uploads: &[Upload]) -> Result<Vec<(&Upload, Vec<u8>)>, StoreError> {
+    use base64::Engine;
+    if uploads.len() > agentbench_core::ATTACHMENTS_MAX {
+        return Err(StoreError(format!("at most {} files go with one message", agentbench_core::ATTACHMENTS_MAX)));
+    }
+    uploads
+        .iter()
+        .map(|u| {
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(u.data.trim())
+                .map_err(|e| StoreError(format!("{} is not base64: {e}", u.name)))?;
+            if data.len() > agentbench_core::ATTACHMENT_MAX {
+                return Err(StoreError(format!("{} is over {} MB", u.name, agentbench_core::ATTACHMENT_MAX >> 20)));
+            }
+            Ok((u, data))
+        })
+        .collect()
+}
+
 fn file_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
     let clean: String =
@@ -5651,56 +5676,81 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_rewind_resumes_from_the_kept_messages_and_the_prefix_stays() {
+    async fn a_rewind_removes_the_message_runs_nothing_and_the_next_request_never_holds_it() {
         use crate::agent::native::{Model, Native};
         use crate::titles::fake::{server, streamed};
         use agentbench_core::{Said, Sent};
         use serde_json::json;
         let dir = tempfile::tempdir().unwrap();
-        let (url, seen) = server(vec![
-            (200, streamed(json!({"content": "after the rewind"}))),
-            (200, streamed(json!({"content": "next turn"}))),
-        ]);
+        let (url, seen) = server(vec![(200, streamed(json!({"content": "next turn"})))]);
         let store = Store::memory().unwrap();
         let (_, main) = crate::store::testing::project(&store, dir.path().to_str().unwrap());
         let s = store.add_session(main.id, "native", "t", None, None).unwrap();
-        let wire = |message: serde_json::Value| Entry::Wire {
-            messages: vec![Sent { message, said: Said::Plain, media: Vec::new() }],
+        let wire = |message: serde_json::Value, said: Said| Entry::Wire {
+            messages: vec![Sent { message, said, media: Vec::new() }],
         };
-        store.add_message(s.id, &wire(json!({"role": "system", "content": "s"}))).unwrap();
-        let first = store
-            .add_message(
-                s.id,
-                &Entry::Wire {
-                    messages: vec![Sent {
-                        message: json!({"role": "user", "content": "first"}),
-                        said: Said::Typed { attachments: vec![], from: vec![] },
-                        media: Vec::new(),
-                    }],
-                },
-            )
-            .unwrap();
-        store.add_message(s.id, &wire(json!({"role": "assistant", "content": "did it"}))).unwrap();
-        store.add_message(s.id, &wire(json!({"role": "user", "content": "second"}))).unwrap();
+        let typed = || Said::Typed { attachments: vec![], from: vec![] };
+        let say = |role: &str, text: &str, said: Said| {
+            store.add_message(s.id, &wire(json!({"role": role, "content": text}), said)).unwrap().id
+        };
+        say("system", "s", Said::Plain);
+        say("user", "first", typed());
+        say("assistant", "did it", Said::Plain);
+        let second = say("user", "second", typed());
+        say("assistant", "did that", Said::Plain);
         let native = Native::new(Model { url: url.clone(), model: "m".into(), ..Model::default() });
         let runner = Runner::new(store.clone(), vec![Box::new(native)]);
-        runner.rewind(s.id, first.id, None, &[]).unwrap();
+        assert_eq!(runner.rewind(s.id, second, None, &[]).unwrap(), 2);
+        assert!(!runner.is_running(s.id), "a rewind starts no turn");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(seen.lock().unwrap().is_empty(), "nothing was asked of the model");
+        let texts = || -> Vec<String> {
+            agentbench_core::shown(&store.messages(s.id, 0).unwrap()).iter().map(|m| m.entry.text().to_string()).collect()
+        };
+        assert_eq!(texts(), ["system prompt", "first", "did it"]);
+        let again = runner.rewind(s.id, second, None, &[]).unwrap_err();
+        assert!(again.0.contains("not found"), "{}", again.0);
+        runner.send(&store.session(s.id).unwrap(), "third").unwrap();
         wait_idle(&runner, s.id).await;
-        let asked = seen.lock().unwrap().clone();
-        assert!(!asked.is_empty(), "a rewind with removed messages runs the agent again");
-        let messages = asked[0]["messages"].as_array().unwrap();
-        let texts: Vec<String> = messages
-            .iter()
-            .map(|m| m["content"].as_str().unwrap_or_default().to_string())
-            .collect();
-        assert!(texts.iter().any(|t| t.contains("first")), "{texts:?}");
-        assert!(texts.iter().all(|t| !t.contains("second") && !t.contains("did it")), "{texts:?}");
-        assert_eq!(messages[0]["role"], "system");
-        assert_eq!(messages[1]["content"], json!("first"), "the kept message is replayed as it was");
-        let next = store.messages(s.id, 0).unwrap();
-        let head = next.iter().find(|m| m.id == first.id).unwrap();
-        assert_eq!(head.rewound.as_deref(), Some(agentbench_core::REWOUND_HEAD));
-        assert_eq!(next[2].rewound.as_deref(), Some(agentbench_core::REWOUND_OPEN));
+        let asked = seen.lock().unwrap()[0]["messages"].clone();
+        let sent: Vec<&str> = asked.as_array().unwrap().iter().filter_map(|m| m["content"].as_str()).collect();
+        assert_eq!(sent, ["s", "first", "did it", "third"]);
+    }
+
+    #[tokio::test]
+    async fn a_second_rewind_brings_nothing_back_and_the_first_message_leaves_an_empty_chat() {
+        use crate::agent::native::{Model, Native};
+        use crate::titles::fake::{server, streamed};
+        use agentbench_core::{Said, Sent};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let (url, seen) = server(vec![(200, streamed(json!({"content": "ok"})))]);
+        let store = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&store, dir.path().to_str().unwrap());
+        let s = store.add_session(main.id, "native", "t", None, None).unwrap();
+        let say = |message: serde_json::Value, said: Said| {
+            let entry = Entry::Wire { messages: vec![Sent { message, said, media: Vec::new() }] };
+            store.add_message(s.id, &entry).unwrap().id
+        };
+        let typed = || Said::Typed { attachments: vec![], from: vec![] };
+        say(json!({"role": "system", "content": "old system"}), Said::Plain);
+        let first = say(json!({"role": "user", "content": "first-ask"}), typed());
+        say(json!({"role": "assistant", "content": "first-reply"}), Said::Plain);
+        let second = say(json!({"role": "user", "content": "second-ask"}), typed());
+        let native = Native::new(Model { url: url.clone(), model: "m".into(), ..Model::default() });
+        let runner = Runner::new(store.clone(), vec![Box::new(native)]);
+        runner.rewind(s.id, second, None, &[]).unwrap();
+        runner.rewind(s.id, first, None, &[]).unwrap();
+        assert!(store.messages(s.id, 0).unwrap().is_empty());
+        assert!(store.messages_since_summary(s.id).unwrap().is_empty());
+        assert_eq!(store.shown_counts(&[s.id]).unwrap()[&s.id], 0);
+        runner.send(&store.session(s.id).unwrap(), "fresh-ask").unwrap();
+        assert_eq!(wait_idle(&runner, s.id).await.status, SessionStatus::Idle);
+        let asked = serde_json::to_string(&seen.lock().unwrap()[0]["messages"]).unwrap();
+        assert!(asked.contains("fresh-ask"), "{asked}");
+        for gone in ["old system", "first-ask", "first-reply", "second-ask"] {
+            assert!(!asked.contains(gone), "{gone}: {asked}");
+        }
     }
 
     #[tokio::test]
@@ -5793,7 +5843,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_rewind_past_nothing_is_accepted_and_a_rewind_after_a_summary_keeps_the_summary_hidden() {
+    async fn a_rewind_takes_the_summary_made_after_the_message_with_it() {
         use crate::agent::native::{Model, Native};
         use crate::titles::fake::{server, streamed};
         use serde_json::json;
@@ -5807,10 +5857,9 @@ mod tests {
         let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
         let runner = Runner::new(store.clone(), vec![Box::new(native)]);
         let n = runner.rewind(s.id, only.id, None, &[]).unwrap();
-        assert_eq!(n, 1, "the summary after the point is rewound too");
-        let history: Vec<Entry> = store.messages_since_summary(s.id).unwrap().into_iter().map(|m| m.entry).collect();
-        assert_eq!(history[0], Entry::user("only"), "the kept messages are used as they were");
-        assert!(seen.lock().unwrap().is_empty(), "nothing was removed after the point but the summary");
+        assert_eq!(n, 2);
+        assert!(store.messages_since_summary(s.id).unwrap().is_empty());
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -5829,11 +5878,11 @@ mod tests {
         store.add_message(s.id, &Entry::user("later")).unwrap();
         let native = Native::new(Model { url: "http://127.0.0.1:9/v1".into(), model: "m".into(), ..Model::default() });
         let runner = Runner::new(store.clone(), vec![Box::new(native)]);
-        let n = runner.rewind(s.id, first.id, Some("reworded ask"), &[]).unwrap();
-        assert_eq!(n, 2);
+        let n = runner.rewind(s.id, first.id, None, &[]).unwrap();
+        assert_eq!(n, 3);
         let comments = store.comments(issue).unwrap();
         assert!(
-            comments.iter().any(|c| c.body.contains("rewound") && c.body.contains("2 messages") && c.body.contains("refused ask")),
+            comments.iter().any(|c| c.body.contains("rewound") && c.body.contains("3 messages") && c.body.contains("refused ask")),
             "{comments:?}"
         );
         let feed = store.autopilot_log(10).unwrap();

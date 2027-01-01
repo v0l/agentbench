@@ -408,14 +408,25 @@ pub fn worker_resumed(store: &Store, worker: SessionId) {
 
 const RESUMED_OUTCOME: &str = "worker resumed, judge on next turn end";
 
-pub fn rewound(store: &Store, supervisor: SessionId, at: i64) {
-    let stale: Vec<OpenItem> = store
-        .open_items(supervisor)
-        .unwrap_or_default()
+pub fn rewound(store: &Store, supervisor: SessionId, at: i64, typed: &[String]) {
+    let mut removed: Vec<String> = typed.iter().map(|t| clip(if t.is_empty() { "(files)" } else { t })).collect();
+    let mut open = store.open_items(supervisor).unwrap_or_default();
+    open.reverse();
+    let stale: Vec<OpenItem> = open
         .into_iter()
-        .filter(|i| i.delivered_at > at)
+        .filter(|i| {
+            let queued = (i.kind == "user").then(|| removed.iter().position(|t| *t == i.text)).flatten();
+            if let Some(at) = queued {
+                removed.remove(at);
+            }
+            queued.is_some() || i.delivered_at > at
+        })
         .collect();
     close_items(store, &stale, &Closing::new("rewound").outcome(REWOUND_OUTCOME));
+}
+
+pub fn cleared(store: &Store, supervisor: SessionId) {
+    close_where(store, supervisor, &Closing::new("cleared").outcome("the chat was cleared"), |i| i.kind == "user");
 }
 
 const REWOUND_OUTCOME: &str = "the chat was rewound past this item";
@@ -724,9 +735,10 @@ pub fn pending_block(store: &Store, supervisor: SessionId, now: i64) -> String {
     }
     let lines: Vec<String> = old.iter().enumerate().map(|(n, i)| line(n + 1, i, now)).collect();
     format!(
-        "{}\nThese items reached you earlier and are still open, oldest first. Close each with its action before you end the turn.\n{}\n</pending>",
+        "{}\nThese items reached you earlier and are still open, oldest first. Close each with its action before you end the turn.\n{}\n{}",
         agentbench_core::notice::PENDING_OPEN,
-        lines.join("\n")
+        lines.join("\n"),
+        agentbench_core::notice::PENDING_CLOSE
     )
 }
 
@@ -752,7 +764,8 @@ fn todo_key(session: SessionId) -> String {
 
 pub fn pending_todos(store: &Store, session: SessionId) -> Vec<String> {
     let rows = agentbench_core::shown(&store.messages(session, 0).unwrap_or_default());
-    let last = rows.into_iter().rev().find_map(|m| match m.entry {
+    let cleared = |e: &Entry| matches!(e, Entry::Summary { text } if text.is_empty());
+    let last = rows.into_iter().rev().take_while(|m| !cleared(&m.entry)).find_map(|m| match m.entry {
         Entry::Tool { name, input, .. } if matches!(name.as_str(), "todo_write" | "TodoWrite") => Some(input),
         _ => None,
     });

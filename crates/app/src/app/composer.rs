@@ -243,6 +243,26 @@ impl App {
                 self.reply_target.remove(&s.id);
             }
         }
+        if let Some(s) = session
+            && self.rewind_to.contains_key(&s.id)
+        {
+            let mut cancel = false;
+            egui::Frame::NONE.fill(WELL).stroke(Stroke::new(1.0, ETCH)).corner_radius(2).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let min = if agent_ui::key::phone(ui.ctx()) { agent_ui::key::TAP } else { 0.0 };
+                    let x = ui.add(Key::new("cancel").outline(VALUE).min_width(64.0_f32.max(min)));
+                    x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "cancel edit"));
+                    cancel = x.clicked();
+                    let line = Line::new().legend("send replaces from here").size(10.0).tint(TRACE).elided(ui);
+                    line.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "editing a sent message"));
+                });
+            });
+            ui.add_space(4.0);
+            if cancel {
+                self.cancel_edit(s.id);
+            }
+        }
         // While this tile's speech is being listened to or read, the words are written into the
         // draft for it, so typing or sending now would be overwritten or cut the take short.
         let speaking = (self.voice.busy() || self.hearing)

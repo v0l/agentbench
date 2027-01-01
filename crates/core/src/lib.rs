@@ -1288,6 +1288,8 @@ pub struct Session {
     pub stopped_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merging: Option<Merging>,
+    #[serde(default)]
+    pub history_rev: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2393,6 +2395,7 @@ pub fn since_summary(entries: &[Entry]) -> &[Entry] {
 
 pub const REWOUND_OPEN: &str = "open";
 pub const REWOUND_HEAD: &str = "head";
+pub const REWOUND_DONE: &str = "removed that message and everything after it";
 
 pub fn rewound_live(rewound: Option<&str>) -> bool {
     matches!(rewound, None | Some(REWOUND_HEAD))
@@ -3760,7 +3763,8 @@ pub struct CardState {
 
 pub const CTX_BYTES_PER_TOKEN: f64 = 2.1;
 pub const ROW_TEXT_CHARS: usize = 160;
-pub const API_VERSION: u32 = 52;
+pub const API_VERSION: u32 = 53;
+pub const API_REWIND_REMOVES: u32 = 53;
 pub const API_TOOL_MEDIA: u32 = 52;
 pub const API_LIVE_OUTPUT: u32 = 51;
 pub const API_MERGING: u32 = 50;

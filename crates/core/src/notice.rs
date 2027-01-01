@@ -1,4 +1,22 @@
 pub const PENDING_OPEN: &str = "<pending>";
+pub const PENDING_CLOSE: &str = "</pending>";
+pub const VOICE_MARK: &str = "[voice mode] ";
+pub const ATTACHED_MARK: &str = "Attached files, read them from these paths:";
+
+pub fn typed_text(text: &str) -> &str {
+    let mut text = text.trim();
+    if text.starts_with(PENDING_OPEN)
+        && let Some((_, rest)) = text.split_once(PENDING_CLOSE)
+    {
+        text = rest.trim_start();
+    }
+    for mark in [VOICE_MARK, ATTACHED_MARK] {
+        if let Some((kept, _)) = text.split_once(mark) {
+            text = kept.trim_end();
+        }
+    }
+    text
+}
 pub const STILL_OPEN: &str = "You still have ";
 pub const CONTEXT_AT: &str = "context at ";
 pub const RESTART_NOTE: &str = "The server restarted at ";

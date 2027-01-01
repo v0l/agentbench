@@ -313,6 +313,12 @@ impl App {
         self.dirty = true;
     }
 
+    fn forget_rows(&mut self) {
+        self.messages.clear();
+        self.lines_stale = true;
+        self.dirty = true;
+    }
+
     pub fn refetch_after(&self) -> Id {
         let tail = self.messages.iter().rev().nth(3).map(|m| m.id).unwrap_or(0);
         let open = self
@@ -341,7 +347,14 @@ impl App {
                 self.overlay = Overlay::None;
                 self.open(session, messages);
             }
-            Reply::Refreshed(session, messages) => self.merge(session, messages),
+            Reply::Refreshed(session, messages) => {
+                if self.session.as_ref().is_some_and(|s| s.id == session.id && s.history_rev != session.history_rev) {
+                    self.forget_rows();
+                    self.session = Some(session);
+                    return Some(Cmd::Refresh);
+                }
+                self.merge(session, messages)
+            }
             Reply::Created(session) => {
                 self.session = Some(session);
                 self.model = None;
@@ -358,10 +371,10 @@ impl App {
             }
             Reply::Rewound(id, n) => {
                 if self.session.as_ref().is_some_and(|s| s.id == id) {
-                    self.say(
-                        Tone::Info,
-                        format!("rewound {n} message{}; the agent carries on from there", if n == 1 { "" } else { "s" }),
-                    );
+                    tracing::info!("rewound session {id}: {n} rows removed");
+                    self.say(Tone::Info, agentbench_core::REWOUND_DONE.to_string());
+                    self.forget_rows();
+                    return Some(Cmd::Refresh);
                 }
             }
             Reply::Sessions(all) => {
@@ -896,9 +909,17 @@ impl App {
             }
             Overlay::Rewind { rows, at, edit } => match k.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
+                    if edit.is_some() {
+                        self.editor.clear();
+                    }
                     self.overlay = Overlay::None;
                     self.rewind_at = None;
                     None
+                }
+                KeyCode::Char('r') if edit.is_none() => {
+                    let (sid, id) = (self.session.as_ref()?.id, rows.get(*at)?.0);
+                    self.overlay = Overlay::None;
+                    Some(Cmd::Rewind(sid, id, String::new()))
                 }
                 KeyCode::Up | KeyCode::Char('k') if edit.is_none() => {
                     *at = at.saturating_sub(1);
@@ -1235,6 +1256,7 @@ pub mod tests {
             verdict: None,
             node: String::new(),
             node_lost: false,
+            history_rev: 0,
             merging: None,
             no_plan_reads: None,
             parent: None,
@@ -1461,7 +1483,22 @@ pub mod tests {
         a.open(session(SessionStatus::Idle), vec![]);
         a.reply(Reply::Rewound(SessionId(uuid::Uuid::from_u128(7)), 3));
         let flash = a.flash.as_ref().map(|(t, m, _)| (*t, m.clone()));
-        assert!(matches!(flash, Some((Tone::Info, ref m)) if m.contains("rewound 3 messages")), "{flash:?}");
+        assert!(matches!(flash, Some((Tone::Info, ref m)) if m.contains(agentbench_core::REWOUND_DONE)), "{flash:?}");
+    }
+
+    #[test]
+    fn r_in_the_rewind_picker_removes_without_sending_and_the_rows_are_dropped() {
+        let mut a = app();
+        a.open(session(SessionStatus::Idle), vec![msg(1, Entry::user("one")), msg(2, Entry::user("two"))]);
+        a.slash("rewind", "", "/rewind");
+        let got = a.key(press(KeyCode::Char('r')), 10);
+        assert!(matches!(got, Some(Cmd::Rewind(_, _, ref text)) if text.is_empty()), "{got:?}");
+        assert!(a.editor.text().is_empty());
+        let mut rewound = session(SessionStatus::Idle);
+        rewound.history_rev = 1;
+        assert_eq!(a.reply(Reply::Refreshed(rewound, vec![])), Some(Cmd::Refresh));
+        assert!(a.messages.is_empty());
+        assert!(a.refetch_after() <= 0, "the next fetch starts from the beginning");
     }
 
     #[test]

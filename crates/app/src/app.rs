@@ -662,7 +662,7 @@ enum Confirm {
     Issue(Id, String),
     Merge(Id, i64, String),
     Node(Id, String),
-    Rewind(SessionId, Id, String, bool),
+    Rewind(SessionId, Id),
 }
 
 #[derive(Default)]
@@ -689,8 +689,7 @@ struct Transcript {
     place: agent_ui::anchor::Anchor,
     seek: Option<i64>,
     sought: Option<Id>,
-    rewound: Vec<Id>,
-    open_rewound: HashSet<Id>,
+    history_rev: Option<u32>,
     last_you: Option<Id>,
     open: Vec<agentbench_core::OpenMessage>,
     /// How tall each message was when last laid out, so the ones scrolled out of sight are not
@@ -925,7 +924,8 @@ pub struct App {
     detail: Option<Id>,
     /// Put the cursor back in this tile's composer: set when speech lands in its draft.
     refocus: Option<Tile>,
-    rewind_to: Option<(SessionId, Id)>,
+    rewind_to: HashMap<SessionId, Id>,
+    resending: HashMap<SessionId, (Id, String, Vec<agentbench_core::Upload>, egui::Context)>,
     /// How tall each tile's composer was when last drawn, so the transcript leaves it room.
     composer_h: HashMap<Option<Tile>, f32>,
     /// The tile being drawn, so a key pressed in it knows whose draft it works on.
@@ -1193,7 +1193,8 @@ impl App {
             cache_boot: storage.and_then(|s| s.get_string("rows_cache")),
             title_sent: String::new(),
             refocus: None,
-            rewind_to: None,
+            rewind_to: HashMap::new(),
+            resending: HashMap::new(),
             composer_h: HashMap::new(),
             drawing: None,
             speaking_in: None,
@@ -1905,7 +1906,7 @@ impl App {
 
     fn rewindable(&self, session: SessionId) -> Option<Option<&'static str>> {
         let s = self.session_by_id(session)?;
-        if !self.server_has(s.project_id, agentbench_core::API_REWIND) {
+        if !self.server_has(s.project_id, agentbench_core::API_REWIND_REMOVES) {
             return Some(Some("the server is older than this feature"));
         }
         if s.status.busy() {
@@ -1922,12 +1923,6 @@ impl App {
             return Some(Some("this agent carries its own conversation"));
         }
         Some(None)
-    }
-
-    fn rewound_open(&self, session: SessionId, id: Id) -> bool {
-        self.transcripts
-            .get(&session)
-            .is_some_and(|t| t.open_rewound.contains(&id))
     }
 
     /// Read a reply aloud with the connected server's voice, or stop if that reply is being read.
@@ -3679,7 +3674,7 @@ impl App {
                 }
             }
             Reply::Messages(sid, msgs) => {
-                self.drop_gap(sid, &msgs);
+                self.drop_gap(sid);
                 let last = self.transcripts.get(&sid).map_or(0, |t| t.last);
                 let fresh: Vec<Message> = if last > 0 {
                     msgs.iter().filter(|m| m.id > last).cloned().collect()
@@ -3751,19 +3746,15 @@ impl App {
                 self.outbox.withdraw(sid, &queued_ids, &queued);
                 self.restore_queued(sid, &queued);
             }
-            Reply::Rewound(sid, n) => {
-                self.notice = Some((true, format!("rewound {n} message{} to here", if n == 1 { "" } else { "s" })));
-                if let Some(t) = self.transcripts.get_mut(&sid) {
-                    t.rows.clear();
-                    t.messages.clear();
-                    t.last = 0;
-                    t.complete = false;
-                    t.loading = false;
-                    t.older_loading = false;
-                    t.rewound.clear();
-                    t.open_rewound.clear();
-                }
+            Reply::Rewound(sid) => {
+                self.notice = Some((true, agentbench_core::REWOUND_DONE.into()));
+                self.resending.remove(&sid);
+                self.reset_transcript(sid, None);
                 self.fetch_messages(sid);
+            }
+            Reply::RewindRefused(sid, why) => {
+                self.edit_refused(sid);
+                self.notice = Some((false, why));
             }
             Reply::Screen(sid, screen) => {
                 if let Some(t) = self.terminal.as_mut().filter(|t| t.session == sid) {
@@ -3971,7 +3962,20 @@ impl App {
         self.fetch_shown();
     }
 
+    fn reset_transcript(&mut self, sid: SessionId, history_rev: Option<u32>) {
+        if let Some(t) = self.transcripts.get_mut(&sid) {
+            *t = Transcript { history_rev, rebuilds: t.rebuilds + 1, ..Transcript::default() };
+        }
+        self.cache_boot = None;
+    }
+
     fn fetch_messages(&mut self, sid: SessionId) {
+        if let Some(rev) = self.session_by_id(sid).map(|s| s.history_rev)
+            && let Some(old) = self.transcripts.entry(sid).or_default().history_rev.replace(rev)
+            && old != rev
+        {
+            self.reset_transcript(sid, Some(rev));
+        }
         self.seed_from_cache(sid);
         let t = self.transcripts.entry(sid).or_default();
         if t.loading {
@@ -4441,7 +4445,6 @@ impl App {
     }
 
     pub fn open_session(&mut self, sid: SessionId, project: Id) {
-        self.rewind_to = None;
         self.session = Some(sid);
         self.project = Some(project);
         self.opened.insert(project);
@@ -5933,6 +5936,7 @@ mod tests {
             parent: None,
             node: String::new(),
             node_lost: false,
+            history_rev: 0,
             merging: None,
             stopped_by: None,
         };

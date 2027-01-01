@@ -77,7 +77,8 @@ pub enum Reply {
     SendFailed(SessionId, String, String, bool),
     LoadFailed(SessionId, bool, String, bool),
     Interrupted(SessionId, Vec<String>, Vec<String>),
-    Rewound(SessionId, usize),
+    Rewound(SessionId),
+    RewindRefused(SessionId, String),
     Jobs(SessionId, Vec<agentbench_core::Job>),
     Screen(SessionId, agentbench_core::Screen),
     Comments(Id, Vec<Comment>),
@@ -1324,15 +1325,17 @@ impl Client {
         });
     }
 
-    pub fn rewind(&mut self, session: SessionId, message_id: Id, text: Option<&str>) {
+    pub fn rewind(&mut self, session: SessionId, message_id: Id, text: Option<&str>, attachments: &[agentbench_core::Upload]) {
         let body = serde_json::json!({
             "message_id": message_id,
             "text": text.map(str::to_string),
-            "attachments": [],
+            "attachments": attachments,
         });
         let req = self.request(Method::POST, &format!("/api/sessions/{session}/rewind"), Self::json(&body));
-        self.send(req, move |r: serde_json::Value| {
-            Reply::Rewound(session, r["rewound"].as_u64().unwrap_or_default() as usize)
+        self.dispatch(req, move |res| match res {
+            Ok(_) => Reply::Rewound(session),
+            Err(Reply::Offline(why) | Reply::Failed(why)) => Reply::RewindRefused(session, why),
+            Err(other) => other,
         });
     }
 

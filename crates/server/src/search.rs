@@ -123,7 +123,7 @@ mod tests {
             let last = store.add_message(s.id, &Entry::Assistant { text: format!("tail {n}") }).unwrap();
             if n == 2 {
                 store.add_message(s.id, &Entry::Assistant { text: "rewound quokka".into() }).unwrap();
-                store.rewind_after(s.id, last.id, "test").unwrap();
+                store.rewind_from(s.id, last.id + 1).unwrap();
             }
         }
         let total = every_shown_entry(&store);

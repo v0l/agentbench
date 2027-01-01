@@ -662,26 +662,109 @@ fn a_merge_lands_on_the_judge_item_of_that_worker() {
     assert_eq!(only_log(&w).merge, "merged feat into the main branch");
 }
 
+fn chat(w: &World) -> (crate::runner::Runner, Session) {
+    let tree = w.store.worktree(w.boss.worktree_id).unwrap();
+    let s = w.store.add_session(tree.id, "native", "chat", None, None).unwrap();
+    w.store.set_parent(w.worker.id, Some(s.id)).unwrap();
+    let model = crate::agent::native::Model { url: "http://127.0.0.1:9/v1".into(), model: "m".into(), ..Default::default() };
+    let native = crate::agent::native::Native::new(model);
+    (crate::runner::Runner::new(w.store.clone(), vec![Box::new(native)]), s)
+}
+
+fn asked(w: &World, session: agentbench_core::SessionId, text: &str) -> agentbench_core::Id {
+    tick();
+    delivered(&w.store, session, "user", None, text);
+    tick();
+    crate::test_support::wire_user(&w.store, session, text);
+    w.store.messages(session, 0).unwrap().last().unwrap().id
+}
+
+fn pending_later(w: &World, session: agentbench_core::SessionId) -> String {
+    pending_block(&w.store, session, crate::store::now() + LATER)
+}
+
 #[test]
-fn a_rewind_of_the_supervisor_chat_rebuilds_the_open_items() {
+fn a_rewind_of_the_supervisor_chat_closes_the_asks_of_the_removed_messages() {
     let w = world();
-    delivered(&w.store, w.boss.id, "user", None, "first ask");
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    crate::test_support::wire_user(&w.store, w.boss.id, "the message to keep");
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
-    let rows = w.store.messages(w.boss.id, 0).unwrap();
-    let shown = agentbench_core::shown(&rows);
-    let first = shown.iter().find(|m| matches!(&m.entry, Entry::User { .. })).unwrap();
-    let at = first.created_at;
-    rewound(&w.store, w.boss.id, at);
-    let open = w.store.open_items(w.boss.id).unwrap();
-    assert_eq!(open.iter().map(|i| i.kind.as_str()).collect::<Vec<_>>(), ["user"], "{open:?}");
+    let (runner, s) = chat(&w);
+    asked(&w, s.id, "kept ask");
+    let removed = asked(&w, s.id, "removed ask");
+    asked(&w, s.id, "later ask");
+    delivered(&w.store, s.id, "judge", Some(w.worker.id), "judge it");
+    runner.rewind(s.id, removed, None, &[]).unwrap();
+    let open = w.store.open_items(s.id).unwrap();
+    assert_eq!(open.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["kept ask"], "{open:?}");
+    let block = pending_later(&w, s.id);
+    assert!(!block.contains("removed ask") && !block.contains("later ask"), "{block}");
     let log = w.store.log_items(&Default::default()).unwrap().items;
     let judged = log.iter().find(|l| l.kind == "judge").unwrap();
     assert_eq!((judged.action.as_str(), judged.outcome.as_str()), ("rewound", "the chat was rewound past this item"));
-    let asked = log.iter().find(|l| l.kind == "user").unwrap();
-    assert!(asked.open(), "the ask from before the rewind point stays open");
+}
+
+#[test]
+fn clear_closes_the_users_asks_and_keeps_the_worker_items() {
+    let w = world();
+    let (runner, s) = chat(&w);
+    asked(&w, s.id, "an ask typed before clear");
+    delivered(&w.store, s.id, "judge", Some(w.worker.id), "judge it");
+    delivered(&w.store, s.id, "check_in", Some(w.worker.id), "how is it going");
+    child_stopped(&w.store, s.id, w.worker.id, "child is done");
+    runner.send(&s, "/clear").unwrap();
+    let kinds: Vec<String> = w.store.open_items(s.id).unwrap().into_iter().map(|i| i.kind).collect();
+    assert_eq!(kinds, ["judge", "check_in", CHILD], "{kinds:?}");
+    let block = pending_later(&w, s.id);
+    assert!(!block.contains("typed before clear"), "{block}");
+}
+
+#[tokio::test]
+async fn a_reword_of_a_row_that_carried_the_pending_block_sends_only_the_new_text() {
+    let w = world();
+    let (runner, s) = chat(&w);
+    let old = asked(&w, s.id, "old ask");
+    let block = pending_later(&w, s.id);
+    let resent = format!("{block}\n\nnew ask\n\n{}short", agentbench_core::notice::VOICE_MARK);
+    assert!(resent.contains("old ask"), "{resent}");
+    runner.rewind(s.id, old, Some(&resent), &[]).unwrap();
+    let sent = || {
+        let shown = agentbench_core::shown(&w.store.messages(s.id, 0).unwrap());
+        let mine = shown.into_iter().filter(|m| matches!(m.entry, Entry::User { .. }));
+        mine.map(|m| m.entry.text().to_string()).collect::<Vec<_>>()
+    };
+    for _ in agent_core::testing::polls() {
+        if !sent().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    runner.interrupt_by(s.id, crate::runner::StopBy::User);
+    let mine = sent();
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert!(mine[0].contains("new ask") && !mine[0].contains("old ask") && !mine[0].contains("<pending>"), "{mine:?}");
+    let open: Vec<String> = w.store.open_items(s.id).unwrap().into_iter().map(|i| i.text).collect();
+    assert_eq!(open, ["new ask"]);
+}
+
+#[test]
+fn messages_from_before_clear_are_no_longer_open() {
+    let w = world();
+    let (runner, s) = chat(&w);
+    w.store.set_setting(crate::replies::CUTOFF_SETTING, "0").unwrap();
+    asked(&w, s.id, "an open ask");
+    assert_eq!(crate::replies::open_for(&w.store, s.id).len(), 1);
+    runner.send(&s, "/clear").unwrap();
+    assert!(crate::replies::open_for(&w.store, s.id).is_empty());
+}
+
+#[test]
+fn a_todo_list_written_before_clear_is_gone() {
+    let w = world();
+    let (runner, s) = chat(&w);
+    let input = serde_json::json!({"items": [{"text": "the old plan", "status": "pending"}]});
+    let tool = Entry::Tool { call_id: "c".into(), name: "todo_write".into(), input, output: None, error: false, live: None, media: Vec::new() };
+    w.store.add_message(s.id, &tool).unwrap();
+    assert_eq!(pending_todos(&w.store, s.id), ["the old plan"]);
+    runner.send(&s, "/clear").unwrap();
+    assert!(pending_todos(&w.store, s.id).is_empty());
 }
 
 fn stranger(w: &World) -> Session {

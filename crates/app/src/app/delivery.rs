@@ -128,9 +128,9 @@ impl App {
         t.retry_at = Some(Instant::now() + Duration::from_millis(backoff_ms(t.load_failures) as u64));
     }
 
-    pub(super) fn drop_gap(&mut self, sid: SessionId, msgs: &[Message]) {
+    pub(super) fn drop_gap(&mut self, sid: SessionId) {
         let Some(t) = self.transcripts.get_mut(&sid) else { return };
-        if t.cached && msgs.first().is_some_and(|m| m.id > t.last) {
+        if t.cached {
             t.rows.clear();
             t.messages.clear();
             t.last = 0;

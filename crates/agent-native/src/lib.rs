@@ -95,7 +95,7 @@ pub fn with_files(prompt: &str, files: &[Attached]) -> String {
         return prompt.to_string();
     }
     let mut out = prompt.to_string();
-    out.push_str("\n\nAttached files, read them from these paths:\n");
+    out.push_str(&format!("\n\n{}\n", agentbench_core::notice::ATTACHED_MARK));
     for f in files {
         out.push_str(&format!("- {} ({}): {}\n", f.name, f.mime, f.path.display()));
     }

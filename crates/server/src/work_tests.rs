@@ -588,7 +588,7 @@ const EVENTS: &[Event] = &[
     }),
     ("a message is rewound", |s, _, w| {
         let m = s.messages(w, 0).unwrap()[0].id;
-        s.rewind_after(w, m, "x").unwrap();
+        s.rewind_from(w, m + 1).unwrap();
     }),
     ("a message is deleted", |s, _, w| {
         s.db_for_test().execute("DELETE FROM messages WHERE session_id = ?1", [w]).unwrap();

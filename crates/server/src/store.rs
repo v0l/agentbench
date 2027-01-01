@@ -468,6 +468,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("issues", "goal", "TEXT"),
     ("issues", "off_vision", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "released", "INTEGER NOT NULL DEFAULT 0"),
+    ("sessions", "history_rev", "INTEGER NOT NULL DEFAULT 0"),
     ("projects", "tracker", "TEXT NOT NULL DEFAULT 'internal'"),
     ("projects", "github_repo", "TEXT"),
     ("projects", "post_mode", "TEXT NOT NULL DEFAULT 'draft'"),
@@ -538,6 +539,7 @@ const LATE_COLUMNS: &[(&str, &str, &str)] = &[
     ("messages", "reply", "TEXT"),
 ];
 
+const LIVE: &str = "(rewound IS NULL OR rewound = 'head')";
 const TOOL_MEDIA_MB: &str = "tool_media_max_mb";
 const PURGE_MODEL_DRAFTS: &str = r#"
 DELETE FROM outbox WHERE status = 'proposed' AND asked_by = 'agentbench'
@@ -1182,6 +1184,7 @@ fn session_row(row: &Row) -> rusqlite::Result<Session> {
             merging: None,
             released: row.get::<_, i64>("released")? != 0,
             stopped_by: row.get::<_, Option<String>>("stopped_by")?,
+            history_rev: row.get("history_rev")?,
     })
 }
 
@@ -4569,7 +4572,7 @@ impl Store {
         for row_id in [id.div_euclid(agentbench_core::SHOWN_PER_ROW), id] {
             let row = db
                 .query_row(
-                    "SELECT * FROM messages WHERE session_id = ?1 AND id = ?2",
+                    &format!("SELECT * FROM messages WHERE session_id = ?1 AND id = ?2 AND {LIVE}"),
                     params![session_id, row_id],
                     message_row,
                 )
@@ -4584,28 +4587,23 @@ impl Store {
         Err(not_found("message", id))
     }
 
-    pub fn rewind_after(&self, session_id: SessionId, at: Id, _rewind: &str) -> Result<usize> {
+    pub fn rewind_from(&self, session_id: SessionId, from: Id) -> Result<Vec<Message>> {
+        let removed = self.messages(session_id, from.saturating_sub(1))?;
+        if removed.is_empty() {
+            return Ok(removed);
+        }
         let db = self.db();
         db.execute(
-            "UPDATE messages SET rewound = NULL WHERE session_id = ?1 AND rewound IS NOT NULL",
-            params![session_id],
+            "UPDATE messages SET rewound = ?2 WHERE session_id = ?1 AND id >= ?3",
+            params![session_id, agentbench_core::REWOUND_OPEN, from],
         )?;
-        let head = db.execute(
-            "UPDATE messages SET rewound = ?2 WHERE session_id = ?1 AND id = ?3",
-            params![session_id, agentbench_core::REWOUND_HEAD, at],
+        db.execute(
+            "UPDATE sessions SET updated_at = ?1, history_rev = history_rev + 1 WHERE id = ?2",
+            params![now(), session_id],
         )?;
-        let n = db.execute(
-            "UPDATE messages SET rewound = ?2 WHERE session_id = ?1 AND id > ?3 AND rewound IS NULL",
-            params![session_id, agentbench_core::REWOUND_OPEN, at],
-        )?;
-        if head + n > 0 {
-            db.execute(
-                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
-                params![now(), session_id],
-            )?;
-            Store::changed(&db, "message", session_id)?;
-        }
-        Ok(head + n)
+        self.shown_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(&session_id);
+        Store::changed(&db, "message", session_id)?;
+        Ok(removed)
     }
 
     /// Keep a file sent with a message. It goes when the session does.
@@ -4732,15 +4730,24 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<Message>> {
         let db = self.db();
-        let mut stmt = db.prepare(
-            "SELECT * FROM (SELECT * FROM messages WHERE session_id = ?1 AND id > ?2 AND id < ?3 \
-             ORDER BY id DESC LIMIT ?4) ORDER BY id",
-        )?;
+        let mut stmt = db.prepare(&format!(
+            "SELECT * FROM (SELECT * FROM messages WHERE session_id = ?1 AND id > ?2 AND id < ?3 AND {LIVE} \
+             ORDER BY id DESC LIMIT ?4) ORDER BY id"
+        ))?;
         let rows = stmt.query_map(
             params![session_id, after, before.unwrap_or(i64::MAX), limit as i64],
             message_row,
         )?;
         Ok(counted(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+    }
+
+    pub fn cleared_at(&self, session_id: SessionId) -> Result<Id> {
+        let cleared = serde_json::to_string(&Entry::Summary { text: String::new() }).unwrap_or_default();
+        Ok(self.read_db().query_row(
+            &format!("SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id = ?1 AND entry = ?2 AND {LIVE}"),
+            params![session_id, cleared],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn messages_since_summary(&self, session_id: SessionId) -> Result<Vec<Message>> {
@@ -4764,8 +4771,9 @@ impl Store {
 
     pub fn messages(&self, session_id: SessionId, after: Id) -> Result<Vec<Message>> {
         let db = self.read_db();
-        let mut stmt =
-            db.prepare("SELECT * FROM messages WHERE session_id = ?1 AND id > ?2 ORDER BY id")?;
+        let mut stmt = db.prepare(&format!(
+            "SELECT * FROM messages WHERE session_id = ?1 AND id > ?2 AND {LIVE} ORDER BY id"
+        ))?;
         let rows = stmt.query_map(params![session_id, after], message_row)?;
         Ok(counted(rows.collect::<rusqlite::Result<Vec<_>>>()?))
     }
@@ -4803,7 +4811,7 @@ impl Store {
         let mut out = HashMap::new();
         for session in sessions {
             let (rows, last): (i64, Id) = db.query_row(
-                "SELECT count(*), COALESCE(max(id), 0) FROM messages WHERE session_id = ?1",
+                &format!("SELECT count(*), COALESCE(max(id), 0) FROM messages WHERE session_id = ?1 AND {LIVE}"),
                 [session],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
@@ -4812,7 +4820,7 @@ impl Store {
                 Some((r, l, shown)) if r == rows && l == last => shown,
                 Some((r, l, shown)) => {
                     let added: i64 = db.query_row(
-                        "SELECT count(*) FROM messages WHERE session_id = ?1 AND id > ?2",
+                        &format!("SELECT count(*) FROM messages WHERE session_id = ?1 AND id > ?2 AND {LIVE}"),
                         params![session, l],
                         |r| r.get(0),
                     )?;
@@ -4848,23 +4856,23 @@ impl Store {
                      WHEN json_extract(v.value, '$.message.role') = 'tool' THEN 0 \
                      WHEN json_extract(v.value, '$.said.as') IN ('typed', 'diagnostics') THEN 1 \
                      ELSE 0 END), 0) FROM json_each(m.entry, '$.messages') v) \
-                 ELSE 1 END) FROM messages m WHERE m.session_id = ?1 AND m.id > ?2"
+                 ELSE 1 END) FROM messages m WHERE m.session_id = ?1 AND m.id > ?2 AND {LIVE}"
         );
         Ok(db.query_row(&sql, params![session, after], |r| r.get::<_, Option<i64>>(0))?.unwrap_or(0) as usize)
     }
 
     pub fn replied_messages(&self, session_id: SessionId, after: Id) -> Result<Vec<Message>> {
         let db = self.read_db();
-        let mut stmt = db.prepare(
-            "SELECT * FROM messages WHERE session_id = ?1 AND id > ?2 AND reply IS NOT NULL ORDER BY id",
-        )?;
+        let mut stmt = db.prepare(&format!(
+            "SELECT * FROM messages WHERE session_id = ?1 AND id > ?2 AND reply IS NOT NULL AND {LIVE} ORDER BY id"
+        ))?;
         let rows = stmt.query_map(params![session_id, after], message_row)?;
         Ok(counted(rows.collect::<rusqlite::Result<Vec<_>>>()?))
     }
 
     pub fn message_rows(&self, session_id: SessionId, ids: &[Id]) -> Result<Vec<Message>> {
         let db = self.read_db();
-        let mut stmt = db.prepare("SELECT * FROM messages WHERE session_id = ?1 AND id = ?2")?;
+        let mut stmt = db.prepare(&format!("SELECT * FROM messages WHERE session_id = ?1 AND id = ?2 AND {LIVE}"))?;
         let mut out = Vec::new();
         for id in ids {
             if let Some(row) = stmt.query_row(params![session_id, id], message_row).optional()? {
@@ -5540,17 +5548,13 @@ mod tests {
         };
         assert_eq!(history(&s).len(), 4);
 
-        s.rewind_after(sess.id, two.id, "r1").unwrap();
-        assert_eq!(history(&s), vec![Entry::user("first"), Entry::user("second")]);
-        let rows = s.messages(sess.id, 0).unwrap();
-        assert_eq!(rows.len(), 4, "nothing is deleted");
-        assert_eq!(rows[1].rewound.as_deref(), Some(agentbench_core::REWOUND_HEAD));
-        assert!(rows[2].rewound.is_some());
-        assert!(rows[3].rewound.is_some());
-        assert!(rows[0].rewound.is_none());
-
-        let after = s.messages(sess.id, three.id).unwrap();
-        assert!(after.iter().all(|m| m.rewound.is_some()));
+        assert_eq!(s.rewind_from(sess.id, two.id).unwrap().len(), 3);
+        assert_eq!(history(&s), vec![Entry::user("first")]);
+        assert_eq!(s.messages(sess.id, 0).unwrap().len(), 1);
+        assert!(s.messages(sess.id, three.id).unwrap().is_empty());
+        assert!(s.message_row(sess.id, two.id).unwrap_err().is_missing());
+        let next = s.add_message(sess.id, &Entry::user("again")).unwrap();
+        assert!(next.id > three.id, "a removed id is not used twice");
     }
 
     #[test]
@@ -5558,9 +5562,8 @@ mod tests {
         let s = Store::memory().unwrap();
         let (_, main) = project(&s, "/r");
         let sess = s.add_session(main.id, "native", "t", None, None).unwrap();
-        let one = s.add_message(sess.id, &Entry::user("one")).unwrap();
-        let _ = one;
-        s.add_message(sess.id, &Entry::user("two")).unwrap();
+        s.add_message(sess.id, &Entry::user("one")).unwrap();
+        let two = s.add_message(sess.id, &Entry::user("two")).unwrap();
         let three = s.add_message(sess.id, &Entry::user("three")).unwrap();
         let four = s.add_message(sess.id, &Entry::user("four")).unwrap();
         let history = |s: &Store| -> Vec<String> {
@@ -5570,14 +5573,14 @@ mod tests {
                 .map(|m| m.entry.text().to_string())
                 .collect()
         };
-        s.rewind_after(sess.id, four.id, "r1").unwrap();
-        assert_eq!(history(&s), ["one", "two", "three", "four"]);
+        s.rewind_from(sess.id, four.id).unwrap();
+        assert_eq!(history(&s), ["one", "two", "three"]);
         s.add_message(sess.id, &Entry::user("five")).unwrap();
-        s.rewind_after(sess.id, three.id, "r2").unwrap();
-        assert_eq!(history(&s), ["one", "two", "three"], "four is behind r2's head now");
+        s.rewind_from(sess.id, three.id).unwrap();
+        assert_eq!(history(&s), ["one", "two"]);
         s.add_message(sess.id, &Entry::user("again")).unwrap();
-        s.rewind_after(sess.id, one.id, "r3").unwrap();
-        assert_eq!(history(&s), ["one"], "a rewind of an earlier point still works");
+        s.rewind_from(sess.id, two.id).unwrap();
+        assert_eq!(history(&s), ["one"], "a later rewind brings nothing back");
     }
 
     #[test]
@@ -5587,7 +5590,7 @@ mod tests {
         let sess = s.add_session(main.id, "native", "t", None, None).unwrap();
         let two = s.add_message(sess.id, &Entry::user("two")).unwrap();
         s.add_message(sess.id, &Entry::user("three")).unwrap();
-        s.rewind_after(sess.id, two.id, "r1").unwrap();
+        s.rewind_from(sess.id, two.id).unwrap();
         s.add_message(sess.id, &Entry::Summary { text: "fresh start".into() }).unwrap();
         s.add_message(sess.id, &Entry::user("new")).unwrap();
         let rows: Vec<Entry> = s.messages_since_summary(sess.id).unwrap().into_iter().map(|m| m.entry).collect();

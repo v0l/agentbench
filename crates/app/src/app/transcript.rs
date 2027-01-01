@@ -210,13 +210,6 @@ impl App {
         let many: Vec<shared::Question>;
         let files: Vec<File>;
         let seen: Vec<shared::Seen>;
-        let rewound = m.rewound.as_deref();
-        if rewound == Some(agentbench_core::REWOUND_HEAD) {
-            let t = self.transcripts.entry(session).or_default();
-            if !t.rewound.contains(&m.id) {
-                t.rewound.push(m.id);
-            }
-        }
         let item = match &m.entry {
             Entry::User { text, attachments, from } => {
                 files = attachments.iter().map(file).collect();
@@ -331,20 +324,65 @@ impl App {
             }
             (Action::Save, Entry::File { file, .. }) => self.save_file(ui.ctx(), session, file),
             (Action::Copy, Entry::File { file, .. }) => self.copy_file(ui.ctx(), session, file),
-            (Action::Rewind, Entry::User { text, .. }) => {
-                self.confirm = Some(Confirm::Rewind(session, m.id, text.clone(), false));
+            (Action::Rewind, Entry::User { .. }) => {
+                self.confirm = Some(Confirm::Rewind(session, m.id));
             }
-            (Action::Edit, Entry::User { text, .. }) => {
-                self.rewind_to = Some((session, m.id));
-                if self.drawing == Some(Tile::Chat(session)) {
-                    self.draft = text.clone();
-                } else {
-                    self.panes.entry(session).or_default().draft = text.clone();
-                }
+            (Action::Edit, Entry::User { text, attachments, .. }) => {
+                self.reply_target.remove(&session);
+                self.rewind_to.insert(session, m.id);
+                self.set_draft(session, agentbench_core::notice::typed_text(text));
+                self.attach_again(ui.ctx(), session, attachments);
                 self.refocus = Some(Tile::Chat(session));
-                self.notice = Some((true, "editing: sending this rewinds to the message".into()));
             }
             _ => {}
+        }
+    }
+
+    fn set_draft(&mut self, session: SessionId, text: &str) {
+        if self.drawing == Some(Tile::Chat(session)) {
+            self.draft = text.to_string();
+        } else {
+            self.panes.entry(session).or_default().draft = text.to_string();
+        }
+    }
+
+    fn attach_again(&mut self, ctx: &egui::Context, session: SessionId, files: &[agentbench_core::Attachment]) {
+        self.tray.files.clear();
+        let Some(c) = &self.client else { return };
+        for file in files {
+            let (tx, ctx, name) = (self.tray.sender(), ctx.clone(), file.name.clone());
+            c.attachment(session, file.id, move |bytes| match bytes {
+                Some(data) => crate::attach::arrive(tx, ctx, name, data),
+                None => {
+                    let _ = tx.send(crate::attach::Arrived::Failed(format!("could not download {name}")));
+                    ctx.request_repaint();
+                }
+            });
+        }
+    }
+
+    pub(super) fn cancel_edit(&mut self, session: SessionId) {
+        self.rewind_to.remove(&session);
+        self.set_draft(session, "");
+        self.tray.files.clear();
+    }
+
+    pub(super) fn resend_edit(&mut self, ctx: &egui::Context, session: SessionId, at: Id, text: String, files: Vec<agentbench_core::Upload>) {
+        let Some(c) = &mut self.client else { return };
+        c.rewind(session, at, Some(&text), &files);
+        self.rewind_to.remove(&session);
+        self.resending.insert(session, (at, text, files, ctx.clone()));
+    }
+
+    pub(super) fn edit_refused(&mut self, session: SessionId) {
+        use base64::Engine;
+        let Some((at, text, files, ctx)) = self.resending.remove(&session) else { return };
+        self.rewind_to.insert(session, at);
+        self.set_draft(session, &text);
+        for file in files {
+            if let Ok(data) = base64::engine::general_purpose::STANDARD.decode(file.data) {
+                crate::attach::arrive(self.tray.sender(), ctx.clone(), file.name, data);
+            }
         }
     }
 

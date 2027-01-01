@@ -847,9 +847,9 @@ fn overlay_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         Overlay::Rewind { rows: items, at, edit } => {
             let mut rows = vec![line(piece(
                 if edit.is_some() {
-                    "rewind: edit the message, enter sends it again  esc cancel"
+                    "rewind: enter replaces it and removes all after  esc cancel"
                 } else {
-                    "rewind to  ↑↓ move  enter pick  esc close"
+                    "rewind to  enter edit  r remove it and all after  esc"
                 },
                 Style::default().add_modifier(Modifier::BOLD),
             ))];

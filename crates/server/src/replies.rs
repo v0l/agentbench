@@ -60,6 +60,7 @@ pub fn open_for(store: &Store, session: SessionId) -> Vec<Id> {
 
 pub fn open_list(store: &Store, session: SessionId) -> Vec<agentbench_core::OpenMessage> {
     let Some(cut) = cutoff(store) else { return Vec::new() };
+    let cut = cut.max(store.cleared_at(session).unwrap_or_default());
     let shown = agentbench_core::shown(&open_slice(store, session, cut));
     let ids: std::collections::HashSet<Id> = agentbench_core::reply::open_messages(&shown)
         .into_iter()
@@ -278,7 +279,8 @@ mod tests {
                 }
                 6 if n % 97 == 0 && !users.is_empty() => {
                     let at = users[next() % users.len()];
-                    w.store.rewind_after(w.boss, at, "").unwrap();
+                    w.store.rewind_from(w.boss, at).unwrap();
+                    users.retain(|u| *u < at);
                 }
                 _ => {
                     w.store.add_message(w.boss, &Entry::Thinking { text: format!("t{n}") }).unwrap();
