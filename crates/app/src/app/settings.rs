@@ -1774,7 +1774,7 @@ fn branches_section(ui: &mut Ui, report: Option<&agentbench_core::branches::Bran
         for b in r.branches.iter().filter(|b| b.idle).chain(r.branches.iter().filter(|b| !b.idle)) {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                Line::new().set(&b.name).size(12.0).show(ui);
+                note(ui, b.name.clone(), VALUE);
                 note(ui, format!("{}, {}", b.project, if b.idle { "nobody is on it" } else { "in progress" }), LEGEND);
             });
             hint(ui, &b.line(now));
@@ -1787,7 +1787,7 @@ fn branches_section(ui: &mut Ui, report: Option<&agentbench_core::branches::Bran
         for k in &r.worktrees {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                Line::new().set(k.branch.as_deref().unwrap_or(&k.path)).size(12.0).show(ui);
+                note(ui, k.branch.clone().unwrap_or_else(|| k.path.clone()), VALUE);
                 note(ui, k.project.clone(), LEGEND);
             });
             hint(ui, &k.line(now));

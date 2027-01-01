@@ -3998,7 +3998,7 @@ fn the_branches_page_lists_unmerged_work_at_desktop_and_phone_width() {
         until(&mut h, "the overview", |h| h.state().overview().is_some());
         h.state_mut().open_settings_page("branches");
         h.run_steps(4);
-        until_label(&mut h, name);
+        until(&mut h, "the branch report", |h| h.query_by_label_contains("3 unmerged commits").is_some());
         shot(&mut h, &format!("settings-branches-{tag}"));
         let r = h.get_by_label(name).rect();
         assert!(r.min.x >= 0.0 && r.max.x <= size[0], "branch at {size:?}: {r:?}");

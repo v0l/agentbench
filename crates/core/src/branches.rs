@@ -109,7 +109,8 @@ impl BranchRow {
             out.push(self.problem.clone());
         }
         if !self.dirty.is_empty() {
-            out.push(format!("uncommitted in {}: {}", self.worktree, self.dirty.join(", ")));
+            let at = if self.worktree.is_empty() { String::new() } else { format!(" in {}", self.worktree) };
+            out.push(format!("uncommitted{at}: {}", self.dirty.join(", ")));
         }
         out.join("; ")
     }
