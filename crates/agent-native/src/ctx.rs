@@ -35,9 +35,12 @@ pub const STORE: &str = "ctx_store";
 pub struct Basis {
     pub bytes_per_token: f64,
     pub results_per_fill: usize,
+    pub whole_result_bytes: usize,
 }
 
-pub const MEASURED: Basis = Basis { bytes_per_token: agentbench_core::CTX_BYTES_PER_TOKEN, results_per_fill: 326 };
+pub const ROLLING_MIN: usize = 4;
+
+pub const MEASURED: Basis = Basis { bytes_per_token: agentbench_core::CTX_BYTES_PER_TOKEN, results_per_fill: 326, whole_result_bytes: 32_945 };
 
 pub fn exempt(name: &str) -> bool {
     matches!(name, RESULT_SEARCH | RESULT_GET | "todo_write" | "switch_model" | "ask_user" | "request_secret")
@@ -53,9 +56,16 @@ pub fn floor(tool: &str) -> usize {
     2 * frame("r000000", 0, 0, tool).len()
 }
 
+fn fill_bytes(window_tokens: u64, compact_at_pct: u64, basis: &Basis) -> f64 {
+    window_tokens as f64 * compact_at_pct.min(100) as f64 / 100.0 * basis.bytes_per_token
+}
+
 pub fn limit(window_tokens: u64, compact_at_pct: u64, basis: &Basis) -> usize {
-    let fill = window_tokens as f64 * compact_at_pct.min(100) as f64 / 100.0 * basis.bytes_per_token;
-    (fill / basis.results_per_fill.max(1) as f64) as usize
+    ((fill_bytes(window_tokens, compact_at_pct, basis) / ROLLING_MIN as f64) as usize).min(basis.whole_result_bytes)
+}
+
+pub fn snapshot_budget(window_tokens: u64, compact_at_pct: u64, basis: &Basis) -> usize {
+    ((fill_bytes(window_tokens, compact_at_pct, basis) / basis.results_per_fill.max(1) as f64) as usize).max(floor("bash"))
 }
 
 pub fn limit_for(window_tokens: u64, compact_at_pct: u64, basis: &Basis, tool: &str) -> usize {
@@ -463,9 +473,21 @@ mod tests {
     }
 
     #[test]
+    fn a_typical_result_arrives_whole_on_a_200k_window() {
+        for size in [5_959, 9_930, 16_789, 30_046] {
+            let limit = limit_for(200_000, 80, &MEASURED, "bash");
+            assert!(size <= limit, "a {size} byte result is cut at {limit}");
+        }
+    }
+
+    #[test]
     fn the_limit_follows_the_window_and_the_compaction_line() {
-        let a = limit(1_000_000, 80, &MEASURED);
-        let b = limit(128_000, 80, &MEASURED);
+        assert_eq!(limit(1_000_000, 80, &MEASURED), MEASURED.whole_result_bytes);
+        let small = limit(16_000, 80, &MEASURED);
+        assert!(small < MEASURED.whole_result_bytes && small * ROLLING_MIN <= 26_880, "{small}");
+        assert!(limit(8_000, 80, &MEASURED) < small);
+        let a = snapshot_budget(1_000_000, 80, &MEASURED);
+        let b = snapshot_budget(128_000, 80, &MEASURED);
         assert!(a > b * 7 && a < b * 9, "{a} {b}");
         assert_eq!(limit(1_000_000, 0, &MEASURED), 0);
         assert!(limit_for(1_000, 80, &MEASURED, "bash") >= floor("bash"));

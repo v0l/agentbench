@@ -2458,7 +2458,7 @@ impl Agent for Native {
             return Err("the model gave no summary".into());
         }
         let before = crate::fold::size(&raw);
-        let kept = crate::ctx::snapshot(&raw[..upto], crate::ctx::limit_for(window_of(&model, self.patience.probe).await, agentbench_core::DEFAULT_COMPACT_AT, &crate::ctx::MEASURED, "bash"));
+        let kept = crate::ctx::snapshot(&raw[..upto], crate::ctx::snapshot_budget(window_of(&model, self.patience.probe).await, agentbench_core::DEFAULT_COMPACT_AT, &crate::ctx::MEASURED));
         tracing::info!("ctx snapshot before fold: {} bytes from {} messages", kept.len(), upto);
         let text = crate::ctx::with_snapshot(&kept, &text);
         sections.push(crate::fold::Section { text: text.clone(), covers });
@@ -3026,7 +3026,7 @@ impl Agent for Native {
     }
 }
 
-const ROLLING_MIN: usize = 4;
+use super::ctx::ROLLING_MIN;
 
 const CARRY_ON: &str = "Continue where you left off.";
 
@@ -3171,7 +3171,7 @@ async fn roll(
     if text.is_empty() {
         return Err("the model gave no summary".into());
     }
-    let kept = super::ctx::snapshot(&messages[..cut], super::ctx::limit_for(window, agentbench_core::DEFAULT_COMPACT_AT, &super::ctx::MEASURED, "bash"));
+    let kept = super::ctx::snapshot(&messages[..cut], super::ctx::snapshot_budget(window, agentbench_core::DEFAULT_COMPACT_AT, &super::ctx::MEASURED));
     io.emit(Event::Usage(Usage { ctx_resumed_bytes: kept.len() as u64, ..Usage::default() }));
     tracing::info!("ctx snapshot before compaction: {} bytes from {} messages", kept.len(), cut);
     let text = super::ctx::with_snapshot(&kept, &text);
@@ -6168,7 +6168,7 @@ mod tests {
     #[tokio::test]
     async fn a_result_over_the_derived_limit_is_stored_and_the_model_gets_a_short_stub() {
         let dir = tempfile::tempdir().unwrap();
-        let limit = crate::ctx::limit_for(agentbench_core::DEFAULT_CONTEXT, agentbench_core::DEFAULT_COMPACT_AT, &crate::ctx::MEASURED, "bash");
+        let limit = crate::ctx::limit_for(agentbench_core::DEFAULT_CONTEXT, 3, &crate::ctx::MEASURED, "bash");
         let lines = limit / 8 + 50;
         let command = format!("seq 1 {lines} | sed 's/^/row /'; echo needle_end");
         let (url, asked) = stub(vec![
@@ -6176,7 +6176,7 @@ mod tests {
             vec![call("c2", "bash", json!({"command": "echo small"}))],
             vec![say("done")],
         ]);
-        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let native = Native::new(Model { url, model: "m".into(), compact_at: 3, ..Model::default() });
         let keeper = Arc::new(Keeper(Default::default()));
         let io = TestIo::new(keeper.clone());
         run(&native, dir.path(), "go", &io).await.unwrap();
