@@ -4479,18 +4479,25 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn leak_a_held_verdict_closes_the_session_but_not_the_branch() {
+    async fn leak_a_held_verdict_keeps_its_branch_tracked_until_it_is_dropped() {
         let r = rig(DONE);
         let (issue, sid) = worked_on(&r).await;
         let branch = branch_of(&r, sid);
         set_level(&r.store, r.project, Some(Automation::Ship));
         auto_close(&r);
         boss_call(&r, "judge_session", serde_json::json!({"id": sid.to_string(), "verdict": "concluded_pass", "reason": "hold it", "no_ship": true}));
-        ticked_until(&r, || r.store.session(sid).is_err()).await;
+        ticked_until(&r, || r.store.issue(issue).unwrap().state == IssueState::Review).await;
+        r.ap.tick();
+        assert!(r.store.session(sid).is_ok(), "held work stays open");
+        assert!(done_error(&r, issue).contains(&branch));
+        boss_call(&r, "close_session", serde_json::json!({"id": sid.to_string()}));
         assert!(done_error(&r, issue).contains(&branch));
         assert!(said_on(&r, issue).contains("concluded_pass, held"), "{}", said_on(&r, issue));
         let rows = unmerged(&r);
         assert!(rows.contains(&branch) && rows.contains("concluded_pass, held"), "{rows}");
+        boss_call(&r, "drop_branch", serde_json::json!({"project": r.project, "branch": branch, "reason": "the user chose another"}));
+        r.store.update_issue(issue, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
+        assert!(!unmerged(&r).contains(&branch));
     }
 
     #[tokio::test]
@@ -6828,6 +6835,10 @@ pub(crate) mod tests {
             }
             assert!(r.store.session(sid).is_ok(), "{case}: the user still has to see it");
             assert!(Path::new(&tree.path).exists(), "{case}");
+            if commit {
+                assert!(done_error(&r, a).contains("unmerged work"), "{case}");
+                crate::git::merge_branch(&r.repo, tree.branch.as_deref().unwrap()).unwrap();
+            }
             r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
             for _ in 0..4 {
                 r.ap.tick();
@@ -6843,10 +6854,8 @@ pub(crate) mod tests {
                 let case = format!("{verdict} no_ship={no_ship} tracked={tracked} dirty={dirty}");
                 let (r, a, sid, tree) = judged_held(verdict, no_ship, tracked, dirty, false).await;
                 if no_ship {
-                    r.store.update_issue(a, &IssuePatch { state: Some(IssueState::Done), ..Default::default() }).unwrap();
-                    for _ in 0..3 {
-                        r.ap.tick();
-                    }
+                    assert!(done_error(&r, a).contains("unmerged work"), "{case}");
+                    boss_call(&r, "close_session", serde_json::json!({"id": sid.to_string()}));
                 }
                 let branch = tree.branch.clone().unwrap();
                 assert!(r.store.session(sid).is_err(), "{case}: closed");
@@ -6855,7 +6864,8 @@ pub(crate) mod tests {
                 assert!(found.success(), "{case}: branch kept");
                 assert_eq!(Path::new(&tree.path).exists(), dirty, "{case}: only a dirty tree stays");
                 assert!(!r.repo.join("feature.txt").exists(), "{case}: not merged");
-                let named = r.store.comments(a).unwrap().iter().filter(|c| c.body.contains("closed session") && c.body.contains(&branch)).count();
+                let said = if no_ship { "The session of branch" } else { "closed session" };
+                let named = r.store.comments(a).unwrap().iter().filter(|c| c.body.contains(said) && c.body.contains(&branch)).count();
                 assert_eq!(named, 1, "{case}: the kept branch is named once");
             }
         }
