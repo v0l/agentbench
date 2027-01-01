@@ -63,7 +63,8 @@ impl Rig {
 #[test]
 fn work_that_landed_by_merge_rebase_or_squash_counts_as_merged() {
     let r = rig();
-    let land: [(&str, &dyn Fn(&str)); 4] = [
+    type Landing<'a> = (&'a str, &'a dyn Fn(&str));
+    let land: [Landing; 4] = [
         ("merge", &|b| drop(sh(&r.main, &["merge", "-q", "--no-ff", "--no-edit", b]))),
         ("rebase", &|b| drop(sh(&r.main, &["cherry-pick", &format!("main..{b}")]))),
         ("squash", &|b| {
