@@ -890,8 +890,7 @@ mod tests {
 
     #[test]
     fn a_failed_fresh_read_clears_fresh_pending() {
-        let mut tray = Tray::default();
-        tray.fresh_pending = 1;
+        let mut tray = Tray { fresh_pending: 1, ..Default::default() };
         tray.clear_fresh_pending();
         assert_eq!(tray.fresh_pending, 0);
     }
