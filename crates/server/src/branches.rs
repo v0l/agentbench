@@ -392,10 +392,23 @@ pub fn after_close(store: &Store, tree: &Worktree, left: Option<&str>) -> Closed
         e = Entry { issue_id: e.issue_id, session: e.session, owned: e.owned, path: e.path, ..fresh(store, tree.project_id, name) };
     }
     let unlanded = repo.open_tips(store, &e);
-    if unlanded.is_empty() && left.is_none() {
+    if tree.node != 0 && unlanded.is_empty() && left.is_none() && tree.head.as_deref() == Some(e.head.as_str()) && git::has_commit(&repo.main, &e.head) && !repo.heads.get(name).is_some_and(|tip| tip != &e.head) {
         let mut out = Closed::default();
-        if repo.heads.contains_key(name) {
-            match git::drop_branch(&repo.main, name) {
+        if repo.heads.contains_key(name) && repo.heads[name] == e.head {
+            match git::drop_branch_at(&repo.main, name, &e.head) {
+                Ok(()) => out.deleted = true,
+                Err(why) => out.kept = Some(format!("{name}: {why}")),
+            }
+        }
+        repo.forget_copies(name);
+        let waits = e.unpushed && !git::pushed(&repo.main, &e.head, &repo.default);
+        if waits { save(store, &e) } else { settle(store, e, MERGED, &format!("in {}", repo.default)) }
+        return out;
+    }
+    if unlanded.is_empty() && left.is_none() && tree.node == 0 {
+        let mut out = Closed::default();
+        if let Some(tip) = repo.heads.get(name).filter(|tip| git::has_commit(&repo.main, tip)) {
+            match git::drop_branch_at(&repo.main, name, tip) {
                 Ok(()) => out.deleted = true,
                 Err(why) => out.kept = Some(format!("{name}: {why}")),
             }
@@ -483,6 +496,9 @@ pub fn unmerged_of(store: &Store, issue: Id) -> Vec<String> {
     if rows.is_empty() {
         return Vec::new();
     }
+    if rows.iter().any(|e| Repo::of(store, e.project_id).is_err()) {
+        return vec!["its repo cannot be opened".to_string()];
+    }
     let trees = store.worktrees(None).unwrap_or_default();
     let mut out = Vec::new();
     for e in rows {
@@ -546,9 +562,9 @@ pub fn drop_branch(store: &Store, project: Id, name: &str, reason: &str, by: &st
     for tip in &pins {
         git::keep_ref(&repo.main, &format!("{DROPPED_REFS}{tip}"), tip)?;
     }
-    if let Some(tip) = repo.heads.get(name) {
+    if let Some(tip) = repo.heads.get(name).filter(|tip| git::has_commit(&repo.main, tip)) {
         e.head = tip.clone();
-        git::drop_branch(&repo.main, name)?;
+        git::drop_branch_at(&repo.main, name, tip)?;
     } else if let Some(tip) = pins.first() {
         e.head = tip.clone();
     }
@@ -576,6 +592,7 @@ struct Clone {
     node: Id,
     main: PathBuf,
     heads: BTreeMap<String, String>,
+    uncopied: BTreeSet<String>,
 }
 
 fn clones(repo: &mut Repo, s: &Scan) -> Vec<Clone> {
@@ -591,6 +608,7 @@ fn clones(repo: &mut Repo, s: &Scan) -> Vec<Clone> {
             }
         };
         let heads: BTreeMap<String, String> = heads.into_iter().collect();
+        let mut uncopied = BTreeSet::new();
         for (name, sha) in heads.iter().filter(|(n, _)| **n != repo.default) {
             let here = kept_ref(*node, name);
             let key = format!("{node}/{name}");
@@ -615,10 +633,13 @@ fn clones(repo: &mut Repo, s: &Scan) -> Vec<Clone> {
                 Ok(()) => {
                     repo.kept.insert(key, sha.clone());
                 }
-                Err(why) => tracing::error!("branch scan: {name} could not be copied from node {node}: {why}"),
+                Err(why) => {
+                    tracing::error!("branch scan: {name} could not be copied from node {node}: {why}");
+                    uncopied.insert(sha.clone());
+                }
             }
         }
-        out.push(Clone { node: *node, main, heads });
+        out.push(Clone { node: *node, main, heads, uncopied });
     }
     out
 }
@@ -667,14 +688,20 @@ fn look(store: &Store, s: &Scan, repo: &Repo, clones: &[Clone], trees: &[Worktre
     let here = trees.iter().any(|t| t.main && t.branch.as_deref() == Some(name));
     let tips = repo.tips(name);
     let unlanded = repo.unlanded(store, name);
+    let node_heads: Vec<(Id, &String)> = clones.iter().filter_map(|c| c.heads.get(name).map(|sha| (c.node, sha))).collect();
+    let uncopied = |sha: &str| clones.iter().any(|c| c.uncopied.contains(sha));
     if known.is_none() && unlanded.is_empty() && issue_in_name(store, repo.project.id, name).is_none() {
         return false;
     }
     let mut e = known.clone().unwrap_or_else(|| fresh(store, repo.project.id, name));
     let dirty = tree.map(|t| dirty_of(Path::new(&t.path))).unwrap_or_default();
     if e.state != OPEN {
-        if dirty.is_empty() && unlanded.iter().all(|t| *t == e.head || repo.dropped.contains(t)) {
-            return s.remove && e.owned && !here && tree.is_none() && delete(repo, clones, name);
+        if dirty.is_empty() && unlanded.iter().all(|t| *t == e.head || repo.dropped.contains(t)) && node_heads.iter().all(|(_, sha)| **sha == e.head && !uncopied(sha)) {
+            let judged: BTreeSet<String> = std::iter::once(e.head.clone()).collect();
+            if !s.remove {
+                return false;
+            }
+            return s.remove && e.owned && !here && tree.is_none() && delete(repo, clones, name, &judged);
         }
         e = Entry { issue_id: e.issue_id, session: e.session, owned: e.owned, ..fresh(store, repo.project.id, name) };
     }
@@ -693,13 +720,22 @@ fn look(store: &Store, s: &Scan, repo: &Repo, clones: &[Clone], trees: &[Worktre
         e.unpushed = false;
         e.problem.clear();
     }
+    if node_heads.iter().any(|(_, sha)| !tips.contains(*sha) || uncopied(sha)) {
+        let sha = node_heads.first().map(|(_, s)| (*s).clone()).unwrap_or_default();
+        e.head = sha.clone();
+        e.problem = format!("the node head {} of {name} was not copied to the primary, so it is not known to be merged", short(&sha));
+        if known.as_ref() != Some(&e) {
+            save(store, &e);
+        }
+        return false;
+    }
     if unlanded.is_empty() && tree.is_none() && !here && !e.unpushed {
         let owned = e.owned;
         if e.head.is_empty() || !tips.contains(&e.head) {
             e.head = tips.first().cloned().unwrap_or_default();
         }
         settle(store, e, MERGED, &format!("in {}", repo.default));
-        return s.remove && owned && delete(repo, clones, name);
+        return s.remove && owned && delete(repo, clones, name, &tips);
     }
     match unlanded.first() {
         Some(tip) => repo.measure(&mut e, tip),
@@ -769,16 +805,21 @@ fn vanished(store: &Store, s: &Scan, repo: &Repo, mut e: Entry, known: Option<&E
     }
 }
 
-fn delete(repo: &Repo, clones: &[Clone], name: &str) -> bool {
+fn delete(repo: &Repo, clones: &[Clone], name: &str, judged: &BTreeSet<String>) -> bool {
     let mut gone = false;
-    if repo.heads.contains_key(name) {
-        match git::drop_branch(&repo.main, name) {
-            Ok(()) => gone = true,
-            Err(why) => tracing::warn!("merged branch {name} could not be deleted: {why}"),
+    if let Some(tip) = repo.heads.get(name) {
+        if judged.contains(tip) {
+            match git::drop_branch_at(&repo.main, name, tip) {
+                Ok(()) => gone = true,
+                Err(why) => tracing::warn!("merged branch {name} could not be deleted: {why}"),
+            }
+        } else {
+            tracing::warn!("merged branch {name} moved from a judged head and was kept");
         }
     }
-    for c in clones.iter().filter(|c| c.heads.contains_key(name)) {
-        match git::drop_branch(&c.main, name) {
+    for c in clones.iter().filter(|c| c.heads.contains_key(name)).filter(|c| c.heads.get(name).is_some_and(|sha| judged.contains(sha))) {
+        let sha = c.heads[name].clone();
+        match git::drop_branch_at(&c.main, name, &sha) {
             Ok(()) => gone = true,
             Err(why) => tracing::warn!("merged branch {name} could not be deleted on node {}: {why}", c.node),
         }

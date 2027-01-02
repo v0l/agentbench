@@ -282,6 +282,91 @@ fn a_scan_of_a_real_clone_deletes_only_landed_branches() {
 }
 
 #[test]
+fn a_node_head_whose_copy_failed_is_never_deleted_as_merged() {
+    let r = rig();
+    let issue = r.issue("node");
+    let name = format!("issue-{issue}-node");
+    let stale = commit(&r.main, "stale.txt", "stale\n");
+    sh(&r.main, &[
+        "branch", &name, &stale,
+    ]);
+    sh(&r.main, &["merge", "-q", "--no-edit", &name]);
+    let fresh_tip = commit(&r.main, "unmerged.txt", "unmerged\n");
+    let node_main = r._dir.path().join("node");
+    sh(r._dir.path(), &["clone", "-q", r.main.to_str().unwrap(), node_main.to_str().unwrap()]);
+    sh(&node_main, &["update-ref", &format!("refs/heads/{name}"), &fresh_tip]);
+    let kept = kept_ref(7, &name);
+    git::keep_ref(&r.main, &kept, &stale).unwrap();
+    let repo = Repo::open(r.project.clone()).unwrap();
+    assert!(repo.kept.contains_key(&format!("7/{name}")));
+    let clone = Clone {
+        node: 7,
+        main: node_main,
+        heads: [(name.clone(), fresh_tip.clone())].into_iter().collect(),
+        uncopied: [fresh_tip.clone()].into_iter().collect(),
+    };
+    let busy = |_: &Session| false;
+    let s = Scan { now: now() + 7_200_000, grace_ms: 1_000, busy: &busy, remove: true, hosts: Vec::new() };
+    assert!(!look(&r.store, &s, &repo, &[clone], &[], &[], &name));
+    let e = r.entry(&name);
+    assert_eq!(e.state, OPEN, "{e:?}");
+    assert!(e.problem.contains("not copied"), "{e:?}");
+    assert_eq!(e.head, fresh_tip);
+}
+
+#[test]
+fn after_close_keeps_a_node_branch_whose_head_was_not_copied() {
+    let r = rig();
+    let name = "issue-1-node";
+    let landed = commit(&r.main, "landed.txt", "landed\n");
+    sh(&r.main, &["branch", name, &landed]);
+    sh(&r.main, &["merge", "-q", "--no-edit", name]);
+    let uncopied = commit(&r.main, "uncopied.txt", "uncopied\n");
+    let tree = Worktree { id: 99, project_id: r.project.id, path: "/node".into(), branch: Some(name.into()), head: Some(uncopied.clone()), main: false, missing: false, owned: true, node: 7, node_name: String::new(), base: None, created_at: now() };
+    let mut e = fresh(&r.store, r.project.id, name);
+    e.head = landed.clone();
+    e.owned = true;
+    r.store.save_branch(&e).unwrap();
+    let closed = after_close(&r.store, &tree, None);
+    assert!(!closed.deleted, "{closed:?}");
+    assert_eq!(r.entry(name).state, OPEN);
+    assert_eq!(git::branch_tip(&r.main, name).unwrap(), landed);
+}
+
+#[test]
+fn delete_refuses_a_head_that_moved_after_it_was_judged() {
+    let r = rig();
+    let name = "issue-1-moved";
+    let judged = commit(&r.main, "judged.txt", "judged\n");
+    sh(&r.main, &["branch", name, &judged]);
+    let moved = commit(&r.main, "moved.txt", "moved\n");
+    sh(&r.main, &["branch", "-f", name, &moved]);
+    let repo = Repo::open(r.project.clone()).unwrap();
+    let clone = Clone { node: 7, main: r.main.clone(), heads: [(name.to_string(), moved.clone())].into_iter().collect(), uncopied: BTreeSet::new() };
+    let mut judged_set = BTreeSet::new();
+    judged_set.insert(judged.clone());
+    assert!(!delete(&repo, &[clone], name, &judged_set));
+    assert_eq!(git::branch_tip(&r.main, name).unwrap(), moved);
+    assert_eq!(git::refs_under(&r.main, "refs/agentbench/kept/").unwrap().len(), 0);
+}
+
+#[test]
+fn done_is_refused_when_the_repo_cannot_be_opened() {
+    let r = rig();
+    let issue = r.issue("unopenable");
+    let name = format!("issue-{issue}-unopenable");
+    let mut e = fresh(&r.store, r.project.id, &name);
+    e.state = OPEN.into();
+    e.issue_id = Some(issue);
+    e.head = "deadbeef".repeat(5);
+    r.store.save_branch(&e).unwrap();
+    std::fs::remove_dir_all(&r.main).unwrap();
+    let err = r.done(issue).unwrap_err();
+    assert!(err.contains("cannot be opened"), "{err}");
+    assert_eq!(r.store.issue(issue).unwrap().state, IssueState::Todo);
+}
+
+#[test]
 fn a_scan_that_may_not_remove_deletes_nothing() {
     let r = rig();
     let issue = r.issue("keep");

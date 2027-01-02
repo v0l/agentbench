@@ -188,6 +188,15 @@ fn check(
         Ok(_) => return Some(kept(project, tree, "it changed while it was being checked".into())),
         Err(e) => return Some(kept(project, tree, format!("git status failed: {e}"))),
     };
+    let ignored = match git::ignored_files(path) {
+        Ok(files) => files.into_iter().filter(|f| !is_build_output(f)).collect::<Vec<_>>(),
+        Err(e) => return Some(kept(project, tree, format!("git status failed: {e}"))),
+    };
+    if !ignored.is_empty() {
+        let mut why = about;
+        why.push_str(&format!("; ignored files: {}", ignored.iter().take(5).map(|f| f.as_str()).collect::<Vec<_>>().join(", ")));
+        return Some(KeptWorktree { dirty: ignored, ..kept(project, tree, why) });
+    }
     if let Err(e) = crate::projects::remove_worktree(store, tree.id, !untracked.is_empty()) {
         return Some(kept(project, tree, format!("{about} and clean, but removal failed: {}", e.0)));
     }
@@ -340,6 +349,31 @@ mod tests {
         assert_eq!(load_kept(&store).len(), 3);
         let text = kept_text(&load_kept(&store), 20);
         assert!(text.contains("never removed automatically") && text.contains("r-dirty"), "{text}");
+    }
+
+    #[test]
+    fn the_sweep_keeps_a_worktree_holding_ignored_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("r");
+        git::testing::repo(&main);
+        let store = Store::memory().unwrap();
+        let project = crate::projects::add(&store, &main, None, false).unwrap();
+        let wt = tree(&main, "ignored");
+        git_in(&main, &["merge", "-q", "--no-edit", "ignored"]);
+        std::fs::write(wt.join(".gitignore"), ".env\n").unwrap();
+        git_in(&wt, &["add", ".gitignore"]);
+        git_in(&wt, &["commit", "-qm", "ignore env"]);
+        std::fs::write(wt.join(".env"), "SECRET=1\n").unwrap();
+        std::fs::create_dir_all(wt.join("out")).unwrap();
+        std::fs::write(wt.join("out").join("report.md"), "not build output\n").unwrap();
+        crate::projects::sync(&store, project.id, None).unwrap();
+        own_all(&store);
+        let no = |_: SessionId| false;
+        let done = sweep(&store, &Sweep { remove: true, now: crate::store::now() + GRACE_MS * 2, grace_ms: GRACE_MS, running: &no, worked: &no });
+        assert!(wt.exists(), "ignored files survive");
+        assert!(wt.join(".env").exists());
+        assert!(git::branch_exists(&main, "ignored"));
+        assert!(done.kept.iter().any(|k| k.why.contains(".env")), "{:?}", done.kept);
     }
 
     #[test]
