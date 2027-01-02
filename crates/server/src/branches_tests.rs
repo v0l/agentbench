@@ -282,6 +282,39 @@ fn a_scan_of_a_real_clone_deletes_only_landed_branches() {
 }
 
 #[test]
+fn a_node_head_whose_copy_failed_is_never_deleted_as_merged() {
+    let r = rig();
+    let issue = r.issue("node");
+    let name = format!("issue-{issue}-node");
+    let stale = commit(&r.main, "stale.txt", "stale\n");
+    sh(&r.main, &[
+        "branch", &name, &stale,
+    ]);
+    sh(&r.main, &["merge", "-q", "--no-edit", &name]);
+    let fresh_tip = commit(&r.main, "unmerged.txt", "unmerged\n");
+    let node_main = r._dir.path().join("node");
+    sh(&r._dir.path(), &["clone", "-q", r.main.to_str().unwrap(), node_main.to_str().unwrap()]);
+    sh(&node_main, &["update-ref", &format!("refs/heads/{name}"), &fresh_tip]);
+    let kept = kept_ref(7, &name);
+    git::keep_ref(&r.main, &kept, &stale).unwrap();
+    let repo = Repo::open(r.project.clone()).unwrap();
+    assert!(repo.kept.contains_key(&format!("7/{name}")));
+    let clone = Clone {
+        node: 7,
+        main: node_main,
+        heads: [(name.clone(), fresh_tip.clone())].into_iter().collect(),
+        uncopied: [fresh_tip.clone()].into_iter().collect(),
+    };
+    let busy = |_: &Session| false;
+    let s = Scan { now: now() + 7_200_000, grace_ms: 1_000, busy: &busy, remove: true, hosts: Vec::new() };
+    assert!(!look(&r.store, &s, &repo, &[clone], &[], &[], &name));
+    let e = r.entry(&name);
+    assert_eq!(e.state, OPEN, "{e:?}");
+    assert!(e.problem.contains("not copied"), "{e:?}");
+    assert_eq!(e.head, fresh_tip);
+}
+
+#[test]
 fn a_scan_that_may_not_remove_deletes_nothing() {
     let r = rig();
     let issue = r.issue("keep");
