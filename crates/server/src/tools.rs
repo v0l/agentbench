@@ -5114,9 +5114,20 @@ mod tests {
 
     #[test]
     fn foreign_project_calls_from_a_worker_act_foreign_or_fail() {
-        let b = boss();
-        let other = b.s.add_project("other", "/b", Some("main"), None).unwrap();
-        let own_issue = b.issue;
+        let dir = tempfile::tempdir().unwrap();
+        let own_path = dir.path().join("own");
+        let foreign_path = dir.path().join("foreign");
+        crate::git::testing::repo(&own_path);
+        crate::git::testing::repo(&foreign_path);
+        let s = Store::memory().unwrap();
+        let own_p = crate::projects::add(&s, &own_path, None, false).unwrap();
+        let other = crate::projects::add(&s, &foreign_path, None, false).unwrap();
+        let worker = s.add_session(s.main_worktree(own_p.id).unwrap().id, "native", "w", None, None).unwrap();
+        crate::autopilot::migrate(&s).unwrap();
+        let api = StoreApi::new(s.clone());
+        let own_issue = s.add_issue(&NewIssue { project_id: own_p.id, title: "x".into(), ..Default::default() }).unwrap().id;
+        let b = Boss { s, api, boss: worker.id, project: own_p.id, worker: worker.id, issue: own_issue, _dir: dir };
+        let other = other;
         let _ = b.s.add_issue(&agentbench_core::NewIssue { project_id: other.id, title: "foreign".into(), ..Default::default() }).unwrap();
         let mut names = Vec::new();
         for spec in agent_native::native::specs() {
@@ -5144,13 +5155,49 @@ mod tests {
                     _ => json!("x"),
                 };
             }
+            let honoured = PROJECT_HONOURED.contains(&name.as_str());
+            let snapshot = |b: &Boss| -> (Vec<(Id, String)>, Vec<(Id, String)>, Vec<(Id, String)>) {
+                (
+                    b.s.issues().unwrap().into_iter().map(|i| (i.id, i.title)).collect(),
+                    b.s.worktrees(Some(other.id)).unwrap().into_iter().map(|w| (w.id, w.branch.unwrap_or_default())).collect(),
+                    b.s.worktrees(Some(b.project)).unwrap().into_iter().map(|w| (w.id, w.branch.unwrap_or_default())).collect(),
+                )
+            };
+            let before = snapshot(&b);
             let no_perm = b.api.call(name, &args, b.worker);
-            assert!(no_perm.is_err(), "{name} without permission must fail, got {no_perm:?}");
+            if honoured {
+                assert!(no_perm.is_err(), "{name} without permission must fail, got {no_perm:?}");
+            } else {
+                assert!(matches!(&no_perm, Err(e) if e.contains("only acts in your own project")), "{name} without permission must be refused by the guard, got {no_perm:?}");
+            }
             b.s.set_setting(ALLOWED_PROJECTS, &json!([other.id]).to_string()).unwrap();
             let with_perm = b.api.call(name, &args, b.worker);
             match with_perm {
-                Ok(out) => assert!(out.to_string().contains(&other.id.to_string()) || matches!(name.as_str(), "estimate_issue" | "list_issues" | "github_outbox" | "github_post" | "list_sessions" | "user_asks" | "list_branches" | "list_models" | "recall" | "close_session" | "list_worktrees" | "create_worktree" | "remember" | "compact_memory" | "get_vision"), "{name} with permission succeeded on its own project: {out}"),
-                Err(e) => assert!(!e.contains("only acts in your own project") || matches!(name.as_str(), "list_issues" | "list_sessions" | "user_asks" | "list_branches" | "list_models" | "github_outbox" | "github_post" | "recall" | "main_checkout" | "pause_project" | "resume_project" | "drop_branch" | "groom_done" | "set_vision" | "set_automation" | "risky_action" | "close_session" | "list_worktrees" | "create_worktree" | "remember" | "compact_memory" | "get_vision"), "{name} with permission was refused by the guard: {e}"),
+                Err(e) => {
+                    if honoured {
+                        assert!(!e.contains("only acts in your own project"), "{name} with permission was refused by the guard: {e}");
+                    } else {
+                        assert!(e.contains("only acts in your own project"), "{name} with permission must be refused by the guard: {e}");
+                    }
+                }
+                Ok(_) => {
+                    assert!(honoured, "{name} is not in PROJECT_HONOURED, so the guard must refuse it with permission too");
+                    if name == "file_issue" {
+                        let after = snapshot(&b);
+                        assert!(after.0.iter().any(|(id, _)| before.0.iter().all(|(bid, _)| bid != id) && b.s.issue(*id).unwrap().project_id == other.id), "file_issue with permission must file in the foreign project");
+                    } else if name == "update_issue" {
+                        assert_eq!(b.s.issue(own_issue).unwrap().project_id, other.id, "update_issue with permission must move the issue to the foreign project");
+                    } else if name == "estimate_issue" {
+                    } else if name == "create_worktree" {
+                        let after = snapshot(&b);
+                        assert!(after.1.iter().any(|(id, _)| before.1.iter().all(|(bid, _)| bid != id)), "create_worktree with permission must make a worktree in the foreign project");
+                        assert!(after.2.iter().all(|(id, _)| before.2.iter().any(|(bid, _)| bid == id)), "create_worktree with permission must not make a worktree in the caller's own project");
+                    } else if name == "start_session" {
+                        assert!(false, "start_session succeeded without a runner");
+                    } else {
+                        assert!(false, "{name} with permission succeeded unexpectedly");
+                    }
+                }
             }
             b.s.set_setting(ALLOWED_PROJECTS, "[]").unwrap();
         }
