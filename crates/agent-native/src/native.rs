@@ -3781,9 +3781,12 @@ const MAX_PAUSES: u32 = 12;
 
 const OUTAGE_CAP: Duration = Duration::from_secs(900);
 
-fn outage_wait(tries: u32, waited: Duration) -> Option<Duration> {
+pub fn outage_wait(tries: u32, waited: Duration) -> Option<Duration> {
     if waited >= OUTAGE_CAP {
         return None;
+    }
+    if cfg!(feature = "testing") && !cfg!(test) {
+        return (tries < 20).then_some(Duration::from_millis(5));
     }
     Some(Duration::from_secs(match tries {
         0 => 30,
@@ -4057,7 +4060,7 @@ pub fn describe(e: &reqwest::Error) -> String {
 }
 
 /// How long to wait before retry number `attempt` (1-based): 2s, 4s, 8s.
-fn backoff(attempt: u32) -> Duration {
+pub fn backoff(attempt: u32) -> Duration {
     if cfg!(any(test, feature = "testing")) {
         return Duration::from_millis(5);
     }

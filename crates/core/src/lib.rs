@@ -502,6 +502,8 @@ pub struct PullRequest {
     #[serde(default)]
     pub review_failures: u32,
     #[serde(default)]
+    pub review_next_at: i64,
+    #[serde(default)]
     pub review_asked: i64,
     #[serde(default)]
     pub review_answered: i64,

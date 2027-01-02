@@ -300,17 +300,32 @@ pub(crate) async fn ask_reply(
         body
     };
     let send = async |body: Value| -> Result<(u16, String), String> {
-        let mut req = crate::http::client().post(target.endpoint()).timeout(patience).json(&body);
-        if !target.key.trim().is_empty() {
-            req = req.bearer_auth(target.key.trim());
+        let mut outages = 0u32;
+        let mut waited = Duration::ZERO;
+        loop {
+            let mut req = crate::http::client().post(target.endpoint()).timeout(patience).json(&body);
+            if !target.key.trim().is_empty() {
+                req = req.bearer_auth(target.key.trim());
+            }
+            match req.send().await {
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let text = resp.text().await.map_err(|e| e.to_string())?;
+                    return Ok((status, text));
+                }
+                Err(e) if e.is_builder() || e.is_redirect() => return Err(format!("{}: {}", target.url, agent_native::native::describe(&e))),
+                Err(e) => {
+                    let cause = format!("{}: {}", target.url, agent_native::native::describe(&e));
+                    let Some(wait) = agent_native::native::outage_wait(outages, waited) else {
+                        return Err(cause);
+                    };
+                    outages += 1;
+                    waited += wait;
+                    tracing::warn!("{}: provider unreachable, retrying ({outages}), next in {}s: {cause}", target.url, wait.as_secs());
+                    tokio::time::sleep(wait).await;
+                }
+            }
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| format!("{}: {}", target.url, agent_native::native::describe(&e)))?;
-        let status = resp.status().as_u16();
-        let text = resp.text().await.map_err(|e| e.to_string())?;
-        Ok((status, text))
     };
     let (mut status, mut text) = send(body(true)).await?;
     if status == 400 {
