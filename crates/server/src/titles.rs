@@ -267,6 +267,11 @@ pub(crate) async fn ask(
         .ok_or_else(|| "the reply had no text".to_string())
 }
 
+pub(crate) fn unreachable(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    ["error sending request", "connection refused", "connection reset", "connection aborted", "network unreachable", "dns error", "timed out", "operation timed out", "connect error", "broken pipe"].iter().any(|s| lower.contains(s))
+}
+
 pub(crate) struct Reply {
     pub text: Option<String>,
     pub cut_off: bool,

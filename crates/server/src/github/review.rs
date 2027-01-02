@@ -1,9 +1,9 @@
 use super::outbox::{Ask, sanitize};
 use super::sandbox::{BWRAP, Net, Sandbox, fetch_commands};
 use crate::store::Store;
-use crate::titles::{Reply, Target, ask_reply};
+use crate::titles::{Reply, Target, ask_reply, unreachable as provider_unreachable};
 use agent_native::native::{Limits, model_limits};
-use agentbench_core::{CTX_BYTES_PER_TOKEN, DEFAULT_CONTEXT, DEFAULT_CONTEXT_STOP_SHARE, Id, PullRequest, REVIEW_ATTEMPTS, untrusted_block};
+use agentbench_core::{CTX_BYTES_PER_TOKEN, DEFAULT_CONTEXT, DEFAULT_CONTEXT_STOP_SHARE, Id, PullRequest, REVIEW_ATTEMPTS, clock_hm, span, untrusted_block};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -774,9 +774,23 @@ fn gave_up_key(project: Id, number: i64) -> String {
 }
 
 fn record_failure(store: &Store, project: Id, pr: &PullRequest, failures: u32, error: &str) {
+    record_failure_at(store, project, pr, failures, error, crate::store::now())
+}
+
+fn record_failure_at(store: &Store, project: Id, pr: &PullRequest, failures: u32, error: &str, now: i64) {
     let number = pr.number;
     let error = clip_head(&sanitize(error), OUTPUT_CLIP);
-    let gave_up = if failures >= REVIEW_ATTEMPTS { ", giving up on this head until /review or review now" } else { "" };
+    let next_at = if failures >= REVIEW_ATTEMPTS && provider_unreachable(&error) {
+        let round = (pr.review_failures / REVIEW_ATTEMPTS).saturating_sub(1);
+        Some(now + (900_000i64 << round.min(5)))
+    } else {
+        None
+    };
+    let gave_up = match next_at {
+        Some(next_at) => format!(", giving up on this head until {} (in {}, next attempt then, or sooner on /review or review now)", clock_hm(next_at), span(next_at - now)),
+        None if failures >= REVIEW_ATTEMPTS => ", giving up on this head until /review or review now".to_string(),
+        None => String::new(),
+    };
     let line = if failures == 0 {
         format!("review of pull request #{number} waits: {error}")
     } else {
@@ -786,6 +800,11 @@ fn record_failure(store: &Store, project: Id, pr: &PullRequest, failures: u32, e
     let _ = store.log_autopilot(Some(project), pr.issue_id, &line);
     if let Err(e) = store.pr_review_failed(project, number, &pr.head_sha, failures, &error) {
         tracing::warn!("could not record the failed review of pull request #{number}: {}", e.0);
+    }
+    if let Some(next_at) = next_at
+        && let Err(e) = store.pr_review_rescheduled(project, number, next_at)
+    {
+        tracing::warn!("could not reschedule the review of pull request #{number}: {}", e.0);
     }
 }
 
@@ -804,11 +823,21 @@ pub async fn review_due(store: &Store, gh: &str, target: &Target, now: i64) -> u
                 pr = asked;
             }
             if pr.review_failures >= REVIEW_ATTEMPTS {
-                let tried = store.setting(&gave_up_key(p.id, pr.number)).ok().flatten();
-                if tried.as_deref() == Some(target.model.as_str()) || store.ask_pr_review(p.id, pr.number).is_err() {
+                if pr.review_next_at > now {
                     continue;
                 }
-                tracing::info!("pull request #{} of project {} gave up on another model, so {} reviews it again", pr.number, p.id, target.model);
+                if pr.review_next_at == 0 {
+                    let tried = store.setting(&gave_up_key(p.id, pr.number)).ok().flatten();
+                    if tried.as_deref() == Some(target.model.as_str()) || store.ask_pr_review(p.id, pr.number).is_err() {
+                        continue;
+                    }
+                    tracing::info!("pull request #{} of project {} gave up on another model, so {} reviews it again", pr.number, p.id, target.model);
+                    let Ok(Some(fresh)) = store.pull_request(p.id, pr.number) else { continue };
+                    pr = fresh;
+                } else {
+                    let Ok(Some(fresh)) = store.pull_request(p.id, pr.number) else { continue };
+                    pr = fresh;
+                }
             }
             match super::safety::ready(store, gh, target, &pr, now).await {
                 Ok(true) => {}
@@ -1266,6 +1295,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_connection_timeout_is_retried_before_giving_up() {
+        let r = Rig::new(PostMode::Draft, CI);
+        r.pr(9, "kieran", Trust::Trusted, &r.head);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/v1");
+        let (ok_url, _) = server(vec![(200, reply("comment"))]);
+        drop(listener);
+        let _ = addr;
+        let get = || r.store.pull_request(r.project, 9).unwrap().unwrap();
+        for _ in 0..3 {
+            review_due(&r.store, &r.gh, &target(url.clone()), 1).await;
+        }
+        assert_eq!(get().review_failures, REVIEW_ATTEMPTS, "{:?}", get().review_error);
+        assert!(get().review_error.as_deref().unwrap().contains("error sending request"), "{:?}", get().review_error);
+        let next_at = get().review_next_at;
+        assert!(next_at > 1_000_000_000_000, "{:?}", next_at);
+        let log = r.store.autopilot_log(20).unwrap();
+        assert!(log.iter().any(|a| a.text.contains("giving up on this head until") && a.text.contains("in 15m")), "{log:?}");
+        assert_eq!(review_due(&r.store, &r.gh, &target(ok_url.clone()), 1).await, 0, "not retried before review_next_at");
+        assert_eq!(review_due(&r.store, &r.gh, &target(ok_url), next_at).await, 1, "retried once rescheduled time passes");
+        assert_eq!(get().review_error, None);
+    }
+
+    #[tokio::test]
     async fn a_review_that_gave_up_is_tried_again_on_another_model() {
         let r = Rig::new(PostMode::Draft, CI);
         r.pr(9, "kieran", Trust::Trusted, &r.head);
@@ -1279,12 +1333,28 @@ mod tests {
         let (url, _) = server(vec![(200, reply("comment"))]);
         assert_eq!(review_due(&r.store, &r.gh, &target(url.clone()), 1).await, 0, "the same model stays given up");
         let other = Target { model: "other".into(), ..target(url) };
+        assert_eq!(get().review_next_at, 0, "a 429 is not rescheduled by time");
         assert_eq!(review_due(&r.store, &r.gh, &other, 1).await, 1, "{:?}", get().review_error);
         assert_eq!((get().review_failures, get().review_error), (0, None));
         r.pr(10, "kieran", Trust::Trusted, &r.head);
         r.store.pr_review_failed(r.project, 10, &r.head, REVIEW_ATTEMPTS, "429: rate limited").unwrap();
         let (url, _) = server(vec![(200, reply("comment"))]);
         assert_eq!(review_due(&r.store, &r.gh, &target(url), 1).await, 1, "given up before the model was recorded");
+    }
+
+    #[tokio::test]
+    async fn a_persistent_non_connection_error_is_not_retried_by_time_alone() {
+        let r = Rig::new(PostMode::Draft, CI);
+        r.pr(9, "kieran", Trust::Trusted, &r.head);
+        let (url, _) = server(vec![(200, completion("no json")); (REVIEW_ATTEMPTS * REVIEW_ATTEMPTS) as usize]);
+        let t = target(url.clone());
+        for _ in 0..5 {
+            review_due(&r.store, &r.gh, &t, 1).await;
+        }
+        let get = || r.store.pull_request(r.project, 9).unwrap().unwrap();
+        assert_eq!(get().review_failures, REVIEW_ATTEMPTS);
+        assert_eq!(get().review_next_at, 0);
+        assert_eq!(review_due(&r.store, &r.gh, &t, 10_000_000_000).await, 0, "time alone does not retry a bad reply");
     }
 
     #[tokio::test]
@@ -1298,6 +1368,7 @@ mod tests {
             review_due(&r.store, &r.gh, &t, 1).await;
         }
         assert_eq!(get().review_failures, REVIEW_ATTEMPTS);
+        assert_eq!(get().review_next_at, 0, "a bad reply gives up without a scheduled retry");
         assert_eq!(get().review_error.as_deref(), Some("the reviewer gave no usable review: the reply was not JSON"));
         let log = r.store.autopilot_log(20).unwrap();
         assert_eq!(log.iter().filter(|a| a.text.contains("#9") && a.text.contains("no usable review")).count(), 3, "{log:?}");

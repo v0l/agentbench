@@ -529,6 +529,7 @@ const LATE_COLUMNS: &[(&str, &str, &str)] = &[
     ("pull_requests", "review_error", "TEXT"),
     ("pull_requests", "review_failures", "INTEGER NOT NULL DEFAULT 0"),
     ("pull_requests", "review_failed_sha", "TEXT"),
+    ("pull_requests", "review_next_at", "INTEGER NOT NULL DEFAULT 0"),
     ("pull_requests", "review_asked", "INTEGER NOT NULL DEFAULT 0"),
     ("pull_requests", "review_answered", "INTEGER NOT NULL DEFAULT 0"),
     ("pull_requests", "review_seen", "INTEGER NOT NULL DEFAULT 0"),
@@ -730,6 +731,10 @@ fn pull_request_row(r: &Row) -> rusqlite::Result<PullRequest> {
         },
         review_failures: match r.get::<_, Option<String>>("review_failed_sha")? {
             Some(sha) if sha == r.get::<_, String>("head_sha")? => r.get("review_failures")?,
+            _ => 0,
+        },
+        review_next_at: match r.get::<_, Option<String>>("review_failed_sha")? {
+            Some(sha) if sha == r.get::<_, String>("head_sha")? => r.get("review_next_at")?,
             _ => 0,
         },
         review_verdict: r.get("review_verdict")?,
@@ -3169,17 +3174,22 @@ impl Store {
         self.pr_update(
             project_id,
             number,
-            "reviewed_sha = ?3, review_verdict = ?4, review_row = ?5, review_answered = ?6, review_failed_sha = NULL, review_error = NULL, review_failures = 0",
+            "reviewed_sha = ?3, review_verdict = ?4, review_row = ?5, review_answered = ?6, review_failed_sha = NULL, review_error = NULL, review_failures = 0, review_next_at = 0",
             &[&sha, &verdict, &row, &answered],
         )
     }
 
     pub fn ask_pr_review(&self, project_id: Id, number: i64) -> Result<()> {
-        self.pr_update(project_id, number, "review_asked = review_asked + 1, review_failures = 0, review_error = NULL", &[])
+        self.pr_update(project_id, number, "review_asked = review_asked + 1, review_failures = 0, review_error = NULL, review_next_at = 0", &[])
     }
 
+
     pub fn pr_review_failed(&self, project_id: Id, number: i64, sha: &str, failures: u32, error: &str) -> Result<()> {
-        self.pr_update(project_id, number, "review_failed_sha = ?3, review_failures = ?4, review_error = ?5", &[&sha, &failures, &error])
+        self.pr_update(project_id, number, "review_failed_sha = ?3, review_failures = ?4, review_error = ?5, review_next_at = 0", &[&sha, &failures, &error])
+    }
+
+    pub fn pr_review_rescheduled(&self, project_id: Id, number: i64, next_at: i64) -> Result<()> {
+        self.pr_update(project_id, number, "review_next_at = ?3", &[&next_at])
     }
 
     pub fn pr_review_command(&self, project_id: Id, number: i64, comment_id: i64) -> Result<bool> {
