@@ -392,7 +392,20 @@ pub fn after_close(store: &Store, tree: &Worktree, left: Option<&str>) -> Closed
         e = Entry { issue_id: e.issue_id, session: e.session, owned: e.owned, path: e.path, ..fresh(store, tree.project_id, name) };
     }
     let unlanded = repo.open_tips(store, &e);
-    if unlanded.is_empty() && left.is_none() {
+    if tree.node != 0 && unlanded.is_empty() && left.is_none() && !repo.heads.get(name).is_some_and(|tip| !repo.kept.values().any(|kept| kept == tip)) {
+        let mut out = Closed::default();
+        if repo.heads.contains_key(name) && repo.kept.values().any(|kept| kept == &repo.heads[name]) {
+            match git::drop_branch(&repo.main, name) {
+                Ok(()) => out.deleted = true,
+                Err(why) => out.kept = Some(format!("{name}: {why}")),
+            }
+        }
+        repo.forget_copies(name);
+        let waits = e.unpushed && !git::pushed(&repo.main, &e.head, &repo.default);
+        if waits { save(store, &e) } else { settle(store, e, MERGED, &format!("in {}", repo.default)) }
+        return out;
+    }
+    if unlanded.is_empty() && left.is_none() && tree.node == 0 {
         let mut out = Closed::default();
         if repo.heads.contains_key(name) {
             match git::drop_branch(&repo.main, name) {
