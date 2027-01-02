@@ -3181,8 +3181,9 @@ impl Store {
         self.pr_update(project_id, number, "review_asked = review_asked + 1, review_failures = 0, review_error = NULL, review_next_at = 0", &[])
     }
 
+
     pub fn pr_review_failed(&self, project_id: Id, number: i64, sha: &str, failures: u32, error: &str) -> Result<()> {
-        self.pr_update(project_id, number, "review_failed_sha = ?3, review_failures = ?4, review_error = ?5", &[&sha, &failures, &error])
+        self.pr_update(project_id, number, "review_failed_sha = ?3, review_failures = ?4, review_error = ?5, review_next_at = 0", &[&sha, &failures, &error])
     }
 
     pub fn pr_review_rescheduled(&self, project_id: Id, number: i64, next_at: i64) -> Result<()> {
