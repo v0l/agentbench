@@ -2509,6 +2509,9 @@ impl Api for StoreApi {
                 if file.generated {
                     return Err(format!("{path} is generated and listed only; it does not need a diff part"));
                 }
+                if let Some(err) = &file.error {
+                    return Err(format!("diff for {path} failed: {err}"));
+                }
                 let parts = crate::judge_diff::split_into_parts(&file.patch, crate::judge_diff::PART_CHARS);
                 let Some(text) = parts.get(part) else {
                     return Err(format!("{path} has {} diff part(s), not part {part}", parts.len()));
@@ -2550,6 +2553,12 @@ impl Api for StoreApi {
                     }
                     if changed.head.is_none() {
                         return Err("cannot pass without reading the diff: the branch has no head".into());
+                    }
+                    if !changed.main_checkout {
+                        let errored = crate::judge_diff::error_files(&changed);
+                        if !errored.is_empty() {
+                            return Err(format!("cannot pass: diff failed for these files: {}", errored.join(", ")));
+                        }
                     }
                     let unread = if changed.main_checkout { Vec::new() } else { crate::judge_diff::unread_files(s, worker.id, &changed) };
                     if !unread.is_empty() {

@@ -942,28 +942,19 @@ pub fn judge_diff_section(store: &Store, session: &Session, changed: &crate::jud
         return format!("Diff against the merge base (head {head}): no changed files.");
     }
     let mut out = format!("Diff against the merge base (head {head}):");
-    let mut delivered: Vec<String> = Vec::new();
-    for file in &changed.files {
-        if file.generated {
-            out.push_str(&format!("\n- {path} (generated, listed only)", path = file.path));
-        } else {
-            let parts = crate::judge_diff::split_into_parts(&file.patch, crate::judge_diff::PART_CHARS);
-            out.push_str(&format!("\n- {} ({} diff part(s))", file.path, parts.len()));
-            if let Some(first) = parts.first() {
-                out.push_str(&format!("\n--- {} part 0 of {} ---\n{first}", file.path, parts.len()));
-                if parts.len() == 1 {
-                    delivered.push(file.path.clone());
-                } else if let Some(h) = &changed.head {
-                    let _ = crate::judge_diff::record_part(store, session.id, h, &file.path, 0);
+    let (text, delivered) = crate::judge_diff::render_diff_section(changed, crate::judge_diff::FIRST_PART_CHARS, session.id);
+    out.push_str(&text);
+    if let Some(h) = &changed.head {
+        for (path, part) in delivered {
+            match part {
+                None => {
+                    let _ = crate::judge_diff::record_read(store, session.id, h, &path);
+                }
+                Some(i) => {
+                    let _ = crate::judge_diff::record_part(store, session.id, h, &path, i);
                 }
             }
-            if parts.len() > 1 {
-                out.push_str(&format!("\n... read the remaining {} part(s) of {} with read_diff_part id={} path={} part=1..{}", parts.len() - 1, file.path, session.id, file.path, parts.len() - 1));
-            }
         }
-    }
-    for path in delivered {
-        let _ = crate::judge_diff::record_read(store, session.id, changed.head.as_deref().unwrap_or_default(), &path);
     }
     out
 }
