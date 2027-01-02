@@ -702,6 +702,21 @@ fn a_rewind_of_the_supervisor_chat_closes_the_asks_of_the_removed_messages() {
 }
 
 #[test]
+fn a_failed_resend_keeps_the_old_messages_visible() {
+    let w = world();
+    let (runner, s) = chat(&w);
+    asked(&w, s.id, "kept ask");
+    let removed = asked(&w, s.id, "old ask");
+    asked(&w, s.id, "later ask");
+    w.store.take_turn_lease(s.id, "1:foreign", |_| true).unwrap();
+    assert!(runner.rewind(s.id, removed, Some("edited ask"), &[]).is_err());
+    let texts: Vec<String> = w.store.messages(s.id, 0).unwrap().into_iter().map(|m| m.entry.text().to_string()).collect();
+    assert!(texts.contains(&"old ask".to_string()), "{texts:?}");
+    assert!(texts.contains(&"later ask".to_string()), "{texts:?}");
+    assert!(!texts.contains(&"edited ask".to_string()), "{texts:?}");
+}
+
+#[test]
 fn clear_closes_the_users_asks_and_keeps_the_worker_items() {
     let w = world();
     let (runner, s) = chat(&w);

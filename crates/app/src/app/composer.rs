@@ -124,9 +124,13 @@ impl App {
                 .unwrap_or_else(|| path.display().to_string());
             let tx = self.tray.sender();
             let ctx = ctx.clone();
+            let owner = match self.drawing { Some(Tile::Chat(s)) => Some(s), _ => None };
+            if owner.is_none() {
+                self.tray.fresh_pending += 1;
+            }
             #[cfg(not(target_arch = "wasm32"))]
             crate::spawn_blocking(move || match f.bytes() {
-                Ok(data) => crate::attach::arrive(tx, ctx, name, data),
+                Ok(data) => crate::attach::arrive_for(tx, ctx, owner, name, data),
                 Err(e) => {
                     let _ = tx.send(crate::attach::Arrived::Failed(format!("{name}: {e}")));
                 }
@@ -134,7 +138,7 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             wasm_bindgen_futures::spawn_local(async move {
                 match f.bytes_async().await {
-                    Ok(data) => crate::attach::arrive(tx, ctx, name, data),
+                    Ok(data) => crate::attach::arrive_for(tx, ctx, owner, name, data),
                     Err(e) => {
                         let _ = tx.send(crate::attach::Arrived::Failed(format!("{name}: {e}")));
                     }
@@ -144,19 +148,28 @@ impl App {
     }
 
     pub(super) fn attachments_row(&mut self, ui: &mut Ui) {
-        let pending: Vec<agent_ui::composer::Pending> = self
-            .tray
-            .files
-            .iter()
-            .map(|f| agent_ui::composer::Pending {
+        let fresh = matches!(self.drawing, Some(Tile::New));
+        let pending: Vec<agent_ui::composer::Pending> = if fresh {
+            self.tray.fresh_files.iter().map(|f| agent_ui::composer::Pending {
                 name: &f.name,
                 size: f.size as u64,
                 preview: f.preview.as_ref(),
-            })
-            .collect();
+            }).collect()
+        } else {
+            let Some(Tile::Chat(session)) = self.drawing else { return };
+            self.tray.files_of(session).iter().map(|f| agent_ui::composer::Pending {
+                name: &f.name,
+                size: f.size as u64,
+                preview: f.preview.as_ref(),
+            }).collect()
+        };
         match agent_ui::composer::pending_row(ui, &pending) {
             Some(agent_ui::composer::Picked::Remove(i)) => {
-                self.tray.files.remove(i);
+                if fresh {
+                    self.tray.fresh_files.remove(i);
+                } else if let Some(Tile::Chat(session)) = self.drawing {
+                    self.tray.files_for(session).remove(i);
+                }
             }
             Some(agent_ui::composer::Picked::View(i)) => self.open_pending(ui.ctx(), i),
             None => {}
@@ -177,7 +190,11 @@ impl App {
             _ => false,
         });
         if pasted {
-            crate::attach::paste(self.tray.sender(), ctx.clone());
+            let owner = match self.drawing { Some(Tile::Chat(s)) => Some(s), _ => None };
+            if owner.is_none() {
+                self.tray.fresh_pending += 1;
+            }
+            crate::attach::paste_for(self.tray.sender(), ctx.clone(), owner);
         }
     }
 
@@ -213,7 +230,8 @@ impl App {
     ) -> Option<(String, Vec<agentbench_core::Upload>)> {
         // Files go to the focused tile only: the tray is shared, and it is the tile you are using.
         let top = ui.cursor().min.y;
-        let files = self.focused && !self.tray.files.is_empty();
+        let session_id = session.map(|s| s.id);
+        let files = self.focused && (session_id.is_some_and(|s| !self.tray.files_of(s).is_empty() || self.tray.pending_for(s) > 0) || (session.is_none() && (!self.tray.fresh_files.is_empty() || self.tray.fresh_pending > 0)));
         if files {
             self.attachments_row(ui);
             ui.add_space(4.0);
@@ -295,12 +313,20 @@ impl App {
         let mut out = None;
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let sending = self.focused && !self.tray.files.is_empty();
-                let can = ready && !speaking && (!self.draft.trim().is_empty() || sending);
+                let sending = self.focused && (session_id.is_some_and(|s| !self.tray.files_of(s).is_empty()) || (session.is_none() && !self.tray.fresh_files.is_empty()));
+                let waiting = self.focused && (session_id.is_some_and(|s| self.tray.pending_for(s) > 0) || (session.is_none() && self.tray.fresh_pending > 0));
+                let can = ready && !speaking && !waiting && (!self.draft.trim().is_empty() || sending);
                 let label = if busy { "steer" } else { "send" };
                 let width = if compact || narrow { 64.0 } else { 100.0 };
                 if (agent_ui::composer::send_key(ui, label, can, width) || ((enter || fire) && can)) && can {
-                    let files = if self.focused { self.tray.take() } else { Vec::new() };
+                    let files = if self.focused {
+                        match session_id {
+                            Some(s) => self.tray.take_for(s),
+                            None => self.tray.take_fresh(),
+                        }
+                    } else {
+                        Vec::new()
+                    };
                     out = Some((self.draft.trim().to_string(), files));
                     self.draft.clear();
                     self.follow = true;
@@ -316,7 +342,7 @@ impl App {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, "attach")
                     });
                     if key.clicked() {
-                        crate::attach::pick(self.tray.sender(), ui.ctx().clone());
+                        crate::attach::pick_for(self.tray.sender(), ui.ctx().clone(), session_id);
                     }
                 }
                 // Whatever room the keys leave holds the agent's status line.

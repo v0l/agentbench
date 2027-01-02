@@ -1508,7 +1508,11 @@ impl Runner {
         );
         self.changed.notify_waiters();
         if edit {
-            self.send_inner(&self.store.session(session_id)?, body, attachments, false, None, None)?;
+            let sent = self.send_inner(&self.store.session(session_id)?, body, attachments, false, None, None);
+            if let Err(e) = sent {
+                let _ = self.store.restore_rewound(session_id, &removed);
+                return Err(e);
+            }
         }
         Ok(removed.len())
     }

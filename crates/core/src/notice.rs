@@ -10,9 +10,19 @@ pub fn typed_text(text: &str) -> &str {
     {
         text = rest.trim_start();
     }
-    for mark in [VOICE_MARK, ATTACHED_MARK] {
-        if let Some((kept, _)) = text.split_once(mark) {
-            text = kept.trim_end();
+    loop {
+        let mut cut = false;
+        for mark in [VOICE_MARK, ATTACHED_MARK] {
+            if let Some(at) = text.rfind(mark) {
+                if at > 0 && text[..at].ends_with('\n') {
+                    text = text[..at].trim_end();
+                    cut = true;
+                    break;
+                }
+            }
+        }
+        if !cut {
+            break;
         }
     }
     text
@@ -194,6 +204,16 @@ pub fn classify(text: &str) -> Vec<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_text_keeps_the_users_words_when_a_mark_appears_only_in_a_suffix() {
+        let voice = format!("do it\n\n{}The user is talking to you", VOICE_MARK);
+        assert_eq!(typed_text(&voice), "do it");
+        let attached = format!("look at these\n\n{}\n- a.png (image/png): /tmp/a.png", ATTACHED_MARK);
+        assert_eq!(typed_text(&attached), "look at these");
+        assert_eq!(typed_text("keep [voice mode] in the middle"), "keep [voice mode] in the middle");
+        assert_eq!(typed_text("[voice mode] only"), "[voice mode] only");
+    }
 
     #[test]
     fn a_digest_splits_into_the_users_words_and_notices_by_source() {

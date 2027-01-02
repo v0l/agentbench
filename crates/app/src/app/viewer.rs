@@ -107,9 +107,17 @@ impl App {
     }
 
     pub(super) fn open_pending(&mut self, ctx: &egui::Context, index: usize) {
-        let Some(f) = self.tray.files.get(index) else { return };
+        if matches!(self.drawing, Some(Tile::New)) {
+            let Some(f) = self.tray.fresh_files.get(index) else { return };
+            let file = Shown { id: -1, name: f.name.clone(), mime: f.mime.clone(), size: f.size as u64 };
+            let mut viewer = Viewer::new(SessionId::default(), vec![file], 0, Some(f.data.clone()));
+            self.load_viewer(ctx, &mut viewer);
+            self.viewer = Some(viewer);
+            return;
+        }
+        let Some(Tile::Chat(session)) = self.drawing else { return };
+        let Some(f) = self.tray.files_of(session).get(index) else { return };
         let file = Shown { id: -1, name: f.name.clone(), mime: f.mime.clone(), size: f.size as u64 };
-        let session = self.current_session().map(|s| s.id).unwrap_or_default();
         let mut viewer = Viewer::new(session, vec![file], 0, Some(f.data.clone()));
         self.load_viewer(ctx, &mut viewer);
         self.viewer = Some(viewer);

@@ -347,12 +347,13 @@ impl App {
     }
 
     fn attach_again(&mut self, ctx: &egui::Context, session: SessionId, files: &[agentbench_core::Attachment]) {
-        self.tray.files.clear();
+        self.tray.files_for(session).clear();
         let Some(c) = &self.client else { return };
         for file in files {
+            self.tray.begin_download(session, &file.name);
             let (tx, ctx, name) = (self.tray.sender(), ctx.clone(), file.name.clone());
             c.attachment(session, file.id, move |bytes| match bytes {
-                Some(data) => crate::attach::arrive(tx, ctx, name, data),
+                Some(data) => crate::attach::arrive_for(tx, ctx, Some(session), name, data),
                 None => {
                     let _ = tx.send(crate::attach::Arrived::Failed(format!("could not download {name}")));
                     ctx.request_repaint();
@@ -364,7 +365,8 @@ impl App {
     pub(super) fn cancel_edit(&mut self, session: SessionId) {
         self.rewind_to.remove(&session);
         self.set_draft(session, "");
-        self.tray.files.clear();
+        self.tray.files_for(session).clear();
+        self.tray.pending.remove(&session);
     }
 
     pub(super) fn resend_edit(&mut self, ctx: &egui::Context, session: SessionId, at: Id, text: String, files: Vec<agentbench_core::Upload>) {
@@ -381,7 +383,7 @@ impl App {
         self.set_draft(session, &text);
         for file in files {
             if let Ok(data) = base64::engine::general_purpose::STANDARD.decode(file.data) {
-                crate::attach::arrive(self.tray.sender(), ctx.clone(), file.name, data);
+                crate::attach::arrive_for(self.tray.sender(), ctx.clone(), Some(session), file.name, data);
             }
         }
     }

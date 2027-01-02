@@ -31,7 +31,7 @@ impl Pending {
 
 /// A file read in the background, on its way to the composer.
 pub enum Arrived {
-    File { name: String, mime: String, data: Vec<u8>, preview: Option<egui::ColorImage> },
+    File { session: Option<SessionId>, name: String, mime: String, data: Vec<u8>, preview: Option<egui::ColorImage> },
     Failed(String),
     Saved(String),
     CopiedText { name: String, text: String },
@@ -42,7 +42,10 @@ pub enum Arrived {
 pub use agent_ui::transcript::{Thumb, excerpt};
 
 pub struct Tray {
-    pub files: Vec<Pending>,
+    pub files: HashMap<SessionId, Vec<Pending>>,
+    pub pending: HashMap<SessionId, Vec<String>>,
+    pub fresh_files: Vec<Pending>,
+    pub fresh_pending: usize,
     tx: Sender<Arrived>,
     rx: Receiver<Arrived>,
     thumbs: HashMap<(SessionId, agentbench_core::Id), Thumb>,
@@ -64,7 +67,10 @@ impl Default for Tray {
         let (thumb_tx, thumb_rx) = channel();
         let (text_tx, text_rx) = channel();
         Tray {
-            files: Vec::new(),
+            files: HashMap::new(),
+            pending: HashMap::new(),
+            fresh_files: Vec::new(),
+            fresh_pending: 0,
             tx,
             rx,
             thumbs: HashMap::new(),
@@ -90,13 +96,51 @@ impl Tray {
         self.tx.clone()
     }
 
+    pub fn files_for(&mut self, session: SessionId) -> &mut Vec<Pending> {
+        self.files.entry(session).or_default()
+    }
+
+    pub fn files_of(&self, session: SessionId) -> &[Pending] {
+        self.files.get(&session).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn take_for(&mut self, session: SessionId) -> Vec<Upload> {
+        self.files_for(session).drain(..).map(|p| p.upload()).collect()
+    }
+
+    pub fn begin_download(&mut self, session: SessionId, name: &str) {
+        self.pending.entry(session).or_default().push(name.to_string());
+    }
+
+    pub fn finish_download(&mut self, session: SessionId, name: &str) {
+        if let Some(names) = self.pending.get_mut(&session) {
+            if let Some(at) = names.iter().position(|n| n == name) {
+                names.remove(at);
+            }
+        }
+        self.pending.retain(|_, names| !names.is_empty());
+    }
+
+    pub fn pending_for(&self, session: SessionId) -> usize {
+        self.pending.get(&session).map_or(0, Vec::len)
+    }
+
+    pub fn take_fresh(&mut self) -> Vec<Upload> {
+        self.fresh_files.drain(..).map(|p| p.upload()).collect()
+    }
+
     /// Take in whatever finished reading. A message for the user comes back when one failed.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<(bool, String)> {
         let mut problem = None;
         for got in self.rx.try_iter().collect::<Vec<_>>() {
             match got {
-                Arrived::File { name, mime, data, preview } => {
-                    if self.files.len() >= agentbench_core::ATTACHMENTS_MAX {
+                Arrived::File { session, name, mime, data, preview } => {
+                    if let Some(owner) = session {
+                        self.finish_download(owner, &name);
+                    } else if self.fresh_pending > 0 {
+                        self.fresh_pending = self.fresh_pending.saturating_sub(1);
+                    }
+                    if self.files.values().map(Vec::len).sum::<usize>() + self.fresh_files.len() >= agentbench_core::ATTACHMENTS_MAX {
                         problem = Some((
                             false,
                             format!(
@@ -109,13 +153,23 @@ impl Tray {
                     let preview = preview.map(|img| {
                         ctx.load_texture(format!("pending-{name}"), img, Default::default())
                     });
-                    self.files.push(Pending {
-                        size: data.len(),
-                        name,
-                        mime,
-                        data: std::sync::Arc::new(data),
-                        preview,
-                    });
+                    if let Some(owner) = session {
+                        self.files.entry(owner).or_default().push(Pending {
+                            size: data.len(),
+                            name,
+                            mime,
+                            data: std::sync::Arc::new(data),
+                            preview,
+                        });
+                    } else if self.fresh_files.len() > 0 || self.files.is_empty() && self.pending.is_empty() {
+                        self.fresh_files.push(Pending {
+                            size: data.len(),
+                            name,
+                            mime,
+                            data: std::sync::Arc::new(data),
+                            preview,
+                        });
+                    }
                 }
                 Arrived::Failed(e) => problem = Some((false, e)),
                 Arrived::Saved(e) => problem = Some((true, e)),
@@ -174,7 +228,7 @@ impl Tray {
     }
 
     pub fn take(&mut self) -> Vec<Upload> {
-        self.files.drain(..).map(|p| p.upload()).collect()
+        self.files.values_mut().flat_map(|f| f.drain(..)).map(|p| p.upload()).collect()
     }
 
     /// The thumbnail of a transcript picture, starting its download the first time it is asked for.
@@ -195,13 +249,17 @@ impl Tray {
 
 /// Read a file the user dropped or picked, off the UI thread.
 pub fn arrive(tx: Sender<Arrived>, ctx: egui::Context, name: String, data: Vec<u8>) {
+    arrive_for(tx, ctx, None, name, data);
+}
+
+pub fn arrive_for(tx: Sender<Arrived>, ctx: egui::Context, session: Option<SessionId>, name: String, data: Vec<u8>) {
     crate::spawn_blocking(move || {
-        let _ = tx.send(check(name, data));
+        let _ = tx.send(check_for(session, name, data));
         ctx.request_repaint();
     });
 }
 
-fn check(name: String, data: Vec<u8>) -> Arrived {
+fn check_for(session: Option<SessionId>, name: String, data: Vec<u8>) -> Arrived {
     if data.len() > agentbench_core::ATTACHMENT_MAX {
         return Arrived::Failed(format!(
             "{name} is over {} MB",
@@ -214,7 +272,7 @@ fn check(name: String, data: Vec<u8>) -> Arrived {
         .unwrap_or_else(|| "application/octet-stream".into());
     let preview =
         (agentbench_core::media_kind(&mime) == Some("image")).then(|| decode(&data)).flatten();
-    Arrived::File { name, mime, data, preview }
+    Arrived::File { session, name, mime, data, preview }
 }
 
 fn sniff(data: &[u8]) -> Option<String> {
@@ -237,8 +295,12 @@ pub fn decode(data: &[u8]) -> Option<egui::ColorImage> {
 /// A picture on the clipboard, as a PNG, read off the UI thread.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub fn paste(tx: Sender<Arrived>, ctx: egui::Context) {
+    paste_for(tx, ctx, None)
+}
+
+pub fn paste_for(tx: Sender<Arrived>, ctx: egui::Context, session: Option<SessionId>) {
     crate::spawn_blocking(move || {
-        let got = clipboard_png().map(|png| check(format!("pasted-{}.png", stamp()), png));
+        let got = clipboard_png().map(|png| check_for(session, format!("pasted-{}.png", stamp()), png));
         if let Some(got) = got {
             let _ = tx.send(got);
             ctx.request_repaint();
@@ -270,6 +332,10 @@ fn stamp() -> String {
 /// Let the user pick files with the system's dialog.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub fn pick(tx: Sender<Arrived>, ctx: egui::Context) {
+    pick_for(tx, ctx, None)
+}
+
+pub fn pick_for(tx: Sender<Arrived>, ctx: egui::Context, session: Option<SessionId>) {
     crate::spawn(async move {
         let Some(files) = rfd::AsyncFileDialog::new().set_title("Attach files").pick_files().await
         else {
@@ -278,7 +344,7 @@ pub fn pick(tx: Sender<Arrived>, ctx: egui::Context) {
         for f in files {
             let name = f.file_name();
             let data = f.read().await;
-            arrive(tx.clone(), ctx.clone(), name, data);
+            arrive_for(tx.clone(), ctx.clone(), session, name, data);
         }
     });
 }
@@ -604,6 +670,11 @@ pub fn save(tx: Sender<Arrived>, ctx: egui::Context, name: String, _mime: String
 
 #[cfg(target_os = "android")]
 pub fn pick(tx: Sender<Arrived>, ctx: egui::Context) {
+    pick_for(tx, ctx, None)
+}
+
+#[cfg(target_os = "android")]
+pub fn pick_for(tx: Sender<Arrived>, ctx: egui::Context, session: Option<SessionId>) {
     use crate::voice::android::{open_file_picker, picker_busy, take_picked};
     if let Err(e) = open_file_picker() {
         let _ = tx.send(Arrived::Failed(format!("could not open the file picker: {e}")));
@@ -615,7 +686,7 @@ pub fn pick(tx: Sender<Arrived>, ctx: egui::Context) {
         loop {
             match take_picked() {
                 Some(f) => match f.data {
-                    Some(data) => arrive(tx.clone(), ctx.clone(), f.name, data),
+                    Some(data) => arrive_for(tx.clone(), ctx.clone(), session, f.name, data),
                     None => {
                         let _ = tx.send(Arrived::Failed(format!("could not read {}", f.name)));
                         ctx.request_repaint();
@@ -650,7 +721,7 @@ mod tests {
 
     #[test]
     fn a_dropped_picture_gets_its_type_and_a_small_preview() {
-        let Arrived::File { mime, preview, .. } = check("shot.png".into(), png(1200, 600)) else {
+        let Arrived::File { mime, preview, .. } = check_for(None, "shot.png".into(), png(1200, 600)) else {
             panic!("refused");
         };
         assert_eq!(mime, "image/png");
@@ -660,7 +731,7 @@ mod tests {
 
     #[test]
     fn a_nameless_picture_is_known_by_its_bytes() {
-        let Arrived::File { mime, .. } = check("clipboard".into(), png(4, 4)) else {
+        let Arrived::File { mime, .. } = check_for(None, "clipboard".into(), png(4, 4)) else {
             panic!("refused");
         };
         assert_eq!(mime, "image/png");
@@ -719,9 +790,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn sid(n: u8) -> SessionId {
+        format!("00000000-0000-0000-0000-{n:012}").parse().unwrap()
+    }
+
+    #[test]
+    fn pending_for_a_session_counts_only_that_sessions_downloads() {
+        let mut tray = Tray::default();
+        tray.begin_download(sid(1), "a.txt");
+        tray.begin_download(sid(1), "b.txt");
+        tray.begin_download(sid(2), "c.txt");
+        assert_eq!(tray.pending_for(sid(1)), 2);
+        assert_eq!(tray.pending_for(sid(2)), 1);
+        tray.finish_download(sid(1), "a.txt");
+        assert_eq!(tray.pending_for(sid(1)), 1);
+        assert_eq!(tray.pending_for(sid(99)), 0);
+    }
+
+    #[test]
+    fn files_for_a_session_take_only_that_sessions_files() {
+        let mut tray = Tray::default();
+        tray.files_for(sid(1)).push(Pending { name: "one.txt".into(), mime: "text/plain".into(), size: 1, data: std::sync::Arc::new(vec![1]), preview: None });
+        tray.files_for(sid(2)).push(Pending { name: "two.txt".into(), mime: "text/plain".into(), size: 1, data: std::sync::Arc::new(vec![2]), preview: None });
+        let one = tray.take_for(sid(1));
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].name, "one.txt");
+        assert_eq!(tray.files_for(sid(2)).len(), 1);
+        assert_eq!(tray.pending_for(sid(1)), 0);
+    }
+
     #[test]
     fn a_file_too_big_is_refused() {
         let big = vec![0u8; agentbench_core::ATTACHMENT_MAX + 1];
-        assert!(matches!(check("a.bin".into(), big), Arrived::Failed(e) if e.contains("MB")));
+        assert!(matches!(check_for(None, "a.bin".into(), big), Arrived::Failed(e) if e.contains("MB")));
     }
 }
