@@ -2558,7 +2558,7 @@ impl Api for StoreApi {
                     let Some(ref review) = review else {
                         return Err("concluded_pass needs `review`: duplicate check, boundary check and acceptance criteria, each naming the files".into());
                     };
-                    crate::judge_diff::validate_review(&review, &changed)?;
+                    crate::judge_diff::validate_review(review, &changed)?;
                 }
                 let no_ship = args
                     .get("no_ship")
