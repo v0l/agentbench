@@ -665,7 +665,7 @@ pub fn node_home() -> String {
 const GIT_ALLOWED: &[&str] = &[
     "status", "diff", "log", "rev-list", "rev-parse", "worktree", "branch", "bundle", "fetch", "clone", "add", "commit", "apply",
     "config", "remote", "merge-base", "check-ref-format", "symbolic-ref", "ls-files", "merge", "reset", "clean", "rm", "restore",
-    "for-each-ref", "show-ref", "cat-file",
+    "for-each-ref", "show-ref", "cat-file", "update-ref",
 ];
 
 const GIT_OPTIONS_REFUSED: &[&str] = &[
@@ -702,6 +702,15 @@ pub fn git_refusal(home: &str, root: &str, args: &[String]) -> Option<String> {
         let key = args[1..].iter().find(|a| !a.starts_with('-'));
         if !key.is_some_and(|k| k == "user.name" || k == "user.email") {
             return Some("git config is only allowed for user.name and user.email".into());
+        }
+    }
+    if sub == "update-ref" {
+        let first = args.get(1).map(String::as_str).unwrap_or("");
+        if !first.starts_with("refs/heads/") && !first.starts_with("refs/agentbench/kept/") && first != "-d" {
+            return Some("git update-ref is only allowed for branch and kept refs".into());
+        }
+        if first == "-d" && !args.get(2).is_some_and(|r| r.starts_with("refs/heads/") || r.starts_with("refs/agentbench/kept/")) {
+            return Some("git update-ref is only allowed for branch and kept refs".into());
         }
     }
     None

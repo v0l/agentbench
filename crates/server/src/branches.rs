@@ -697,7 +697,7 @@ fn look(store: &Store, s: &Scan, repo: &Repo, clones: &[Clone], trees: &[Worktre
     let dirty = tree.map(|t| dirty_of(Path::new(&t.path))).unwrap_or_default();
     if e.state != OPEN {
         if dirty.is_empty() && unlanded.iter().all(|t| *t == e.head || repo.dropped.contains(t)) && node_heads.iter().all(|(_, sha)| **sha == e.head && !uncopied(sha)) {
-            let judged: BTreeSet<String> = std::iter::once(e.head.clone()).collect();
+                let judged: BTreeSet<String> = std::iter::once(e.head.clone()).collect();
             if !s.remove {
                 return false;
             }
