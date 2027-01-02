@@ -315,6 +315,25 @@ fn a_node_head_whose_copy_failed_is_never_deleted_as_merged() {
 }
 
 #[test]
+fn after_close_keeps_a_node_branch_whose_head_was_not_copied() {
+    let r = rig();
+    let name = "issue-1-node";
+    let landed = commit(&r.main, "landed.txt", "landed\n");
+    sh(&r.main, &["branch", &name, &landed]);
+    sh(&r.main, &["merge", "-q", "--no-edit", &name]);
+    let uncopied = commit(&r.main, "uncopied.txt", "uncopied\n");
+    let tree = Worktree { id: 99, project_id: r.project.id, path: "/node".into(), branch: Some(name.into()), head: Some(uncopied.clone()), main: false, missing: false, owned: true, node: 7, node_name: String::new(), base: None, created_at: now() };
+    let mut e = fresh(&r.store, r.project.id, name);
+    e.head = landed.clone();
+    e.owned = true;
+    r.store.save_branch(&e).unwrap();
+    let closed = after_close(&r.store, &tree, None);
+    assert!(!closed.deleted, "{closed:?}");
+    assert_eq!(r.entry(name).state, OPEN);
+    assert_eq!(git::branch_tip(&r.main, name).unwrap(), landed);
+}
+
+#[test]
 fn a_scan_that_may_not_remove_deletes_nothing() {
     let r = rig();
     let issue = r.issue("keep");

@@ -392,9 +392,9 @@ pub fn after_close(store: &Store, tree: &Worktree, left: Option<&str>) -> Closed
         e = Entry { issue_id: e.issue_id, session: e.session, owned: e.owned, path: e.path, ..fresh(store, tree.project_id, name) };
     }
     let unlanded = repo.open_tips(store, &e);
-    if tree.node != 0 && unlanded.is_empty() && left.is_none() && !repo.heads.get(name).is_some_and(|tip| !repo.kept.values().any(|kept| kept == tip)) {
+    if tree.node != 0 && unlanded.is_empty() && left.is_none() && tree.head.as_deref() == Some(e.head.as_str()) && git::has_commit(&repo.main, &e.head) && !repo.heads.get(name).is_some_and(|tip| tip != &e.head) {
         let mut out = Closed::default();
-        if repo.heads.contains_key(name) && repo.kept.values().any(|kept| kept == &repo.heads[name]) {
+        if repo.heads.contains_key(name) && repo.heads[name] == e.head {
             match git::drop_branch(&repo.main, name) {
                 Ok(()) => out.deleted = true,
                 Err(why) => out.kept = Some(format!("{name}: {why}")),
