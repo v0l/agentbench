@@ -652,7 +652,7 @@ fn a_gate_setup_export_reaches_the_tests() {
 fn a_missing_test_database_url_on_both_trees_is_a_setup_failure_not_excused() {
     let alone = "echo 'test a::one ... FAILED'; echo 'test a::two ... FAILED'; echo 'test a::three ... FAILED'; echo '---- a::one stdout ----'; echo \"thread 'a::one' (1) panicked at src/db.rs:1:1:\"; echo 'called `Result::unwrap()` on an `Err` value: VarError(NotPresent)'; echo '---- a::two stdout ----'; echo \"thread 'a::two' (1) panicked at src/db.rs:1:1:\"; echo 'called `Result::unwrap()` on an `Err` value: VarError(NotPresent)'; echo '---- a::three stdout ----'; echo \"thread 'a::three' (1) panicked at src/db.rs:1:1:\"; echo 'called `Result::unwrap()` on an `Err` value: VarError(NotPresent)'; false";
     let full = "echo 'test a::one ... FAILED'; echo 'test a::two ... FAILED'; echo 'test a::three ... FAILED'";
-    let cargo = fake_cargo(&full, &alone);
+    let cargo = fake_cargo(full, alone);
     let (gate, store, _) = gate_of(&format!("{cargo}cargo test"));
     let Gate::SetupFailed(why) = gate else { panic!("{gate:?}") };
     assert!(why.contains("setup error") && why.contains("a::one"), "{why}");
