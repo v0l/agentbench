@@ -7878,12 +7878,36 @@ mod deferred_tests {
     }
 
     #[tokio::test]
+    async fn a_long_judge_request_counts_only_parts_the_prompt_carries() {
+        let r = rig();
+        let tree = crate::projects::add_worktree(&r.store, r.store.session(r.worker.id).unwrap().project_id, "feat", None).unwrap();
+        let w = r.store.add_session(tree.id, "worker", "w", None, None).unwrap();
+        r.store.set_parent(w.id, Some(r.boss.id)).unwrap();
+        std::fs::write(std::path::Path::new(&tree.path).join("big.txt"), "x\n".repeat(20_000)).unwrap();
+        std::fs::write(std::path::Path::new(&tree.path).join("small.txt"), "y\n").unwrap();
+        for args in [vec!["add", "."], vec!["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "work"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&tree.path).args(&args).status().unwrap().success());
+        }
+        let session = r.store.session(w.id).unwrap();
+        let text = crate::autopilot::judge_request(&r.store, &session);
+        r.runner.tell(&r.boss, &text, Origin::new("judge", Some(w.id))).unwrap();
+        idle(&r.runner, r.boss.id).await;
+        let seen = log(&r.boss_log);
+        let prompt = seen.iter().find(|l| l.contains("Judge worker")).expect("the judge prompt reached the supervisor");
+        assert!(prompt.contains("big.txt part 0"), "first part delivered: {}", &prompt[..prompt.len().min(400)]);
+        assert!(!prompt.contains("small.txt part 0"), "budget exhausted before small.txt");
+        let head = crate::autopilot::head_of(&r.store, &session).unwrap();
+        assert_eq!(crate::judge_diff::read_paths(&r.store, w.id, &head), vec!["big.txt#0"]);
+        assert!(crate::judge_diff::unread_files(&r.store, w.id, &crate::judge_diff::changed_files(&r.store, &session)).contains(&"small.txt".to_string()));
+    }
+
+    #[tokio::test]
     async fn a_judge_session_call_lets_the_supervisor_go_idle() {
         let r = rig();
         r.store.set_setting(crate::ledger::HOLD_SETTING, "1").unwrap();
         r.runner.tell(&r.boss, "judge worker", Origin::new("judge", Some(r.worker.id))).unwrap();
         started(&r, &r.boss_log).await;
-        let args = serde_json::json!({"id": r.worker.id.to_string(), "verdict": "concluded_pass", "reason": "ok"});
+        let args = serde_json::json!({"id": r.worker.id.to_string(), "verdict": "concluded_pass", "reason": "ok", "review": "duplicate check boundary check acceptance criteria"});
         r.runner.api.call("judge_session", &args, r.boss.id).unwrap();
         idle(&r.runner, r.boss.id).await;
         let seen = log(&r.boss_log);
@@ -7922,7 +7946,7 @@ mod deferred_tests {
         let open = r.store.open_items(r.boss.id).unwrap();
         assert_eq!(open.len(), 1, "the new turn end asks again");
         assert_eq!(open[0].kind, "judge");
-        let args = serde_json::json!({"id": r.worker.id.to_string(), "verdict": "concluded_pass", "reason": "ok"});
+        let args = serde_json::json!({"id": r.worker.id.to_string(), "verdict": "concluded_pass", "reason": "ok", "review": "duplicate check boundary check acceptance criteria"});
         r.runner.api.call("judge_session", &args, r.boss.id).unwrap();
         assert!(r.store.open_items(r.boss.id).unwrap().is_empty());
     }
@@ -7958,7 +7982,7 @@ mod deferred_tests {
         let origin = || Origin::new("judge", Some(r.worker.id));
         r.runner.tell(&r.boss, "judge worker", origin()).unwrap();
         started(&r, &r.boss_log).await;
-        let args = serde_json::json!({"id": r.worker.id.to_string(), "verdict": "concluded_pass", "reason": "ok"});
+        let args = serde_json::json!({"id": r.worker.id.to_string(), "verdict": "concluded_pass", "reason": "ok", "review": "duplicate check boundary check acceptance criteria"});
         r.runner.api.call("judge_session", &args, r.boss.id).unwrap();
         r.runner.tell(&r.boss, "judge worker again", origin()).unwrap();
         idle(&r.runner, r.boss.id).await;
@@ -7974,7 +7998,7 @@ mod deferred_tests {
         started(&r, &r.boss_log).await;
         r.runner.tell(&r.boss, "judge worker", Origin::new("judge", Some(r.worker.id))).unwrap();
         r.runner.tell(&r.boss, "check on worker", Origin::new("check_in", Some(r.worker.id))).unwrap();
-        let args = serde_json::json!({"id": r.worker.id.to_string(), "verdict": "concluded_pass", "reason": "ok"});
+        let args = serde_json::json!({"id": r.worker.id.to_string(), "verdict": "concluded_pass", "reason": "ok", "review": "duplicate check boundary check acceptance criteria"});
         r.runner.api.call("judge_session", &args, r.boss.id).unwrap();
         idle(&r.runner, r.boss.id).await;
         let seen = log(&r.boss_log);

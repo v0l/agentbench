@@ -107,6 +107,10 @@ pub fn signing_for(sign_commits: bool) -> bool {
     false
 }
 
+pub fn run_pub(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git(dir, args)
+}
+
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     if let Some(host) = crate::node_git::remote(dir) {
         return crate::node_git::run_text(&host, dir, args);

@@ -857,6 +857,8 @@ pub fn judge_request(store: &Store, session: &Session) -> String {
     } else {
         tests.join("\n")
     };
+    let changed = crate::judge_diff::changed_files(store, session);
+    let diff_section = judge_diff_section(store, session, &changed);
     let finish = crate::finish::judge_section(store, session, &reply);
     let shipping = if holds_by_default(store, session) {
         "This is a review issue, so a pass does not merge or push its branch. Give no_ship false only if the branch itself is meant to ship."
@@ -864,14 +866,12 @@ pub fn judge_request(store: &Store, session: &Session) -> String {
         "A pass merges and pushes the branch at ship level. If shipping it is the user's decision, give no_ship true."
     };
     format!(
-        "Judge worker {id} (\"{title}\"), its turn ended.\n\n{about}\n\nIts last reply:\n{reply}\n\nDiff stat of its branch (head {head}):\n{diff}{fetched}\n\nTest runs in its transcript:\n{tests}{commands}\n\n{finish}\n\n\
-         Call judge_session id={id} with verdict concluded_pass, concluded_fail, needs_followup (give `followup`, the message the worker gets), waiting_on_user or blocked, and a reason. \
+        "Judge worker {id} (\"{title}\"), its turn ended.\n\n{about}\n\nIts last reply:\n{reply}\n\n{diff_section}{fetched}\n\nTest runs in its transcript:\n{tests}{commands}\n\n{finish}\n\n\
+         Read every non generated changed file before a pass: the first diff part is inlined below and each further part is delivered with read_diff_part id={id}, path and part. concluded_pass is refused until every non generated file has been delivered for this head. A pass needs a `review` with duplicate, boundary and acceptance sections, each naming the files. \n         Call judge_session id={id} with verdict concluded_pass, concluded_fail, needs_followup (give `followup`, the message the worker gets), waiting_on_user or blocked, and a reason. \
          Nothing is reviewed, merged or closed until you do. {shipping} {rules}",
         id = session.id,
         title = session.title,
         reply = if reply.trim().is_empty() { "(empty)" } else { reply.trim() },
-        head = head_of(store, session).map(|h| h.chars().take(10).collect::<String>()).unwrap_or_else(|| "unknown".into()),
-        diff = diff_summary(store, session),
         rules = JUDGING_RULES,
     )
 }
@@ -931,6 +931,32 @@ pub fn generated_handover(store: &Store, session: &Session) -> String {
     } else {
         out.join("\n")
     }
+}
+
+pub fn judge_diff_section(store: &Store, session: &Session, changed: &crate::judge_diff::ChangedFiles) -> String {
+    let head = changed.head.as_deref().map(|h| &h[..h.len().min(10)]).unwrap_or("unknown");
+    if let Some(err) = &changed.error {
+        return format!("Diff against the merge base (head {head}): unavailable, {err}. Do not give concluded_pass.");
+    }
+    if changed.files.is_empty() {
+        return format!("Diff against the merge base (head {head}): no changed files.");
+    }
+    let mut out = format!("Diff against the merge base (head {head}):");
+    let (text, delivered) = crate::judge_diff::render_diff_section(changed, crate::judge_diff::FIRST_PART_CHARS, session.id);
+    out.push_str(&text);
+    if let Some(h) = &changed.head {
+        for (path, part) in delivered {
+            match part {
+                None => {
+                    let _ = crate::judge_diff::record_read(store, session.id, h, &path);
+                }
+                Some(i) => {
+                    let _ = crate::judge_diff::record_part(store, session.id, h, &path, i);
+                }
+            }
+        }
+    }
+    out
 }
 
 pub(crate) fn worker_agent(store: &Store) -> String {
@@ -4301,6 +4327,15 @@ pub(crate) mod tests {
         followup: Option<&str>,
     ) -> Result<serde_json::Value, String> {
         let mut args = serde_json::json!({"id": sid.to_string(), "verdict": verdict, "reason": format!("because {verdict}")});
+        if verdict == "concluded_pass" {
+            let session = r.store.session(sid).unwrap();
+            let changed = crate::judge_diff::changed_files(&r.store, &session);
+            let files = changed.files.iter().filter(|f| !f.generated).map(|f| f.path.as_str()).collect::<Vec<_>>();
+            args["review"] = serde_json::json!(format!("duplicate check: {} boundary check: {} acceptance criteria: {}", files.join(" "), files.join(" "), files.join(" ")));
+            for path in files {
+                let _ = r.ap.runner.tools().call("read_diff_part", &serde_json::json!({"id": sid.to_string(), "path": path, "part": 0}), r.boss.unwrap());
+            }
+        }
         if let Some(f) = followup {
             args["followup"] = serde_json::json!(f);
         }
@@ -4485,7 +4520,8 @@ pub(crate) mod tests {
         let branch = branch_of(&r, sid);
         set_level(&r.store, r.project, Some(Automation::Ship));
         auto_close(&r);
-        boss_call(&r, "judge_session", serde_json::json!({"id": sid.to_string(), "verdict": "concluded_pass", "reason": "hold it", "no_ship": true}));
+        boss_call(&r, "read_diff_part", serde_json::json!({"id": sid.to_string(), "path": "feature.txt", "part": 0}));
+        boss_call(&r, "judge_session", serde_json::json!({"id": sid.to_string(), "verdict": "concluded_pass", "reason": "hold it", "no_ship": true, "review": "duplicate check feature.txt boundary check feature.txt acceptance criteria feature.txt"}));
         ticked_until(&r, || r.store.issue(issue).unwrap().state == IssueState::Review).await;
         r.ap.tick();
         assert!(r.store.session(sid).is_ok(), "held work stays open");
@@ -6697,7 +6733,7 @@ pub(crate) mod tests {
         let ask = &told[0];
         assert!(ask.contains(&sid.to_string()) && ask.contains("judge_session"), "{ask}");
         assert!(ask.contains("Let me know if you want X"), "the full reply: {ask}");
-        assert!(ask.contains("Diff stat") && ask.contains("Test runs"), "{ask}");
+        assert!(ask.contains("Diff against the merge base") && ask.contains("Test runs"), "{ask}");
         let froms: Vec<Vec<String>> = agentbench_core::shown(&r.store.messages(r.boss.unwrap(), 0).unwrap())
             .into_iter()
             .filter_map(|m| match m.entry {
@@ -6734,6 +6770,13 @@ pub(crate) mod tests {
 
     fn judge_shipping(r: &Rig, sid: agentbench_core::SessionId, no_ship: Option<bool>) {
         let mut args = serde_json::json!({"id": sid.to_string(), "verdict": "concluded_pass", "reason": "USER DECISION on adding the app"});
+        let session = r.store.session(sid).unwrap();
+        let changed = crate::judge_diff::changed_files(&r.store, &session);
+        let files = changed.files.iter().filter(|f| !f.generated).map(|f| f.path.as_str()).collect::<Vec<_>>();
+        args["review"] = serde_json::json!(format!("duplicate check: {} boundary check: {} acceptance criteria: {}", files.join(" "), files.join(" "), files.join(" ")));
+        for path in files {
+            let _ = r.ap.runner.tools().call("read_diff_part", &serde_json::json!({"id": sid.to_string(), "path": path, "part": 0}), r.boss.unwrap());
+        }
         if let Some(n) = no_ship {
             args["no_ship"] = serde_json::json!(n);
         }
@@ -6805,7 +6848,12 @@ pub(crate) mod tests {
         if !tracked {
             r.store.remove_worker(sid).unwrap();
         }
-        r.ap.runner.tools().call("judge_session", &serde_json::json!({"id": sid.to_string(), "verdict": verdict, "reason": "r", "no_ship": no_ship}), r.boss.unwrap()).unwrap();
+        let mut call = serde_json::json!({"id": sid.to_string(), "verdict": verdict, "reason": "r", "no_ship": no_ship});
+        if verdict == "concluded_pass" {
+            r.ap.runner.tools().call("read_diff_part", &serde_json::json!({"id": sid.to_string(), "path": "feature.txt", "part": 0}), r.boss.unwrap()).unwrap();
+            call["review"] = serde_json::json!("duplicate check feature.txt boundary check feature.txt acceptance criteria feature.txt");
+        }
+        r.ap.runner.tools().call("judge_session", &call, r.boss.unwrap()).unwrap();
         for _ in 0..3 {
             r.ap.tick();
         }

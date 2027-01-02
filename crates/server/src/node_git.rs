@@ -360,6 +360,7 @@ pub fn fetch_back(store: &Store, tree: &Worktree) -> Result<Option<Fetched>, Str
 mod tests {
     use super::*;
     use crate::git::testing;
+    use agent_native::Api;
 
     struct Rig {
         store: Store,
@@ -729,6 +730,24 @@ mod tests {
         assert!(text.contains("node head not fetched: "), "{text}");
         let feed = r.store.autopilot_log(20).unwrap();
         assert!(feed.iter().any(|e| e.text.contains("node head not fetched: ")), "{feed:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_pass_with_an_unread_file_is_refused() {
+        let r = rig().await;
+        let node = node_id(&r);
+        let wt = add_worktree(&r.store, &r.host, node, &r.project, "feat", None).unwrap();
+        let at = Path::new(&wt.path);
+        node_commit(&r, at, "one.txt");
+        let worker = r.store.add_session(wt.id, "echo", "w", None, None).unwrap();
+        let sup = crate::projects::ensure_supervisor(&r.store, &r.home.path().join("sup")).unwrap();
+        let parent = r.store.add_session(r.store.main_worktree(sup.id).unwrap().id, "echo", "boss", None, None).unwrap();
+        r.store.set_parent(worker.id, Some(parent.id)).unwrap();
+        let api = crate::tools::StoreApi::new(r.store.clone());
+        let err = api.call("judge_session", &serde_json::json!({"id": worker.id.to_string(), "verdict": "concluded_pass", "reason": "ok", "review": "duplicate check one.txt boundary check one.txt acceptance criteria one.txt"}), parent.id).unwrap_err();
+        assert!(err.contains("one.txt"), "{err}");
+        api.call("read_diff_part", &serde_json::json!({"id": worker.id.to_string(), "path": "one.txt", "part": 0}), parent.id).unwrap();
+        api.call("judge_session", &serde_json::json!({"id": worker.id.to_string(), "verdict": "concluded_pass", "reason": "ok", "review": "duplicate check one.txt boundary check one.txt acceptance criteria one.txt"}), parent.id).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

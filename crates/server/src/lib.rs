@@ -32,6 +32,7 @@ pub mod github;
 pub mod groom;
 pub mod guards;
 mod injection;
+pub mod judge_diff;
 pub mod judging;
 #[cfg(all(test, unix))]
 mod testing_stub;
