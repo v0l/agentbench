@@ -132,7 +132,11 @@ impl App {
             crate::spawn_blocking(move || match f.bytes() {
                 Ok(data) => crate::attach::arrive_for(tx, ctx, owner, name, data),
                 Err(e) => {
-                    let _ = tx.send(crate::attach::Arrived::Failed(format!("{name}: {e}")));
+                    let _ = tx.send(crate::attach::Arrived::Failed {
+                        owner,
+                        name: name.clone(),
+                        why: format!("{name}: {e}"),
+                    });
                 }
             });
             #[cfg(target_arch = "wasm32")]
@@ -140,7 +144,11 @@ impl App {
                 match f.bytes_async().await {
                     Ok(data) => crate::attach::arrive_for(tx, ctx, owner, name, data),
                     Err(e) => {
-                        let _ = tx.send(crate::attach::Arrived::Failed(format!("{name}: {e}")));
+                        let _ = tx.send(crate::attach::Arrived::Failed {
+                            owner,
+                            name: name.clone(),
+                            why: format!("{name}: {e}"),
+                        });
                     }
                 }
             });

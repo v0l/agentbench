@@ -32,7 +32,7 @@ impl Pending {
 /// A file read in the background, on its way to the composer.
 pub enum Arrived {
     File { session: Option<SessionId>, name: String, mime: String, data: Vec<u8>, preview: Option<egui::ColorImage> },
-    Failed(String),
+    Failed { owner: Option<SessionId>, name: String, why: String },
     Saved(String),
     CopiedText { name: String, text: String },
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -129,6 +129,18 @@ impl Tray {
         self.fresh_files.drain(..).map(|p| p.upload()).collect()
     }
 
+    pub fn accept_unowned(&mut self, pending: Pending) {
+        self.fresh_files.push(pending);
+    }
+
+    pub fn clear_fresh_pending(&mut self) {
+        self.fresh_pending = 0;
+    }
+
+    pub fn fail_download(&mut self, session: SessionId, name: &str) {
+        self.finish_download(session, name);
+    }
+
     /// Take in whatever finished reading. A message for the user comes back when one failed.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<(bool, String)> {
         let mut problem = None;
@@ -161,8 +173,8 @@ impl Tray {
                             data: std::sync::Arc::new(data),
                             preview,
                         });
-                    } else if !self.fresh_files.is_empty() || self.files.is_empty() && self.pending.is_empty() {
-                        self.fresh_files.push(Pending {
+                    } else {
+                        self.accept_unowned(Pending {
                             size: data.len(),
                             name,
                             mime,
@@ -171,7 +183,13 @@ impl Tray {
                         });
                     }
                 }
-                Arrived::Failed(e) => problem = Some((false, e)),
+                Arrived::Failed { owner, name, why } => {
+                    match owner {
+                        Some(s) => self.fail_download(s, &name),
+                        None => self.clear_fresh_pending(),
+                    }
+                    problem = Some((false, why));
+                }
                 Arrived::Saved(e) => problem = Some((true, e)),
                 Arrived::CopiedText { name, text } => {
                     problem = Some(match crate::system::write_clipboard_checked(&text) {
@@ -227,9 +245,7 @@ impl Tray {
         self.thumbs.values().filter(|t| matches!(t, Thumb::Ready(_))).count()
     }
 
-    pub fn take(&mut self) -> Vec<Upload> {
-        self.files.values_mut().flat_map(|f| f.drain(..)).map(|p| p.upload()).collect()
-    }
+
 
     /// The thumbnail of a transcript picture, starting its download the first time it is asked for.
     pub fn thumb(
@@ -261,10 +277,11 @@ pub fn arrive_for(tx: Sender<Arrived>, ctx: egui::Context, session: Option<Sessi
 
 fn check_for(session: Option<SessionId>, name: String, data: Vec<u8>) -> Arrived {
     if data.len() > agentbench_core::ATTACHMENT_MAX {
-        return Arrived::Failed(format!(
-            "{name} is over {} MB",
-            agentbench_core::ATTACHMENT_MAX >> 20
-        ));
+        return Arrived::Failed {
+            owner: session,
+            name: name.clone(),
+            why: format!("{name} is over {} MB", agentbench_core::ATTACHMENT_MAX >> 20),
+        };
     }
     let mime = agentbench_core::mime_for(&name)
         .map(str::to_string)
@@ -385,16 +402,22 @@ pub fn open_external(
 ) {
     let (name, mime) = (file.name.clone(), file.mime.clone());
     if is_runnable(&name) {
-        let _ = tx.send(Arrived::Failed(format!(
-            "could not open {name}: programs and scripts are not opened, save it instead"
-        )));
+        let _ = tx.send(Arrived::Failed {
+            owner: None,
+            name: name.clone(),
+            why: format!("could not open {name}: programs and scripts are not opened, save it instead"),
+        });
         ctx.request_repaint();
         return;
     }
     client.attachment(session, file.id, move |bytes| match bytes {
         Some(data) => save(tx, ctx, name, mime, data, true),
         None => {
-            let _ = tx.send(Arrived::Failed(format!("could not download {name}")));
+            let _ = tx.send(Arrived::Failed {
+                owner: Some(session),
+                name: name.clone(),
+                why: format!("could not download {name}"),
+            });
             ctx.request_repaint();
         }
     });
@@ -411,7 +434,11 @@ pub fn open_external(
     _session: SessionId,
     file: &Attachment,
 ) {
-    let _ = tx.send(Arrived::Failed(format!("{} cannot be opened from the browser app", file.name)));
+    let _ = tx.send(Arrived::Failed {
+        owner: None,
+        name: file.name.clone(),
+        why: format!("{} cannot be opened from the browser app", file.name),
+    });
     ctx.request_repaint();
 }
 
@@ -434,7 +461,11 @@ pub fn save_as(
                 path: target.path().to_path_buf(),
                 told: format!("saved {name}"),
             },
-            Err(e) => Arrived::Failed(format!("could not save {name}: {e}")),
+            Err(e) => Arrived::Failed {
+                owner: None,
+                name: name.clone(),
+                why: format!("could not save {name}: {e}"),
+            },
         };
         let _ = tx.send(told);
         ctx.request_repaint();
@@ -596,7 +627,11 @@ pub fn open_attachment(
     let fail = {
         let (tx, ctx, name) = (tx.clone(), ctx.clone(), name.clone());
         move |why: String| {
-            let _ = tx.send(Arrived::Failed(format!("could not open {name}: {why}")));
+            let _ = tx.send(Arrived::Failed {
+                owner: None,
+                name: name.clone(),
+                why: format!("could not open {name}: {why}"),
+            });
             ctx.request_repaint();
         }
     };
@@ -633,7 +668,11 @@ pub fn reveal(tx: Sender<Arrived>, ctx: egui::Context, path: std::path::PathBuf)
     crate::spawn_blocking(move || {
         let folder = path.parent().map(|p| p.to_path_buf()).unwrap_or(path.clone());
         if let Err(e) = open(&folder) {
-            let _ = tx.send(Arrived::Failed(format!("could not open the folder: {e}")));
+            let _ = tx.send(Arrived::Failed {
+                owner: None,
+                name: String::new(),
+                why: format!("could not open the folder: {e}"),
+            });
             ctx.request_repaint();
         }
     });
@@ -643,7 +682,11 @@ pub fn copy_image(tx: Sender<Arrived>, ctx: egui::Context, name: String, mime: S
     crate::spawn_blocking(move || {
         let told = match crate::system::write_clipboard_image(&name, &mime, &data) {
             Ok(()) => Arrived::Saved(format!("Copied {name}")),
-            Err(e) => Arrived::Failed(format!("could not copy {name}: {e}")),
+            Err(e) => Arrived::Failed {
+                owner: None,
+                name: name.clone(),
+                why: format!("could not copy {name}: {e}"),
+            },
         };
         let _ = tx.send(told);
         ctx.request_repaint();
@@ -655,7 +698,11 @@ pub fn save(tx: Sender<Arrived>, ctx: egui::Context, name: String, mime: String,
     crate::spawn_blocking(move || {
         let told = match crate::voice::android::save_download(&name, &mime, &data, view) {
             Ok(()) => Arrived::Saved(format!("saved {name} to Downloads")),
-            Err(e) => Arrived::Failed(format!("could not save {name}: {e}")),
+            Err(e) => Arrived::Failed {
+                owner: None,
+                name: name.clone(),
+                why: format!("could not save {name}: {e}"),
+            },
         };
         let _ = tx.send(told);
         ctx.request_repaint();
@@ -664,7 +711,11 @@ pub fn save(tx: Sender<Arrived>, ctx: egui::Context, name: String, mime: String,
 
 #[cfg(target_arch = "wasm32")]
 pub fn save(tx: Sender<Arrived>, ctx: egui::Context, name: String, _mime: String, _data: Vec<u8>, _view: bool) {
-    let _ = tx.send(Arrived::Failed(format!("{name} cannot be saved from the browser app")));
+    let _ = tx.send(Arrived::Failed {
+        owner: None,
+        name: name.clone(),
+        why: format!("{name} cannot be saved from the browser app"),
+    });
     ctx.request_repaint();
 }
 
@@ -677,7 +728,11 @@ pub fn pick(tx: Sender<Arrived>, ctx: egui::Context) {
 pub fn pick_for(tx: Sender<Arrived>, ctx: egui::Context, session: Option<SessionId>) {
     use crate::voice::android::{open_file_picker, picker_busy, take_picked};
     if let Err(e) = open_file_picker() {
-        let _ = tx.send(Arrived::Failed(format!("could not open the file picker: {e}")));
+        let _ = tx.send(Arrived::Failed {
+            owner: session,
+            name: String::new(),
+            why: format!("could not open the file picker: {e}"),
+        });
         ctx.request_repaint();
         return;
     }
@@ -688,7 +743,11 @@ pub fn pick_for(tx: Sender<Arrived>, ctx: egui::Context, session: Option<Session
                 Some(f) => match f.data {
                     Some(data) => arrive_for(tx.clone(), ctx.clone(), session, f.name, data),
                     None => {
-                        let _ = tx.send(Arrived::Failed(format!("could not read {}", f.name)));
+                        let _ = tx.send(Arrived::Failed {
+                            owner: session,
+                            name: f.name.clone(),
+                            why: format!("could not read {}", f.name),
+                        });
                         ctx.request_repaint();
                     }
                 },
@@ -820,8 +879,34 @@ mod tests {
     }
 
     #[test]
+    fn a_file_attached_to_a_new_chat_survives_after_a_chat_had_files() {
+        let mut tray = Tray::default();
+        tray.files_for(sid(1)).push(Pending { name: "old.txt".into(), mime: "text/plain".into(), size: 1, data: std::sync::Arc::new(vec![1]), preview: None });
+        assert_eq!(tray.take_for(sid(1)).len(), 1);
+        tray.accept_unowned(Pending { name: "new.txt".into(), mime: "text/plain".into(), size: 1, data: std::sync::Arc::new(vec![2]), preview: None });
+        assert_eq!(tray.fresh_files.len(), 1);
+        assert_eq!(tray.fresh_files[0].name, "new.txt");
+    }
+
+    #[test]
+    fn a_failed_fresh_read_clears_fresh_pending() {
+        let mut tray = Tray::default();
+        tray.fresh_pending = 1;
+        tray.clear_fresh_pending();
+        assert_eq!(tray.fresh_pending, 0);
+    }
+
+    #[test]
+    fn a_failed_download_clears_the_sessions_pending_entry() {
+        let mut tray = Tray::default();
+        tray.begin_download(sid(1), "a.txt");
+        tray.fail_download(sid(1), "a.txt");
+        assert_eq!(tray.pending_for(sid(1)), 0);
+    }
+
+    #[test]
     fn a_file_too_big_is_refused() {
         let big = vec![0u8; agentbench_core::ATTACHMENT_MAX + 1];
-        assert!(matches!(check_for(None, "a.bin".into(), big), Arrived::Failed(e) if e.contains("MB")));
+        assert!(matches!(check_for(None, "a.bin".into(), big), Arrived::Failed { why, .. } if why.contains("MB")));
     }
 }

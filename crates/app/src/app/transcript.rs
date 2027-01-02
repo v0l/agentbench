@@ -355,7 +355,11 @@ impl App {
             c.attachment(session, file.id, move |bytes| match bytes {
                 Some(data) => crate::attach::arrive_for(tx, ctx, Some(session), name, data),
                 None => {
-                    let _ = tx.send(crate::attach::Arrived::Failed(format!("could not download {name}")));
+                    let _ = tx.send(crate::attach::Arrived::Failed {
+                        owner: Some(session),
+                        name: name.clone(),
+                        why: format!("could not download {name}"),
+                    });
                     ctx.request_repaint();
                 }
             });
@@ -396,7 +400,11 @@ impl App {
         c.attachment(session, file.id, move |bytes| match bytes {
             Some(data) => crate::attach::save_keyed(tx, ctx, key, name, mime, data),
             None => {
-                let _ = tx.send(crate::attach::Arrived::Failed(format!("could not download {name}")));
+                let _ = tx.send(crate::attach::Arrived::Failed {
+                    owner: Some(session),
+                    name: name.clone(),
+                    why: format!("could not download {name}"),
+                });
                 ctx.request_repaint();
             }
         });
@@ -412,13 +420,25 @@ impl App {
             let told = match (bytes, plan) {
                 (Some(data), CopyPlan::Text) => match String::from_utf8(data) {
                     Ok(text) => crate::attach::Arrived::CopiedText { name, text },
-                    Err(_) => crate::attach::Arrived::Failed(format!("{name} is not text it can copy")),
+                    Err(_) => crate::attach::Arrived::Failed {
+                        owner: None,
+                        name: name.clone(),
+                        why: format!("{name} is not text it can copy"),
+                    },
                 },
                 (Some(data), CopyPlan::Image) => {
                     return crate::attach::copy_image(tx, ctx, name, mime, data);
                 }
-                (Some(_), _) => crate::attach::Arrived::Failed(shared::TOO_LARGE_TO_COPY.into()),
-                (None, _) => crate::attach::Arrived::Failed(format!("could not download {name}")),
+                (Some(_), _) => crate::attach::Arrived::Failed {
+                    owner: None,
+                    name: name.clone(),
+                    why: shared::TOO_LARGE_TO_COPY.into(),
+                },
+                (None, _) => crate::attach::Arrived::Failed {
+                    owner: Some(session),
+                    name: name.clone(),
+                    why: format!("could not download {name}"),
+                },
             };
             let _ = tx.send(told);
             ctx.request_repaint();
