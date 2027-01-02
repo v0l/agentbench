@@ -440,7 +440,12 @@ pub fn closed_by(store: &Store, tool: &str, args: &Value, supervisor: SessionId,
         })
     };
     match tool {
-        "judge_session" => on(&["judge", "watch"]),
+        "judge_session" => {
+            if args.get("defer_until").is_some_and(|v| v.is_string() || v.is_number()) {
+                return;
+            }
+            on(&["judge", "watch"]);
+        }
         "check_in" => {
             on(&["check_in"]);
             sweep_judged_judges(store, supervisor);
@@ -662,6 +667,15 @@ pub fn sweep(store: &Store, supervisor: SessionId) {
     }
 }
 
+fn deferred_waiting(store: &Store, item: &OpenItem) -> bool {
+    let Some(until) = item.defer_until else { return false };
+    store.session(until).is_ok_and(|s| s.status.busy())
+}
+
+fn visible_items(store: &Store, supervisor: SessionId) -> Vec<OpenItem> {
+    store.open_items(supervisor).unwrap_or_default().into_iter().filter(|i| !deferred_waiting(store, i)).collect()
+}
+
 fn replies(store: &Store, supervisor: SessionId) -> Vec<(i64, String)> {
     let rows = store.messages(supervisor, 0).unwrap_or_default();
     agentbench_core::shown(&rows)
@@ -723,9 +737,7 @@ pub fn pending_block(store: &Store, supervisor: SessionId, now: i64) -> String {
     sweep(store, supervisor);
     sweep_judged_judges(store, supervisor);
     close_replied(store, supervisor);
-    let old: Vec<OpenItem> = store
-        .open_items(supervisor)
-        .unwrap_or_default()
+    let old: Vec<OpenItem> = visible_items(store, supervisor)
         .into_iter()
         .filter(|i| i.kind != ASK && now - i.delivered_at >= PENDING_AFTER_MS)
         .collect();
@@ -798,8 +810,7 @@ pub fn at_turn_end(store: &Store, supervisor: SessionId, now: i64) -> Hold {
     sweep(store, supervisor);
     sweep_judged_judges(store, supervisor);
     let off = store.setting(HOLD_SETTING).ok().flatten().is_some_and(|v| v == "0");
-    let open: Vec<OpenItem> =
-        store.open_items(supervisor).unwrap_or_default().into_iter().filter(|i| holds(&i.kind)).collect();
+    let open: Vec<OpenItem> = visible_items(store, supervisor).into_iter().filter(|i| holds(&i.kind)).collect();
     let key = nudges_key(supervisor);
     if open.is_empty() || off {
         let _ = store.set_setting(&key, "0");

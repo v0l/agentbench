@@ -753,8 +753,9 @@ fn agentbench_specs() -> Vec<Spec> {
                     "followup": string("For needs_followup: the message the worker gets"),
                     "no_ship": boolean("True records the verdict without merging or pushing the branch, and a held pass keeps the session open until its issue is done. Default: true for a review issue, else false"),
                     "review": string("For concluded_pass only: duplicate check, boundary check and acceptance criteria, each naming the files reviewed"),
+                    "defer_until": string("Defer this judge item until the named session finishes: omit verdict and reason, and the item is left out of the open items reminders until that session is no longer running"),
                 }),
-                &["id", "verdict", "reason"],
+                &["id"],
             ),
         ),
         Spec::new(

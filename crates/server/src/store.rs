@@ -536,6 +536,7 @@ const LATE_COLUMNS: &[(&str, &str, &str)] = &[
     ("pull_requests", "ci_reworks", "INTEGER NOT NULL DEFAULT 0"),
     ("pull_requests", "ci_sent_sha", "TEXT"),
     ("open_items", "log_id", "INTEGER"),
+    ("open_items", "defer_until", "TEXT"),
     ("messages", "reply", "TEXT"),
 ];
 
@@ -860,6 +861,7 @@ pub struct OpenItem {
     pub text: String,
     pub delivered_at: i64,
     pub log_id: Option<Id>,
+    pub defer_until: Option<SessionId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3928,7 +3930,7 @@ impl Store {
     pub fn open_items(&self, session: SessionId) -> Result<Vec<OpenItem>> {
         let db = self.read_db();
         let mut stmt = db.prepare(
-            "SELECT id, kind, target, head, text, delivered_at, log_id FROM open_items
+            "SELECT id, kind, target, head, text, delivered_at, log_id, defer_until FROM open_items
              WHERE session = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map([session], |r| {
@@ -3940,6 +3942,7 @@ impl Store {
                 text: r.get(4)?,
                 delivered_at: r.get(5)?,
                 log_id: r.get(6)?,
+                defer_until: r.get::<_, Option<String>>(7)?.and_then(|s| s.parse().ok()),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -4099,7 +4102,7 @@ impl Store {
     pub fn open_items_targeting(&self, kind: &str, target: &str) -> Result<Vec<OpenItem>> {
         let db = self.db();
         let mut stmt = db.prepare(
-            "SELECT id, kind, target, head, text, delivered_at, log_id FROM open_items
+            "SELECT id, kind, target, head, text, delivered_at, log_id, defer_until FROM open_items
              WHERE kind = ?1 AND target = ?2 ORDER BY id",
         )?;
         let rows = stmt.query_map(params![kind, target], |r| {
@@ -4111,9 +4114,16 @@ impl Store {
                 text: r.get(4)?,
                 delivered_at: r.get(5)?,
                 log_id: r.get(6)?,
+                defer_until: r.get::<_, Option<String>>(7)?.and_then(|s| s.parse().ok()),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_open_item_defer_until(&self, id: Id, until: Option<SessionId>) -> Result<()> {
+        let db = self.db();
+        db.execute("UPDATE open_items SET defer_until = ?2 WHERE id = ?1", params![id, until.map(|s| s.to_string())])?;
+        Ok(())
     }
 
     pub fn close_open_items(&self, ids: &[Id]) -> Result<()> {
