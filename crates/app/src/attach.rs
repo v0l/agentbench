@@ -113,10 +113,10 @@ impl Tray {
     }
 
     pub fn finish_download(&mut self, session: SessionId, name: &str) {
-        if let Some(names) = self.pending.get_mut(&session) {
-            if let Some(at) = names.iter().position(|n| n == name) {
-                names.remove(at);
-            }
+        if let Some(names) = self.pending.get_mut(&session)
+            && let Some(at) = names.iter().position(|n| n == name)
+        {
+            names.remove(at);
         }
         self.pending.retain(|_, names| !names.is_empty());
     }
@@ -161,7 +161,7 @@ impl Tray {
                             data: std::sync::Arc::new(data),
                             preview,
                         });
-                    } else if self.fresh_files.len() > 0 || self.files.is_empty() && self.pending.is_empty() {
+                    } else if !self.fresh_files.is_empty() || self.files.is_empty() && self.pending.is_empty() {
                         self.fresh_files.push(Pending {
                             size: data.len(),
                             name,

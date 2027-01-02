@@ -13,12 +13,13 @@ pub fn typed_text(text: &str) -> &str {
     loop {
         let mut cut = false;
         for mark in [VOICE_MARK, ATTACHED_MARK] {
-            if let Some(at) = text.rfind(mark) {
-                if at > 0 && text[..at].ends_with('\n') {
-                    text = text[..at].trim_end();
-                    cut = true;
-                    break;
-                }
+            if let Some(at) = text.rfind(mark)
+                && at > 0
+                && text[..at].ends_with('\n')
+            {
+                text = text[..at].trim_end();
+                cut = true;
+                break;
             }
         }
         if !cut {
