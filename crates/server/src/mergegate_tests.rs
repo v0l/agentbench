@@ -459,7 +459,7 @@ fn the_gate_runs_once_on_the_merged_result_and_reports_red() {
 
 #[test]
 fn a_database_unreachable_on_both_trees_is_a_setup_failure_and_files_nothing() {
-    for said in UNREACHABLE {
+    for said in SETUP_ERRORS {
         let fail = format!("echo '{said}'; echo 'test a::db ... FAILED'; false");
         let cargo = fake_cargo(&fail, &fail);
         let (gate, store, _) = gate_of(&format!("{cargo}cargo test"));

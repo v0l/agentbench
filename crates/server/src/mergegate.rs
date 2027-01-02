@@ -12,17 +12,25 @@ use crate::store::Store;
 const MINUTES_SETTING: &str = "merge_gate_minutes";
 const SETUP_SETTING_PREFIX: &str = "merge_gate_setup/";
 const REQUIRED_VARS_SETTING_PREFIX: &str = "merge_gate_required_vars/";
-const SETUP_ERRORS: [&str; 5] = [
+const SETUP_ERRORS: [&str; 14] = [
     "VarError(NotPresent)",
     "VarError(NotUnicode",
     "environment variable not found",
     "environment variable is not set",
-    "Connection refused",
+    "PoolTimedOut",
+    "pool timed out while waiting",
+    "connection refused",
+    "connection reset",
+    "connection timed out",
+    "connection timeout",
+    "cannot connect",
+    "could not connect",
+    "failed to connect",
+    "ECONNREFUSED",
 ];
 const DEFAULT_MINUTES: u64 = 60;
 const TAIL_LINES: usize = 40;
 const LEAST_SAID: usize = 4;
-const UNREACHABLE: [&str; 4] = ["PoolTimedOut", "pool timed out while waiting", "Connection refused", "ECONNREFUSED"];
 const GPU_STARVED: [&str; 9] = [
     "Device(OutOfMemory)",
     "Device(Lost)",
@@ -67,15 +75,36 @@ pub fn setup_command(store: &Store, project: Id) -> Option<String> {
 }
 
 pub fn required_test_vars(store: &Store, project: Id) -> Vec<String> {
-    store.setting(&format!("{REQUIRED_VARS_SETTING_PREFIX}{project}")).ok().flatten().unwrap_or_default().split(',').map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect()
+    store
+        .setting(&format!("{REQUIRED_VARS_SETTING_PREFIX}{project}"))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .split(',')
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .collect()
 }
 
 pub fn set_required_test_vars(store: &Store, project: Id, vars: &str) -> crate::store::Result<Vec<String>> {
     let key = format!("{REQUIRED_VARS_SETTING_PREFIX}{project}");
-    let names: Vec<String> = vars.split(',').map(|v| v.trim().to_string()).filter(|v| {
-        !v.is_empty() && v.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    }).collect();
-    if names.is_empty() { store.delete_setting(&key)?; } else { store.set_setting(&key, &names.join(", "))?; }
+    let mut names = Vec::new();
+    for part in vars.split(',').map(str::trim) {
+        if part.is_empty() {
+            continue;
+        }
+        let valid = part.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid {
+            return Err(crate::store::StoreError(format!("invalid test variable name: {part}")));
+        }
+        names.push(part.to_string());
+    }
+    if names.is_empty() {
+        store.delete_setting(&key)?;
+    } else {
+        store.set_setting(&key, &names.join(", "))?;
+    }
     Ok(names)
 }
 
@@ -438,13 +467,8 @@ fn alone(part: &str, head: &str, test: &Failed) -> String {
 }
 
 fn setup_error(text: &str) -> bool {
-    if UNREACHABLE.iter().any(|said| text.contains(said)) { return true; }
     let lower = text.to_lowercase();
-    lower.contains("connection refused") || lower.contains("connection reset") || lower.contains("connection timed out") || lower.contains("connection timeout") || lower.contains("pool timed out") || lower.contains("cannot connect") || lower.contains("could not connect") || lower.contains("failed to connect") || SETUP_ERRORS.iter().any(|said| text.contains(said)) || (lower.contains("environment variable") && (lower.contains("not set") || lower.contains("not found") || lower.contains("missing")))
-}
-
-fn unreachable(text: &str) -> bool {
-    setup_error(text)
+    SETUP_ERRORS.iter().any(|said| lower.contains(&said.to_lowercase())) || (lower.contains("environment variable") && (lower.contains("not set") || lower.contains("not found") || lower.contains("missing")))
 }
 
 fn gpu_starved(text: &str, test: &Failed) -> bool {
@@ -588,7 +612,7 @@ impl Run<'_> {
                 match self.shell(&script(&test), &self.log.with_extension("alone.log"), &env) {
                     Ok((status, alone)) if status.success() && passed(&alone, &test) => ran.flaky.push(test.to_string()),
                     Ok((_, alone)) => {
-                        let cut_off = unreachable(&alone);
+                        let cut_off = setup_error(&alone);
                         let from = if output_of(&alone, &test.name).is_empty() { text.clone() } else { alone };
                         failing.push((test, cut_off, from));
                     }
@@ -598,8 +622,8 @@ impl Run<'_> {
             let (mut starved, failing): (Vec<_>, Vec<_>) = failing.into_iter().partition(|(test, _, from)| gpu_starved(from, test));
             let mut real = Vec::new();
             let mut said: Vec<(Failed, String)> = Vec::new();
-            let all_unreachable = failing.iter().all(|(_, cut_off, _)| *cut_off);
-            let mut base_unreachable = Vec::new();
+            let all_setup_error = failing.iter().all(|(_, cut_off, _)| *cut_off);
+            let mut base_setup_error = Vec::new();
             let old_before = ran.old.len();
             if !failing.is_empty() {
                 let tree = crate::git::TempTree::detached(self.main, self.base).inspect_err(|e| tracing::warn!("merge gate: no tree of {}: {e}", self.base));
@@ -609,8 +633,8 @@ impl Run<'_> {
                         let base = Run { dir: &t.path, ..*self };
                         let Ok((status, text)) = base.shell(&script(&test), &self.log.with_extension("base.log"), &env) else { return false };
                         let failed = !status.success() && !broke_outside_a_test(&text) && failed_tests(&text).contains(&test);
-                        if failed && unreachable(&text) {
-                            base_unreachable.push(test.to_string());
+                        if failed && setup_error(&text) {
+                            base_setup_error.push(test.to_string());
                         }
                         if failed && gpu_starved(&text, &test) {
                             base_starved = Some(text);
@@ -630,9 +654,9 @@ impl Run<'_> {
                     }
                 }
             }
-            if all_unreachable && !base_unreachable.is_empty() {
+            if all_setup_error && !base_setup_error.is_empty() {
                 ran.old.truncate(old_before);
-                ran.setup_failed = Some(format!("the tests fail for the same setup error on the default branch, so the gate proved nothing: {}\n{red}", base_unreachable.join(", ")));
+                ran.setup_failed = Some(format!("the tests fail for the same setup error on the default branch, so the gate proved nothing: {}\n{red}", base_setup_error.join(", ")));
                 return ran;
             }
             let starved_names = starved.iter().map(|(t, ..)| t.to_string()).collect::<Vec<_>>().join(", ");

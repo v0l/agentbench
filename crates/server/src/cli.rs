@@ -2707,7 +2707,10 @@ mod tests {
         assert_eq!(crate::mergegate::setup_command(&store, 1), None);
         let parsed = Cli::try_parse_from(["agentbench", "projects", "set-gate-required-vars", "demo", "TEST_DATABASE_URL, BAD-NAME, "] ).unwrap();
         assert!(matches!(parsed.command, Some(Command::Projects { action: ProjectsAction::SetGateRequiredVars { .. } })));
-        assert_eq!(crate::mergegate::set_required_test_vars(&store, 1, " TEST_DATABASE_URL, BAD-NAME, ").unwrap(), vec!["TEST_DATABASE_URL".to_string()]);
+        let bad = crate::mergegate::set_required_test_vars(&store, 1, " TEST_DATABASE_URL, BAD-NAME, ");
+        assert!(bad.is_err() && bad.unwrap_err().0.contains("BAD-NAME"), "an invalid name must be named, not dropped");
+        assert!(crate::mergegate::required_test_vars(&store, 1).is_empty(), "nothing is stored when a name is invalid");
+        assert_eq!(crate::mergegate::set_required_test_vars(&store, 1, "TEST_DATABASE_URL").unwrap(), vec!["TEST_DATABASE_URL".to_string()]);
         assert_eq!(crate::mergegate::required_test_vars(&store, 1), vec!["TEST_DATABASE_URL".to_string()]);
         crate::mergegate::set_required_test_vars(&store, 1, "").unwrap();
         assert!(crate::mergegate::required_test_vars(&store, 1).is_empty());
