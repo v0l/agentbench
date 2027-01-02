@@ -2180,6 +2180,12 @@ impl<'a> Log<'a> {
         self.messages.push(message);
     }
 
+    fn has_pictures(&self) -> bool {
+        self.messages.iter().any(|m| {
+            m["content"].as_array().is_some_and(|parts| parts.iter().any(|p| p["type"] == "image_url"))
+        })
+    }
+
     fn strip_pictures(&mut self, reason: &str) -> bool {
         let note = agentbench_core::picture_refused(reason);
         let removed = self
@@ -2615,6 +2621,11 @@ impl Agent for Native {
                     Err(e) if refused_picture(&e) && messages.strip_pictures(&e) => {
                         io.emit(Event::Warning(format!(
                             "the model server refused a picture; removed it and sending the request again: {e}"
+                        )));
+                    }
+                    Err(e) if bare_picture_400(&e) && messages.has_pictures() && messages.strip_pictures(&e) => {
+                        io.emit(Event::Warning(format!(
+                            "the model server refused a request carrying a picture; removed it and sending the request again: {e}"
                         )));
                     }
                     Err(e) if too_large(&e) && !shrunk => {
@@ -3747,7 +3758,23 @@ fn too_large(error: &str) -> bool {
 
 fn refused_picture(error: &str) -> bool {
     let error = error.to_ascii_lowercase();
-    error.contains("refused the request") && (error.contains("image") || error.contains("picture"))
+    let client_refusal = error.starts_with("400") || error.contains("refused the request");
+    client_refusal
+        && ["image", "picture", "vision", "modalit"]
+            .iter()
+            .any(|s| error.contains(s))
+}
+
+fn bare_picture_400(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    if !error.starts_with("400") && !error.contains("refused the request") {
+        return false;
+    }
+    !refused_picture(&error)
+        && !too_large(&error)
+        && !agentbench_core::context_error(&error)
+        && !unusable_response(&error)
+        && !["invalid api key", "invalid key", "insufficient credits", "rate limit", "quota", "unknown model", "model not found", "not found", "effort"].iter().any(|s| error.contains(s))
 }
 
 const MAX_PAUSES: u32 = 12;
@@ -5198,6 +5225,11 @@ mod tests {
                     let _ = head_seen.send(text.clone());
                 }
                 let _ = seen.send(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                if events.iter().any(|e| e.get("__status").is_some()) {
+                    let body = events[0]["__body"].as_str().unwrap_or("").to_string();
+                    let _ = s.write_all(format!("HTTP/1.1 {} \r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", events[0]["__status"], body.len()).as_bytes());
+                    continue;
+                }
                 let mut sse = String::new();
                 for e in events {
                     sse.push_str(&format!("data: {e}\n\n"));
@@ -5213,6 +5245,10 @@ mod tests {
             }
         });
         (url, asked, heads)
+    }
+
+    fn status(code: u16, body: &str) -> Vec<Value> {
+        vec![json!({"__status": code, "__body": body})]
     }
 
     fn call(id: &str, name: &str, args: Value) -> Value {
@@ -6855,6 +6891,50 @@ for line in sys.stdin:
         let e = "the model server refused the request: Provider error: messages.42.content.2.image.source.base64.data: At least one of the image dimensions exceed max allowed size for many-image requests: 3000 pixels";
         assert!(refused_picture(e));
         assert!(!refused_picture("the model server refused the request: bad api key"));
+        assert!(refused_picture("400 Bad Request: {\"error\": {\"message\": \"This model does not support image input\"}}"));
+        assert!(refused_picture("400: {\"error\": {\"message\": \"input_modalities [\"text\"] do not include image\"}}"));
+        assert!(!refused_picture("400 Bad Request: {\"error\": {\"message\": \"unknown model\"}}"));
+        assert!(!refused_picture("500: image service unavailable"));
+    }
+
+    #[tokio::test]
+    async fn a_http_400_rejecting_image_input_strips_the_picture_and_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let shot = dir.path().join("1.png");
+        std::fs::write(&shot, STANDARD.decode(crate::media::tests::TINY_PNG).unwrap()).unwrap();
+        let (url, asked) = stub(vec![
+            status(400, r#"{"error":{"message":"This model does not support image input"}}"#),
+            vec![say("seen")],
+        ]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        let c = context();
+        let files = [crate::Attached { name: "screen.png".into(), mime: "image/png".into(), path: shot }];
+        let turn = Turn { prompt: "look", files: &files, cwd: dir.path(), model: None, effort: None, resume: None, history: &[], context: &c };
+        native.run(&turn, &io).await.unwrap();
+        let (refused, retry) = (asked.recv().unwrap(), asked.recv().unwrap());
+        assert!(refused.to_string().contains("image_url"), "{refused}");
+        assert!(!retry.to_string().contains("image_url"), "{retry}");
+        assert!(io.events().iter().any(|e| matches!(e, Event::Warning(w) if w.contains("refused a picture"))));
+    }
+
+    #[tokio::test]
+    async fn a_bare_upstream_400_with_a_picture_strips_it_and_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let shot = dir.path().join("1.png");
+        std::fs::write(&shot, STANDARD.decode(crate::media::tests::TINY_PNG).unwrap()).unwrap();
+        let refusal = json!({"error": {"message": "Provider error: Server error: upstream returned HTTP 400 (status: Some(400))"}});
+        let (url, asked) = stub(vec![vec![refusal], vec![say("seen")]]);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        let c = context();
+        let files = [crate::Attached { name: "screen.png".into(), mime: "image/png".into(), path: shot }];
+        let turn = Turn { prompt: "look", files: &files, cwd: dir.path(), model: None, effort: None, resume: None, history: &[], context: &c };
+        native.run(&turn, &io).await.unwrap();
+        let (refused, retry) = (asked.recv().unwrap(), asked.recv().unwrap());
+        assert!(refused.to_string().contains("image_url"), "{refused}");
+        assert!(!retry.to_string().contains("image_url"), "{retry}");
+        assert!(io.events().iter().any(|e| matches!(e, Event::Warning(w) if w.contains("refused a request carrying a picture"))));
     }
 
     #[tokio::test]
