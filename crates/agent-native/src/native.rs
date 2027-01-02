@@ -460,7 +460,7 @@ impl Native {
 }
 
 /// The tools the tracker answers, through `Api`.
-pub const AGENTBENCH_TOOLS: [&str; 56] = [
+pub const AGENTBENCH_TOOLS: [&str; 57] = [
     "merge_child",
     "start_children",
     "result_search",
@@ -505,6 +505,7 @@ pub const AGENTBENCH_TOOLS: [&str; 56] = [
     "answer_session",
     "escalate_question",
     "judge_session",
+    "read_diff_part",
     "check_in",
     "groom_done",
     "pause_project",
@@ -714,6 +715,11 @@ fn agentbench_specs() -> Vec<Spec> {
             ),
         ),
         Spec::new(
+            "read_diff_part",
+            "Deliver one part of a judged worker's diff against its merge base. Use it for diff parts beyond the first, which the judge request inlines. Reading a part records it as delivered for that head; concluded_pass needs every non generated file delivered.",
+            object(json!({ "id": string("The worker session id"), "path": string("A changed file path"), "part": id("Part number, 0 based") }), &["id", "path"]),
+        ),
+        Spec::new(
             "watch_session",
             "Be told when a running session finishes. When it does, a message with the session id and its new state (not the reply; read that with read_session) arrives in this chat as a new turn, so you do not have to poll or block. For a worker you started that went idle, the message is a judging request with its reply, diff stat and test runs; answer it with judge_session. Sessions you started (your children) are reported automatically, so use this only for sessions that are not your children, such as a user's chat. Does nothing for a session that is not running.",
             object(json!({ "id": string("The session id, as list_sessions gives it"), "adopt": json!({ "type": "boolean", "description": "Supervisor chat only: take the session over as its parent, and register it with the autopilot again, so its next turn end comes back as a judge request" }) }), &["id"]),
@@ -738,7 +744,7 @@ fn agentbench_specs() -> Vec<Spec> {
             "Record your verdict on a finished session you started (only its parent can). The autopilot acts only on this: nothing is moved to review, merged or closed without it, and a new commit on the branch voids it. \
              concluded_pass: finished, verified, nothing left. concluded_fail: finished but red or incomplete, not mergeable. needs_followup: it can do more itself; `followup` is sent to it and it carries on. waiting_on_user: a real user decision or secret. blocked: stuck. Both keep the issue open with no label and put your reason to the user as a question in this chat. \
              Decide from what it actually did, not its tone: idle after \"let me know if you want X\" is needs_followup unless X is a real user decision, and a claim of passing tests with no test output in its transcript is not a pass. \
-             At ship level a concluded_pass merges and pushes the branch: give no_ship true when the work is done but shipping it is the user's decision. Review issues (labelled or titled review) are not shipped unless you give no_ship false.",
+             At ship level a concluded_pass merges and pushes the branch: give no_ship true when the work is done but shipping it is the user's decision. Review issues (labelled or titled review) are not shipped unless you give no_ship false. A concluded_pass is refused until every non generated changed file of that head has been delivered, and needs a `review` naming the files. Use read_diff_part for diff parts beyond the first.",
             object(
                 json!({
                     "id": string("The worker session id"),
@@ -746,6 +752,7 @@ fn agentbench_specs() -> Vec<Spec> {
                     "reason": string("Why, in a sentence; shown on the issue and in the autopilot feed"),
                     "followup": string("For needs_followup: the message the worker gets"),
                     "no_ship": boolean("True records the verdict without merging or pushing the branch, and a held pass keeps the session open until its issue is done. Default: true for a review issue, else false"),
+                    "review": string("For concluded_pass only: duplicate check, boundary check and acceptance criteria, each naming the files reviewed"),
                 }),
                 &["id", "verdict", "reason"],
             ),

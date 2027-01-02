@@ -2488,6 +2488,38 @@ impl Api for StoreApi {
                     json!({ "escalated": worker.id })
                 }
             }
+            "read_diff_part" => {
+                let worker = s.session(session_id(args)?).map_err(|e| e.0)?;
+                if worker.parent != Some(session) {
+                    crate::ledger::refused(s, session, worker.id, NOT_YOURS);
+                    return Err(NOT_YOURS.into());
+                }
+                let path = text(args, "path").ok_or("missing `path`")?;
+                let part = args.get("part").and_then(|v| v.as_i64()).unwrap_or(0) as usize;
+                let changed = crate::judge_diff::changed_files(s, &worker);
+                if let Some(err) = changed.error {
+                    return Err(format!("diff unavailable: {err}"));
+                }
+                let Some(head) = changed.head.clone() else {
+                    return Err("the branch has no head".into());
+                };
+                let Some(file) = changed.files.iter().find(|f| f.path == path) else {
+                    return Err(format!("no changed file named {path}"));
+                };
+                if file.generated {
+                    return Err(format!("{path} is generated and listed only; it does not need a diff part"));
+                }
+                let parts = crate::judge_diff::split_into_parts(&file.patch, crate::judge_diff::PART_CHARS);
+                let Some(text) = parts.get(part) else {
+                    return Err(format!("{path} has {} diff part(s), not part {part}", parts.len()));
+                };
+                if parts.len() == 1 {
+                    crate::judge_diff::record_read(s, worker.id, &head, &path)?;
+                } else {
+                    crate::judge_diff::record_part(s, worker.id, &head, &path, part)?;
+                }
+                json!({ "session": worker.id, "path": file.path, "part": part, "parts": parts.len(), "diff": text })
+            }
             "judge_session" => {
                 let judge = if sup { "supervisor" } else { "parent" };
                 let worker = s.session(session_id(args)?).map_err(|e| e.0)?;
@@ -2510,6 +2542,24 @@ impl Api for StoreApi {
                 }
                 let reply = crate::autopilot::last_reply(s, worker.id);
                 let head = crate::autopilot::head_of(s, &worker);
+                let changed = crate::judge_diff::changed_files(s, &worker);
+                let review = text(args, "review").filter(|r| !r.trim().is_empty());
+                if verdict == crate::autopilot::Verdict::ConcludedPass {
+                    if let Some(err) = &changed.error {
+                        return Err(format!("cannot pass without reading the diff: {err}"));
+                    }
+                    if changed.head.is_none() {
+                        return Err("cannot pass without reading the diff: the branch has no head".into());
+                    }
+                    let unread = if changed.main_checkout { Vec::new() } else { crate::judge_diff::unread_files(s, worker.id, &changed) };
+                    if !unread.is_empty() {
+                        return Err(format!("concluded_pass refused: these changed files have not been delivered to the judge yet: {}", unread.join(", ")));
+                    }
+                    let Some(ref review) = review else {
+                        return Err("concluded_pass needs `review`: duplicate check, boundary check and acceptance criteria, each naming the files".into());
+                    };
+                    crate::judge_diff::validate_review(&review, &changed)?;
+                }
                 let no_ship = args
                     .get("no_ship")
                     .and_then(|v| v.as_bool().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())))
@@ -2532,7 +2582,12 @@ impl Api for StoreApi {
                 let line = format!("{judge} {session} judged {}{held} at {short}: {}", verdict.as_str(), reason.trim());
                 if let Some(i) = worker.issue_id {
                     let quoted: String = reply.trim().lines().map(|l| format!("> {l}\n")).collect();
-                    let body = format!("verdict on session {}: {line}\n\nReply judged:\n{quoted}", worker.id);
+                    let body = if verdict == crate::autopilot::Verdict::ConcludedPass {
+                        let review = review.as_deref().unwrap_or_default();
+                        format!("verdict on session {}: {line}\n\nReview:\n{review}\n\nReply judged:\n{quoted}", worker.id)
+                    } else {
+                        format!("verdict on session {}: {line}\n\nReply judged:\n{quoted}", worker.id)
+                    };
                     let _ = s.add_comment(i, &NewComment { author: Some(judge.into()), body });
                 }
                 let _ = s.log_autopilot(Some(worker.project_id), worker.issue_id, &format!("session {}: {line}", worker.id));
@@ -4091,7 +4146,10 @@ mod tests {
             }
         }
         assert!(api.call("close_session", &json!({"branch": "feat"}), parent.id).is_err(), "a bare worktree is the supervisor's");
-        api.call("judge_session", &pass(shipper), parent.id).unwrap();
+        api.call("read_diff_part", &json!({"id": shipper.to_string(), "path": "f.txt", "part": 0}), parent.id).unwrap();
+        let mut pass = pass(shipper);
+        pass["review"] = json!("duplicate check f.txt boundary check f.txt acceptance criteria f.txt");
+        api.call("judge_session", &pass, parent.id).unwrap();
         assert!(proposed(&api.call("merge_branch", &on(shipper), parent.id)), "the project level still holds");
         assert!(!main.join("f.txt").exists());
         s.update_project(p.id, &ProjectPatch { automation: Some(Some(Automation::Ship)), ..Default::default() }).unwrap();
@@ -4130,7 +4188,10 @@ mod tests {
         let refused = api.call("merge_branch", &go, boss.id).unwrap_err();
         assert!(refused.contains("judge_session"), "{refused}");
         assert!(!main.join("f.txt").exists());
-        let pass = json!({"id": w.id.to_string(), "verdict": "concluded_pass", "reason": "verified"});
+        let unread = api.call("judge_session", &json!({"id": w.id.to_string(), "verdict": "concluded_pass", "reason": "verified", "review": "duplicate check f.txt boundary check f.txt acceptance criteria f.txt"}), boss.id).unwrap_err();
+        assert!(unread.contains("f.txt"), "{unread}");
+        api.call("read_diff_part", &json!({"id": w.id.to_string(), "path": "f.txt", "part": 0}), boss.id).unwrap();
+        let pass = json!({"id": w.id.to_string(), "verdict": "concluded_pass", "reason": "verified", "review": "duplicate check f.txt boundary check f.txt acceptance criteria f.txt"});
         api.call("judge_session", &pass, boss.id).unwrap();
         let out = api.call("merge_branch", &go, boss.id).unwrap();
         assert!(main.join("f.txt").exists(), "{out}");
