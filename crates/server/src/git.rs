@@ -316,8 +316,9 @@ fn reuse_or_clear(main: &Path, branch: &str, path: &Path) -> Result<(), String> 
         return Err(format!("{} has uncommitted changes", path.display()));
     }
     if landed(main, branch, None) {
+        let tip = branch_tip(main, branch).ok_or_else(|| format!("branch {branch} has no tip"))?;
         remove_worktree(main, path, false)?;
-        drop_branch(main, branch)?;
+        drop_branch_at(main, branch, &tip)?;
     }
     Ok(())
 }
@@ -420,6 +421,14 @@ pub fn drop_branch(main: &Path, branch: &str) -> Result<(), String> {
     git(main, &["branch", "-D", branch]).map(|_| ())
 }
 
+pub fn drop_branch_at(main: &Path, branch: &str, sha: &str) -> Result<(), String> {
+    let backup = format!("refs/agentbench/kept/{sha}");
+    git(main, &["update-ref", &backup, sha])?;
+    git(main, &["update-ref", "-d", &format!("refs/heads/{branch}"), sha])
+        .inspect_err(|_| { let _ = git(main, &["update-ref", "-d", &backup]); })
+        .map(|_| ())
+}
+
 type AncestorCache =
     std::collections::HashMap<(PathBuf, String, String), ((Option<String>, Option<String>), bool)>;
 
@@ -477,12 +486,15 @@ fn merged_into_default_uncached(main: &Path, rev: &str, default: &str) -> bool {
 
 fn same_work(main: &Path, rev: &str, tip: &str) -> bool {
     let Ok(base) = merge_base(main, tip, rev) else { return false };
+    if git(main, &["diff", "--quiet", &base, tip]).is_ok() && git(main, &["diff", "--quiet", &base, rev]).is_err() {
+        return false;
+    }
     let plain = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
     let Ok(files) = git(main, &["diff", "--name-only", "-z", "--no-renames", &base, rev]) else { return false };
     let Some(file) = files.split('\0').find(|f| !f.is_empty()) else { return false };
     let range = format!("{tip}..{rev}");
     let linear = git(main, &["rev-list", "--count", "--merges", &range]).is_ok_and(|n| n.trim() == "0");
-    if linear && git(main, &["cherry", tip, rev]).is_ok_and(|o| !o.trim().is_empty() && o.lines().all(|l| l.starts_with("- "))) {
+    if linear && same_patch(main, rev, tip) {
         return true;
     }
     let tree = git(main, &["rev-parse", &format!("{tip}^{{tree}}")]).unwrap_or_default();
@@ -494,6 +506,20 @@ fn same_work(main: &Path, rev: &str, tip: &str) -> bool {
     let only = format!(":(literal){file}");
     let landed = patch_ids(main, &[&["log", "-p", "--full-diff", "--no-merges"], &plain[..], &[&since, "--", &only]].concat());
     whole.first().is_some_and(|id| landed.contains(id))
+}
+
+fn same_patch(main: &Path, rev: &str, tip: &str) -> bool {
+    let Ok(base) = merge_base(main, tip, rev) else { return false };
+    let plain = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
+    let whole = patch_ids(main, &[&["diff"], &plain[..], &[&base, rev]].concat());
+    let since = format!("{base}..{tip}");
+    let landed = patch_ids(main, &[&["log", "-p", "--full-diff", "--no-merges"], &plain[..], &[&since]].concat());
+    if whole.is_empty() || whole.iter().any(|id| !landed.contains(id)) {
+        return false;
+    }
+    let rev_tree = git(main, &["rev-parse", &format!("{rev}^{{tree}}")]).unwrap_or_default();
+    let tip_tree = git(main, &["rev-parse", &format!("{tip}^{{tree}}")]).unwrap_or_default();
+    !rev_tree.is_empty() && !tip_tree.is_empty() && rev_tree == tip_tree
 }
 
 fn patch_ids(main: &Path, args: &[&str]) -> Vec<String> {
@@ -666,6 +692,11 @@ pub fn tracked_and_untracked(path: &Path) -> Result<(Vec<String>, Vec<String>), 
             .insert(path.to_path_buf(), (stamp, found.clone()));
     }
     Ok(found)
+}
+
+pub fn ignored_files(path: &Path) -> Result<Vec<String>, String> {
+    let out = git(path, &["ls-files", "--others", "--ignored", "--exclude-standard", "-z"])?;
+    Ok(out.split('\0').filter(|f| !f.is_empty()).map(|f| f.to_string()).collect())
 }
 
 pub fn current_branch(dir: &Path) -> Option<String> {
@@ -1277,6 +1308,36 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
+
+    fn run(dir: &Path, args: &[&str]) {
+        let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    fn commit_file(dir: &Path, file: &str, text: &str) -> String {
+        std::fs::write(dir.join(file), text).unwrap();
+        run(dir, &["add", file]);
+        run(dir, &["commit", "-qm", file]);
+        git(dir, &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    #[test]
+    fn a_branch_with_only_an_indentation_difference_is_not_landed() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("r");
+        testing::repo(&main);
+        commit_file(&main, "a.txt", "one\n");
+        run(&main, &["branch", "feat"]);
+        run(&main, &["checkout", "-q", "--detach"]);
+        std::fs::write(main.join("a.txt"), "  one\n").unwrap();
+        run(&main, &["add", "a.txt"]);
+        run(&main, &["commit", "-qm", "indent only"]);
+        let indent_tip = git(&main, &["rev-parse", "HEAD"]).unwrap();
+        run(&main, &["checkout", "-q", "main"]);
+        let feat_tip = git(&main, &["rev-parse", "feat"]).unwrap();
+        assert_eq!(feat_tip, git(&main, &["rev-parse", "main"]).unwrap());
+        assert!(!landed(&main, &indent_tip, None));
+    }
 
     #[test]
     fn porcelain_parses_branches_detached_and_bare() {

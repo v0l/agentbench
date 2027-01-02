@@ -395,7 +395,7 @@ pub fn after_close(store: &Store, tree: &Worktree, left: Option<&str>) -> Closed
     if tree.node != 0 && unlanded.is_empty() && left.is_none() && tree.head.as_deref() == Some(e.head.as_str()) && git::has_commit(&repo.main, &e.head) && !repo.heads.get(name).is_some_and(|tip| tip != &e.head) {
         let mut out = Closed::default();
         if repo.heads.contains_key(name) && repo.heads[name] == e.head {
-            match git::drop_branch(&repo.main, name) {
+            match git::drop_branch_at(&repo.main, name, &e.head) {
                 Ok(()) => out.deleted = true,
                 Err(why) => out.kept = Some(format!("{name}: {why}")),
             }
@@ -407,8 +407,8 @@ pub fn after_close(store: &Store, tree: &Worktree, left: Option<&str>) -> Closed
     }
     if unlanded.is_empty() && left.is_none() && tree.node == 0 {
         let mut out = Closed::default();
-        if repo.heads.contains_key(name) {
-            match git::drop_branch(&repo.main, name) {
+        if let Some(tip) = repo.heads.get(name).filter(|tip| git::has_commit(&repo.main, tip)) {
+            match git::drop_branch_at(&repo.main, name, tip) {
                 Ok(()) => out.deleted = true,
                 Err(why) => out.kept = Some(format!("{name}: {why}")),
             }
@@ -496,6 +496,9 @@ pub fn unmerged_of(store: &Store, issue: Id) -> Vec<String> {
     if rows.is_empty() {
         return Vec::new();
     }
+    if rows.iter().any(|e| Repo::of(store, e.project_id).is_err()) {
+        return vec!["its repo cannot be opened".to_string()];
+    }
     let trees = store.worktrees(None).unwrap_or_default();
     let mut out = Vec::new();
     for e in rows {
@@ -559,9 +562,9 @@ pub fn drop_branch(store: &Store, project: Id, name: &str, reason: &str, by: &st
     for tip in &pins {
         git::keep_ref(&repo.main, &format!("{DROPPED_REFS}{tip}"), tip)?;
     }
-    if let Some(tip) = repo.heads.get(name) {
+    if let Some(tip) = repo.heads.get(name).filter(|tip| git::has_commit(&repo.main, tip)) {
         e.head = tip.clone();
-        git::drop_branch(&repo.main, name)?;
+        git::drop_branch_at(&repo.main, name, tip)?;
     } else if let Some(tip) = pins.first() {
         e.head = tip.clone();
     }
@@ -695,6 +698,9 @@ fn look(store: &Store, s: &Scan, repo: &Repo, clones: &[Clone], trees: &[Worktre
     if e.state != OPEN {
         if dirty.is_empty() && unlanded.iter().all(|t| *t == e.head || repo.dropped.contains(t)) && node_heads.iter().all(|(_, sha)| **sha == e.head && !uncopied(sha)) {
             let judged: BTreeSet<String> = std::iter::once(e.head.clone()).collect();
+            if !s.remove {
+                return false;
+            }
             return s.remove && e.owned && !here && tree.is_none() && delete(repo, clones, name, &judged);
         }
         e = Entry { issue_id: e.issue_id, session: e.session, owned: e.owned, ..fresh(store, repo.project.id, name) };
@@ -801,14 +807,19 @@ fn vanished(store: &Store, s: &Scan, repo: &Repo, mut e: Entry, known: Option<&E
 
 fn delete(repo: &Repo, clones: &[Clone], name: &str, judged: &BTreeSet<String>) -> bool {
     let mut gone = false;
-    if repo.heads.contains_key(name) {
-        match git::drop_branch(&repo.main, name) {
-            Ok(()) => gone = true,
-            Err(why) => tracing::warn!("merged branch {name} could not be deleted: {why}"),
+    if let Some(tip) = repo.heads.get(name) {
+        if judged.contains(tip) {
+            match git::drop_branch_at(&repo.main, name, tip) {
+                Ok(()) => gone = true,
+                Err(why) => tracing::warn!("merged branch {name} could not be deleted: {why}"),
+            }
+        } else {
+            tracing::warn!("merged branch {name} moved from a judged head and was kept");
         }
     }
     for c in clones.iter().filter(|c| c.heads.contains_key(name)).filter(|c| c.heads.get(name).is_some_and(|sha| judged.contains(sha))) {
-        match git::drop_branch(&c.main, name) {
+        let sha = c.heads[name].clone();
+        match git::drop_branch_at(&c.main, name, &sha) {
             Ok(()) => gone = true,
             Err(why) => tracing::warn!("merged branch {name} could not be deleted on node {}: {why}", c.node),
         }

@@ -356,7 +356,7 @@ pub(crate) fn merge(api: &StoreApi, me: &Session, args: &Value) -> Result<Value,
     let tidied = crate::projects::tidy_worktree(store, from.id, false, Some(me.worktree_id)).map_err(|e| e.0)?;
     let mut branch_deleted = tidied.branch_deleted;
     if tidied.removed.is_some() && !branch_deleted && from.node == 0 {
-        branch_deleted = crate::git::drop_branch(Path::new(&project.path), &branch).is_ok();
+        branch_deleted = crate::git::branch_tip(Path::new(&project.path), &branch).is_some_and(|tip| crate::git::drop_branch_at(Path::new(&project.path), &branch, &tip).is_ok());
     }
     Ok(json!({
         "merged": true,

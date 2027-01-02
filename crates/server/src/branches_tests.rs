@@ -334,6 +334,39 @@ fn after_close_keeps_a_node_branch_whose_head_was_not_copied() {
 }
 
 #[test]
+fn delete_refuses_a_head_that_moved_after_it_was_judged() {
+    let r = rig();
+    let name = "issue-1-moved";
+    let judged = commit(&r.main, "judged.txt", "judged\n");
+    sh(&r.main, &["branch", name, &judged]);
+    let moved = commit(&r.main, "moved.txt", "moved\n");
+    sh(&r.main, &["branch", "-f", name, &moved]);
+    let repo = Repo::open(r.project.clone()).unwrap();
+    let clone = Clone { node: 7, main: r.main.clone(), heads: [(name.to_string(), moved.clone())].into_iter().collect(), uncopied: BTreeSet::new() };
+    let mut judged_set = BTreeSet::new();
+    judged_set.insert(judged.clone());
+    assert!(!delete(&repo, &[clone], name, &judged_set));
+    assert_eq!(git::branch_tip(&r.main, name).unwrap(), moved);
+    assert_eq!(git::refs_under(&r.main, "refs/agentbench/kept/").unwrap().len(), 0);
+}
+
+#[test]
+fn done_is_refused_when_the_repo_cannot_be_opened() {
+    let r = rig();
+    let issue = r.issue("unopenable");
+    let name = format!("issue-{issue}-unopenable");
+    let mut e = fresh(&r.store, r.project.id, &name);
+    e.state = OPEN.into();
+    e.issue_id = Some(issue);
+    e.head = "deadbeef".repeat(5);
+    r.store.save_branch(&e).unwrap();
+    std::fs::remove_dir_all(&r.main).unwrap();
+    let err = r.done(issue).unwrap_err();
+    assert!(err.contains("cannot be opened"), "{err}");
+    assert_eq!(r.store.issue(issue).unwrap().state, IssueState::Todo);
+}
+
+#[test]
 fn a_scan_that_may_not_remove_deletes_nothing() {
     let r = rig();
     let issue = r.issue("keep");
