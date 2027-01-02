@@ -11,6 +11,14 @@ use crate::store::Store;
 
 const MINUTES_SETTING: &str = "merge_gate_minutes";
 const SETUP_SETTING_PREFIX: &str = "merge_gate_setup/";
+const REQUIRED_VARS_SETTING_PREFIX: &str = "merge_gate_required_vars/";
+const SETUP_ERRORS: [&str; 5] = [
+    "VarError(NotPresent)",
+    "VarError(NotUnicode",
+    "environment variable not found",
+    "environment variable is not set",
+    "Connection refused",
+];
 const DEFAULT_MINUTES: u64 = 60;
 const TAIL_LINES: usize = 40;
 const LEAST_SAID: usize = 4;
@@ -56,6 +64,19 @@ pub fn setup_command(store: &Store, project: Id) -> Option<String> {
         .flatten()
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty())
+}
+
+pub fn required_test_vars(store: &Store, project: Id) -> Vec<String> {
+    store.setting(&format!("{REQUIRED_VARS_SETTING_PREFIX}{project}")).ok().flatten().unwrap_or_default().split(',').map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect()
+}
+
+pub fn set_required_test_vars(store: &Store, project: Id, vars: &str) -> crate::store::Result<Vec<String>> {
+    let key = format!("{REQUIRED_VARS_SETTING_PREFIX}{project}");
+    let names: Vec<String> = vars.split(',').map(|v| v.trim().to_string()).filter(|v| {
+        !v.is_empty() && v.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    }).collect();
+    if names.is_empty() { store.delete_setting(&key)?; } else { store.set_setting(&key, &names.join(", "))?; }
+    Ok(names)
 }
 
 pub fn set_setup_command(store: &Store, project: Id, command: &str) -> crate::store::Result<()> {
@@ -168,7 +189,7 @@ fn start(store: &Store, merge: &Merge, command: &str, ci: crate::ciplan::Plan, b
     let setup = setup_command(&store, merge.project.id);
     let (lint, drivers) = (ci.lint, crate::ciplan::installed_drivers(ci.drivers));
     let record = Record { tip: merge.tip.to_string(), base, red: None, setup_failed: None, old: Vec::new() };
-    let (project, branch) = (merge.project.id, merge.branch.to_string());
+    let (project, branch, required_vars) = (merge.project.id, merge.branch.to_string(), required_test_vars(&store, merge.project.id));
     std::thread::Builder::new()
         .name("merge-gate".into())
         .spawn(move || {
@@ -183,7 +204,7 @@ fn start(store: &Store, merge: &Merge, command: &str, ci: crate::ciplan::Plan, b
             let began = Instant::now();
             tracing::info!("merge gate: `{command}` started for {}, log {}, graphics drivers from CI {drivers:?}", record.tip, log.display());
             let limit = Duration::from_secs(minutes * 60);
-            let ran = Run { main: &main, base: &record.base, dir: &tree.path, target: &target, log: &log, limit, deadline: began + limit, setup: setup.as_deref(), lint: &lint, drivers: &drivers, toolchain: &RefCell::default() }.gate(&command);
+            let ran = Run { main: &main, base: &record.base, dir: &tree.path, target: &target, log: &log, limit, deadline: began + limit, setup: setup.as_deref(), required_vars: &required_vars, lint: &lint, drivers: &drivers, toolchain: &RefCell::default() }.gate(&command);
             if let Some(line) = &ran.reran {
                 let text = format!("merge gate: the Rust toolchain was missing files while {branch} was tested, ran the step once more: {line}");
                 if let Err(e) = store.log_autopilot(Some(project), None, &text) {
@@ -416,8 +437,14 @@ fn alone(part: &str, head: &str, test: &Failed) -> String {
     }
 }
 
+fn setup_error(text: &str) -> bool {
+    if UNREACHABLE.iter().any(|said| text.contains(said)) { return true; }
+    let lower = text.to_lowercase();
+    lower.contains("connection refused") || lower.contains("connection reset") || lower.contains("connection timed out") || lower.contains("connection timeout") || lower.contains("pool timed out") || lower.contains("cannot connect") || lower.contains("could not connect") || lower.contains("failed to connect") || SETUP_ERRORS.iter().any(|said| text.contains(said)) || (lower.contains("environment variable") && (lower.contains("not set") || lower.contains("not found") || lower.contains("missing")))
+}
+
 fn unreachable(text: &str) -> bool {
-    UNREACHABLE.iter().any(|said| text.contains(said))
+    setup_error(text)
 }
 
 fn gpu_starved(text: &str, test: &Failed) -> bool {
@@ -437,6 +464,7 @@ struct Run<'a> {
     limit: Duration,
     deadline: Instant,
     setup: Option<&'a str>,
+    required_vars: &'a [String],
     lint: &'a [String],
     drivers: &'a [(String, String)],
     toolchain: &'a RefCell<Toolchain>,
@@ -497,6 +525,11 @@ impl Run<'_> {
                 return ran;
             }
             env.extend(parse_exports(&text));
+        }
+        let missing: Vec<&str> = self.required_vars.iter().filter(|v| !env.iter().any(|(k, _)| k == *v) && std::env::var(v).is_err()).map(String::as_str).collect();
+        if !missing.is_empty() {
+            ran.setup_failed = Some(format!("declared test variables are not set and the gate setup did not export them: {}", missing.join(", ")));
+            return ran;
         }
         for step in self.lint {
             let log = self.log.with_extension("lint.log");
@@ -599,7 +632,7 @@ impl Run<'_> {
             }
             if all_unreachable && !base_unreachable.is_empty() {
                 ran.old.truncate(old_before);
-                ran.setup_failed = Some(format!("the test database or service is unreachable, also on the default branch: {}\n{red}", base_unreachable.join(", ")));
+                ran.setup_failed = Some(format!("the tests fail for the same setup error on the default branch, so the gate proved nothing: {}\n{red}", base_unreachable.join(", ")));
                 return ran;
             }
             let starved_names = starved.iter().map(|(t, ..)| t.to_string()).collect::<Vec<_>>().join(", ");

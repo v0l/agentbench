@@ -898,6 +898,8 @@ pub enum ProjectsAction {
     SetOpenPullRequests { project: String, mode: String },
     #[command(about = "Name the setup command the merge gate runs in its own shell before the tests; it prints export lines that are passed to the tests. An empty command clears it")]
     SetGateSetup { project: String, command: String },
+    #[command(about = "Name the environment variables the merge gate tests need, comma separated; the gate refuses to merge when one is not set after the setup command. An empty list clears it")]
+    SetGateRequiredVars { project: String, vars: String },
 }
 
 #[derive(Subcommand)]
@@ -2475,6 +2477,11 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                     let list = crate::needs::set_project_needs(&store, p.id, &needs)?;
                     println!("{} needs {}", project, if list.is_empty() { "nothing".to_string() } else { list.join(", ") });
                 }
+                ProjectsAction::SetGateRequiredVars { project, vars } => {
+                    let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;
+                    let names = crate::mergegate::set_required_test_vars(&store, p.id, &vars).map_err(|e| e.0)?;
+                    println!("{} merge gate required test variables: {}", project, if names.is_empty() { "none".to_string() } else { names.join(", ") });
+                }
                 ProjectsAction::SetGateSetup { project, command } => {
                     let p = store.projects().map_err(|e| e.0)?.into_iter().find(|p| p.name == project).ok_or_else(|| format!("no project named {project}"))?;
                     crate::mergegate::set_setup_command(&store, p.id, &command).map_err(|e| e.0)?;
@@ -2698,6 +2705,12 @@ mod tests {
         assert_eq!(crate::mergegate::setup_command(&store, 1).as_deref(), Some("scripts/test-db.sh"));
         crate::mergegate::set_setup_command(&store, 1, "").unwrap();
         assert_eq!(crate::mergegate::setup_command(&store, 1), None);
+        let parsed = Cli::try_parse_from(["agentbench", "projects", "set-gate-required-vars", "demo", "TEST_DATABASE_URL, BAD-NAME, "] ).unwrap();
+        assert!(matches!(parsed.command, Some(Command::Projects { action: ProjectsAction::SetGateRequiredVars { .. } })));
+        assert_eq!(crate::mergegate::set_required_test_vars(&store, 1, " TEST_DATABASE_URL, BAD-NAME, ").unwrap(), vec!["TEST_DATABASE_URL".to_string()]);
+        assert_eq!(crate::mergegate::required_test_vars(&store, 1), vec!["TEST_DATABASE_URL".to_string()]);
+        crate::mergegate::set_required_test_vars(&store, 1, "").unwrap();
+        assert!(crate::mergegate::required_test_vars(&store, 1).is_empty());
     }
 
     #[test]

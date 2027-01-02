@@ -464,7 +464,7 @@ fn a_database_unreachable_on_both_trees_is_a_setup_failure_and_files_nothing() {
         let cargo = fake_cargo(&fail, &fail);
         let (gate, store, _) = gate_of(&format!("{cargo}cargo test"));
         let Gate::SetupFailed(why) = gate else { panic!("{said}: {gate:?}") };
-        assert!(why.contains("unreachable") && why.contains("a::db"), "{why}");
+        assert!(why.contains("setup error") && why.contains("a::db"), "{why}");
         assert!(store.issues().unwrap().is_empty(), "{said}: no issue for a missing database");
     }
 }
@@ -600,7 +600,8 @@ fn lint_gate(here: &str, on_base: &str) -> Ran {
     git(&repo, &["worktree", "add", "-q", &work.to_string_lossy(), "work"]);
     let lint = [format!("if [ -f b ]; then echo \"{here}\"; else echo \"{on_base}\"; fi; false")];
     let limit = Duration::from_secs(60);
-    Run { main: &repo, base: "main", dir: &work, target: dir.path(), log: &log, limit, deadline: Instant::now() + limit, setup: None, lint: &lint, drivers: &[], toolchain: &RefCell::default() }.gate("")
+    let required_vars: Vec<String> = Vec::new();
+    Run { main: &repo, base: "main", dir: &work, target: dir.path(), log: &log, limit, deadline: Instant::now() + limit, setup: None, required_vars: &required_vars, lint: &lint, drivers: &[], toolchain: &RefCell::default() }.gate("")
 }
 
 #[test]
@@ -644,6 +645,41 @@ fn a_gate_setup_export_reaches_the_tests() {
     let merge = Merge { project: &project, main: &repo, main_name: "main", branch: "work", source: "refs/heads/work", tip: &tip };
     set_setup_command(&store, project.id, "echo 'export YALR_TEST_DATABASE_URL=mysql://root:root@127.0.0.1:3307'").unwrap();
     let gate = finished(&store, &merge, "test \"$YALR_TEST_DATABASE_URL\" = mysql://root:root@127.0.0.1:3307");
+    assert_eq!(gate, Gate::Green(Vec::new()));
+}
+
+#[test]
+fn a_missing_test_database_url_on_both_trees_is_a_setup_failure_not_excused() {
+    let alone = "echo 'test a::one ... FAILED'; echo 'test a::two ... FAILED'; echo 'test a::three ... FAILED'; echo '---- a::one stdout ----'; echo \"thread 'a::one' (1) panicked at src/db.rs:1:1:\"; echo 'called `Result::unwrap()` on an `Err` value: VarError(NotPresent)'; echo '---- a::two stdout ----'; echo \"thread 'a::two' (1) panicked at src/db.rs:1:1:\"; echo 'called `Result::unwrap()` on an `Err` value: VarError(NotPresent)'; echo '---- a::three stdout ----'; echo \"thread 'a::three' (1) panicked at src/db.rs:1:1:\"; echo 'called `Result::unwrap()` on an `Err` value: VarError(NotPresent)'; false";
+    let full = "echo 'test a::one ... FAILED'; echo 'test a::two ... FAILED'; echo 'test a::three ... FAILED'";
+    let cargo = fake_cargo(&full, &alone);
+    let (gate, store, _) = gate_of(&format!("{cargo}cargo test"));
+    let Gate::SetupFailed(why) = gate else { panic!("{gate:?}") };
+    assert!(why.contains("setup error") && why.contains("a::one"), "{why}");
+    assert!(store.issues().unwrap().is_empty(), "no issue for a missing variable");
+}
+
+#[test]
+fn a_declared_test_variable_missing_after_setup_is_a_setup_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, project, repo, tip) = branch_to_merge(dir.path());
+    let merge = Merge { project: &project, main: &repo, main_name: "main", branch: "work", source: "refs/heads/work", tip: &tip };
+    let ran = dir.path().join("ran");
+    set_required_test_vars(&store, project.id, "TEST_DATABASE_URL").unwrap();
+    let gate = finished(&store, &merge, &format!("touch {}", ran.display()));
+    let Gate::SetupFailed(why) = gate else { panic!("{gate:?}") };
+    assert!(why.contains("TEST_DATABASE_URL"), "{why}");
+    assert!(!ran.exists(), "the tests must not run without a declared variable");
+}
+
+#[test]
+fn a_declared_test_variable_exported_by_setup_passes_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, project, repo, tip) = branch_to_merge(dir.path());
+    let merge = Merge { project: &project, main: &repo, main_name: "main", branch: "work", source: "refs/heads/work", tip: &tip };
+    set_required_test_vars(&store, project.id, "TEST_DATABASE_URL").unwrap();
+    set_setup_command(&store, project.id, "echo 'export TEST_DATABASE_URL=mysql://root:root@127.0.0.1:3307'").unwrap();
+    let gate = finished(&store, &merge, "test \"$TEST_DATABASE_URL\" = mysql://root:root@127.0.0.1:3307");
     assert_eq!(gate, Gate::Green(Vec::new()));
 }
 
