@@ -245,8 +245,8 @@ fn wire_messages(store: &Store, session: SessionId) -> Result<Vec<Value>> {
 
 pub fn snapshot_text(store: &Store, session: SessionId, window: u64, compact_at: u64) -> Result<String> {
     let messages = wire_messages(store, session)?;
-    let limit = agent_native::ctx::limit_for(window, compact_at, &agent_native::ctx::MEASURED, "bash");
-    Ok(agent_native::ctx::snapshot(&messages, limit))
+    let budget = agent_native::ctx::snapshot_budget(window, compact_at, &agent_native::ctx::MEASURED);
+    Ok(agent_native::ctx::snapshot(&messages, budget))
 }
 
 fn content_of(m: &Value) -> String {
@@ -396,7 +396,7 @@ pub fn replay(src: &Store, session: SessionId, window: u64, compact_at: u64, per
 pub fn replay_text(r: &Replay) -> String {
     let pct = |a: usize, b: usize| 100.0 * (1.0 - a as f64 / b.max(1) as f64);
     let mut s = format!(
-        "session {}\nwindow {} tokens, limit {} bytes (derived from the window, the compaction line and the measured bytes per token and results per fill)\n{} tool results, {} stored, {} requests\ncontext at the end: {} bytes before, {} after ({:.1}% less)\nbytes read over all requests: {} before, {} after ({:.1}% less)\nanswers: {} of {} probes found by result_search\n",
+        "session {}\nwindow {} tokens, limit {} bytes (the measured whole result size, lowered on a window too small to hold it)\n{} tool results, {} stored, {} requests\ncontext at the end: {} bytes before, {} after ({:.1}% less)\nbytes read over all requests: {} before, {} after ({:.1}% less)\nanswers: {} of {} probes found by result_search\n",
         r.session, r.window, r.limit, r.results, r.stored, r.requests, r.context_before, r.context_after,
         pct(r.context_after, r.context_before), r.read_before, r.read_after, pct(r.read_after as usize, r.read_before as usize), r.found, r.probes
     );
@@ -426,6 +426,7 @@ pub struct Measure {
     pub sessions: usize,
     pub bytes_per_token: Vec<f64>,
     pub results_per_cycle: Vec<usize>,
+    pub result_bytes: Vec<usize>,
 }
 
 pub fn measure(store: &Store, min_messages: usize) -> Result<Measure> {
@@ -437,7 +438,10 @@ pub fn measure(store: &Store, min_messages: usize) -> Result<Measure> {
             match row.entry {
                 agentbench_core::Entry::Wire { messages } => {
                     for m in messages.into_iter().map(|x| x.message) {
-                        results += usize::from(m["role"] == "tool");
+                        if m["role"] == "tool" {
+                            results += 1;
+                            out.result_bytes.push(content_of(&m).len());
+                        }
                         live.push(m);
                     }
                 }
@@ -458,20 +462,23 @@ pub fn measure(store: &Store, min_messages: usize) -> Result<Measure> {
     }
     out.bytes_per_token.sort_by(f64::total_cmp);
     out.results_per_cycle.sort_unstable();
+    out.result_bytes.sort_unstable();
     Ok(out)
 }
 
 pub fn measure_text(m: &Measure) -> String {
     let q = |v: &[f64], p: f64| v.get(((v.len().saturating_sub(1)) as f64 * p) as usize).copied().unwrap_or(0.0);
     format!(
-        "{} sessions with a recorded context\nbytes per token: min {:.2}, median {:.2}, max {:.2} (code uses {:.2})\nresults per compaction cycle, shortest first: {:?} (code uses {})\n",
+        "{} sessions with a recorded context\nbytes per token: min {:.2}, median {:.2}, max {:.2} (code uses {:.2})\nresults per compaction cycle, shortest first: {:?} (code uses {})\ntool result bytes as sent: p99.9 {} (code keeps up to {} whole)\n",
         m.sessions,
         q(&m.bytes_per_token, 0.0),
         q(&m.bytes_per_token, 0.5),
         q(&m.bytes_per_token, 1.0),
         agentbench_core::CTX_BYTES_PER_TOKEN,
         m.results_per_cycle,
-        agent_native::ctx::MEASURED.results_per_fill
+        agent_native::ctx::MEASURED.results_per_fill,
+        m.result_bytes.get(m.result_bytes.len().saturating_sub(1) * 999 / 1000).copied().unwrap_or(0),
+        agent_native::ctx::MEASURED.whole_result_bytes
     )
 }
 
@@ -582,10 +589,11 @@ mod tests {
         let (store, id, _d) = session();
         let sent = r.messages.iter().map(|m| Sent { message: m.clone(), said: Said::Plain, media: Vec::new() }).collect();
         store.add_message(id, &Entry::Wire { messages: sent }).unwrap();
-        let out = replay(&store, id, agentbench_core::DEFAULT_CONTEXT, agentbench_core::DEFAULT_COMPACT_AT, 3).unwrap();
+        let window = 16_000;
+        let out = replay(&store, id, window, agentbench_core::DEFAULT_COMPACT_AT, 3).unwrap();
         assert!(out.stored >= 4 && out.context_after < out.context_before);
         assert_eq!(out.found, out.probes, "{:?}", out.missed);
-        let limit = agent_native::ctx::limit_for(agentbench_core::DEFAULT_CONTEXT, agentbench_core::DEFAULT_COMPACT_AT, &agent_native::ctx::MEASURED, "bash");
+        let limit = agent_native::ctx::limit_for(window, agentbench_core::DEFAULT_COMPACT_AT, &agent_native::ctx::MEASURED, "bash");
         for m in r.messages.iter().filter(|m| m["role"] == "tool") {
             let text = content_of(m);
             if text.len() > limit {

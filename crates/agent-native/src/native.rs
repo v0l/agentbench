@@ -1884,6 +1884,10 @@ fn result_hash(text: &str) -> u64 {
     hasher.finish()
 }
 
+fn changes_files(name: &str) -> bool {
+    matches!(name, "write_file" | "save_file" | "edit_file" | "replace_in_files")
+}
+
 fn waits_for_change(name: &str, input: &Value) -> bool {
     match name {
         "wait_for_session" | "wait_for_children" => true,
@@ -2465,7 +2469,7 @@ impl Agent for Native {
             return Err("the model gave no summary".into());
         }
         let before = crate::fold::size(&raw);
-        let kept = crate::ctx::snapshot(&raw[..upto], crate::ctx::limit_for(window_of(&model, self.patience.probe).await, agentbench_core::DEFAULT_COMPACT_AT, &crate::ctx::MEASURED, "bash"));
+        let kept = crate::ctx::snapshot(&raw[..upto], crate::ctx::snapshot_budget(window_of(&model, self.patience.probe).await, agentbench_core::DEFAULT_COMPACT_AT, &crate::ctx::MEASURED));
         tracing::info!("ctx snapshot before fold: {} bytes from {} messages", kept.len(), upto);
         let text = crate::ctx::with_snapshot(&kept, &text);
         sections.push(crate::fold::Section { text: text.clone(), covers });
@@ -2528,7 +2532,7 @@ impl Agent for Native {
         let mut repeats: Option<Repeats> = None;
         let mut streak: Option<Streak> = None;
         let mut history: Vec<(String, u64, String)> = Vec::new();
-        let mut windowed_warned = false;
+        let mut windowed_warned: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut last_error = String::new();
         let mut warned_context = false;
         let mut degenerate = 0usize;
@@ -2692,7 +2696,7 @@ impl Agent for Native {
             if reply.thought || !reply.text.trim().is_empty() {
                 streak = None;
                 history.clear();
-                windowed_warned = false;
+                windowed_warned.clear();
             }
             if reply.text.trim().is_empty() && reply.calls.is_empty() {
                 empty_completions += 1;
@@ -2756,13 +2760,13 @@ impl Agent for Native {
                     Some("not run: the turn ended because this call kept failing".to_string())
                 } else if let Some(first_line) = (base.loop_guard > 0 && !waits_for_change(name, &input)).then(|| windowed_hit(&history, &key, base.loop_guard)).flatten() {
                     let count = history.iter().filter(|(k, _, _)| *k == key).count() + 1;
-                    if windowed_warned {
+                    if windowed_warned.contains(&key) {
                         ending = Some(looping_ending(name, &input, count, &first_line));
                         io.emit(Event::Looping(format!(
                             "the model was looping on {name} {input}: {count} identical calls with the same result in a short window, the turn was ended"
                         )));
                     }
-                    windowed_warned = true;
+                    windowed_warned.insert(key.clone());
                     Some(looping_message(name, &input, count, &first_line))
                 } else if let Some(s) = streak.as_mut().filter(|s| {
                     base.loop_guard > 0
@@ -2908,6 +2912,13 @@ impl Agent for Native {
                         (Ok(_), _) => repeats = None,
                     }
                 }
+                if blocked.is_none() && result.is_ok() && changes_files(name) {
+                    history.clear();
+                    streak = None;
+                    repeats = None;
+                    last_error.clear();
+                    windowed_warned.clear();
+                }
                 failures = if result.is_err() && name != "switch_model" { failures + 1 } else { 0 };
                 let result = match result {
                     Err(e) if failures >= STRUGGLE && !nudged && !turn.context.supervisor => {
@@ -3033,7 +3044,7 @@ impl Agent for Native {
     }
 }
 
-const ROLLING_MIN: usize = 4;
+use super::ctx::ROLLING_MIN;
 
 const CARRY_ON: &str = "Continue where you left off.";
 
@@ -3178,7 +3189,7 @@ async fn roll(
     if text.is_empty() {
         return Err("the model gave no summary".into());
     }
-    let kept = super::ctx::snapshot(&messages[..cut], super::ctx::limit_for(window, agentbench_core::DEFAULT_COMPACT_AT, &super::ctx::MEASURED, "bash"));
+    let kept = super::ctx::snapshot(&messages[..cut], super::ctx::snapshot_budget(window, agentbench_core::DEFAULT_COMPACT_AT, &super::ctx::MEASURED));
     io.emit(Event::Usage(Usage { ctx_resumed_bytes: kept.len() as u64, ..Usage::default() }));
     tracing::info!("ctx snapshot before compaction: {} bytes from {} messages", kept.len(), cut);
     let text = super::ctx::with_snapshot(&kept, &text);
@@ -6175,7 +6186,7 @@ mod tests {
     #[tokio::test]
     async fn a_result_over_the_derived_limit_is_stored_and_the_model_gets_a_short_stub() {
         let dir = tempfile::tempdir().unwrap();
-        let limit = crate::ctx::limit_for(agentbench_core::DEFAULT_CONTEXT, agentbench_core::DEFAULT_COMPACT_AT, &crate::ctx::MEASURED, "bash");
+        let limit = crate::ctx::limit_for(agentbench_core::DEFAULT_CONTEXT, 3, &crate::ctx::MEASURED, "bash");
         let lines = limit / 8 + 50;
         let command = format!("seq 1 {lines} | sed 's/^/row /'; echo needle_end");
         let (url, asked) = stub(vec![
@@ -6183,7 +6194,7 @@ mod tests {
             vec![call("c2", "bash", json!({"command": "echo small"}))],
             vec![say("done")],
         ]);
-        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let native = Native::new(Model { url, model: "m".into(), compact_at: 3, ..Model::default() });
         let keeper = Arc::new(Keeper(Default::default()));
         let io = TestIo::new(keeper.clone());
         run(&native, dir.path(), "go", &io).await.unwrap();
@@ -9801,6 +9812,108 @@ for line in sys.stdin:
         run(&native, dir.path(), "go", &io).await.unwrap();
         let last = all_results(&asked).pop().unwrap();
         assert!(last[4].contains("looping") || last[4].contains("you are looping"), "{last:?}");
+    }
+
+    #[tokio::test]
+    async fn a_file_edit_between_identical_checks_resets_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("poll.txt"), "same").unwrap();
+        std::fs::write(dir.path().join("other.txt"), "other").unwrap();
+        std::fs::write(dir.path().join("src.txt"), "v1").unwrap();
+        let a = |i: usize| call(&format!("a{i}"), "read_file", json!({"path": "poll.txt"}));
+        let b = |i: usize| call(&format!("b{i}"), "read_file", json!({"path": "other.txt"}));
+        let edit = |i: usize| {
+            call(&format!("e{i}"), "write_file", json!({"path": "src.txt", "content": format!("v{i}")}))
+        };
+        let replies = vec![
+            vec![a(1)],
+            vec![b(1)],
+            vec![a(2)],
+            vec![edit(2)],
+            vec![a(3)],
+            vec![b(2)],
+            vec![a(4)],
+            vec![b(3)],
+            vec![say("done")],
+        ];
+        let (url, asked) = stub(replies);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let last = all_results(&asked).pop().unwrap();
+        assert_eq!(last.len(), 8, "{last:?}");
+        assert!(last.iter().all(|r| !r.contains("looping")), "{last:?}");
+    }
+
+    #[tokio::test]
+    async fn a_second_command_warns_once_and_does_not_end_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("poll.txt"), "same").unwrap();
+        std::fs::write(dir.path().join("other.txt"), "other").unwrap();
+        let a = |i: usize| call(&format!("a{i}"), "read_file", json!({"path": "poll.txt"}));
+        let b = |i: usize| call(&format!("b{i}"), "read_file", json!({"path": "other.txt"}));
+        let mut replies: Vec<Vec<Value>> = vec![
+            vec![a(1)],
+            vec![b(1)],
+            vec![a(2)],
+            vec![b(2)],
+            vec![a(3)],
+            vec![b(3)],
+            vec![say("done")],
+        ];
+        replies.push(vec![say("unreached")]);
+        let (url, asked) = stub(replies);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let last = all_results(&asked).pop().unwrap();
+        assert_eq!(last.len(), 6, "{last:?}");
+        assert!(last[4].contains("you are looping") && last[5].contains("you are looping"), "{last:?}");
+        let said: String = io
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Text { delta } => Some(delta.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(said.contains("done"), "{said}");
+        assert!(!io.events().iter().any(|e| matches!(e, Event::Looping(_))), "{last:?}");
+        assert!(io.events().contains(&Event::Done));
+    }
+
+    #[tokio::test]
+    async fn a_fourth_hit_on_the_same_command_ends_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("poll.txt"), "same").unwrap();
+        std::fs::write(dir.path().join("other.txt"), "other").unwrap();
+        let a = |i: usize| call(&format!("a{i}"), "read_file", json!({"path": "poll.txt"}));
+        let b = |i: usize| call(&format!("b{i}"), "read_file", json!({"path": "other.txt"}));
+        let replies = vec![
+            vec![a(1)],
+            vec![b(1)],
+            vec![a(2)],
+            vec![b(2)],
+            vec![a(3)],
+            vec![b(3)],
+            vec![a(4)],
+            vec![say("done")],
+        ];
+        let (url, _asked) = stub(replies);
+        let native = Native::new(Model { url, model: "m".into(), ..Model::default() });
+        let io = TestIo::new(Arc::new(FakeApi));
+        run(&native, dir.path(), "go", &io).await.unwrap();
+        let said: String = io
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Text { delta } => Some(delta.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(said.contains("looping") && said.contains("poll.txt"), "{said}");
+        assert!(io.events().iter().any(|e| matches!(e, Event::Looping(t) if t.contains("poll.txt"))));
+        assert!(io.events().contains(&Event::Done));
     }
 
     #[tokio::test]
