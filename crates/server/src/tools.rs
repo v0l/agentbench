@@ -2530,6 +2530,25 @@ impl Api for StoreApi {
                     crate::ledger::refused(s, session, worker.id, NOT_YOURS);
                     return Err(NOT_YOURS.into());
                 }
+                if let Some(until) = args.get("defer_until") {
+                    let until_id: SessionId = until.as_str().ok_or("defer_until needs a session id")?.parse().map_err(|_| "defer_until is not a session id; list_sessions gives them")?;
+                    if until_id == worker.id {
+                        return Err("defer_until must name a different session than the one being judged".into());
+                    }
+                    let waited = s.session(until_id).map_err(|e| e.0)?;
+                    if !waited.status.busy() {
+                        return Err(format!("session {until_id} is not running, so the verdict does not need to wait on it"));
+                    }
+                    let items: Vec<_> = s.open_items(session).map_err(|e| e.0)?.into_iter().filter(|i| i.kind == "judge" && i.target.as_deref() == Some(&worker.id.to_string())).collect();
+                    if items.is_empty() {
+                        return Err(format!("no open judge item for session {}", worker.id));
+                    }
+                    for item in &items {
+                        s.set_open_item_defer_until(item.id, Some(until_id)).map_err(|e| e.0)?;
+                    }
+                    let _ = s.log_autopilot(Some(worker.project_id), worker.issue_id, &format!("session {}: judge deferred until session {until_id} ends", worker.id));
+                    return Ok(json!({"deferred": worker.id, "until": until_id.to_string()}));
+                }
                 let raw = text(args, "verdict").unwrap_or_default();
                 let verdict = crate::autopilot::Verdict::parse(&raw).ok_or(
                     "`verdict` is one of concluded_pass, concluded_fail, needs_followup, waiting_on_user, blocked",
@@ -4094,6 +4113,24 @@ mod tests {
         let err = b.api.call("judge_session", &go, b.boss).unwrap_err();
         assert!(err.contains("still working"), "{err}");
         assert_eq!(b.s.open_items(b.boss).unwrap().len(), 1, "kept for the turn end");
+    }
+
+    #[test]
+    fn defer_until_keeps_the_judge_item_and_refuses_idle_or_own_sessions() {
+        let b = boss();
+        b.s.set_parent(b.worker, Some(b.boss)).unwrap();
+        let tree = b.s.worktree(b.s.session(b.worker).unwrap().worktree_id).unwrap();
+        let review = b.s.add_session(tree.id, "native", "review", None, None).unwrap();
+        crate::ledger::delivered(&b.s, b.boss, "judge", Some(b.worker), "judge it");
+        assert!(b.api.call("judge_session", &json!({"id": b.worker.to_string(), "defer_until": review.id.to_string()}), b.boss).is_err(), "idle review session");
+        assert!(b.api.call("judge_session", &json!({"id": b.worker.to_string(), "defer_until": b.worker.to_string()}), b.boss).is_err(), "own session");
+        b.s.set_status(review.id, agentbench_core::SessionStatus::Running).unwrap();
+        let out = b.api.call("judge_session", &json!({"id": b.worker.to_string(), "defer_until": review.id.to_string()}), b.boss).unwrap();
+        assert_eq!(out["deferred"], json!(b.worker.to_string()));
+        let open = b.s.open_items(b.boss).unwrap();
+        assert_eq!(open.len(), 1, "deferral does not close the item");
+        assert_eq!(open[0].defer_until, Some(review.id));
+        assert!(b.s.latest_verdict(b.worker).unwrap().is_none(), "no verdict recorded");
     }
 
     #[test]

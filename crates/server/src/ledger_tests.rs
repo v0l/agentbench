@@ -148,6 +148,26 @@ fn a_store_error_that_is_not_a_missing_session_does_not_drop_a_judge_request() {
 }
 
 #[test]
+fn a_deferred_judge_item_hides_until_the_waited_session_stops() {
+    use agentbench_core::SessionStatus;
+    let w = world();
+    let tree = w.store.worktree(w.worker.worktree_id).unwrap();
+    let review = w.store.add_session(tree.id, "worker", "review", None, None).unwrap();
+    w.store.set_status(review.id, SessionStatus::Running).unwrap();
+    delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
+    let item = w.store.open_items(w.boss.id).unwrap().into_iter().find(|i| i.kind == "judge").unwrap();
+    w.store.set_open_item_defer_until(item.id, Some(review.id)).unwrap();
+    let now = crate::store::now();
+    assert_eq!(pending_block(&w.store, w.boss.id, now + LATER), "", "deferred judge item is hidden");
+    assert!(matches!(at_turn_end(&w.store, w.boss.id, now), Hold::Clear), "deferred judge item does not hold the turn");
+    assert_eq!(w.store.open_items(w.boss.id).unwrap().len(), 1, "deferral keeps the item");
+    w.store.set_status(review.id, SessionStatus::Idle).unwrap();
+    let block = pending_block(&w.store, w.boss.id, now + LATER);
+    assert!(block.contains("judge for session"), "item returns when the waited session ends: {block}");
+    assert!(matches!(at_turn_end(&w.store, w.boss.id, now), Hold::Nudge(_)), "returned item holds the turn again");
+}
+
+#[test]
 fn judge_session_closes_the_judge_item() {
     let w = world();
     delivered(&w.store, w.boss.id, "judge", Some(w.worker.id), "judge it");
