@@ -293,7 +293,7 @@ fn a_node_head_whose_copy_failed_is_never_deleted_as_merged() {
     sh(&r.main, &["merge", "-q", "--no-edit", &name]);
     let fresh_tip = commit(&r.main, "unmerged.txt", "unmerged\n");
     let node_main = r._dir.path().join("node");
-    sh(&r._dir.path(), &["clone", "-q", r.main.to_str().unwrap(), node_main.to_str().unwrap()]);
+    sh(r._dir.path(), &["clone", "-q", r.main.to_str().unwrap(), node_main.to_str().unwrap()]);
     sh(&node_main, &["update-ref", &format!("refs/heads/{name}"), &fresh_tip]);
     let kept = kept_ref(7, &name);
     git::keep_ref(&r.main, &kept, &stale).unwrap();
@@ -319,8 +319,8 @@ fn after_close_keeps_a_node_branch_whose_head_was_not_copied() {
     let r = rig();
     let name = "issue-1-node";
     let landed = commit(&r.main, "landed.txt", "landed\n");
-    sh(&r.main, &["branch", &name, &landed]);
-    sh(&r.main, &["merge", "-q", "--no-edit", &name]);
+    sh(&r.main, &["branch", name, &landed]);
+    sh(&r.main, &["merge", "-q", "--no-edit", name]);
     let uncopied = commit(&r.main, "uncopied.txt", "uncopied\n");
     let tree = Worktree { id: 99, project_id: r.project.id, path: "/node".into(), branch: Some(name.into()), head: Some(uncopied.clone()), main: false, missing: false, owned: true, node: 7, node_name: String::new(), base: None, created_at: now() };
     let mut e = fresh(&r.store, r.project.id, name);
