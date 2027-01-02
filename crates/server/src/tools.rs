@@ -1638,18 +1638,14 @@ impl Api for StoreApi {
         let s = &self.store;
         let me = s.session(session).map_err(|e| e.0)?;
         let sup = self.supervises(&me);
-        if !sup {
-            if let Some(v) = args.get("project").filter(|v| !v.is_null()) {
-                if !PROJECT_HONOURED.contains(&tool) {
-                    let target = self.find_project(v)?;
-                    if target.id != me.project_id {
-                        return Err(format!(
-                            "{tool} only acts in your own project; naming {name} does nothing, so refusing rather than acting in {own}. Ask the supervisor or use a tool that can reach another project",
-                            name = target.name,
-                            own = s.project(me.project_id).map(|p| p.name).unwrap_or_default()
-                        ));
-                    }
-                }
+        if !sup && let Some(v) = args.get("project").filter(|v| !v.is_null()) && !PROJECT_HONOURED.contains(&tool) {
+            let target = self.find_project(v)?;
+            if target.id != me.project_id {
+                return Err(format!(
+                    "{tool} only acts in your own project; naming {name} does nothing, so refusing rather than acting in {own}. Ask the supervisor or use a tool that can reach another project",
+                    name = target.name,
+                    own = s.project(me.project_id).map(|p| p.name).unwrap_or_default()
+                ));
             }
         }
         let project = match (sup, args.get("project")) {
