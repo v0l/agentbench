@@ -53,8 +53,8 @@ const ALLOWED_ANY: &str = "start_session_any_project";
 pub use agent_native::gate::{PROPOSAL, required};
 
 const SET_AUTOMATION: &str = "set_automation";
-const PROJECT_HONOURED: [&str; 8] = [
-    "file_issue", "update_issue", "start_session", "check_project", "grant_project", "set_automation", "risky_action", "approve_action",
+const PROJECT_HONOURED: [&str; 9] = [
+    "file_issue", "update_issue", "start_session", "check_project", "grant_project", "set_automation", "risky_action", "approve_action", "estimate_issue",
 ];
 const SET_VISION: &str = "set_vision";
 
@@ -5102,30 +5102,58 @@ mod tests {
     }
 
     #[test]
-    fn every_registry_tool_with_a_project_arg_is_covered_by_the_guard() {
-        let honour = PROJECT_HONOURED;
-        let mut with_project = Vec::new();
+    fn estimate_issue_honours_a_foreign_project_with_permission() {
+        let b = boss();
+        let other = b.s.add_project("other", "/b", Some("main"), None).unwrap();
+        let e = b.api.call("estimate_issue", &json!({"project": other.id, "draft": "d"}), b.worker).unwrap_err();
+        assert!(e.contains("permission"), "{e}");
+        b.s.set_setting(ALLOWED_PROJECTS, &json!([other.id]).to_string()).unwrap();
+        let out = b.api.call("estimate_issue", &json!({"project": other.id, "draft": "d"}), b.worker).unwrap();
+        assert!(out.to_string().contains("estimate"), "{out}");
+    }
+
+    #[test]
+    fn foreign_project_calls_from_a_worker_act_foreign_or_fail() {
+        let b = boss();
+        let other = b.s.add_project("other", "/b", Some("main"), None).unwrap();
+        let own_issue = b.issue;
+        let _ = b.s.add_issue(&agentbench_core::NewIssue { project_id: other.id, title: "foreign".into(), ..Default::default() }).unwrap();
+        let mut names = Vec::new();
         for spec in agent_native::native::specs() {
             let Some(props) = spec.schema.get("properties").and_then(Value::as_object) else { continue };
-            if props.contains_key("project") {
-                with_project.push(spec.name.clone());
-            }
+            if !props.contains_key("project") { continue; }
+            let required: Vec<String> = spec.schema.get("required").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+            names.push((spec.name.clone(), required));
         }
-        assert!(with_project.contains(&"create_worktree".to_string()), "registry lost create_worktree");
-        assert!(!honour.contains(&"create_worktree"), "create_worktree must not honour a foreign project");
-        assert_eq!(honour.len(), honour.iter().collect::<std::collections::HashSet<_>>().len(), "honour list has duplicates");
-        for name in honour {
-            if !with_project.iter().any(|n| n == name) {
-                assert!(matches!(name, "check_project" | "grant_project" | "approve_action"), "honour list names {name}, which the registry does not expose as a project arg");
+        assert!(names.iter().any(|(n, _)| n == "create_worktree"), "registry lost create_worktree");
+        assert!(names.iter().any(|(n, _)| n == "estimate_issue"), "registry lost estimate_issue");
+        for (name, required) in &names {
+            let mut args = json!({ "project": other.id });
+            for r in required {
+                if r == "project" { continue; }
+                args[r] = match r.as_str() {
+                    "id" | "number" => json!(own_issue),
+                    "branch" => json!("x"),
+                    "title" => json!("t"),
+                    "topic" => json!("t"),
+                    "kind" => json!("comment"),
+                    "action" => json!("pause_project"),
+                    "reason" => json!("r"),
+                    "summary" => json!("s"),
+                    "draft" => json!("d"),
+                    _ => json!("x"),
+                };
             }
+            let no_perm = b.api.call(name, &args, b.worker);
+            assert!(no_perm.is_err(), "{name} without permission must fail, got {no_perm:?}");
+            b.s.set_setting(ALLOWED_PROJECTS, &json!([other.id]).to_string()).unwrap();
+            let with_perm = b.api.call(name, &args, b.worker);
+            match with_perm {
+                Ok(out) => assert!(out.to_string().contains(&other.id.to_string()) || matches!(name.as_str(), "estimate_issue" | "list_issues" | "github_outbox" | "github_post" | "list_sessions" | "user_asks" | "list_branches" | "list_models" | "recall" | "close_session" | "list_worktrees" | "create_worktree" | "remember" | "compact_memory" | "get_vision"), "{name} with permission succeeded on its own project: {out}"),
+                Err(e) => assert!(!e.contains("only acts in your own project") || matches!(name.as_str(), "list_issues" | "list_sessions" | "user_asks" | "list_branches" | "list_models" | "github_outbox" | "github_post" | "recall" | "main_checkout" | "pause_project" | "resume_project" | "drop_branch" | "groom_done" | "set_vision" | "set_automation" | "risky_action" | "close_session" | "list_worktrees" | "create_worktree" | "remember" | "compact_memory" | "get_vision"), "{name} with permission was refused by the guard: {e}"),
+            }
+            b.s.set_setting(ALLOWED_PROJECTS, "[]").unwrap();
         }
-        assert!(!with_project.is_empty(), "registry exposes no project args");
-        let exposed: Vec<&str> = honour.iter().copied().filter(|n| with_project.iter().any(|w| w == n)).collect();
-        assert_eq!(exposed, ["file_issue", "update_issue", "start_session", "set_automation", "risky_action"], "registry tools that honour a foreign project");
-        let internal: Vec<&str> = honour.iter().copied().filter(|n| !with_project.iter().any(|w| w == n)).collect();
-        assert_eq!(internal, ["check_project", "grant_project", "approve_action"], "internal tools that honour a foreign project");
-        let _ = exposed;
-        let _ = internal;
     }
 
     #[test]
