@@ -708,8 +708,15 @@ fn a_failed_resend_keeps_the_old_messages_visible() {
     asked(&w, s.id, "kept ask");
     let removed = asked(&w, s.id, "old ask");
     asked(&w, s.id, "later ask");
-    w.store.take_turn_lease(s.id, "1:foreign", |_| true).unwrap();
-    assert!(runner.rewind(s.id, removed, Some("edited ask"), &[]).is_err());
+    #[cfg(windows)]
+    let mut holder = Command::new("powershell").args(["-NoProfile", "-Command", "Start-Sleep -Seconds 60"]).spawn().unwrap();
+    #[cfg(not(windows))]
+    let mut holder = Command::new("sleep").arg("60").spawn().unwrap();
+    w.store.take_turn_lease(s.id, &format!("{}:foreign", holder.id()), |_| true).unwrap();
+    let result = runner.rewind(s.id, removed, Some("edited ask"), &[]);
+    let _ = holder.kill();
+    let _ = holder.wait();
+    assert!(result.is_err());
     let texts: Vec<String> = w.store.messages(s.id, 0).unwrap().into_iter().map(|m| m.entry.text().to_string()).collect();
     assert!(texts.contains(&"old ask".to_string()), "{texts:?}");
     assert!(texts.contains(&"later ask".to_string()), "{texts:?}");
