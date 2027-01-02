@@ -53,6 +53,9 @@ const ALLOWED_ANY: &str = "start_session_any_project";
 pub use agent_native::gate::{PROPOSAL, required};
 
 const SET_AUTOMATION: &str = "set_automation";
+const PROJECT_HONOURED: [&str; 8] = [
+    "file_issue", "update_issue", "start_session", "check_project", "grant_project", "set_automation", "risky_action", "approve_action",
+];
 const SET_VISION: &str = "set_vision";
 
 fn risky_key(action: Risky) -> String {
@@ -1635,6 +1638,20 @@ impl Api for StoreApi {
         let s = &self.store;
         let me = s.session(session).map_err(|e| e.0)?;
         let sup = self.supervises(&me);
+        if !sup {
+            if let Some(v) = args.get("project").filter(|v| !v.is_null()) {
+                if !PROJECT_HONOURED.contains(&tool) {
+                    let target = self.find_project(v)?;
+                    if target.id != me.project_id {
+                        return Err(format!(
+                            "{tool} only acts in your own project; naming {name} does nothing, so refusing rather than acting in {own}. Ask the supervisor or use a tool that can reach another project",
+                            name = target.name,
+                            own = s.project(me.project_id).map(|p| p.name).unwrap_or_default()
+                        ));
+                    }
+                }
+            }
+        }
         let project = match (sup, args.get("project")) {
             (true, Some(v))
                 if !v.is_null()
@@ -5068,6 +5085,62 @@ mod tests {
         assert_eq!(s.projects().unwrap().len(), before);
         let outside = tempfile::tempdir().unwrap();
         assert!(api.call("add_project", &json!({"path": outside.path()}), me.id).is_err());
+    }
+
+    #[test]
+    fn worker_naming_a_foreign_project_in_create_worktree_fails_loudly() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("own");
+        let foreign = dir.path().join("foreign");
+        crate::git::testing::repo(&own);
+        crate::git::testing::repo(&foreign);
+        let s = Store::memory().unwrap();
+        let own_p = crate::projects::add(&s, &own, None, false).unwrap();
+        let foreign_p = crate::projects::add(&s, &foreign, None, false).unwrap();
+        let me = s.add_session(s.main_worktree(own_p.id).unwrap().id, "native", "me", None, None).unwrap();
+        let api = StoreApi::new(s.clone());
+        let err = api.call("create_worktree", &json!({"project": foreign_p.name, "branch": "wrong-place"}), me.id).unwrap_err();
+        assert!(err.contains(&foreign_p.name) || err.contains("another project"), "error must name why: {err}");
+        assert_eq!(s.worktrees(Some(own_p.id)).unwrap().len(), 1);
+        assert_eq!(s.worktrees(Some(foreign_p.id)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn every_registry_tool_with_a_project_arg_is_covered_by_the_guard() {
+        let honour = PROJECT_HONOURED;
+        let mut with_project = Vec::new();
+        for spec in agent_native::native::specs() {
+            let Some(props) = spec.schema.get("properties").and_then(Value::as_object) else { continue };
+            if props.contains_key("project") {
+                with_project.push(spec.name.clone());
+            }
+        }
+        assert!(with_project.contains(&"create_worktree".to_string()), "registry lost create_worktree");
+        assert!(!honour.contains(&"create_worktree"), "create_worktree must not honour a foreign project");
+        assert_eq!(honour.len(), honour.iter().collect::<std::collections::HashSet<_>>().len(), "honour list has duplicates");
+        for name in honour {
+            if !with_project.iter().any(|n| n == name) {
+                assert!(matches!(name, "check_project" | "grant_project" | "approve_action"), "honour list names {name}, which the registry does not expose as a project arg");
+            }
+        }
+        assert!(!with_project.is_empty(), "registry exposes no project args");
+        let exposed: Vec<&str> = honour.iter().copied().filter(|n| with_project.iter().any(|w| w == n)).collect();
+        assert_eq!(exposed, ["file_issue", "update_issue", "start_session", "set_automation", "risky_action"], "registry tools that honour a foreign project");
+        let internal: Vec<&str> = honour.iter().copied().filter(|n| !with_project.iter().any(|w| w == n)).collect();
+        assert_eq!(internal, ["check_project", "grant_project", "approve_action"], "internal tools that honour a foreign project");
+        let _ = exposed;
+        let _ = internal;
+    }
+
+    #[test]
+    fn worker_naming_a_foreign_project_in_list_worktrees_fails_loudly() {
+        let s = Store::memory().unwrap();
+        let (_, main) = crate::store::testing::project(&s, "/own");
+        let (foreign, _) = crate::store::testing::project(&s, "/foreign");
+        let me = s.add_session(main.id, "native", "me", None, None).unwrap();
+        let api = StoreApi::new(s.clone());
+        let err = api.call("list_worktrees", &json!({"project": foreign.id}), me.id).unwrap_err();
+        assert!(err.contains("list_worktrees") && err.contains("only acts in your own project"), "error must name tool and reason: {err}");
     }
 
     #[test]
