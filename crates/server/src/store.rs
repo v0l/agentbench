@@ -4337,6 +4337,28 @@ impl Store {
         Ok(self.memory.list(Scope::Project(project_id)).into_iter().map(|(t, _)| t).collect())
     }
 
+    pub fn restore_rewound(&self, session_id: SessionId, removed: &[Message]) -> Result<()> {
+        if removed.is_empty() {
+            return Ok(());
+        }
+        let db = self.db();
+        let mut ids = String::new();
+        for m in removed {
+            ids.push_str(&format!("{}, ", m.id));
+        }
+        let ids = ids.trim_end_matches(", ");
+        db.execute(
+            &format!("UPDATE messages SET rewound = NULL WHERE session_id = ?1 AND id IN ({ids})"),
+            params![session_id],
+        )?;
+        db.execute(
+            "UPDATE sessions SET updated_at = ?1, history_rev = history_rev + 1 WHERE id = ?2",
+            params![now(), session_id],
+        )?;
+        self.shown_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(&session_id);
+        Store::changed(&db, "message", session_id)
+    }
+
     pub fn restore_note(&self, _project_id: Id, version: Id) -> Result<()> {
         Err(StoreError(format!("no note version {version}: notes are plain files and keep no history")))
     }
@@ -5597,6 +5619,22 @@ mod tests {
         s.add_message(sess.id, &Entry::user("again")).unwrap();
         s.rewind_from(sess.id, two.id).unwrap();
         assert_eq!(history(&s), ["one"], "a later rewind brings nothing back");
+    }
+
+    #[test]
+    fn restore_rewound_brings_back_the_rows_a_rewind_hid() {
+        let s = Store::memory().unwrap();
+        let (_, main) = project(&s, "/r");
+        let sess = s.add_session(main.id, "native", "t", None, None).unwrap();
+        let one = s.add_message(sess.id, &Entry::user("one")).unwrap();
+        let two = s.add_message(sess.id, &Entry::user("two")).unwrap();
+        s.add_message(sess.id, &Entry::user("three")).unwrap();
+        let removed = s.rewind_from(sess.id, two.id).unwrap();
+        assert_eq!(s.messages(sess.id, 0).unwrap().len(), 1);
+        s.restore_rewound(sess.id, &removed).unwrap();
+        let back: Vec<String> = s.messages(sess.id, 0).unwrap().into_iter().map(|m| m.entry.text().to_string()).collect();
+        assert_eq!(back, ["one", "two", "three"]);
+        assert_eq!(one.id, s.messages(sess.id, 0).unwrap().first().unwrap().id);
     }
 
     #[test]

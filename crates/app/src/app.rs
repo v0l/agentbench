@@ -2835,7 +2835,7 @@ impl App {
     }
 
     pub fn pending_files(&self) -> usize {
-        self.tray.files.len()
+        self.tray.files.values().map(Vec::len).sum::<usize>() + self.tray.fresh_files.len()
     }
 
     pub fn thumbnails_ready(&self) -> usize {
@@ -4182,7 +4182,10 @@ impl App {
         {
             self.auto = None;
         }
+        let drawing = self.drawing;
+        self.drawing = self.tiles().into_iter().nth(self.focus_slot());
         self.take_dropped(ctx);
+        self.drawing = drawing;
         let wants = self
             .start
             .as_ref()

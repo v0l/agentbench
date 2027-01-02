@@ -831,7 +831,7 @@ impl App {
         }
 
         // The composer, and the row of attachments above it when there are any.
-        let files = self.focused && !self.tray.files.is_empty();
+        let files = self.focused && (!self.tray.files_of(s.id).is_empty() || self.tray.pending_for(s.id) > 0);
         let input_h = self.composer_h.get(&self.drawing).copied().unwrap_or(
             (if self.compact { 84.0 } else { 100.0 }) + if files { 40.0 } else { 0.0 }
         ) + 6.0;
