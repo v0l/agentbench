@@ -5127,7 +5127,6 @@ mod tests {
         let api = StoreApi::new(s.clone());
         let own_issue = s.add_issue(&NewIssue { project_id: own_p.id, title: "x".into(), ..Default::default() }).unwrap().id;
         let b = Boss { s, api, boss: worker.id, project: own_p.id, worker: worker.id, issue: own_issue, _dir: dir };
-        let other = other;
         let _ = b.s.add_issue(&agentbench_core::NewIssue { project_id: other.id, title: "foreign".into(), ..Default::default() }).unwrap();
         let mut names = Vec::new();
         for spec in agent_native::native::specs() {
@@ -5156,7 +5155,8 @@ mod tests {
                 };
             }
             let honoured = PROJECT_HONOURED.contains(&name.as_str());
-            let snapshot = |b: &Boss| -> (Vec<(Id, String)>, Vec<(Id, String)>, Vec<(Id, String)>) {
+            type Snap = (Vec<(Id, String)>, Vec<(Id, String)>, Vec<(Id, String)>);
+            let snapshot = |b: &Boss| -> Snap {
                 (
                     b.s.issues().unwrap().into_iter().map(|i| (i.id, i.title)).collect(),
                     b.s.worktrees(Some(other.id)).unwrap().into_iter().map(|w| (w.id, w.branch.unwrap_or_default())).collect(),
@@ -5193,9 +5193,9 @@ mod tests {
                         assert!(after.1.iter().any(|(id, _)| before.1.iter().all(|(bid, _)| bid != id)), "create_worktree with permission must make a worktree in the foreign project");
                         assert!(after.2.iter().all(|(id, _)| before.2.iter().any(|(bid, _)| bid == id)), "create_worktree with permission must not make a worktree in the caller's own project");
                     } else if name == "start_session" {
-                        assert!(false, "start_session succeeded without a runner");
+                        unreachable!("start_session succeeded without a runner")
                     } else {
-                        assert!(false, "{name} with permission succeeded unexpectedly");
+                        panic!("{name} with permission succeeded unexpectedly")
                     }
                 }
             }
