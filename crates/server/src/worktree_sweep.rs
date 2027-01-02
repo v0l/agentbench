@@ -163,18 +163,7 @@ fn check(
         Ok(t) => t,
         Err(e) => return Some(kept(project, tree, format!("git status failed: {e}"))),
     };
-    let ignored = match git::ignored_files(path) {
-        Ok(files) => files,
-        Err(e) => return Some(kept(project, tree, format!("git status failed: {e}"))),
-    };
-    let ignored = ignored.into_iter().filter(|f| !is_build_output(f)).collect::<Vec<_>>();
     let stray: Vec<&String> = untracked.iter().filter(|f| !is_build_output(f)).collect();
-    if !ignored.is_empty() {
-        let mut why = about;
-        why.push_str(&format!("; ignored files: {}", ignored.iter().take(5).map(|f| f.as_str()).collect::<Vec<_>>().join(", ")));
-        let dirty = tracked.iter().chain(stray.iter().map(|f| *f)).chain(ignored.iter()).take(20).cloned().collect();
-        return Some(KeptWorktree { dirty, ..kept(project, tree, why) });
-    }
     if !tracked.is_empty() || !stray.is_empty() {
         let mut why = about;
         for (what, files) in [("uncommitted changes", tracked.iter().collect::<Vec<_>>()), ("untracked files", stray.clone())] {
@@ -199,12 +188,14 @@ fn check(
         Ok(_) => return Some(kept(project, tree, "it changed while it was being checked".into())),
         Err(e) => return Some(kept(project, tree, format!("git status failed: {e}"))),
     };
-    match git::ignored_files(path) {
+    let ignored = match git::ignored_files(path) {
+        Ok(files) => files.into_iter().filter(|f| !is_build_output(f)).collect::<Vec<_>>(),
         Err(e) => return Some(kept(project, tree, format!("git status failed: {e}"))),
-        Ok(files) if files.iter().any(|f| !is_build_output(f)) => {
-            return Some(kept(project, tree, "ignored files appeared while it was being checked".into()));
-        }
-        Ok(_) => {}
+    };
+    if !ignored.is_empty() {
+        let mut why = about;
+        why.push_str(&format!("; ignored files: {}", ignored.iter().take(5).map(|f| f.as_str()).collect::<Vec<_>>().join(", ")));
+        return Some(KeptWorktree { dirty: ignored, ..kept(project, tree, why) });
     }
     if let Err(e) = crate::projects::remove_worktree(store, tree.id, !untracked.is_empty()) {
         return Some(kept(project, tree, format!("{about} and clean, but removal failed: {}", e.0)));
