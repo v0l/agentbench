@@ -11,7 +11,7 @@ pub fn is_generated(path: &str) -> bool {
     if base == "Cargo.lock" || base == "bun.lock" || base == "package-lock.json" || base == "yarn.lock" || base == "pnpm-lock.yaml" || base == "Gemfile.lock" {
         return true;
     }
-    if low.ends_with(".snap") || low.ends_with(".json") && low.contains("/fixtures/api/") || low.ends_with(".png") || low.ends_with(".svg") || low.ends_with(".jpg") || low.ends_with(".gif") || low.ends_with(".webp") || low.ends_with(".mp3") || low.ends_with(".wav") || low.ends_with(".mp4") || low.ends_with(".woff2") || low.ends_with(".ttf") || low.ends_with(".ico") || low.ends_with(".pdf") {
+    if low.ends_with(".snap") || low.ends_with(".json") && low.contains("/fixtures/api/") || low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".gif") || low.ends_with(".webp") || low.ends_with(".mp3") || low.ends_with(".wav") || low.ends_with(".mp4") || low.ends_with(".woff2") || low.ends_with(".ttf") || low.ends_with(".ico") {
         return true;
     }
     false
@@ -228,10 +228,10 @@ mod tests {
 
     #[test]
     fn generated_files_are_listed_not_reviewed() {
-        for p in ["Cargo.lock", "crates/core/tests/fixtures/api/v99/schema.json", "src/x.snap", "src/x.png", "assets/logo.svg"] {
+        for p in ["Cargo.lock", "crates/core/tests/fixtures/api/v99/schema.json", "src/x.snap", "src/x.png"] {
             assert!(is_generated(p), "{p}");
         }
-        for p in ["crates/server/src/tools.rs", "crates/core/src/lib.rs", "README.md", "fixtures/manual.txt", "tests/fixtures/helper.rs", "src/gen/mod.rs", "src/generated/script.ts", "tests/fixtures/api/v99/helper.rs", "crates/x/src/lib.rs"] {
+        for p in ["crates/server/src/tools.rs", "crates/core/src/lib.rs", "README.md", "fixtures/manual.txt", "tests/fixtures/helper.rs", "src/gen/mod.rs", "src/generated/script.ts", "tests/fixtures/api/v99/helper.rs", "crates/x/src/lib.rs", "assets/logo.svg", "docs/spec.pdf"] {
             assert!(!is_generated(p), "{p}");
         }
     }
