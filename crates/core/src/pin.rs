@@ -58,6 +58,17 @@ pub fn mismatch(error: &str) -> Option<(String, String)> {
 #[cfg(feature = "pin")]
 pub use tls::*;
 
+#[cfg(not(feature = "pin"))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CertInfo {
+    pub fingerprint: String,
+    pub subject: String,
+    pub not_before: String,
+    pub not_after: String,
+    pub names: Vec<String>,
+    pub days_left: i64,
+}
+
 #[cfg(feature = "pin")]
 mod tls {
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};

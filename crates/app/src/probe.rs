@@ -159,6 +159,7 @@ pub fn log_surface(ctx: &egui::Context) {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn log_renderer(cc: &eframe::CreationContext<'_>, opts: &eframe::NativeOptions) {
     if !enabled() {
         return;

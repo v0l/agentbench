@@ -315,6 +315,7 @@ pub fn paste(tx: Sender<Arrived>, ctx: egui::Context) {
     paste_for(tx, ctx, None)
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub fn paste_for(tx: Sender<Arrived>, ctx: egui::Context, session: Option<SessionId>) {
     crate::spawn_blocking(move || {
         let got = clipboard_png().map(|png| check_for(session, format!("pasted-{}.png", stamp()), png));
@@ -324,6 +325,20 @@ pub fn paste_for(tx: Sender<Arrived>, ctx: egui::Context, session: Option<Sessio
         }
     });
 }
+
+#[cfg(target_os = "android")]
+pub fn paste_for(tx: Sender<Arrived>, ctx: egui::Context, session: Option<SessionId>) {
+    crate::spawn_blocking(move || {
+        let got = crate::voice::android::clipboard_file();
+        if let Some((name, data)) = got {
+            let _ = tx.send(check_for(session, name, data));
+            ctx.request_repaint();
+        }
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn paste_for(_tx: Sender<Arrived>, _ctx: egui::Context, _session: Option<SessionId>) {}
 
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub fn paste(_tx: Sender<Arrived>, _ctx: egui::Context) {}
@@ -352,6 +367,7 @@ pub fn pick(tx: Sender<Arrived>, ctx: egui::Context) {
     pick_for(tx, ctx, None)
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub fn pick_for(tx: Sender<Arrived>, ctx: egui::Context, session: Option<SessionId>) {
     crate::spawn(async move {
         let Some(files) = rfd::AsyncFileDialog::new().set_title("Attach files").pick_files().await
@@ -760,6 +776,9 @@ pub fn pick_for(tx: Sender<Arrived>, ctx: egui::Context, session: Option<Session
 
 #[cfg(target_arch = "wasm32")]
 pub fn pick(_tx: Sender<Arrived>, _ctx: egui::Context) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn pick_for(_tx: Sender<Arrived>, _ctx: egui::Context, _session: Option<SessionId>) {}
 
 pub fn can_pick() -> bool {
     cfg!(not(target_arch = "wasm32"))

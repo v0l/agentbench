@@ -173,7 +173,7 @@ async fn describe(r: reqwest::Response) -> String {
 pub(crate) fn error_kind(e: &reqwest::Error) -> &'static str {
     if e.is_timeout() {
         "timeout"
-    } else if e.is_connect() {
+    } else if is_connect(e) {
         "connect"
     } else if e.is_decode() {
         "decode"
@@ -184,6 +184,16 @@ pub(crate) fn error_kind(e: &reqwest::Error) -> &'static str {
     } else {
         "other"
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_connect(e: &reqwest::Error) -> bool {
+    e.is_connect()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn is_connect(_e: &reqwest::Error) -> bool {
+    false
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -230,6 +240,7 @@ impl Changes {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn read_body(mut r: reqwest::Response) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     loop {
@@ -239,6 +250,11 @@ async fn read_body(mut r: reqwest::Response) -> Result<Vec<u8>, String> {
             Ok(Some(b)) => out.extend_from_slice(&b),
         }
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn read_body(r: reqwest::Response) -> Result<Vec<u8>, String> {
+    r.bytes().await.map(|b| b.to_vec()).map_err(|e| reason(&e))
 }
 
 pub(crate) fn failure_line(what: &str, kind: &str, text: &str) -> String {

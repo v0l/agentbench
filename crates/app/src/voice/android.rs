@@ -185,6 +185,29 @@ pub fn take_picked() -> Option<PickedFile> {
     .flatten()
 }
 
+pub fn clipboard_file() -> Option<(String, Vec<u8>)> {
+    with_activity(|env, activity| {
+        let got = env
+            .call_method(activity, jni_str!("readClipboard"), jni_sig!("()Lio/v0l/agentbench/Picked;"), &[])?
+            .l()?;
+        if got.is_null() {
+            return Ok(None);
+        }
+        let name = env
+            .call_method(&got, jni_str!("getName"), jni_sig!("()Ljava/lang/String;"), &[])?
+            .l()?;
+        let name = env.cast_local::<jni::objects::JString>(name)?.try_to_string(env)?;
+        let data = env.call_method(&got, jni_str!("getData"), jni_sig!("()[B"), &[])?.l()?;
+        if data.is_null() {
+            return Ok(None);
+        }
+        let array = env.cast_local::<jni::objects::JByteArray>(data)?;
+        Ok(Some((name, env.convert_byte_array(&array)?)))
+    })
+    .ok()
+    .flatten()
+}
+
 pub fn save_download(name: &str, mime: &str, data: &[u8], view: bool) -> Result<(), String> {
     let failure = with_activity(|env, activity| {
         let name = env.new_string(name)?;

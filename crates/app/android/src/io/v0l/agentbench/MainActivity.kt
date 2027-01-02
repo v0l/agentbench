@@ -457,6 +457,17 @@ class MainActivity : NativeActivity() {
 
     fun takePicked(): Picked? = picked.poll()
 
+    fun readClipboard(): Picked? {
+        return try {
+            val clip = (getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip ?: return null
+            if (clip.itemCount < 1) return null
+            val uri = clip.getItemAt(0).uri ?: return null
+            read(uri)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     @Deprecated("NativeActivity has no result callback of its own")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
